@@ -1,0 +1,25 @@
+# ADR-0004: Interchangeable workers and separate publication authority
+
+Status: Proposed
+Date: 2026-12-01
+Decision authority: Pending maintainer acceptance and boundary qualification
+
+## Context
+
+Models and coding harnesses change quickly. A capable worker can still produce incorrect code, misleading summaries, or uncontrolled subprocesses. A review of one revision cannot justify publishing a different revision.
+
+## Decision
+
+Bind roles to qualified model/harness adapters behind a common launch, receipt, cancellation, and artifact contract. Keep controller policy, credentials, and external publication separate from worker prompts. Use OPA with code-enforced permissions. Build and independently verify/review the exact candidate, repeat affected checks after repair, and reconcile external effects. Distinguish permission to publish a draft from permission to merge. Human participation follows the action's governing condition; bounded routine work can be preauthorized.
+
+## Alternatives
+
+A universal prompt or shared unrestricted shell is easy to start but does not enforce capabilities. One provider's agent SDK as the factory core would tie orchestration to its semantics. Requiring a human for every action would defeat the intended autonomy while still leaving process and reconciliation defects unresolved.
+
+## Consequences
+
+Adapters require conformance tests for the exact harness/model/OS tuple. Native CLI parity is not assumed, and ACP is an optional route to qualify. More models do not imply independent evidence when they share a flawed basis. The publisher must check current claim, policy, head, required checks, and any reserved decision; base-sensitive gates require target-side enforcement through the merge effect, and workers receive no publisher or task-closure credentials.
+
+## Evidence and revisit conditions
+
+See [OPA documentation](https://www.openpolicyagent.org/docs), [the architecture](../architecture.md), and F03/F05/F08/F18/F19/F09/F10/F14 in the [plan](../implementation-plan.md). Revisit isolation or adapters when escape, cancellation, protocol, or usage tests fail. Provider availability never justifies weaker authority boundaries.
