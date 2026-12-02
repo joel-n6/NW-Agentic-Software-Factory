@@ -30,7 +30,7 @@ func main() {
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
-		fmt.Fprintln(stdout, "Usage: factory <fixture|context|validate|enroll|submit|status|evidence> [options]")
+		fmt.Fprintln(stdout, "Usage: factory <fixture|context|profile|validate|enroll|submit|status|evidence> [options]")
 		return 0
 	}
 	ctx, cancel := context.WithTimeout(ctx, commandTimeout)
@@ -61,6 +61,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 
 func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 	command := args[0]
+	if command == "profile" {
+		return compileProfile(ctx, args[1:], help)
+	}
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	flags.Usage = func() {} // Report parse failures as JSON without usage text.
