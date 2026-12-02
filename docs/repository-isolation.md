@@ -1,6 +1,6 @@
 # Repository isolation and factory-first qualification
 
-**Requirements accepted; implementation and qualification pending.** [ADR-0009](adr/0009-isolated-repositories-and-factory-first.md) records the owner's direction: support multiple codebases without mixing their work; use the factory itself as the first real development target; use Cruuvo second, after the factory is proved. This document proposes implementation contracts and evidence for those requirements.
+**Requirements accepted; implementation and qualification pending.** [ADR-0009](adr/0009-isolated-repositories-and-factory-first.md) records the owner's direction: support multiple codebases without mixing their work; use the factory itself as the first real development target; use Cruuvo second, after the factory is proved. This document defines the accepted implementation contracts and required evidence; no runtime qualification has passed.
 
 ## One installation, distinct repositories
 
@@ -32,11 +32,11 @@ Use ordinary reviewed development and existing coding tools to build a pinned bo
 
 Use synthetic repositories A and B before real application work. Enroll them together and test both separate projects and two repositories in one project. Deliberately reuse task IDs, branch names, paths, skill names and artifact bytes while repository/source identities differ. These fixtures do not count as application candidates.
 
-F01/F02 seed and admit the pair. F04/F05/F21 establish scoped context, configuration and enforcement. F26 proves concurrent local separation and cancellation through the supported runner. F08/F11 add partition/restart and stale-generation recovery; F20 qualifies shared provider reservations. F06/F07 extend ownership tests to Beads/Dolt, F09/F10 qualify effects on disposable publication targets, and F11 exercises the integrated installation. The deterministic pair needs neither private application access nor paid model credentials.
+F01/F02 seed and admit the pair. F04/F05/F21 establish scoped context, configuration and enforcement. F08 establishes stop receipts and local launch recovery before F26 proves concurrent local separation and cancellation. F11 adds integrated persistence/restore drills; F20 later qualifies shared provider reservations independently of alpha. F06/F07 extend ownership tests to Beads/Dolt, F09 qualifies drafts on disposable publication targets, and F11 exercises the integrated alpha. F10 qualifies unattended merge and source closure separately. The deterministic pair needs neither private application access nor paid model credentials.
 
 ### 1. The factory develops the factory
 
-Enroll the public factory repository as the first real target. Run a pinned, previously reviewed controller/worker release with trusted policy and required checks. Its candidate checkout is an ordinary isolated target. Record the active release/configuration and the target base/candidate identities separately.
+Before enrollment, configure and verify required branch checks and review, safe push/PR automation and a publisher identity without merge bypass. An unprotected branch cannot satisfy F27. Enroll the public factory repository as the first real target. Run a pinned, previously reviewed controller/worker release with trusted policy and required checks. Its candidate checkout is an ordinary isolated target. Record the active release/configuration and the target base/candidate identities separately.
 
 Candidate edits to controller code, policies, skills, checks, CI, deployment or enrollment cannot govern their own run. Do not load candidate code into the active controller or publisher. Candidate component tests use disposable state and targets with no live control, model-provider or publication credentials. Stage approved dependency access separately; test credentials, when needed, are scoped to disposable resources.
 
@@ -63,4 +63,4 @@ F27 records passing factory self-development evidence before the second applicat
 | Release transition | Build the artifact from that same observed merged revision and record provenance/checksum. It passes the fixed suite, compatible upgrade/rollback and post-activation smoke. Record old/new artifact/configuration identity and state compatibility. |
 | Second-target readiness | An independently reviewed qualification record links passing supported scope with no unresolved blocking findings. Then validate the second target's own profile. A task count, documentation merge or claimed success does not establish readiness. |
 
-F26/F27 are planned work, not passed gates. Optional gateways, remote hosts, Beads write modes and extra providers need their own evidence when selected. The [architecture review](architecture-review.md) still recommends simplifying other release dependencies; this clarification does not silently apply that broader redesign.
+F26/F27 are planned work, not passed gates. Optional gateways, remote hosts, Beads write modes and extra providers need their own evidence when selected. [ADR-0010](adr/0010-lean-release-and-community-planning.md) and the revised plan apply the release simplification: alpha stops at draft/handoff, human protected merge can satisfy F27, and automatic merge is an independent extension.

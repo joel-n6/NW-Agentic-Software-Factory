@@ -1,8 +1,22 @@
 # Architecture review: product completeness and scope
 
-**Reviewed 2026-12-01. Status: recommendations, not an accepted architecture change.** Baseline: `d633e2a1e59c025d118cfb442dfc2f3bae664bb1619e6481de3974d7423d3010`. This review covers the [architecture](architecture.md), [25-item backlog](backlog.json), [implementation plan](implementation-plan.md), and public primary sources. Competitor capabilities below are documented behavior, not results of installations or comparative benchmarks. This repository still has no factory runtime.
+**Reviewed 2026-12-01. Status: historical findings with design disposition below.** Baseline: `d633e2a1e59c025d118cfb442dfc2f3bae664bb1619e6481de3974d7423d3010`. The findings describe the architecture, 25-item backlog and implementation plan at that revision, not today's dependency graph. Competitor capabilities below are documented behavior, not results of installations or comparative benchmarks. This repository still has no factory runtime.
 
-**Subsequent scope clarification:** [ADR-0009](adr/0009-isolated-repositories-and-factory-first.md) now requires multi-repository isolation in the core and the proving order disposable fixtures → factory → second application. The real-repository adoption recommendation below is superseded only as to target order: use the factory first, and synthetic repositories for earlier separation tests. This review remains a snapshot of its stated baseline; its other release-dependency recommendations are still proposals.
+**Subsequent decisions:** [ADR-0009](adr/0009-isolated-repositories-and-factory-first.md) requires multi-repository isolation and the order disposable fixtures → factory → second application. [ADR-0010](adr/0010-lean-release-and-community-planning.md) accepts the narrowed release and the design changes below. The [current architecture](architecture.md), [29-item backlog](backlog.json) and [implementation plan](implementation-plan.md) are authoritative for the implementation baseline. Historical recommendations and present-tense descriptions below retain their original review context.
+
+## Design disposition
+
+| Finding | Applied design change | Runtime evidence still required |
+| --- | --- | --- |
+| R1 — Independent standalone release | F11 requires 11 issues including itself; no Beads, unattended promotion or distributed quotas. Local recovery and capacity remain required. | F02/F05/F08/F09/F11 |
+| R2 — Real operator journey | Pin one macOS arm64/Lima profile, Codex first, install/enroll/doctor and live disposable fixtures before factory adoption. | F01/F03/F11/F27 |
+| R3 — Feedback after publication | Visible check waits/failures, authenticated clarification and bounded repair on fresh candidate evidence. | F18/F09 |
+| R4 — Isolated verification and target automation | Trusted prescribed checks, isolated secret-free verification, and safety review of both push and PR execution before publication. | F05/F18/F09 |
+| R5 — Complete small operator surface | Local authenticated control, actionable run states, Git bundle handoff, redacted export and verified recovery. | F02/F08/F11 |
+| R6 — Independent extensions | Second native route before beta; F14 has no fleet dependency; F28 separates ACP and F29 separates Backstage. | F12/F14/F15/F17/F24/F28/F29 |
+| R7 — Early effectiveness evidence | JSON/CSV manual-agent comparison in F11; optional research services need a named gap. | F11/F16/F25 |
+
+This resolves the findings in the specification. It does not claim that their implementation or qualification has passed. Temporal is now the accepted first implementation choice, with measured setup/resource/recovery criteria for revisiting it.
 
 ## Verdict
 
@@ -114,21 +128,21 @@ Later add a tool only for a named problem: traces for diagnosing cross-process f
 
 This does not recommend removing proven-authority checks to make unattended work appear simpler. Restricting a first release to draft/handoff outcomes reduces the actions it must support. Once automatic promotion is enabled, claim continuity, current evidence, target-side conditions and reconciliation remain mandatory.
 
-## Is Temporal itself too much?
+## Original assessment: is Temporal itself too much?
 
-It is the largest operational commitment in the core. The [current ADR](adr/0002-durable-orchestration.md) should remain proposed until F01/F02 demonstrate a manageable install and the recovery behavior we actually need. Self-hosted sustained operation requires persistence and operational care; a development server does not establish the production profile. [Temporal deployment guidance](https://docs.temporal.io/self-hosted-guide/deployment)
+It is the largest operational commitment in the core. At this review's baseline, the recommendation was to keep [ADR-0002](adr/0002-durable-orchestration.md) proposed until F01/F02 demonstrate a manageable install and the recovery behavior we actually need. Self-hosted sustained operation requires persistence and operational care; a development server does not establish the production profile. [Temporal deployment guidance](https://docs.temporal.io/self-hosted-guide/deployment)
 
 Keep Temporal as the first candidate and measure one pinned single-host deployment with PostgreSQL: installation steps, idle resource use, startup, upgrade and restore effort. Do not add Kubernetes, high availability, a second scheduler or a second workflow engine. Do not simultaneously implement a bespoke journal-based orchestrator as a fallback. If the measured operating cost is disproportionate, compare a simpler alternative against the same restart, wait, cancellation and ambiguous-effect tests before changing ADR-0002. Symphony demonstrates a narrower alternative, not equivalent guarantees.
 
 OPA can be embedded through its Go integration, so policy evaluation need not add an operated service. Keep the policy small and enforce its decisions through process, network and credential boundaries. [OPA integration](https://www.openpolicyagent.org/docs/integration)
 
-## Proposed release sequence and decision boundary
+## Original proposed release sequence and decision boundary
 
 1. **Runnable slice:** one deterministic fixture; durable submit/status/evidence; controller restart; no provider or tracker credentials.
 2. **Usable alpha:** one host and real harness, reproducible repository setup, isolated independent checks/review, bounded repair, exact-candidate handoff and scoped GitHub draft publication, actionable operator states, cancellation and recovery. Human merge is a complete supported handoff path. Measure it against manual agent use.
 3. **Portable beta:** a second qualified harness/provider on that same delivery path. Keep Beads/Dolt as the first external task adapter and make its qualification visible independently. Continue the model and MCP pilots without making either an installation prerequisite.
 4. **Additional automation and scale:** qualify unattended merge/closure, each shared gateway profile, remote hosts and remaining model families independently. Support claims name exactly what passed. Linear remains optional; catalog and research services join only for demonstrated needs.
 
-These are proposed release gates, not new completed phases. Applying R1/R6 requires a coherent update to ADRs, architecture, public backlog scopes, acceptance criteria, dependencies and any configured planning projection—not just relabeling the existing milestones. Preserve stable issue keys where the work retains its meaning. Record splits explicitly. This review does not silently change those contracts or mark the existing backlog complete.
+These were proposed release gates at the reviewed baseline, not completed phases. ADR-0010 and the current plan now apply this direction. Applying R1/R6 requires a coherent update to ADRs, architecture, public backlog scopes, acceptance criteria, dependencies and any configured planning projection—not just relabeling the existing milestones. Preserve stable issue keys where the work retains its meaning. Record splits explicitly. This review does not silently change those contracts or mark the existing backlog complete.
 
-The recommended next design change is to narrow the first release and add the missing acceptance journeys within the existing controller, supervisor, CLI and GitHub adapters. The comparison does not justify another platform layer.
+The recommended design change was to narrow the first release and add the missing acceptance journeys within the existing controller, supervisor, CLI and GitHub adapters. The design disposition above records its adoption; implementation evidence remains pending. The comparison does not justify another platform layer.

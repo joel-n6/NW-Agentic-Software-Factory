@@ -86,7 +86,11 @@ class DocumentationChecks(unittest.TestCase):
 
     def test_adr_status_drift_is_rejected(self):
         path = checker.DOCS / "adr/0002-durable-orchestration.md"
-        path.write_text(path.read_text().replace("Status: Proposed", "Status: Accepted"))
+        content = path.read_text()
+        current = next(line for line in content.splitlines() if line.startswith("Status: "))
+        changed = "Status: Proposed" if current == "Status: Accepted" else "Status: Accepted"
+        self.assertNotEqual(current, changed)
+        path.write_text(content.replace(current, changed, 1))
         with self.assertRaisesRegex(ValueError, "ADR index"):
             checker.check_adrs()
 

@@ -1,8 +1,8 @@
 # ADR-0002: Durable orchestration with a Go controller
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-01
-Decision authority: Pending maintainer acceptance and implementation qualification
+Decision authority: Maintainer-delegated architecture finalization on 2026-12-01; see ADR-0010. Implementation and qualification remain pending.
 
 ## Context
 
@@ -21,5 +21,7 @@ Tmux and shell dispatch are useful for manual operation but require custom durab
 Temporal adds a service and persistence operations. Workflow determinism, replay compatibility, task queue routing, and history growth need deliberate tests. Durable Activity retries do not make external side effects exactly once or prove that an old process stopped. The local evaluation profile must clearly differ from persistent operations. Workflow ID reuse protection is bounded by retention; the admission contract must reject expired identities and quarantine missing lineage instead of inferring that a run never happened.
 
 ## Evidence and revisit conditions
+
+[ADR-0010](0010-lean-release-and-community-planning.md) records the finalization authority and release boundary. Acceptance selects the design; it does not claim implementation or qualification.
 
 See [Temporal durable execution](https://docs.temporal.io/durable-execution), [SDK guidance](https://docs.temporal.io/develop/go), and [F01/F02/F08/F11](../implementation-plan.md). Revisit if the deterministic fixture cannot recover predictably, maintaining Temporal exceeds measured value, or a simpler foundation meets the same failure tests with less operational cost. This selection is not a benchmark claim against alternatives.

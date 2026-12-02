@@ -12,7 +12,7 @@ SECURITY.md               Private reporting procedure
 AGENTS.md                 Instructions for agents working in this repository
 .github/                  Issue/PR templates and unprivileged documentation CI
 docs/
-  architecture.md         Proposed system and failure semantics
+  architecture.md         Accepted design and failure semantics
   component-decisions.md  Reuse choices, licenses, and primary sources
   implementation-plan.md  Phase outcomes and stable backlog keys
   backlog.json            Portable issue definitions and dependency graph
