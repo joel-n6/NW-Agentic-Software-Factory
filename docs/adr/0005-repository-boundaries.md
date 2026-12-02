@@ -1,8 +1,8 @@
 # ADR-0005: One module with enforceable package boundaries
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-01
-Decision authority: Pending maintainer acceptance with F01 implementation
+Decision authority: Maintainer-delegated architecture finalization on 2026-12-01; see ADR-0010. Implementation and qualification remain pending.
 
 ## Context
 
@@ -21,5 +21,7 @@ A single large orchestration package would mix permissions, process state, and s
 Some interfaces will evolve during the first fixture. Tests must preserve the important invariants while allowing package refactoring. One module does not mean one privilege boundary: controller and worker processes still use separate capabilities and credentials. Runtime package directories are planned, not empty scaffolds added to this documentation change.
 
 ## Evidence and revisit conditions
+
+[ADR-0010](0010-lean-release-and-community-planning.md) records the finalization authority and release boundary. Acceptance selects the design; it does not claim implementation or qualification.
 
 [F01 and the engineering practices](../engineering.md) establish the initial executable gates. Revisit module or service boundaries when a concrete external consumer, deployment need, or ownership bottleneck demonstrates value. Do not split merely to mirror agent role names.

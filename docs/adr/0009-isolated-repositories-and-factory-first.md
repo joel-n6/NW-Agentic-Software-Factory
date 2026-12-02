@@ -14,7 +14,7 @@ Require explicit project and repository boundaries throughout the factory, inclu
 
 Use the factory as the first real development target. Require recorded factory self-development and release-transition evidence before the second application runs. The candidate factory cannot change the active controller, policies or acceptance rules governing its own work. Keep the second application's enrollment and private configuration outside this public repository.
 
-Acceptance here records the owner's product requirements and adoption order. The mechanisms and tests in [repository isolation and qualification](../repository-isolation.md) are proposed implementation contracts; runtime support remains unimplemented and unqualified. This decision does not accept unrelated proposed technology ADRs.
+Acceptance here records the owner's product requirements and adoption order. The mechanisms and tests in [repository isolation and qualification](../repository-isolation.md) define the implementation contract; runtime support remains unimplemented and unqualified. This record accepts only the product requirements and adoption order. [ADR-0010](0010-lean-release-and-community-planning.md) separately records the later acceptance of technology directions.
 
 ## Alternatives
 

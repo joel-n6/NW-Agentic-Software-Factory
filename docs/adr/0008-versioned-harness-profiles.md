@@ -1,8 +1,8 @@
 # ADR-0008: Versioned harness profiles and two skill scopes
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-01
-Decision authority: Pending maintainer acceptance and profile qualification
+Decision authority: Maintainer-delegated architecture finalization on 2026-12-01; see ADR-0010. Implementation and qualification remain pending.
 
 ## Context
 
@@ -23,5 +23,7 @@ Copying one harness's native settings everywhere would create false portability 
 The factory maintains small native configuration adapters and a capability matrix. Skills may be portable while plugins or permission controls are not. Model/MCP route compatibility is tested separately from installation success. Context queries begin over cited Git metadata and optionally Backstage relations; this decision does not add a graph database or a new source of authority.
 
 ## Evidence and revisit conditions
+
+[ADR-0010](0010-lean-release-and-community-planning.md) records the finalization authority and release boundary. Acceptance selects the design; it does not claim implementation or qualification.
 
 See [Agent Skills](https://agentskills.io/specification), [APM targets](https://microsoft.github.io/apm/reference/targets-matrix/), [the evaluation](../gateway-evaluation.md), and [the package plan](../repository-structure.md). Revisit when a supported harness changes precedence or required capabilities, a pack cannot be pinned reproducibly, or shared-profile tests expose drift. An adapter should fail visibly until its supported tuple is requalified.

@@ -1,6 +1,6 @@
 # Gateways and portable factory capabilities
 
-**Status: Proposed; researched 2026-12-01.** No gateway or harness route has been implemented or qualified by this project. This evaluation informs [ADR-0007](adr/0007-independent-gateways.md), [ADR-0008](adr/0008-versioned-harness-profiles.md), and the [implementation plan](implementation-plan.md).
+**Status: Accepted optional-profile direction; researched 2026-12-01.** No gateway or harness route has been implemented or qualified by this project. This evaluation informs [ADR-0007](adr/0007-independent-gateways.md), [ADR-0008](adr/0008-versioned-harness-profiles.md), and the [implementation plan](implementation-plan.md).
 
 ## Recommendation
 
@@ -36,7 +36,7 @@ For every route, pin the harness and gateway versions, protocol, authentication 
 
 Explicitly reject unapproved HTTP methods and paths, upstreams, model IDs, and endpoint overrides. Agentgateway's simplified `llm` routing can forward unmatched paths through passthrough. Use explicit route matches and prove default denial instead of copying a permissive integration example. Opaque passthrough does not apply request-body LLM guardrails; use it only when the required route/model policy is independently enforceable. No arbitrary catch-all proxy is part of this design. [Routing](https://agentgateway.dev/docs/standalone/latest/documentation/llm/about/) · [Passthrough](https://agentgateway.dev/docs/standalone/latest/llm/api-types/passthrough/)
 
-The pilot compares direct and gateway requests with the same synthetic conversation: required headers, tool-call/result IDs, tool errors, streaming termination, partial output, timeouts, rate limits, cancellation and usage/cache fields. Retry ownership must be explicit so gateway, harness, and workflow retries do not multiply. No silent model/provider failover inside an attempt. Model changes become attributable new attempts. Observed provider cost may still be estimated or unknown; gateway counters do not replace F20's durable reservations or prove a hard billing cap.
+The pilot compares direct and gateway requests with the same synthetic conversation: required headers, tool-call/result IDs, tool errors, streaming termination, partial output, timeouts, rate limits, cancellation and usage/cache fields. Retry ownership must be explicit so gateway, harness, and workflow retries do not multiply. No silent model/provider failover inside an attempt. Model changes become attributable new attempts. Observed provider cost may still be estimated or unknown; gateway counters do not replace core local limits or F20's later shared reservations, and do not prove a hard billing cap.
 
 ## MCP gateway: an approved tool boundary
 
@@ -66,7 +66,7 @@ Pin a profile to each run and record the normalized effective configuration and 
 
 Start in F04 with a read-only query over versioned repository metadata: ownership, declared dependencies, relevant ADRs and documents. Return cited source identities and freshness, with explicit missing, denied, and stale outcomes. Enforce access on every returned node and relation. Preserve source authority; a catalog's owner field does not grant permission.
 
-F15 can add Backstage's existing catalog relation API. F25 evaluates bounded multi-hop questions against lexical/reference lookup on public fixtures. Add a graph store only if measured retrieval quality or latency justifies its indexing, update, deletion, and access-control costs. Do not index all connected SaaS merely because a gateway makes it reachable. [Backstage relations](https://backstage.io/docs/features/software-catalog/descriptor-format/#common-to-all-kinds-relations) · [Catalog API](https://backstage.io/docs/features/software-catalog/software-catalog-api/)
+F29 can add Backstage's existing catalog relation API. F25 evaluates bounded multi-hop questions against lexical/reference lookup on public fixtures. Add a graph store only if measured retrieval quality or latency justifies its indexing, update, deletion, and access-control costs. Do not index all connected SaaS merely because a gateway makes it reachable. [Backstage relations](https://backstage.io/docs/features/software-catalog/descriptor-format/#common-to-all-kinds-relations) · [Catalog API](https://backstage.io/docs/features/software-catalog/software-catalog-api/)
 
 ## Priority and release boundaries
 
@@ -75,7 +75,7 @@ F15 can add Backstage's existing catalog relation API. F25 evaluates bounded mul
 | First prerequisite | F01/F02: prove one durable fixture | Phase 1 remains unchanged |
 | High | F04/F21: two skill scopes and versioned route/configuration contracts | Phase 2, required core boundaries |
 | High, opt-in pilots | F22: model gateway; F23: read-only MCP gateway | Phase 2 after isolated workers and policy; independent pilots |
-| Normal | F12/F24: same managed profiles across both harnesses on both hosts, canary/revocation/recovery | Phase 5; gate shared-profile claims |
+| Normal | F12: second native harness on one host; F24: shared profiles across qualified harnesses/hosts, canary/revocation/recovery | Phase 5; gate shared-profile claims |
 | Low, evidence-driven | F25: bounded context relation experiment | Phase 6; no graph-database commitment |
 
 Phase 2 gateway entries are evaluation and profile work that can run alongside the core. They do not become prerequisites of F11's gateway-free core release. F24 is required before claiming a shared managed gateway deployment; it does not block ordinary provider qualification or unrelated optional profiles. The public plan distinguishes implementation completion from passing a supported-route qualification. No paid gateway license, hosted gateway subscription, or Kubernetes dependency is required. The deterministic fixture needs no provider credentials; the F22 live API route can incur provider charges, and GitHub publication qualification uses scoped GitHub credentials.

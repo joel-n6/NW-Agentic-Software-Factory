@@ -9,9 +9,9 @@
   "milestones": [
     {
       "key": "M1",
-      "title": "Local vertical slice",
+      "title": "Runnable fixture",
       "dependsOn": [],
-      "acceptance": "A clean clone runs one task end to end, restarts the controller mid-run, shows the same run and work evidence, and records one terminal result. The sample needs no external tracker or private setup. The disposable repository pair has distinct enrollment/source identities despite colliding local task IDs.",
+      "acceptance": "A clean clone runs a credential-free task against the deterministic worker. Restart the controller in flight, recover the same run and evidence, and record one terminal result. A second disposable repository with a colliding local task ID admits separately.",
       "issueKeys": [
         "F01",
         "F02"
@@ -19,16 +19,17 @@
     },
     {
       "key": "M2",
-      "title": "Isolated worker and role policy",
+      "title": "Isolated local execution",
       "dependsOn": [
         "M1"
       ],
-      "acceptance": "Separate builder and reviewer role checks run against a fixture patch within bounded resources. They may run sequentially or be triggered manually at this phase. Phase 4 qualifies the integrated workflow. No worker holds credentials capable of publishing or closing work. Gateway pilots are independently evaluated optional profiles; core worker/policy completion does not require a gateway. No shared multi-harness gateway claim is made at this phase. Concurrent isolation is proven with two disposable repositories, both across projects and within one project.",
+      "acceptance": "One pinned native route passes supervised execution and policy checks. Two disposable repositories make progress within and across projects, including cancellation and recovery. The local capability gate is independent of optional model and MCP pilots.",
       "issueKeys": [
         "F03",
         "F04",
         "F21",
         "F05",
+        "F08",
         "F26",
         "F22",
         "F23"
@@ -36,62 +37,62 @@
     },
     {
       "key": "M3",
-      "title": "Beads adapter and fault recovery",
+      "title": "Optional Beads and Dolt task intake",
       "dependsOn": [
-        "M1",
-        "M2"
+        "M1"
       ],
-      "acceptance": "Workers on disposable task stores recover without losing or duplicating an authorized claim. A network failure surfaces as uncertainty instead of granting a replacement permission to publish.",
+      "acceptance": "A pinned Beads and Dolt tuple preserves the existing store and foreign claims. On qualified write configurations, fault injection shows one authorized run per claim generation. Unproven configurations remain read-only or refuse unsafe work.",
       "issueKeys": [
         "F06",
-        "F07",
-        "F08",
-        "F20"
+        "F07"
       ]
     },
     {
       "key": "M4",
-      "title": "GitHub publication and operations",
+      "title": "Standalone alpha and factory adoption",
       "dependsOn": [
-        "M2",
-        "M3"
+        "M2"
       ],
-      "acceptance": "A controlled run reaches a reviewed PR. A permitted draft triggers PR checks while a reserved merge decision is pending. A disposable run auto-merges only under explicit policy and GitHub protection. Both close only after verified success. The core sample, stop, recovery and evidence procedures are reproducible with no optional profiles or provider charges. This gate carries no full multi-provider claim. The factory is the first real target; F27 records self-development and release-transition proof before the second application is eligible.",
+      "acceptance": "F11 qualifies native intake, real local delivery, Git bundle handoff, optional draft publication and recovery. F27 separately proves a live code change in the factory, a protected human merge, and activation of a compatible artifact built from that revision before a second application can enroll.",
       "issueKeys": [
         "F18",
-        "F19",
         "F09",
-        "F10",
         "F11",
         "F27"
       ]
     },
     {
       "key": "M5",
-      "title": "Provider and host portability",
+      "title": "Independent portability and automation",
       "dependsOn": [
+        "M3",
         "M4"
       ],
-      "acceptance": "The same fixture runs on two hosts and all four advertised provider families for the full multi-provider release. A beta can ship with two qualified families and an accurate support matrix. More workers do not increase authority or evade limits. Shared managed gateway claims additionally require F24; ordinary provider and host qualification do not depend on that optional profile.",
+      "acceptance": "A second native route qualifies beta on one host. Four-provider support, remote operation, decisions and unattended promotion, shared gateway deployment, and ACP qualify independently against their own dependency and evidence requirements.",
       "issueKeys": [
         "F12",
-        "F13",
         "F14",
-        "F24"
+        "F19",
+        "F10",
+        "F20",
+        "F13",
+        "F24",
+        "F28"
       ]
     },
     {
       "key": "M6",
-      "title": "Optional team profiles and reproducible research",
+      "title": "Optional team context and research",
       "dependsOn": [
         "M4"
       ],
-      "acceptance": "Each optional profile demonstrates its capability independently. The deterministic fixture and core release remain usable with none of the profile services, and the four-provider claim is gated only by Phase 5. The F25 context experiment records a measured go/no-go decision without imposing a graph store or blocking unrelated profiles.",
+      "acceptance": "Each enabled profile has independent support evidence. Context and research additions show a measured improvement against the Git and artifact baseline. The standalone release works with these profiles absent.",
       "issueKeys": [
         "F15",
         "F16",
         "F17",
-        "F25"
+        "F25",
+        "F29"
       ]
     }
   ],
@@ -101,13 +102,13 @@
       "title": "Scaffold the standalone repository and development loop",
       "milestone": "M1",
       "dependsOn": [],
-      "scope": "Use the established NW Agentic Software Factory repository and Apache-2.0 license. Build the Go CLI, configuration validation, and fixture repository, and document the development distribution path. Document a local Temporal bootstrap and the boundary between evaluation and persistent operations. Follow the proposed package boundaries and ADR process; add formatting, vet, unit-test, import-boundary, dependency, and license checks with the first runtime code. Bootstrap a pinned reviewed factory artifact with ordinary development tools and seed two disposable repositories for isolation tests; this bootstrap is not a successful self-development run.",
+      "scope": "Scaffold one Go module with only the packages the first fixture uses. Pin the Go toolchain and Temporal development setup. Add configuration validation, the first CLI commands, fixture generation for two disposable repositories, and formatting, vet, unit-test, import-boundary, dependency, and license checks. Record development setup measurements as input to the persistent Temporal and PostgreSQL qualification in F11.",
       "acceptance": [
-        "A clean clone can validate configuration and run the documented development Temporal environment.",
-        "The sample and bootstrap use a disposable fixture; no private code, identity, or tracker is required.",
-        "The first Go code follows the documented dependency direction, pins its toolchain and modules, and is checked by CI; consequential design choices have reviewed ADRs with accurate status."
+        "From a clean clone, build the CLI, validate fixture enrollment and start the pinned evaluation environment without an account or external tracker.",
+        "Generate two disposable Git repositories with colliding local task names and explicit trusted enrollment identities. Exercise the factory repository’s Git object format and treat object IDs as opaque. The repo contains synthetic data and no operator state.",
+        "CI runs the required Go and documentation checks. Record installation steps, startup and idle resource use for the development Temporal setup."
       ],
-      "description": "Use the established NW Agentic Software Factory repository and Apache-2.0 license. Build the Go CLI, configuration validation, and fixture repository, and document the development distribution path. Document a local Temporal bootstrap and the boundary between evaluation and persistent operations. Follow the proposed package boundaries and ADR process; add formatting, vet, unit-test, import-boundary, dependency, and license checks with the first runtime code. Bootstrap a pinned reviewed factory artifact with ordinary development tools and seed two disposable repositories for isolation tests; this bootstrap is not a successful self-development run.\n\nAcceptance criteria\n\n- A clean clone can validate configuration and run the documented development Temporal environment.\n- The sample and bootstrap use a disposable fixture; no private code, identity, or tracker is required.\n- The first Go code follows the documented dependency direction, pins its toolchain and modules, and is checked by CI; consequential design choices have reviewed ADRs with accurate status.",
+      "description": "Scaffold one Go module with only the packages the first fixture uses. Pin the Go toolchain and Temporal development setup. Add configuration validation, the first CLI commands, fixture generation for two disposable repositories, and formatting, vet, unit-test, import-boundary, dependency, and license checks. Record development setup measurements as input to the persistent Temporal and PostgreSQL qualification in F11.\n\nAcceptance criteria\n\n- From a clean clone, build the CLI, validate fixture enrollment and start the pinned evaluation environment without an account or external tracker.\n- Generate two disposable Git repositories with colliding local task names and explicit trusted enrollment identities. Exercise the factory repository’s Git object format and treat object IDs as opaque. The repo contains synthetic data and no operator state.\n- CI runs the required Go and documentation checks. Record installation steps, startup and idle resource use for the development Temporal setup.",
       "priority": "high"
     },
     {
@@ -134,13 +135,13 @@
       "dependsOn": [
         "F02"
       ],
-      "scope": "Add structured results, process supervision, deadlines, heartbeats, bounded output, and a local Lima isolation profile. Use a fake adapter in repeatable tests and qualify one real harness on one role and OS.",
+      "scope": "Implement the supervisor on one macOS arm64 host with a Lima Linux guest as the first execution candidate. Start with a deterministic fake adapter, then integrate non-interactive Codex CLI (codex exec) using a direct OpenAI API-key route in a trusted disposable fixture. Pin the exact host, guest, toolchain, harness binary, provider/model and auth tuple. Apply F05 before using the live harness on untrusted candidate input.",
       "acceptance": [
-        "The supervisor qualifies one real CLI route on macOS and a repeatable fake worker.",
-        "Launch, heartbeat, bounded output, deadlines, cancellation request and structured results are covered by integration checks.",
-        "Attempt workspaces, writable Git metadata, harness homes and caches cannot expose another enrolled repository or the active controller installation; candidate factory code runs only as isolated target code."
+        "Launch and supervise a deterministic process and an API-key Codex smoke run on the selected tuple. Capture structured results, heartbeat, output bounds, exit status, deadlines and a cancellation request. Record model identity and usage as unknown when the route cannot establish them.",
+        "The supported runner separates writable source and Git metadata, native configuration, homes and caches. Its fixture has no host checkout, controller installation or publication credentials.",
+        "Readiness checks report runner and toolchain compatibility, setup failure and missing auth separately before spending inference budget. The deterministic smoke requires no provider credentials."
       ],
-      "description": "Add structured results, process supervision, deadlines, heartbeats, bounded output, and a local Lima isolation profile. Use a fake adapter in repeatable tests and qualify one real harness on one role and OS.\n\nAcceptance criteria\n\n- The supervisor qualifies one real CLI route on macOS and a repeatable fake worker.\n- Launch, heartbeat, bounded output, deadlines, cancellation request and structured results are covered by integration checks.\n- Attempt workspaces, writable Git metadata, harness homes and caches cannot expose another enrolled repository or the active controller installation; candidate factory code runs only as isolated target code.",
+      "description": "Implement the supervisor on one macOS arm64 host with a Lima Linux guest as the first execution candidate. Start with a deterministic fake adapter, then integrate non-interactive Codex CLI (codex exec) using a direct OpenAI API-key route in a trusted disposable fixture. Pin the exact host, guest, toolchain, harness binary, provider/model and auth tuple. Apply F05 before using the live harness on untrusted candidate input.\n\nAcceptance criteria\n\n- Launch and supervise a deterministic process and an API-key Codex smoke run on the selected tuple. Capture structured results, heartbeat, output bounds, exit status, deadlines and a cancellation request. Record model identity and usage as unknown when the route cannot establish them.\n- The supported runner separates writable source and Git metadata, native configuration, homes and caches. Its fixture has no host checkout, controller installation or publication credentials.\n- Readiness checks report runner and toolchain compatibility, setup failure and missing auth separately before spending inference budget. The deterministic smoke requires no provider credentials.",
       "priority": "high"
     },
     {
@@ -151,15 +152,13 @@
         "F01",
         "F02"
       ],
-      "scope": "Ship planner, builder, and reviewer manifests and SKILL.md support. Resolve project and catalog references to an exact Git revision. Test a denied external reference, stale source, and conflicting provenance. Resolve factory-owned and enrolled repository skills at exact source revisions and full bundle digests, with namespaced native names and no implicit shadowing. Start context queries over cited Git metadata with explicit missing, stale and denied results.",
+      "scope": "Ship builder and reviewer role definitions and resolve factory and enrolled repository SKILL.md packs by trusted Git revision and digest. Assemble bounded context from local Git data and lexical retrieval. Keep the initial task plan operator reviewed. Add optional planning decomposition only when an adoption case needs it.",
       "acceptance": [
-        "Planner, builder, and reviewer manifests resolve independently to role configuration and portable skills. Run role conformance sequentially or with manual triggering if needed.",
-        "The assembler emits a versioned digest and cited source refs, with denial and ambiguity tests.",
-        "Factory and project packs resolve reproducibly; collisions, undeclared executable capabilities and candidate-PR instruction changes cannot expand authority or alter the current run.",
-        "Every context result and relation carries provenance and access checks. No graph database, private SaaS index, or APM installation is required; qualify APM separately including SHA-256 Git identities if selected.",
-        "Context and skill lookup enforces repository/project scope even when names or content digests match. Approved immutable factory packs may be shared; cross-repository reads require an explicit grant and never grant writes."
+        "Builder and reviewer resolve distinct roles from the trusted profile. Assemble context with cited revisions and stable digests and explicitly return missing, stale and denied sources.",
+        "Resolve both skill scopes reproducibly. Identity collisions, candidate instruction changes and denied cross-repository reads cannot expand scope. An allowed cross-repository read never grants writes.",
+        "The context path works without a catalog, graph database or external skill package manager."
       ],
-      "description": "Ship planner, builder, and reviewer manifests and SKILL.md support. Resolve project and catalog references to an exact Git revision. Test a denied external reference, stale source, and conflicting provenance. Resolve factory-owned and enrolled repository skills at exact source revisions and full bundle digests, with namespaced native names and no implicit shadowing. Start context queries over cited Git metadata with explicit missing, stale and denied results.\n\nAcceptance criteria\n\n- Planner, builder, and reviewer manifests resolve independently to role configuration and portable skills. Run role conformance sequentially or with manual triggering if needed.\n- The assembler emits a versioned digest and cited source refs, with denial and ambiguity tests.\n- Factory and project packs resolve reproducibly; collisions, undeclared executable capabilities and candidate-PR instruction changes cannot expand authority or alter the current run.\n- Every context result and relation carries provenance and access checks. No graph database, private SaaS index, or APM installation is required; qualify APM separately including SHA-256 Git identities if selected.\n- Context and skill lookup enforces repository/project scope even when names or content digests match. Approved immutable factory packs may be shared; cross-repository reads require an explicit grant and never grant writes.",
+      "description": "Ship builder and reviewer role definitions and resolve factory and enrolled repository SKILL.md packs by trusted Git revision and digest. Assemble bounded context from local Git data and lexical retrieval. Keep the initial task plan operator reviewed. Add optional planning decomposition only when an adoption case needs it.\n\nAcceptance criteria\n\n- Builder and reviewer resolve distinct roles from the trusted profile. Assemble context with cited revisions and stable digests and explicitly return missing, stale and denied sources.\n- Resolve both skill scopes reproducibly. Identity collisions, candidate instruction changes and denied cross-repository reads cannot expand scope. An allowed cross-repository read never grants writes.\n- The context path works without a catalog, graph database or external skill package manager.",
       "priority": "high"
     },
     {
@@ -188,15 +187,29 @@
         "F04",
         "F21"
       ],
-      "scope": "Bundle a minimal OPA policy with explicit role, repo, tool, write scope, timeout and retry inputs. Enforce outside the model. Prove cross-project filesystem, environment, and tool requests are denied while a valid worker can finish. Phase 3 adds shared quotas. Enforce selected managed model/MCP routes without direct fallback. Inspect actual discovered native tools, plugins, local stdio servers and ambient configuration; gateway policy alone cannot enforce worker scope.",
+      "scope": "Embed OPA in the Go controller. Bind policy decisions to trusted project, repository, role, execution, tool, route and write facts, and enforce the result outside the model. Persist single-host capacity reservations across restarts without an extra service. A selected gateway profile requires its exact routes and refuses fallback.",
       "acceptance": [
-        "Policy denies a worker access outside its repository, filesystem, tool and egress scopes. Workers cannot publish or close work.",
-        "Runtime and workflow enforce time and retry limits. Unavailable provider usage is marked unknown and acted on under policy.",
-        "A managed worker cannot bypass its approved routes via inherited config, unapproved stdio servers, plugins, shell network access or upstream credentials. Gateway failure never silently changes the installation profile. Prove unreviewed repository/system settings and startup hooks are blocked before executing code or exposing credentials, and that later candidate writes cannot activate them.",
-        "Policy and credential checks use trusted project/repository/run bindings; candidate routing, matching local IDs, evidence digests and ambient remotes cannot select another scope. Raw controller/Temporal/storage administration is unavailable to workers."
+        "Deny out-of-scope files, tools, egress, credentials, evidence and effect targets through the actual runner and controller. Legitimate work can finish. Workers lack publisher, task mutation and Temporal/storage administration access.",
+        "Enforce configured local project and host concurrency under racing submissions, bounded execution and retry counts. Hold capacity conservatively for unconfirmed launches. Mark unknown usage honestly and apply the selected budget policy.",
+        "Test inherited settings, native plugins and local tool discovery, startup hooks, shell egress and candidate writes against the actual enforced profile. Reject disallowed settings before process start or credential exposure. An unavailable selected route fails closed."
       ],
-      "description": "Bundle a minimal OPA policy with explicit role, repo, tool, write scope, timeout and retry inputs. Enforce outside the model. Prove cross-project filesystem, environment, and tool requests are denied while a valid worker can finish. Phase 3 adds shared quotas. Enforce selected managed model/MCP routes without direct fallback. Inspect actual discovered native tools, plugins, local stdio servers and ambient configuration; gateway policy alone cannot enforce worker scope.\n\nAcceptance criteria\n\n- Policy denies a worker access outside its repository, filesystem, tool and egress scopes. Workers cannot publish or close work.\n- Runtime and workflow enforce time and retry limits. Unavailable provider usage is marked unknown and acted on under policy.\n- A managed worker cannot bypass its approved routes via inherited config, unapproved stdio servers, plugins, shell network access or upstream credentials. Gateway failure never silently changes the installation profile. Prove unreviewed repository/system settings and startup hooks are blocked before executing code or exposing credentials, and that later candidate writes cannot activate them.\n- Policy and credential checks use trusted project/repository/run bindings; candidate routing, matching local IDs, evidence digests and ambient remotes cannot select another scope. Raw controller/Temporal/storage administration is unavailable to workers.",
+      "description": "Embed OPA in the Go controller. Bind policy decisions to trusted project, repository, role, execution, tool, route and write facts, and enforce the result outside the model. Persist single-host capacity reservations across restarts without an extra service. A selected gateway profile requires its exact routes and refuses fallback.\n\nAcceptance criteria\n\n- Deny out-of-scope files, tools, egress, credentials, evidence and effect targets through the actual runner and controller. Legitimate work can finish. Workers lack publisher, task mutation and Temporal/storage administration access.\n- Enforce configured local project and host concurrency under racing submissions, bounded execution and retry counts. Hold capacity conservatively for unconfirmed launches. Mark unknown usage honestly and apply the selected budget policy.\n- Test inherited settings, native plugins and local tool discovery, startup hooks, shell egress and candidate writes against the actual enforced profile. Reject disallowed settings before process start or credential exposure. An unavailable selected route fails closed.",
       "priority": "high"
+    },
+    {
+      "key": "F08",
+      "title": "Make launch recovery, cancellation, and cleanup provable",
+      "milestone": "M2",
+      "dependsOn": [
+        "F03",
+        "F05"
+      ],
+      "scope": "Give each actual process launch a durable ID and journal before spawning. Reattach on Activity retry or surface uncertainty. Fence stale attempts and quarantine unresolved launches before reuse. Exercise native admission with no external task source.",
+      "acceptance": [
+        "Test lost completion, Activity timeout, late success, detached descendant and unconfirmed stop. A yet-unconfirmed process cannot trigger a replacement launch. Verify or quarantine its stop, artifacts and effect state before reuse.",
+        "After supervisor or controller restart and a runner partition, refuse stale generation and launch receipts. Hold the affected capacity slot until stop is confirmed. Recovery and cancellation remain bound to the affected workspace and credentials."
+      ],
+      "description": "Give each actual process launch a durable ID and journal before spawning. Reattach on Activity retry or surface uncertainty. Fence stale attempts and quarantine unresolved launches before reuse. Exercise native admission with no external task source.\n\nAcceptance criteria\n\n- Test lost completion, Activity timeout, late success, detached descendant and unconfirmed stop. A yet-unconfirmed process cannot trigger a replacement launch. Verify or quarantine its stop, artifacts and effect state before reuse.\n- After supervisor or controller restart and a runner partition, refuse stale generation and launch receipts. Hold the affected capacity slot until stop is confirmed. Recovery and cancellation remain bound to the affected workspace and credentials."
     },
     {
       "key": "F26",
@@ -206,16 +219,17 @@
       "dependsOn": [
         "F02",
         "F05",
+        "F08",
         "F21"
       ],
-      "scope": "Run two disposable repositories through one controller and supported worker host, first as separate projects and then within one project. Prove separate admission, execution, context, artifacts and cleanup while both make progress. Use deterministic workers and effect doubles before real adapter qualification.",
+      "scope": "Qualify concurrent local work on two disposable repositories through the actual supported runner. Run the pair both within one project and across separate projects. Prove scoped admission, execution, context, effects, artifacts and cleanup with deterministic workers and effect doubles.",
       "acceptance": [
-        "Deliberately collide on local task IDs, branch names, paths, skill names and artifact bytes. Each repository admits once; retry A returns only A, conflicting input and ambiguous source aliases reject, and scoped status/export cannot disclose B.",
-        "Attempt cross-repository file, Git-metadata, home, cache, context, evidence and tool access through the actual runner boundary. Deny every unauthorized access while normal work completes. Shared inputs are approved immutable data only.",
-        "Cancel local job A while B continues within its own lifecycle. Reject simulated cross-scope callbacks and effect/check/approval identities; cleanup uses the correct attempt lease. F08/F11 add partition/restart and stale-generation recovery; F09/F10 extend effect-double cases to selected real adapters.",
-        "Enforce the configured local host capacity ceiling without cross-project cancellation or cleanup. F20 separately qualifies durable shared project/provider reservations. No additional database, enterprise tenancy service, remote host or paid model account is required. Publish this bounded evidence before claiming local isolation; F11 gates integrated multi-repository core support."
+        "Deliberately collide on source-local task IDs, branch names, paths, skill names and artifact bytes. Each repository admits once. Conflicting routing and ambiguous aliases reject, and scoped retries, status and export cannot disclose the other run.",
+        "Attempt cross-scope file, Git metadata, home, cache, context, evidence and tool access at the actual boundary. Deny unauthorized access while valid runs progress. Share only approved immutable inputs.",
+        "Cancel A and confirm its stop or place it in quarantine while B continues. Reject mismatched callbacks and effect/check/decision identities. Cleanup affects only the selected attempt lease.",
+        "A project at its own cap cannot monopolize capacity available to B. F11 extends the integrated recovery drills, F09 qualifies GitHub draft effects, and F20 qualifies cross-host reservations separately."
       ],
-      "description": "Run two disposable repositories through one controller and supported worker host, first as separate projects and then within one project. Prove separate admission, execution, context, artifacts and cleanup while both make progress. Use deterministic workers and effect doubles before real adapter qualification.\n\nAcceptance criteria\n\n- Deliberately collide on local task IDs, branch names, paths, skill names and artifact bytes. Each repository admits once; retry A returns only A, conflicting input and ambiguous source aliases reject, and scoped status/export cannot disclose B.\n- Attempt cross-repository file, Git-metadata, home, cache, context, evidence and tool access through the actual runner boundary. Deny every unauthorized access while normal work completes. Shared inputs are approved immutable data only.\n- Cancel local job A while B continues within its own lifecycle. Reject simulated cross-scope callbacks and effect/check/approval identities; cleanup uses the correct attempt lease. F08/F11 add partition/restart and stale-generation recovery; F09/F10 extend effect-double cases to selected real adapters.\n- Enforce the configured local host capacity ceiling without cross-project cancellation or cleanup. F20 separately qualifies durable shared project/provider reservations. No additional database, enterprise tenancy service, remote host or paid model account is required. Publish this bounded evidence before claiming local isolation; F11 gates integrated multi-repository core support."
+      "description": "Qualify concurrent local work on two disposable repositories through the actual supported runner. Run the pair both within one project and across separate projects. Prove scoped admission, execution, context, effects, artifacts and cleanup with deterministic workers and effect doubles.\n\nAcceptance criteria\n\n- Deliberately collide on source-local task IDs, branch names, paths, skill names and artifact bytes. Each repository admits once. Conflicting routing and ambiguous aliases reject, and scoped retries, status and export cannot disclose the other run.\n- Attempt cross-scope file, Git metadata, home, cache, context, evidence and tool access at the actual boundary. Deny unauthorized access while valid runs progress. Share only approved immutable inputs.\n- Cancel A and confirm its stop or place it in quarantine while B continues. Reject mismatched callbacks and effect/check/decision identities. Cleanup affects only the selected attempt lease.\n- A project at its own cap cannot monopolize capacity available to B. F11 extends the integrated recovery drills, F09 qualifies GitHub draft effects, and F20 qualifies cross-host reservations separately."
     },
     {
       "key": "F22",
@@ -260,13 +274,12 @@
       "dependsOn": [
         "F02"
       ],
-      "scope": "Use disposable local and external stores. Check the exact tuple, readiness and claim semantics, compare-and-set completion where available, unchanged endpoint and schema, and preservation of human or foreign claims. Add a compatibility report with a safe refusal path.",
+      "scope": "Qualify Beads on one pinned Dolt topology selected for the adopter, using disposable stores. Verify readiness, claim semantics, actual endpoint/schema and foreign-write behavior. Record supported read-only and claim modes separately. Treat conditional closure as a separate qualification in F10.",
       "acceptance": [
-        "A qualification report pins Beads, Dolt, topology and exact CLI/provider capabilities.",
-        "A disposable store retains its endpoint, schema and foreign claims. Unsupported conditional operations disable unattended writes.",
-        "Qualify two disposable source/project mappings with colliding local task IDs. Claims and completion remain on the admitted endpoint/project, including a shared operator-managed service where supported; no duplicate writable owner or direct schema shortcut is allowed."
+        "A reproducible report pins Beads, Dolt, topology and exact supported CLI operations. Preserve the Dolt endpoint, schema and foreign claims. Unsupported conditional claims select read-only intake.",
+        "Test two stores or project mappings with colliding IDs. Reads and supported ownership changes stay on the admitted source instance and project. Reject duplicate writable owners and direct schema writes."
       ],
-      "description": "Use disposable local and external stores. Check the exact tuple, readiness and claim semantics, compare-and-set completion where available, unchanged endpoint and schema, and preservation of human or foreign claims. Add a compatibility report with a safe refusal path.\n\nAcceptance criteria\n\n- A qualification report pins Beads, Dolt, topology and exact CLI/provider capabilities.\n- A disposable store retains its endpoint, schema and foreign claims. Unsupported conditional operations disable unattended writes.\n- Qualify two disposable source/project mappings with colliding local task IDs. Claims and completion remain on the admitted endpoint/project, including a shared operator-managed service where supported; no duplicate writable owner or direct schema shortcut is allowed."
+      "description": "Qualify Beads on one pinned Dolt topology selected for the adopter, using disposable stores. Verify readiness, claim semantics, actual endpoint/schema and foreign-write behavior. Record supported read-only and claim modes separately. Treat conditional closure as a separate qualification in F10.\n\nAcceptance criteria\n\n- A reproducible report pins Beads, Dolt, topology and exact supported CLI operations. Preserve the Dolt endpoint, schema and foreign claims. Unsupported conditional claims select read-only intake.\n- Test two stores or project mappings with colliding IDs. Reads and supported ownership changes stay on the admitted source instance and project. Reject duplicate writable owners and direct schema writes."
     },
     {
       "key": "F07",
@@ -276,46 +289,12 @@
         "F02",
         "F06"
       ],
-      "scope": "Record dispatch intent and deterministic owner correlation in the admission workflow before the external claim Activity. Reconcile using supported conditional ownership checks under exact pinned versions. Simulate duplicate dispatch and crashes around claim, recording, and child-workflow start. Prove one valid child run per generation and no stale owner closes work.",
+      "scope": "Persist deterministic Beads owner correlation and dispatch intent in Temporal before the claim operation. Verify ownership and reconcile ambiguous claims before starting one child run for the admitted generation. Keep ambiguous or foreign ownership read-only or quarantined.",
       "acceptance": [
-        "Temporal admission history durably records dispatch intent before claiming with a deterministic owner correlation.",
-        "Duplicate submissions and faults before and after claim, claim verification and child start preserve one authorized run per generation."
+        "Faults before and after claim, claim verification and child-workflow start preserve at most one authorized run per generation. Duplicate retries derive the same owner correlation.",
+        "Foreign or stale ownership cannot authorize a run or write. Preserve human-owned claims and retain a visible reconciliation state for uncertainty. Automatic merge and task closure qualify separately in F10."
       ],
-      "description": "Record dispatch intent and deterministic owner correlation in the admission workflow before the external claim Activity. Reconcile using supported conditional ownership checks under exact pinned versions. Simulate duplicate dispatch and crashes around claim, recording, and child-workflow start. Prove one valid child run per generation and no stale owner closes work.\n\nAcceptance criteria\n\n- Temporal admission history durably records dispatch intent before claiming with a deterministic owner correlation.\n- Duplicate submissions and faults before and after claim, claim verification and child start preserve one authorized run per generation."
-    },
-    {
-      "key": "F08",
-      "title": "Make launch recovery, cancellation, and cleanup provable",
-      "milestone": "M3",
-      "dependsOn": [
-        "F03",
-        "F05",
-        "F07"
-      ],
-      "scope": "Give every actual process launch its own durable ID. Lose completion, time out an Activity, receive late success, detach a descendant, and partition the runner. Prove retries reattach or stop for uncertainty. Quarantine unresolved launches and reject stale callbacks.",
-      "acceptance": [
-        "Persist a unique identity for every actual process launch and deduplicate receipts. A retried or timed-out Temporal Activity with a potentially live process reattaches, reads back or waits; it cannot launch a replacement.",
-        "Inject lost completion, timeout, late success, a detached descendant, stale callback and unconfirmed stop. Verify quarantine until stop, artifact and effect status support safe recovery.",
-        "Partition/restart A while B remains within its own lifecycle in the paired-repository installation. Reject stale generation/launch receipts after recovery and quarantine only the affected scope; no workspace or claim transfers across repositories."
-      ],
-      "description": "Give every actual process launch its own durable ID. Lose completion, time out an Activity, receive late success, detach a descendant, and partition the runner. Prove retries reattach or stop for uncertainty. Quarantine unresolved launches and reject stale callbacks.\n\nAcceptance criteria\n\n- Persist a unique identity for every actual process launch and deduplicate receipts. A retried or timed-out Temporal Activity with a potentially live process reattaches, reads back or waits; it cannot launch a replacement.\n- Inject lost completion, timeout, late success, a detached descendant, stale callback and unconfirmed stop. Verify quarantine until stop, artifact and effect status support safe recovery.\n- Partition/restart A while B remains within its own lifecycle in the paired-repository installation. Reject stale generation/launch receipts after recovery and quarantine only the affected scope; no workspace or claim transfers across repositories."
-    },
-    {
-      "key": "F20",
-      "title": "Reserve project and provider quotas durably",
-      "milestone": "M3",
-      "dependsOn": [
-        "F05",
-        "F07",
-        "F08"
-      ],
-      "scope": "Reconcile acquisition, release and usage across worker hosts and retries. Prove racing requests cannot exceed configured concurrency and that missing provider billing data does not look like zero.",
-      "acceptance": [
-        "Durable reservation starts, renewals, releases and reconciliations are idempotent by launch and cap project and provider concurrency across hosts and Activity retries.",
-        "Inject conflicting acquisition, lost completion, retries and unknown usage. Count unresolved launches conservatively and distinguish hard time/concurrency bounds from estimated or unknowable provider cost.",
-        "Exercise distinct project reservations and the shared provider cap with colliding source-local task IDs. A project at its own cap cannot block another while shared capacity remains; cancellation or release cannot modify another project reservation."
-      ],
-      "description": "Reconcile acquisition, release and usage across worker hosts and retries. Prove racing requests cannot exceed configured concurrency and that missing provider billing data does not look like zero.\n\nAcceptance criteria\n\n- Durable reservation starts, renewals, releases and reconciliations are idempotent by launch and cap project and provider concurrency across hosts and Activity retries.\n- Inject conflicting acquisition, lost completion, retries and unknown usage. Count unresolved launches conservatively and distinguish hard time/concurrency bounds from estimated or unknowable provider cost.\n- Exercise distinct project reservations and the shared provider cap with colliding source-local task IDs. A project at its own cap cannot block another while shared capacity remains; cancellation or release cannot modify another project reservation."
+      "description": "Persist deterministic Beads owner correlation and dispatch intent in Temporal before the claim operation. Verify ownership and reconcile ambiguous claims before starting one child run for the admitted generation. Keep ambiguous or foreign ownership read-only or quarantined.\n\nAcceptance criteria\n\n- Faults before and after claim, claim verification and child-workflow start preserve at most one authorized run per generation. Duplicate retries derive the same owner correlation.\n- Foreign or stale ownership cannot authorize a run or write. Preserve human-owned claims and retain a visible reconciliation state for uncertainty. Automatic merge and task closure qualify separately in F10."
     },
     {
       "key": "F18",
@@ -325,55 +304,122 @@
         "F03",
         "F04",
         "F05",
-        "F07",
-        "F08",
-        "F20"
+        "F08"
       ],
-      "scope": "Build, then verify and review the exact candidate in parallel. Repair up to a configured bound and repeat both gates for each new SHA. Use fixture doubles for response ingress and publication until the actual adapters land. Model a permitted draft before PR checks and wait for reserved judgment before merge. Test worker loss and stale evidence.",
+      "scope": "Implement the delivery loop with native admission, bounded builder execution, a separate verifier and reviewer, and exact-commit evidence. Add idempotent candidate-bound clarification and repair through local control. Export a verified Git bundle, and exercise optional draft publication and check feedback through a fixture adapter.",
       "acceptance": [
-        "Run implement, independent verifier/reviewer, bounded repair, new SHA with both fresh checks, and reserved human wait as one controller-owned workflow. Use fixture doubles for human ingress and GitHub publication until their adapters are ready.",
-        "Exercise permitted draft publication before PR checks and reserved judgment before merge. Worker loss, stale evidence, duplicate callbacks and repair exhaustion fail safely."
+        "Independent verification runs target code using trusted check definitions in isolation with no ambient, model provider, publication or tracker credentials. The reviewer receives a read-only snapshot of the same candidate commit. Candidate changes cannot weaken the checks that accept those changes.",
+        "Test verification and review failures, authenticated local clarification and requested changes, and bounded repair. New commits invalidate affected evidence and receive fresh checks and review. Duplicates, stale input and uncertain launches cannot advance the run.",
+        "Export a Git bundle containing the candidate commit and verify its commit and base identities against the evidence manifest. Keep handoff, draft, observed merge and external task state distinct.",
+        "Exercise post-draft failed, missing, stale and approval-pending checks. Distinguish execution setup problems from candidate failures and show the allowed next action."
       ],
-      "description": "Build, then verify and review the exact candidate in parallel. Repair up to a configured bound and repeat both gates for each new SHA. Use fixture doubles for response ingress and publication until the actual adapters land. Model a permitted draft before PR checks and wait for reserved judgment before merge. Test worker loss and stale evidence.\n\nAcceptance criteria\n\n- Run implement, independent verifier/reviewer, bounded repair, new SHA with both fresh checks, and reserved human wait as one controller-owned workflow. Use fixture doubles for human ingress and GitHub publication until their adapters are ready.\n- Exercise permitted draft publication before PR checks and reserved judgment before merge. Worker loss, stale evidence, duplicate callbacks and repair exhaustion fail safely."
-    },
-    {
-      "key": "F19",
-      "title": "Add authenticated human response ingress",
-      "milestone": "M4",
-      "dependsOn": [
-        "F05",
-        "F18"
-      ],
-      "scope": "Bind requests and decisions to requirement, run, candidate and policy. Test incorrect identity or role, duplicates, withdrawal, deadline, stale SHA and policy change.",
-      "acceptance": [
-        "An authenticated CLI or HTTP request resolves its actor from the configured principal, binds decisions to exact requirement, run, candidate SHA and policy version, and deduplicates by request ID.",
-        "Test incompatible role, duplicate request, deadline, policy change and stale head. Serialize withdrawal with the final dispatch authorization and reconcile if the effect may have started."
-      ],
-      "description": "Bind requests and decisions to requirement, run, candidate and policy. Test incorrect identity or role, duplicates, withdrawal, deadline, stale SHA and policy change.\n\nAcceptance criteria\n\n- An authenticated CLI or HTTP request resolves its actor from the configured principal, binds decisions to exact requirement, run, candidate SHA and policy version, and deduplicates by request ID.\n- Test incompatible role, duplicate request, deadline, policy change and stale head. Serialize withdrawal with the final dispatch authorization and reconcile if the effect may have started."
+      "description": "Implement the delivery loop with native admission, bounded builder execution, a separate verifier and reviewer, and exact-commit evidence. Add idempotent candidate-bound clarification and repair through local control. Export a verified Git bundle, and exercise optional draft publication and check feedback through a fixture adapter.\n\nAcceptance criteria\n\n- Independent verification runs target code using trusted check definitions in isolation with no ambient, model provider, publication or tracker credentials. The reviewer receives a read-only snapshot of the same candidate commit. Candidate changes cannot weaken the checks that accept those changes.\n- Test verification and review failures, authenticated local clarification and requested changes, and bounded repair. New commits invalidate affected evidence and receive fresh checks and review. Duplicates, stale input and uncertain launches cannot advance the run.\n- Export a Git bundle containing the candidate commit and verify its commit and base identities against the evidence manifest. Keep handoff, draft, observed merge and external task state distinct.\n- Exercise post-draft failed, missing, stale and approval-pending checks. Distinguish execution setup problems from candidate failures and show the allowed next action."
     },
     {
       "key": "F09",
-      "title": "Implement GitHub evidence and candidate publishing",
+      "title": "Qualify optional GitHub draft publication",
       "milestone": "M4",
       "dependsOn": [
-        "F07",
         "F08",
-        "F18",
-        "F19",
-        "F20"
+        "F18"
       ],
-      "scope": "Use scoped app credentials for two disposable repositories and verify each actual target identity. Publish a candidate or draft PR only after readback and policy checks. A reserved merge decision can remain pending while a permitted draft triggers PR checks. Reconcile ambiguous publish responses without duplicate PRs.",
+      "scope": "Use a GitHub App scoped to two disposable repositories to publish a branch and draft PR when the operator enrolls that capability. Before dispatch check the actual repository identity, current candidate, and target Actions settings for both push and pull request events. Observe attributed PR checks and feedback, and reconcile ambiguous writes.",
       "acceptance": [
-        "Create one permitted candidate or draft PR even when the merge decision is reserved. PR-triggered checks begin only after the PR exists.",
-        "A scoped publisher reconciles duplicate requests and ambiguous responses before permitting overlapping effects. Out-of-scope targets are denied.",
-        "Swapped project/repository/run bindings on candidates, PR/check events, responses and effect receipts reject, including identical repo-local numbers. Publishing in A cannot mutate B or satisfy its gates; controller-selected credentials and remote identities agree."
+        "A permitted draft triggers checks after it exists. The operator marks it ready and follows GitHub protected human review and merge. The same installation can hand off a Git bundle without GitHub credentials.",
+        "Review controls for both branch push and PR before allowing publication. A fixture with privileged candidate execution, candidate access to secrets, an unsafe runner or weakening of required checks refuses publication. Required approval, timeout and check failure produce separate states.",
+        "Prove duplicate and ambiguous writes are reconciled without a second PR. Bind check results, requested changes and effect receipts to the repository and candidate. Wrong repository or commit feedback rejects even with matching PR numbers. An authorized updated candidate gets fresh checks and review."
       ],
-      "description": "Use scoped app credentials for two disposable repositories and verify each actual target identity. Publish a candidate or draft PR only after readback and policy checks. A reserved merge decision can remain pending while a permitted draft triggers PR checks. Reconcile ambiguous publish responses without duplicate PRs.\n\nAcceptance criteria\n\n- Create one permitted candidate or draft PR even when the merge decision is reserved. PR-triggered checks begin only after the PR exists.\n- A scoped publisher reconciles duplicate requests and ambiguous responses before permitting overlapping effects. Out-of-scope targets are denied.\n- Swapped project/repository/run bindings on candidates, PR/check events, responses and effect receipts reject, including identical repo-local numbers. Publishing in A cannot mutate B or satisfy its gates; controller-selected credentials and remote identities agree."
+      "description": "Use a GitHub App scoped to two disposable repositories to publish a branch and draft PR when the operator enrolls that capability. Before dispatch check the actual repository identity, current candidate, and target Actions settings for both push and pull request events. Observe attributed PR checks and feedback, and reconcile ambiguous writes.\n\nAcceptance criteria\n\n- A permitted draft triggers checks after it exists. The operator marks it ready and follows GitHub protected human review and merge. The same installation can hand off a Git bundle without GitHub credentials.\n- Review controls for both branch push and PR before allowing publication. A fixture with privileged candidate execution, candidate access to secrets, an unsafe runner or weakening of required checks refuses publication. Required approval, timeout and check failure produce separate states.\n- Prove duplicate and ambiguous writes are reconciled without a second PR. Bind check results, requested changes and effect receipts to the repository and candidate. Wrong repository or commit feedback rejects even with matching PR numbers. An authorized updated candidate gets fresh checks and review."
+    },
+    {
+      "key": "F11",
+      "title": "Qualify and ship the standalone alpha",
+      "milestone": "M4",
+      "dependsOn": [
+        "F02",
+        "F08",
+        "F09",
+        "F18",
+        "F26"
+      ],
+      "scope": "Qualify one persistent local installation with a clean install and readiness check, native task intake, CLI operations, Git bundle handoff, optional draft publishing, and recovery. Publish a pinned support matrix, restore instructions and baseline measurements, with no external task source required.",
+      "acceptance": [
+        "A new operator installs the pinned artifact, enrolls a disposable public fixture using a trusted execution profile, runs doctor, and completes a bounded live builder/reviewer task with independent verification and exact-candidate handoff. A separate public fake-worker quickstart needs no provider, tracker or GitHub credentials.",
+        "List queued, running, waiting for input/checks, failed, quarantined and handed-off runs with reason, age or deadline, candidate identity, scoped evidence and permitted next action. Exercise authenticated local clarification, continuation, cancellation, reconciliation and redacted export through an owner-only Unix socket with OS-resolved identity. Verify another local account cannot control the installation.",
+        "Validate Temporal/PostgreSQL backup, restart, recovery and restore on two disposable repositories. A restore gap or missing admission lineage quarantines affected automated work. Record install steps, resource use and operating effort to test the Temporal choice.",
+        "Record a small public task comparison against manual single-agent work. Include failed and abandoned runs, rework, elapsed time, operator minutes and cost per accepted outcome where observable. Mark missing usage and costs as unknown.",
+        "Document evidence retention/deletion, enrollment and release support. The standalone alpha has no automatic merge or external task closure. F27 independently gates application adoption."
+      ],
+      "description": "Qualify one persistent local installation with a clean install and readiness check, native task intake, CLI operations, Git bundle handoff, optional draft publishing, and recovery. Publish a pinned support matrix, restore instructions and baseline measurements, with no external task source required.\n\nAcceptance criteria\n\n- A new operator installs the pinned artifact, enrolls a disposable public fixture using a trusted execution profile, runs doctor, and completes a bounded live builder/reviewer task with independent verification and exact-candidate handoff. A separate public fake-worker quickstart needs no provider, tracker or GitHub credentials.\n- List queued, running, waiting for input/checks, failed, quarantined and handed-off runs with reason, age or deadline, candidate identity, scoped evidence and permitted next action. Exercise authenticated local clarification, continuation, cancellation, reconciliation and redacted export through an owner-only Unix socket with OS-resolved identity. Verify another local account cannot control the installation.\n- Validate Temporal/PostgreSQL backup, restart, recovery and restore on two disposable repositories. A restore gap or missing admission lineage quarantines affected automated work. Record install steps, resource use and operating effort to test the Temporal choice.\n- Record a small public task comparison against manual single-agent work. Include failed and abandoned runs, rework, elapsed time, operator minutes and cost per accepted outcome where observable. Mark missing usage and costs as unknown.\n- Document evidence retention/deletion, enrollment and release support. The standalone alpha has no automatic merge or external task closure. F27 independently gates application adoption."
+    },
+    {
+      "key": "F27",
+      "title": "Prove factory self-development before external adoption",
+      "milestone": "M4",
+      "priority": "high",
+      "dependsOn": [
+        "F11",
+        "F26"
+      ],
+      "scope": "Use a pinned reviewed factory release and a qualified live harness to develop the factory repository as the first real target. Verify a meaningful code/test change through protected merge, then build and activate the artifact from that exact merged revision with provenance, compatible rollback and post-activation smoke before second-application readiness.",
+      "acceptance": [
+        "Before real enrollment, an operator establishes branch protection or a ruleset with required checks and independent human review. The publisher cannot bypass protected rules. Document the target policy and required check identities in the qualification record.",
+        "Record bootstrap versus factory-run provenance, active artifact/configuration/policy/check identities and the qualified live harness route. The running factory must produce a meaningful code/test change, not a pre-seeded patch or fixture-double result. Independently verify/review the exact candidate and observe its protected merge revision; a human merge under protected review is sufficient. Run the fixed fault/repair suite on disposable resources.",
+        "Candidate controller, policy, skills, CI, checks and deployment edits cannot govern their own run, execute in the live controller/publisher or expose privileged credentials. Candidate tests use isolated disposable resources; policy/check changes activate only for later authorized runs.",
+        "Merge does not automatically activate a release. Build the new artifact from the observed merged revision of that same factory task; retain source provenance and checksum. Activate that artifact under existing authority, test history compatibility or drain, compatible rollback on representative state, and post-activation smoke without clearing lineage or repeating effects. Unmerged candidates and unrelated artifacts cannot satisfy the gate.",
+        "An independently reviewed qualification record with no unresolved blocking findings gates second-application use. That application still needs its own explicit enrollment, readiness checks and scoped authority outside the public factory repo. Fixtures, a documentation-only task, or unverified merge claims do not satisfy this gate."
+      ],
+      "description": "Use a pinned reviewed factory release and a qualified live harness to develop the factory repository as the first real target. Verify a meaningful code/test change through protected merge, then build and activate the artifact from that exact merged revision with provenance, compatible rollback and post-activation smoke before second-application readiness.\n\nAcceptance criteria\n\n- Before real enrollment, an operator establishes branch protection or a ruleset with required checks and independent human review. The publisher cannot bypass protected rules. Document the target policy and required check identities in the qualification record.\n- Record bootstrap versus factory-run provenance, active artifact/configuration/policy/check identities and the qualified live harness route. The running factory must produce a meaningful code/test change, not a pre-seeded patch or fixture-double result. Independently verify/review the exact candidate and observe its protected merge revision; a human merge under protected review is sufficient. Run the fixed fault/repair suite on disposable resources.\n- Candidate controller, policy, skills, CI, checks and deployment edits cannot govern their own run, execute in the live controller/publisher or expose privileged credentials. Candidate tests use isolated disposable resources; policy/check changes activate only for later authorized runs.\n- Merge does not automatically activate a release. Build the new artifact from the observed merged revision of that same factory task; retain source provenance and checksum. Activate that artifact under existing authority, test history compatibility or drain, compatible rollback on representative state, and post-activation smoke without clearing lineage or repeating effects. Unmerged candidates and unrelated artifacts cannot satisfy the gate.\n- An independently reviewed qualification record with no unresolved blocking findings gates second-application use. That application still needs its own explicit enrollment, readiness checks and scoped authority outside the public factory repo. Fixtures, a documentation-only task, or unverified merge claims do not satisfy this gate."
+    },
+    {
+      "key": "F12",
+      "title": "Qualify a second native harness and provider",
+      "milestone": "M5",
+      "dependsOn": [
+        "F11",
+        "F21"
+      ],
+      "scope": "Qualify Claude Code with one Claude API-key route on the same supported host after the Codex/OpenAI route. Use the native configuration adapter and common conformance suite. Pin exact supported tuples at qualification.",
+      "acceptance": [
+        "Both native provider families pass the same output, role, isolation, lifecycle, cancellation and recovery suite. Both receipt formats record effective policy, model and settings, and represent unknown usage honestly.",
+        "Run the same reviewed skill profile without overwriting personal configuration. Reject unsupported required capabilities. The beta matrix lists actual supported routes and auth modes without requiring an ACP or second host qualification."
+      ],
+      "description": "Qualify Claude Code with one Claude API-key route on the same supported host after the Codex/OpenAI route. Use the native configuration adapter and common conformance suite. Pin exact supported tuples at qualification.\n\nAcceptance criteria\n\n- Both native provider families pass the same output, role, isolation, lifecycle, cancellation and recovery suite. Both receipt formats record effective policy, model and settings, and represent unknown usage honestly.\n- Run the same reviewed skill profile without overwriting personal configuration. Reject unsupported required capabilities. The beta matrix lists actual supported routes and auth modes without requiring an ACP or second host qualification."
+    },
+    {
+      "key": "F14",
+      "title": "Qualify all four requested provider families",
+      "milestone": "M5",
+      "dependsOn": [
+        "F12"
+      ],
+      "scope": "Record one passing pinned model and supported harness route each for Claude, OpenAI, Gemini, and xAI, including current authorized access and capability exceptions. Apply the same role and recovery smoke to each exact tuple.",
+      "acceptance": [
+        "Claude, OpenAI, Gemini and xAI each pass one exact supported model/harness tuple, with same lifecycle, scope, output and recovery smoke.",
+        "Support matrix records access requirements and any mode or model limitations. Full four-provider support claims remain gated pending all passes."
+      ],
+      "description": "Record one passing pinned model and supported harness route each for Claude, OpenAI, Gemini, and xAI, including current authorized access and capability exceptions. Apply the same role and recovery smoke to each exact tuple.\n\nAcceptance criteria\n\n- Claude, OpenAI, Gemini and xAI each pass one exact supported model/harness tuple, with same lifecycle, scope, output and recovery smoke.\n- Support matrix records access requirements and any mode or model limitations. Full four-provider support claims remain gated pending all passes."
+    },
+    {
+      "key": "F19",
+      "title": "Qualify decisions for automated promotion",
+      "milestone": "M5",
+      "dependsOn": [
+        "F05",
+        "F09",
+        "F18"
+      ],
+      "scope": "Qualify authenticated, attributable authorization and withdrawal for promotion effects. Bind a decision to the governing requirement, exact run and candidate, current policy version, eligible actor and deadline.",
+      "acceptance": [
+        "Test wrong principal or role, duplicate request, expired deadline, stale candidate and changed policy. Only a valid current decision can authorize dispatch.",
+        "Serialize withdrawal and final dispatch authorization. If the effect may have begun, reconcile it before retrying or reporting the outcome."
+      ],
+      "description": "Qualify authenticated, attributable authorization and withdrawal for promotion effects. Bind a decision to the governing requirement, exact run and candidate, current policy version, eligible actor and deadline.\n\nAcceptance criteria\n\n- Test wrong principal or role, duplicate request, expired deadline, stale candidate and changed policy. Only a valid current decision can authorize dispatch.\n- Serialize withdrawal and final dispatch authorization. If the effect may have begun, reconcile it before retrying or reporting the outcome."
     },
     {
       "key": "F10",
       "title": "Qualify conditional merge and task closure",
-      "milestone": "M4",
+      "milestone": "M5",
       "dependsOn": [
         "F07",
         "F09",
@@ -390,66 +436,27 @@
       "description": "Exercise preauthorized merge and exact-head protection in a disposable protected repo. Race two controllers and attempt direct transfer, including an ABA transfer, between checking the claim and the write. Enforce the factory claim hold; prove unsafe foreign-write configurations disable unattended promotion. Block promotion on stale, stalled, or failed checks. Verify final merge state before closure. Qualify target-side enforcement of base-sensitive gates and inject a base advance between validation and merge; head-only preconditions are insufficient.\n\nAcceptance criteria\n\n- On a protected disposable repository, a preauthorized promotion uses a supported GitHub operation with the exact reviewed head and protected rules enforced. Capture the operation ID if supplied and verify the final merge revision before close.\n- Serialize managed reassignment and publication during the hold. Race two controllers and inject transfer and ABA between claim check and write. Unenforceable direct or foreign claim mutations disable unattended promotion.\n- A reserved merge waits for an attributable current decision while permitted draft publication remains available. Stale, stalled or failed checks and self-grants cannot authorize promotion. Queued or unknown outcomes forbid duplicate publication and risky reassignment until reconciled.\n- Move the base between validation and effect. A base-sensitive policy is enforced at the target through merge, or automatic promotion is disabled; a preflight read cannot satisfy this gate."
     },
     {
-      "key": "F11",
-      "title": "Qualify and ship the core operator and deployment profile",
-      "milestone": "M4",
-      "dependsOn": [
-        "F02",
-        "F08",
-        "F10",
-        "F26"
-      ],
-      "scope": "Provide run, inspect, cancel, request review and reconcile commands. Use read-only Temporal UI for diagnosis. Run fixture recovery, persistence and incident drills and publish a support matrix and restore instructions. No optional team service, paid hosted add-on, or four-provider adapter qualification is required.",
-      "acceptance": [
-        "CLI and structured evidence make run, attempt, stop, recovery and publication status inspectable. Temporal UI is diagnostic only.",
-        "Execute core repeatable clone, restart, backup/restore and incident drills and publish a pinned compatibility matrix. The deterministic public core works without paid add-ons, optional planning/catalog/research profiles, or any four-provider claim.",
-        "Simulate missing admission lineage after restore or deletion; affected runs remain quarantined until independent reconciliation establishes safe continuation.",
-        "The supported installation serves two disposable repositories concurrently, both in separate projects and within one project, with isolated work, evidence export and status. Cancellation/recovery of A cannot alter B, and stale cross-scope receipts reject. F27 separately proves the factory as first real target."
-      ],
-      "description": "Provide run, inspect, cancel, request review and reconcile commands. Use read-only Temporal UI for diagnosis. Run fixture recovery, persistence and incident drills and publish a support matrix and restore instructions. No optional team service, paid hosted add-on, or four-provider adapter qualification is required.\n\nAcceptance criteria\n\n- CLI and structured evidence make run, attempt, stop, recovery and publication status inspectable. Temporal UI is diagnostic only.\n- Execute core repeatable clone, restart, backup/restore and incident drills and publish a pinned compatibility matrix. The deterministic public core works without paid add-ons, optional planning/catalog/research profiles, or any four-provider claim.\n- Simulate missing admission lineage after restore or deletion; affected runs remain quarantined until independent reconciliation establishes safe continuation.\n- The supported installation serves two disposable repositories concurrently, both in separate projects and within one project, with isolated work, evidence export and status. Cancellation/recovery of A cannot alter B, and stale cross-scope receipts reject. F27 separately proves the factory as first real target."
-    },
-    {
-      "key": "F27",
-      "title": "Prove factory self-development before external adoption",
-      "milestone": "M4",
-      "priority": "high",
-      "dependsOn": [
-        "F11",
-        "F26"
-      ],
-      "scope": "Use a pinned reviewed factory release and a qualified live harness to develop the factory repository as the first real target. Verify a meaningful code/test change through protected merge, then build and activate the artifact from that exact merged revision with provenance, compatible rollback and post-activation smoke before second-application readiness.",
-      "acceptance": [
-        "Record bootstrap versus factory-run provenance, active artifact/configuration/policy/check identities and the qualified live harness route. The running factory must produce a meaningful code/test change, not a pre-seeded patch or fixture-double result. Independently verify/review the exact candidate and observe its protected merge revision; a human merge under protected review is sufficient. Run the fixed fault/repair suite on disposable resources.",
-        "Candidate controller, policy, skills, CI, checks and deployment edits cannot govern their own run, execute in the live controller/publisher or expose privileged credentials. Candidate tests use isolated disposable resources; policy/check changes activate only for later authorized runs.",
-        "Merge does not automatically activate a release. Build the new artifact from the observed merged revision of that same factory task; retain source provenance and checksum. Activate that artifact under existing authority, test history compatibility or drain, compatible rollback on representative state, and post-activation smoke without clearing lineage or repeating effects. Unmerged candidates and unrelated artifacts cannot satisfy the gate.",
-        "An independently reviewed qualification record with no unresolved blocking findings gates second-application use. That application still needs its own explicit enrollment, readiness checks and scoped authority outside the public factory repo. Fixtures, a documentation-only task, or unverified merge claims do not satisfy this gate."
-      ],
-      "description": "Use a pinned reviewed factory release and a qualified live harness to develop the factory repository as the first real target. Verify a meaningful code/test change through protected merge, then build and activate the artifact from that exact merged revision with provenance, compatible rollback and post-activation smoke before second-application readiness.\n\nAcceptance criteria\n\n- Record bootstrap versus factory-run provenance, active artifact/configuration/policy/check identities and the qualified live harness route. The running factory must produce a meaningful code/test change, not a pre-seeded patch or fixture-double result. Independently verify/review the exact candidate and observe its protected merge revision; a human merge under protected review is sufficient. Run the fixed fault/repair suite on disposable resources.\n- Candidate controller, policy, skills, CI, checks and deployment edits cannot govern their own run, execute in the live controller/publisher or expose privileged credentials. Candidate tests use isolated disposable resources; policy/check changes activate only for later authorized runs.\n- Merge does not automatically activate a release. Build the new artifact from the observed merged revision of that same factory task; retain source provenance and checksum. Activate that artifact under existing authority, test history compatibility or drain, compatible rollback on representative state, and post-activation smoke without clearing lineage or repeating effects. Unmerged candidates and unrelated artifacts cannot satisfy the gate.\n- An independently reviewed qualification record with no unresolved blocking findings gates second-application use. That application still needs its own explicit enrollment, readiness checks and scoped authority outside the public factory repo. Fixtures, a documentation-only task, or unverified merge claims do not satisfy this gate."
-    },
-    {
-      "key": "F12",
-      "title": "Qualify a second provider and an ACP candidate",
+      "key": "F20",
+      "title": "Reserve project and provider quotas durably",
       "milestone": "M5",
       "dependsOn": [
-        "F03",
         "F05",
-        "F11",
-        "F21"
+        "F08",
+        "F11"
       ],
-      "scope": "Use a common conformance suite for output, lifecycle, isolation, cancellation, model identity, usage, and credentials. A two-provider qualification is sufficient for beta and does not establish the four-provider promise. Qualify a second native configuration adapter against the same profile, skill digests and declared capabilities. Harness-specific plugins, hooks, transports and auth modes remain explicit; installer success alone is not parity.",
+      "scope": "Reconcile acquisition, release and usage across worker hosts and retries. Prove racing requests cannot exceed configured concurrency and that missing provider billing data does not look like zero.",
       "acceptance": [
-        "Two native provider families pass one common conformance suite. Evaluate an ACP path independently and record gaps.",
-        "Beta support claims name exact qualified routes and distinguish missing usage, changed runtime and absent controls.",
-        "Two pinned harnesses resolve the same portable profile and record actual effective settings. Unsupported required capabilities reject launch; neither personal settings nor another active run are overwritten."
+        "Durable reservation starts, renewals, releases and reconciliations are idempotent by launch and cap project and provider concurrency across hosts and Activity retries.",
+        "Inject conflicting acquisition, lost completion, retries and unknown usage. Count unresolved launches conservatively and distinguish hard time/concurrency bounds from estimated or unknowable provider cost.",
+        "Exercise distinct project reservations and the shared provider cap with colliding source-local task IDs. A project at its own cap cannot block another while shared capacity remains; cancellation or release cannot modify another project reservation."
       ],
-      "description": "Use a common conformance suite for output, lifecycle, isolation, cancellation, model identity, usage, and credentials. A two-provider qualification is sufficient for beta and does not establish the four-provider promise. Qualify a second native configuration adapter against the same profile, skill digests and declared capabilities. Harness-specific plugins, hooks, transports and auth modes remain explicit; installer success alone is not parity.\n\nAcceptance criteria\n\n- Two native provider families pass one common conformance suite. Evaluate an ACP path independently and record gaps.\n- Beta support claims name exact qualified routes and distinguish missing usage, changed runtime and absent controls.\n- Two pinned harnesses resolve the same portable profile and record actual effective settings. Unsupported required capabilities reject launch; neither personal settings nor another active run are overwritten."
+      "description": "Reconcile acquisition, release and usage across worker hosts and retries. Prove racing requests cannot exceed configured concurrency and that missing provider billing data does not look like zero.\n\nAcceptance criteria\n\n- Durable reservation starts, renewals, releases and reconciliations are idempotent by launch and cap project and provider concurrency across hosts and Activity retries.\n- Inject conflicting acquisition, lost completion, retries and unknown usage. Count unresolved launches conservatively and distinguish hard time/concurrency bounds from estimated or unknowable provider cost.\n- Exercise distinct project reservations and the shared provider cap with colliding source-local task IDs. A project at its own cap cannot block another while shared capacity remains; cancellation or release cannot modify another project reservation."
     },
     {
       "key": "F13",
       "title": "Qualify remote workers on two hosts",
       "milestone": "M5",
       "dependsOn": [
-        "F07",
         "F08",
         "F11",
         "F20"
@@ -460,21 +467,6 @@
         "Shared content-addressed storage makes artifacts independently verifiable. Missing required artifacts produce an explicit loss outcome and only allow rerun after verified stop and effect reconciliation."
       ],
       "description": "Register scoped pools and shared artifact storage. Test routing, drain, quota enforcement, reconnect, host loss and lost artifacts. A former worker cannot report authoritative outcomes after replacement.\n\nAcceptance criteria\n\n- Two hosts demonstrate scoped routing, quota enforcement, drain, reconnect, host loss and stale-attempt refusal.\n- Shared content-addressed storage makes artifacts independently verifiable. Missing required artifacts produce an explicit loss outcome and only allow rerun after verified stop and effect reconciliation."
-    },
-    {
-      "key": "F14",
-      "title": "Qualify all four requested provider families",
-      "milestone": "M5",
-      "dependsOn": [
-        "F12",
-        "F13"
-      ],
-      "scope": "Record one passing pinned model and supported harness route each for Claude, OpenAI, Gemini, and xAI, including current authorized access and capability exceptions. Apply the same role and recovery smoke to each exact tuple.",
-      "acceptance": [
-        "Claude, OpenAI, Gemini and xAI each pass one exact supported model/harness tuple, with same lifecycle, scope, output and recovery smoke.",
-        "Support matrix records access requirements and any mode or model limitations. Full four-provider support claims remain gated pending all passes."
-      ],
-      "description": "Record one passing pinned model and supported harness route each for Claude, OpenAI, Gemini, and xAI, including current authorized access and capability exceptions. Apply the same role and recovery smoke to each exact tuple.\n\nAcceptance criteria\n\n- Claude, OpenAI, Gemini and xAI each pass one exact supported model/harness tuple, with same lifecycle, scope, output and recovery smoke.\n- Support matrix records access requirements and any mode or model limitations. Full four-provider support claims remain gated pending all passes."
     },
     {
       "key": "F24",
@@ -498,52 +490,59 @@
       "description": "Qualify the optional managed model and MCP profiles on two pinned harnesses and two worker hosts. Use the same engine only where both profiles pass; independently configure secrets, administration, network scope, metrics and recovery. Add install/doctor support for approved worker environments.\n\nAcceptance criteria\n\n- Run both exact harness tuples on both supported hosts: Claude Code to Claude and Codex to OpenAI native model routes, plus the same allowed read-only MCP tool from both harnesses under the same service policy. Record transport/auth exceptions and actual supported model/provider identities. Gemini, xAI, subscription forwarding and open-weight routes earn separate support claims when tested.\n- Prove per-run/project attribution, quota accounting across proxy/harness retries, scope enforcement, TLS/authentication for remote use, and no direct bypass. Verify protocol denial/error payloads are classified correctly, not treated as success merely because HTTP is 200.\n- Exercise canary rollout, future-launch rollback, cached discovery, credential revocation, partial service outage and recovery. Isolation prevents model-side credentials from being used on the tool route or the reverse. Review advisories and pinned artifacts before enabling the profile. Attempt new calls with a stale launch identity and cached MCP session after cancellation or replacement. Document and test the revocation bound; do not claim already accepted upstream operations have been cancelled.\n- Core release and ordinary provider qualification remain independent of this optional profile. Shared managed-gateway claims wait for these checks; do not overwrite existing personal harness installations."
     },
     {
+      "key": "F28",
+      "title": "Evaluate optional ACP execution",
+      "dependsOn": [
+        "F12"
+      ],
+      "scope": "Evaluate an Agent Client Protocol route against the same native worker conformance suite. Support only the mechanisms the selected transport, harness and model demonstrate.",
+      "acceptance": [
+        "Record lifecycle, output, cancellation, permission, credential and effective-profile results for the exact tuple. Identify any unsupported capability and safely refuse required settings.",
+        "Release and provider support remain independent of ACP results."
+      ],
+      "milestone": "M5",
+      "description": "Evaluate an Agent Client Protocol route against the same native worker conformance suite. Support only the mechanisms the selected transport, harness and model demonstrate.\n\nAcceptance criteria\n\n- Record lifecycle, output, cancellation, permission, credential and effective-profile results for the exact tuple. Identify any unsupported capability and safely refuse required settings.\n- Release and provider support remain independent of ACP results."
+    },
+    {
       "key": "F15",
-      "title": "Ship optional Linear planning and Backstage context",
+      "title": "Qualify optional Linear planning projection",
       "milestone": "M6",
       "dependsOn": [
-        "F04",
-        "F07",
         "F11"
       ],
-      "scope": "Use a supported opt-in projector mode for Linear and Backstage-compatible Git descriptors. Verify a pinned source packet can be reconstructed on either profile, with access checks and no required migration or shared tracker. Reuse Backstage relation queries with per-source access and provenance. A graph database and universal SaaS indexing remain outside this integration.",
+      "scope": "Add a workflow-bound Linear projection in an explicitly enrolled project. Support native submissions without requiring Beads. Treat Linear as human planning context and an optional destination for progress.",
       "acceptance": [
-        "Linear is an optional planning projection and never claims Beads work. Backstage consumes Git descriptors within provided permissions.",
-        "The native context packet remains reproducible without either service; optional profiles have independent setup and smoke tests.",
-        "Optional relation queries return only authorized nodes and edges with source revision/freshness; owner metadata never grants permission."
+        "The optional connector has independent setup, permission, retry and reconciliation evidence. A project cannot see or update another project's records.",
+        "Linear cannot create or assume an execution claim, change Beads ownership, or make a source task terminal through status sync. The core works with Linear disconnected."
       ],
-      "description": "Use a supported opt-in projector mode for Linear and Backstage-compatible Git descriptors. Verify a pinned source packet can be reconstructed on either profile, with access checks and no required migration or shared tracker. Reuse Backstage relation queries with per-source access and provenance. A graph database and universal SaaS indexing remain outside this integration.\n\nAcceptance criteria\n\n- Linear is an optional planning projection and never claims Beads work. Backstage consumes Git descriptors within provided permissions.\n- The native context packet remains reproducible without either service; optional profiles have independent setup and smoke tests.\n- Optional relation queries return only authorized nodes and edges with source revision/freshness; owner metadata never grants permission."
+      "description": "Add a workflow-bound Linear projection in an explicitly enrolled project. Support native submissions without requiring Beads. Treat Linear as human planning context and an optional destination for progress.\n\nAcceptance criteria\n\n- The optional connector has independent setup, permission, retry and reconciliation evidence. A project cannot see or update another project's records.\n- Linear cannot create or assume an execution claim, change Beads ownership, or make a source task terminal through status sync. The core works with Linear disconnected."
     },
     {
       "key": "F16",
-      "title": "Publish the experimental evaluation kit",
+      "title": "Evaluate research tooling against the baseline",
       "milestone": "M6",
       "dependsOn": [
-        "F02",
-        "F04",
         "F11"
       ],
-      "scope": "Add OTel traces and an MLflow experiment profile, Promptfoo cases, and a small Harbor task corpus. Benchmark against a manually dispatched single-agent workflow. Report accepted output, rework, elapsed time, operator minutes and cost per accepted outcome, including failures and missing usage.",
+      "scope": "Use F11's manual-agent comparison and its accepted outcomes, rework, elapsed time, operator minutes and cost/unknown usage. Evaluate OpenTelemetry, MLflow, Promptfoo or Harbor individually only for a gap demonstrated by the baseline or operational evidence.",
       "acceptance": [
-        "Produce optional OTel and MLflow profiles plus Promptfoo and Harbor cases from a sanitized fixture with independent verifiers.",
-        "Reproduce the comparison harness without relying on provider or optional team-profile qualification. Publish real-provider results only for the tuples actually tested, with measured or missing usage."
+        "Keep the comparison reproducible from task fixtures, acceptance checks and artifact records with failures included. Every added tool demonstrates a specific benefit and has independent setup and opt-out instructions.",
+        "Publish results only for actually tested route tuples. Optional telemetry or research services never own run state or gate baseline evaluation."
       ],
-      "description": "Add OTel traces and an MLflow experiment profile, Promptfoo cases, and a small Harbor task corpus. Benchmark against a manually dispatched single-agent workflow. Report accepted output, rework, elapsed time, operator minutes and cost per accepted outcome, including failures and missing usage.\n\nAcceptance criteria\n\n- Produce optional OTel and MLflow profiles plus Promptfoo and Harbor cases from a sanitized fixture with independent verifiers.\n- Reproduce the comparison harness without relying on provider or optional team-profile qualification. Publish real-provider results only for the tuples actually tested, with measured or missing usage."
+      "description": "Use F11's manual-agent comparison and its accepted outcomes, rework, elapsed time, operator minutes and cost/unknown usage. Evaluate OpenTelemetry, MLflow, Promptfoo or Harbor individually only for a gap demonstrated by the baseline or operational evidence.\n\nAcceptance criteria\n\n- Keep the comparison reproducible from task fixtures, acceptance checks and artifact records with failures included. Every added tool demonstrates a specific benefit and has independent setup and opt-out instructions.\n- Publish results only for actually tested route tuples. Optional telemetry or research services never own run state or gate baseline evaluation."
     },
     {
       "key": "F17",
       "title": "Qualify optional profiles independently",
       "milestone": "M6",
       "dependsOn": [
-        "F15",
-        "F16"
+        "F11"
       ],
-      "scope": "Publish opt-in setup and support evidence separately for planning, catalog and research. Each known gap limits only its own profile claim.",
+      "scope": "Define the standard support record for opt-in profiles. Scope each record to the profile, exact versions, supported roles or resources, independent setup and smoke, failure outcomes and disable/recovery instructions.",
       "acceptance": [
-        "Planning, catalog and research profiles each have independent, reproducible setup and acceptance results.",
-        "Do not require any optional service or four-provider evidence for core release. Each optional dependency failure limits its own claim."
+        "A profile can qualify on its own evidence. Failure or absence of any service affects only the corresponding support claim. No optional profile depends on the combined activation of planning, catalog and research tooling."
       ],
-      "description": "Publish opt-in setup and support evidence separately for planning, catalog and research. Each known gap limits only its own profile claim.\n\nAcceptance criteria\n\n- Planning, catalog and research profiles each have independent, reproducible setup and acceptance results.\n- Do not require any optional service or four-provider evidence for core release. Each optional dependency failure limits its own claim."
+      "description": "Define the standard support record for opt-in profiles. Scope each record to the profile, exact versions, supported roles or resources, independent setup and smoke, failure outcomes and disable/recovery instructions.\n\nAcceptance criteria\n\n- A profile can qualify on its own evidence. Failure or absence of any service affects only the corresponding support claim. No optional profile depends on the combined activation of planning, catalog and research tooling."
     },
     {
       "key": "F25",
@@ -560,6 +559,21 @@
         "Keep the core independent of a graph database and private SaaS indexing. Record a go/no-go decision with evidence; propose a separate ADR and implementation issue only if a new graph store earns its complexity."
       ],
       "description": "Use a public multi-repository fixture to compare bounded relation queries with cited Git/lexical retrieval. Reuse existing descriptors and optional Backstage APIs before selecting any graph store. Publish measured value and maintenance/access-control costs. Reuse F16 methodology or fixtures when available; its optional services are not prerequisites.\n\nAcceptance criteria\n\n- Held-out questions compare answer correctness, cited provenance, stale/denied results, latency and operator effort against the simple baseline; every returned node and relation is authorized.\n- Keep the core independent of a graph database and private SaaS indexing. Record a go/no-go decision with evidence; propose a separate ADR and implementation issue only if a new graph store earns its complexity."
+    },
+    {
+      "key": "F29",
+      "title": "Evaluate optional Backstage context",
+      "dependsOn": [
+        "F04",
+        "F11"
+      ],
+      "scope": "Evaluate Backstage-compatible Git descriptors and optional relation queries for cited repository and ownership context on a reviewed project. Keep query identities and access mapped to the enrolled sources.",
+      "acceptance": [
+        "Compare reconstruction and search with the native baseline. Every permitted result has provenance and freshness, and a denied or stale source has a distinct status.",
+        "Owner metadata cannot grant access. Backstage installs and qualifies independently of Linear, research tooling and the core."
+      ],
+      "milestone": "M6",
+      "description": "Evaluate Backstage-compatible Git descriptors and optional relation queries for cited repository and ownership context on a reviewed project. Keep query identities and access mapped to the enrolled sources.\n\nAcceptance criteria\n\n- Compare reconstruction and search with the native baseline. Every permitted result has provenance and freshness, and a denied or stale source has a distinct status.\n- Owner metadata cannot grant access. Backstage installs and qualifies independently of Linear, research tooling and the core."
     }
   ]
 }
