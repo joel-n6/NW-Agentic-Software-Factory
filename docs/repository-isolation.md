@@ -88,7 +88,7 @@ different scopes can currently enroll the same local Git common directory.
 The fixture writes private candidate workspaces and local evidence. Its CLI
 refuses external writer operations. The optional Beads/Dolt intake supports
 read-only inspection. The installation-wide writable owner gate remains
-open and is proposed in [ADR-0012](adr/0012-installation-writable-repository-ownership.md).
+open. The accepted design is recorded in [ADR-0012](adr/0012-installation-writable-repository-ownership.md).
 
 ## Required evidence
 
