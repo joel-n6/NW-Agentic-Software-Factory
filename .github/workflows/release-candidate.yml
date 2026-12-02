@@ -16,13 +16,6 @@ env:
 jobs:
   build:
     name: Build macOS arm64 candidate
-    if: >-
-      github.event_name == 'workflow_dispatch' &&
-      github.repository == 'joel-n6/NW-Agentic-Software-Factory' &&
-      github.event.repository.default_branch == 'main' &&
-      github.ref == 'refs/heads/main' && github.ref_protected &&
-      github.workflow_ref == format('{0}/.github/workflows/release-candidate.yml@refs/heads/main', github.repository) &&
-      github.workflow_sha == github.sha && inputs.revision == github.sha
     runs-on: macos-15
     timeout-minutes: 20
     permissions:
@@ -36,11 +29,28 @@ jobs:
       archive-sha256: ${{ steps.package.outputs.archive-sha256 }}
       sbom-sha256: ${{ steps.package.outputs.sbom-sha256 }}
     steps:
-      - name: Confirm current protected source
+      - name: Confirm dispatch identity and current protected source
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          REVIEWED_REVISION: ${{ inputs.revision }}
+          REF_PROTECTED: ${{ github.ref_protected }}
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
         run: |
+          if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch || "$GITHUB_REF" != refs/heads/main ||
+                "$REF_PROTECTED" != true || "$REVIEWED_REVISION" != "$GITHUB_SHA" ||
+                "$WORKFLOW_SHA" != "$GITHUB_SHA" ||
+                "$WORKFLOW_REF" != "$GITHUB_REPOSITORY/.github/workflows/release-candidate.yml@refs/heads/main" ]]; then
+            echo '::error::Dispatch this workflow on protected main with its exact reviewed revision.'
+            exit 1
+          fi
+          public_main="$(gh api "repos/$GITHUB_REPOSITORY" \
+            --jq 'select(.visibility == "public" and .private == false and .default_branch == "main") | .full_name')"
+          if [[ "$public_main" != "$GITHUB_REPOSITORY" ]]; then
+            echo '::error::The repository must be public and use main as its default branch.'
+            exit 1
+          fi
           current="$(gh api "repos/$GITHUB_REPOSITORY/branches/main" \
             --jq 'select(.name == "main" and .protected == true) | .commit.sha')"
           if [[ "$current" != "$GITHUB_SHA" ]]; then
@@ -60,6 +70,9 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(uname -s)/$(uname -m)" = Darwin/arm64
+          python3 -I -c 'import hashlib, sys, tarfile
+          if sys.version_info < (3, 12) or not hasattr(tarfile, "data_filter") or not hasattr(hashlib, "file_digest"):
+              sys.exit("The macOS build and installation check require Python 3.12+ with safe tar filtering and file digests.")'
           export GOMODCACHE="$RUNNER_TEMP/candidate-go-mod" GOBIN="$RUNNER_TEMP/candidate-tools"
           mkdir -m 700 "$GOMODCACHE" "$GOBIN"
           go mod download
@@ -165,10 +178,12 @@ jobs:
           printf '%s  %s\n' "$ARCHIVE_SHA256" "$ARCHIVE" "$SBOM_SHA256" "$ARCHIVE.spdx.json" \
             | sha256sum --check --strict
 
+          public_main="$(gh api "repos/$GITHUB_REPOSITORY" \
+            --jq 'select(.visibility == "public" and .private == false and .default_branch == "main") | .full_name')"
           current="$(gh api "repos/$GITHUB_REPOSITORY/branches/main" \
             --jq 'select(.name == "main" and .protected == true) | .commit.sha')"
-          if [[ "$current" != "$GITHUB_SHA" ]]; then
-            echo '::error::The candidate commit is no longer the tip of protected main.'
+          if [[ "$public_main" != "$GITHUB_REPOSITORY" || "$current" != "$GITHUB_SHA" ]]; then
+            echo '::error::The candidate must still be the tip of protected default main in a public repository.'
             exit 1
           fi
       - name: Sign build provenance for the archive

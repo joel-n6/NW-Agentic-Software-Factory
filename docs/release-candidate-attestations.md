@@ -5,19 +5,27 @@ packages the macOS arm64 host binaries from a reviewed commit at the tip of
 protected `main`. It uses an unprivileged GitHub-hosted builder and a separate
 GitHub-hosted signer with no checkout. Before upload, the builder exercises an
 installation from the archive with a pinned Temporal CLI and two disposable
-repositories. The signer verifies the archive and
-SPDX file after downloading the build artifact by ID from the same run. It
+repositories. The signer verifies the archive and SPDX file after downloading the build artifact by ID from the same run. It
 rechecks the protected branch before signing and binds both the SLSA build
 provenance and the SPDX SBOM to the exact archive bytes.
 
 Choose the reviewed full commit ID independently before dispatching. In the
-canonical repository's **Release candidate** workflow, use **Run workflow**,
-select `main`, and supply that ID as `revision`. If `main` advances before the
-signing check, review and dispatch the new revision. The workflow stores the
+repository's **Release candidate** workflow, use **Run workflow**, select
+`main`, and supply that ID as `revision`. The repository must be public and its
+default branch must be protected `main`. An ineligible dispatch fails before
+checkout or signing. If `main` advances before the signing check, review and
+dispatch the new revision. The workflow stores the
 archive, checksum and SBOM as temporary run artifacts and associates
 attestations with the repository. It creates no release, tag, or deployment.
 An attestation proves the archive's build identity and binds the inventory.
 Installation, qualification and activation have their own acceptance checks.
+
+A public fork can run the workflow on its own protected default `main` after
+enabling Actions for that fork. Its attestations identify the fork and its
+workflow. The canonical verification below accepts only the canonical
+repository and signer. To verify a fork's candidate, independently review and
+pin the fork's exact repository, workflow, and source revision before using
+the same verification procedure with those identities.
 
 For a completed successful run, set `revision` to the independently reviewed
 commit and `run_id` to its GitHub Actions run ID. Use the build artifact name
