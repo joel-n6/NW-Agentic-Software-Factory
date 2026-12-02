@@ -12,11 +12,11 @@ The factory should keep model and tool access portable across coding harnesses. 
 
 Define separate model and MCP route contracts in Phase 2. Evaluate the Apache-2.0 Agentgateway engine for both, in separate processes or containers with distinct credentials, policy, egress, administration and failure handling. Use native model dialects first and a synthetic read-only MCP upstream. Keep the managed deployment optional; when selected, its routes are mandatory and failures cannot trigger direct bypass. Temporal remains the orchestrator. Deterministic effect adapters retain publication and task closure authority.
 
-The [evaluation](../gateway-evaluation.md) defines transport/authentication limits, resource authorization, evidence and test cases. F22/F23 establish pilot results. F24 qualifies sharing across harnesses and hosts. No runtime support is established by accepting this direction.
+The [evaluation](../gateway-evaluation.md) defines transport/authentication limits, resource authorization, evidence and test cases. F22 and F23 establish independent route results. [ADR-0011](0011-gateway-first-live-qualification.md) plans the F22 model gateway as the first live qualification. A qualified F30 direct route can also meet the alpha route requirement. The credential-free fixture uses neither gateway and F24 separately qualifies sharing across harnesses and hosts. No runtime support is established by accepting this direction.
 
 ## Alternatives
 
-Direct provider/tool adapters remain suitable for the standalone core and explicit unmanaged profiles. LiteLLM is a model fallback if essential Agentgateway behavior fails. ContextForge is an MCP fallback when registry/administration needs justify it. Building custom proxies would duplicate protocol maintenance. One combined privileged service would couple two credential and failure domains. Mandatory Kubernetes, automatic service crawling, and blanket SaaS exposure are unnecessary for the initial work.
+Direct provider access remains an independently qualified option under F30. LiteLLM is a model fallback if essential Agentgateway behavior fails. ContextForge is an MCP fallback when registry/administration needs justify it. Building custom proxies would duplicate protocol maintenance. One combined privileged service would couple two credential and failure domains. Mandatory Kubernetes, automatic service crawling, and blanket SaaS exposure are unnecessary for the initial work.
 
 ## Consequences
 

@@ -66,8 +66,8 @@ def by_key(records, key_pattern, label):
     return index
 
 
-def prerequisite_sets(index, label):
-    """Validate dependency references and return their transitive closures."""
+def prerequisite_sets(index, label, allow_alternatives=False):
+    """Validate graph edges, including each possible issue prerequisite."""
     visited = {}
     active = []
 
@@ -80,6 +80,14 @@ def prerequisite_sets(index, label):
         parents = index[key]["dependsOn"]
         if not isinstance(parents, list) or len(set(parents)) != len(parents):
             raise ValueError(f"invalid dependencies for {key}: {parents!r}")
+        if allow_alternatives and "requiresOneOf" in index[key]:
+            choices = index[key]["requiresOneOf"]
+            if (not isinstance(choices, list) or len(choices) < 2
+                    or any(not isinstance(choice, str) for choice in choices)
+                    or len(set(choices)) != len(choices) or not set(parents).isdisjoint(choices)):
+                raise ValueError(f"invalid prerequisite alternatives for {key}: {choices!r}")
+            # Each listed option must be usable, so check every edge for cycles.
+            parents = parents + choices
         all_parents = set(parents)
         for parent in parents:
             if parent not in index:
@@ -117,7 +125,7 @@ def check_backlog():
         if issue.get("description") != expected:
             raise ValueError(f"{key} import description differs from scope and acceptance")
     earlier_milestones = prerequisite_sets(milestones, "milestone")
-    prerequisite_sets(issues, "issue")
+    prerequisite_sets(issues, "issue", allow_alternatives=True)
 
     plan = {}
     phase_acceptance = {}
@@ -149,7 +157,8 @@ def check_backlog():
             if issues[issue_key]["milestone"] != key:
                 raise ValueError(f"wrong milestone for {issue_key}")
             allowed = earlier_milestones[key] | {key}
-            for parent in issues[issue_key]["dependsOn"]:
+            issue = issues[issue_key]
+            for parent in issue["dependsOn"] + issue.get("requiresOneOf", []):
                 if issues[parent]["milestone"] not in allowed:
                     raise ValueError(f"{issue_key} depends on {parent} outside its milestone prerequisites")
         listed.extend(plan[key])
