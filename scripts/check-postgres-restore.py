@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cold PostgreSQL restore drill for two synthetic factory enrollments."""
+"""Cold PostgreSQL restore drill for synthetic admissions or a completed delivery."""
 
 import argparse
 from contextlib import ExitStack
@@ -304,6 +304,77 @@ class Lab:
                 "restored_without_poller": restored, "older_snapshot": older,
                 "swapped_checkpoints_and_receipts": "conflict"}
 
+    def rehearsal_delivery(self, args):
+        seed = args.delivery_seed.resolve(strict=True)
+        require(seed.is_file() and os.access(seed, os.X_OK), "delivery seed must be the compiled integration test")
+        self.prepare(args)
+        self.start_temporal()
+        self.cli("operator", "namespace", "create", "--namespace", "default", "--retention", "72h")
+
+        def seed_phase(phase):
+            self.run(seed, "-test.run", "^TestSeedPhysicalDelivery$", timeout=90, extra_env={
+                "FACTORY_TEST_PG_DELIVERY_ROOT": str(self.root),
+                "FACTORY_TEST_PG_DELIVERY_FACTORY": str(self.factory / "factory"),
+                "FACTORY_TEST_PG_DELIVERY_PORT": str(self.frontend),
+                "FACTORY_TEST_PG_DELIVERY_PHASE": phase,
+            })
+
+        seed_phase("enroll")
+        target = json.loads((self.root / "delivery-target.json").read_bytes())
+        receipt = json.loads(Path(target["receipt"]).read_bytes())
+        self.snapshot("before-delivery")
+        self.start_postgres()
+        self.start_temporal()
+        seed_phase("deliver")
+        checkpoint = self.root / "delivery-checkpoint.json"
+        expected = json.loads(checkpoint.read_bytes())
+        histories = [self.parent_history(ref) for ref in (receipt, expected["run"])]
+        self.snapshot("after-delivery")
+
+        def inspect(path, denied=None):
+            require(set(self.processes) == {"postgres", "temporal"}, "restore requires stopped pollers")
+            result = self.run(self.factory / "factory", "restore-check", "--enrollment", target["enrollment"],
+                              "--receipt", target["receipt"], "--manifest", target["manifest"], "--checkpoint", path,
+                              "--candidate-root", self.root / "candidates", check=denied is None)
+            if denied is not None:
+                require(result.returncode == 1 and not result.stdout and json.loads(result.stderr).get("code") == denied,
+                        f"delivery did not report expected refusal {denied}")
+                return denied
+            return json.loads(result.stdout)
+
+        self.restore("after-delivery")
+        restored = inspect(checkpoint)
+        require(restored == expected and restored["state"] == "SUCCEEDED", "cold delivery differs from its saved handoff")
+        require(histories == [self.parent_history(ref) for ref in (receipt, expected["run"])],
+                "parent or child history changed")
+        foreign = self.root / "mismatched-delivery-checkpoint.json"
+        wrong = json.loads(checkpoint.read_bytes())
+        wrong["delivery"]["call"]["candidate_revision"] = wrong["delivery"]["call"]["base_revision"]
+        foreign.write_text(json.dumps(wrong))
+        mismatch = inspect(foreign, "conflict")
+        evidence = Path(json.loads(Path(target["enrollment"]).read_bytes())["evidence_root"])
+        approvals = list(evidence.glob("*/review-*/evidence.json"))
+        require(len(approvals) == 1, "expected one retained synthetic approval")
+        approval = approvals[0]
+        raw_approval = approval.read_bytes()
+        approval.unlink()
+        missing_approval = inspect(checkpoint, "evidence_lost")
+        approval.write_bytes(raw_approval)
+
+        self.restore("before-delivery")
+        older_parent = self.parent_history(receipt)
+        older = inspect(checkpoint, "missing_lineage")
+        require(self.parent_history(receipt) == older_parent, "refusal changed the earlier parent")
+        review = restored["delivery"]["receipt"]["review_input"]
+        return {"versions": {"server": SERVER, "cli": CLI, "postgres": POSTGRES}, "synthetic_delivery": {
+            "parent_run": {key: receipt[key] for key in ("workflow_id", "run_id")},
+            "child_run": restored["run"], "candidate_revision": review["candidate_revision"],
+            "artifact_sha256": restored["artifact"]["sha256"], "bundle_sha256": review["bundle"]["sha256"],
+            "review_sha256": restored["delivery"]["receipt"]["evidence_sha256"],
+            "pollers_during_restore": 0, "matching_histories": True, "mismatched_checkpoint": mismatch,
+            "older_snapshot": older, "missing_approval_evidence": missing_approval,
+        }}
+
 
 def interrupt(_signum, _frame):
     raise KeyboardInterrupt
@@ -315,6 +386,7 @@ def main():
     parser.add_argument("--pg-bin", type=Path, required=True, help="directory with PostgreSQL 18.7 tools")
     parser.add_argument("--server-archive", type=Path, help="verify and use this cached Temporal Server release asset")
     parser.add_argument("--cli-archive", type=Path, help="verify and use this cached Temporal CLI release asset")
+    parser.add_argument("--delivery-seed", type=Path, help="run the completed-delivery drill with the compiled integration test")
     args = parser.parse_args()
     if platform.system() != "Darwin" or platform.machine() != "arm64" or os.geteuid() == 0:
         parser.error("this rehearsal runs as a non-root user on macOS arm64")
@@ -324,7 +396,7 @@ def main():
         with tempfile.TemporaryDirectory(prefix="factory-pg-", dir="/tmp") as temp:
             lab = Lab(Path(temp).resolve(), args)
             try:
-                result = lab.rehearsal(args)
+                result = lab.rehearsal_delivery(args) if args.delivery_seed else lab.rehearsal(args)
             finally:
                 lab.stop()
     except KeyboardInterrupt:

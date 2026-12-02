@@ -78,7 +78,7 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 	flags.Usage = func() {} // Report parse failures as JSON without usage text.
 
 	var opts fixture.Options
-	var enrollmentFile, receiptFile, manifestFile, checkpointFile string
+	var enrollmentFile, receiptFile, manifestFile, checkpointFile, candidateRoot string
 	var contextConfigFile, contextRequestFile string
 	switch command {
 	case "context":
@@ -92,6 +92,7 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 	case "validate", "enroll", "submit", "status", "cancel", "reconcile", "evidence", "restore-check":
 		if command == "restore-check" {
 			flags.StringVar(&checkpointFile, "checkpoint", "", "Saved successful status from an independent recovery record")
+			flags.StringVar(&candidateRoot, "candidate-root", "", "Absolute managed snapshot root for delivery restores")
 		}
 		flags.StringVar(&enrollmentFile, "enrollment", "", "Path to the enrollment JSON")
 		if command != "validate" {
@@ -159,7 +160,7 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 			return nil, err
 		}
 	case "restore-check":
-		if err := control.ValidateRestoreRoute(enrollment, manifest); err != nil {
+		if err := control.ValidateRestoreRoute(enrollment, manifest, candidateRoot); err != nil {
 			return nil, err
 		}
 	case "status", "cancel", "reconcile", "evidence":
@@ -200,7 +201,7 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 		if err := jsoninput.Load(checkpointFile, &saved); err != nil {
 			return nil, err
 		}
-		return controller.CheckRestore(ctx, receipt, manifest, saved)
+		return controller.CheckRestore(ctx, receipt, manifest, saved, candidateRoot)
 	case "submit":
 		return controller.Submit(ctx, receipt, manifest)
 	case "status":
