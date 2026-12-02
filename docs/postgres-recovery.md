@@ -61,3 +61,26 @@ a missing recorded child.
 ```sh
 go test -tags integration -run '^TestColdDeliveryRestore$' -count=1 -v ./test/integration
 ```
+
+## Rehearse physical recovery of a completed delivery
+
+Use the same pinned PostgreSQL tools and verified Temporal archives. Build the
+credential-free integration test and supply it to the existing drill:
+
+```sh
+go test -c -tags integration -o bin/factory-restore-fixture ./test/integration
+python3 -I scripts/check-postgres-restore.py \
+  --factory-bin "$PWD/bin" \
+  --pg-bin /absolute/path/to/postgresql-18.7/bin \
+  --delivery-seed "$PWD/bin/factory-restore-fixture"
+```
+
+The drill completes one synthetic delivery using the same fixture as the
+SQLite restart test. It retains a PostgreSQL copy made after parent enrollment
+and a second copy made after the handoff. The newer copy returns the original
+candidate and bundle with zero polling workers. It also refuses a changed
+candidate checkpoint or a missing retained approval. The older copy retains
+the parent and reports
+`missing_lineage` for the absent child. Both checks leave the restored history
+unchanged. The JSON receipt contains identities and checksums from synthetic
+work.
