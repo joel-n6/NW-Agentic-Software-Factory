@@ -9,11 +9,12 @@ import (
 )
 
 const (
-	DeliveryWorkflow       = "factory.delivery.v1"
-	DeliveryActivity       = "factory.delivery-step.v1"
-	DeliveryStatusQuery    = "delivery-status"
-	DeliveryDecisionUpdate = "delivery-decision"
-	DeliveryControlSignal  = "delivery-control"
+	DeliveryWorkflow            = "factory.delivery.v1"
+	DeliveryActivity            = "factory.delivery-step.v1"
+	DeliveryStatusQuery         = "delivery-status"
+	DeliveryDecisionUpdate      = "delivery-decision"
+	DeliveryClarificationUpdate = "delivery-clarification"
+	DeliveryControlSignal       = "delivery-control"
 )
 
 // Delivery drives a bounded attempt followed by at most one explicitly
@@ -113,6 +114,45 @@ func Delivery(ctx workflow.Context, in contracts.FixtureInput) (contracts.Delive
 		workflow.UpdateHandlerOptions{Validator: validateDecision}); err != nil {
 		return contracts.DeliveryResult{}, err
 	}
+	if m.RequireClarification {
+		validateReply := func(reply contracts.ClarificationReceipt) error {
+			for _, prior := range progress.Clarifications {
+				if prior.Reply.ID == reply.Reply.ID {
+					if prior == reply {
+						return nil
+					}
+					return rejected(contracts.Reject(contracts.CodeConflict, "clarification reply ID was already used"))
+				}
+			}
+			if !workflow.Now(ctx).Before(deadline) {
+				return rejected(contracts.Reject(contracts.CodeExpired, "clarification deadline has passed"))
+			}
+			if reply.Validate() != nil || cancelled || progress.State != "WAITING_CLARIFICATION" ||
+				progress.Question == nil || reply.Question != *progress.Question {
+				return rejected(contracts.Reject(contracts.CodeConflict, "clarification differs from the pending candidate"))
+			}
+			return nil
+		}
+		recordReply := func(ctx workflow.Context, reply contracts.ClarificationReceipt) (contracts.ClarificationReceipt, error) {
+			drain()
+			if err := validateReply(reply); err != nil {
+				return contracts.ClarificationReceipt{}, err
+			}
+			for _, prior := range progress.Clarifications {
+				if prior == reply {
+					return prior, nil
+				}
+			}
+			progress.Clarifications = append(progress.Clarifications, reply)
+			progress.Question, progress.QuestionSHA256 = nil, ""
+			progress.State = "WAITING_DECISION"
+			return reply, nil
+		}
+		if err := workflow.SetUpdateHandlerWithOptions(ctx, DeliveryClarificationUpdate, recordReply,
+			workflow.UpdateHandlerOptions{Validator: validateReply}); err != nil {
+			return contracts.DeliveryResult{}, err
+		}
+	}
 	activityCtx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
 		StartToCloseTimeout: 25 * time.Second, ScheduleToCloseTimeout: 80 * time.Second,
 		RetryPolicy: &temporal.RetryPolicy{InitialInterval: time.Second, MaximumInterval: 3 * time.Second, MaximumAttempts: 3},
@@ -125,7 +165,7 @@ func Delivery(ctx workflow.Context, in contracts.FixtureInput) (contracts.Delive
 			Predecessor: predecessor, Candidate: candidate, Decision: authority}
 	}
 	execute := func(call contracts.DeliveryCall) error {
-		progress = contracts.DeliveryProgress{Call: call, State: "RUNNING"}
+		progress = contracts.DeliveryProgress{Call: call, State: "RUNNING", Clarifications: progress.Clarifications}
 		drain()
 		if cancelled {
 			// At this point no Activity for this exact stage was scheduled.
@@ -254,8 +294,32 @@ func Delivery(ctx workflow.Context, in contracts.FixtureInput) (contracts.Delive
 		case call.Stage == contracts.DeliveryVerify && result.Outcome == contracts.DeliveryAccepted:
 			call = next(contracts.DeliveryReview, attempt, result.EvidenceSHA256, result.Candidate, nil)
 		default:
-			progress.State = "WAITING_DECISION"
 			decision = nil
+			if m.RequireClarification && call.Stage == contracts.DeliveryReview && result.Outcome == contracts.DeliveryAccepted {
+				progress.State = "WAITING_CLARIFICATION"
+				progress.Question = &contracts.ClarificationQuestion{
+					Run: run, RequestSHA256: in.RequestDigest, ConfigSHA256: call.ConfigSHA256,
+					Candidate: result.Candidate, ReviewSHA256: result.EvidenceSHA256, Attempt: attempt, ExpiresAt: deadline.UTC(),
+				}
+				progress.QuestionSHA256, _ = contracts.Digest(*progress.Question)
+				got, err := workflow.AwaitWithTimeout(ctx, deadline.Sub(workflow.Now(ctx)), func() bool {
+					return progress.Question == nil || cancelled
+				})
+				if err != nil {
+					return contracts.DeliveryResult{Progress: progress}, err
+				}
+				drain()
+				progress.Question, progress.QuestionSHA256 = nil, ""
+				if cancelled {
+					progress.State = "STOPPED"
+					return contracts.DeliveryResult{Progress: progress}, nil
+				}
+				if !got || !workflow.Now(ctx).Before(deadline) {
+					progress.State = "FAILED"
+					return contracts.DeliveryResult{Progress: progress}, nil
+				}
+			}
+			progress.State = "WAITING_DECISION"
 			if attempt == 2 && result.Outcome == contracts.DeliveryRejected {
 				progress.State = "FAILED"
 				return contracts.DeliveryResult{Progress: progress}, nil

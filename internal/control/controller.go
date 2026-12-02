@@ -524,7 +524,8 @@ func (c *Controller) Evidence(ctx context.Context, r contracts.EnrollmentReceipt
 }
 
 func (c *Controller) readEvidence(ctx context.Context, m contracts.Manifest, a contracts.Admission) (contracts.EvidenceDocument, error) {
-	doc, err := (evidence.Store{Root: c.enrollment.EvidenceRoot}).Read(ctx, a)
+	store := evidence.Store{Root: c.enrollment.EvidenceRoot}
+	doc, err := store.Read(ctx, a)
 	if err != nil {
 		return doc, err
 	}
@@ -535,6 +536,13 @@ func (c *Controller) readEvidence(ctx context.Context, m contracts.Manifest, a c
 	if doc.BaseRevision != m.BaseRevision || doc.Message != m.Message || processErr != nil || documentProcess != expectedProcess ||
 		deliveryErr != nil || documentDelivery != expectedDelivery {
 		return doc, contracts.Reject(contracts.CodeConflict, "evidence contents differ from the admitted task")
+	}
+	if doc.Delivery != nil {
+		for _, accepted := range doc.Delivery.Clarifications {
+			if err := store.VerifyClarification(ctx, a, accepted); err != nil {
+				return doc, err
+			}
+		}
 	}
 	return doc, nil
 }

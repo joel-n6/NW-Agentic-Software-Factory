@@ -15,14 +15,17 @@ import (
 
 func operatorCommand(ctx context.Context, args []string, help io.Writer) (any, error) {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
-		fmt.Fprintln(help, "Usage: factory operator <status|cancel|reconcile|approve|request-changes> --socket ABS --manifest FILE --run-id CHILD_RUN_ID")
+		fmt.Fprintln(help, "Usage: factory operator <status|cancel|reconcile|clarify|approve|request-changes> --socket ABS --manifest FILE --run-id CHILD_RUN_ID")
 		return nil, flag.ErrHelp
 	}
 	request := operator.Request{SchemaVersion: contracts.Version, Operation: args[0]}
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	flags.Usage = func() {}
-	var socket, manifest, reviewFile string
+	var socket, manifest, reviewFile, clarificationFile string
+	if request.Operation == operator.Clarify {
+		flags.StringVar(&clarificationFile, "reply", "", "Path to the exact clarification reply and private notes as JSON")
+	}
 	if request.Operation == contracts.DeliveryApprove || request.Operation == contracts.DeliveryRepair {
 		flags.StringVar(&reviewFile, "review", "", "Path to the decision and its review notes as JSON")
 	}
@@ -54,6 +57,16 @@ func operatorCommand(ctx context.Context, args []string, help io.Writer) (any, e
 			review.Decision.FindingsSHA256 = contracts.SHA256([]byte(review.Findings))
 		}
 		request.Review = &review
+	}
+	if clarificationFile != "" {
+		var reply contracts.OperatorClarification
+		if err := jsoninput.Load(clarificationFile, &reply); err != nil {
+			return nil, err
+		}
+		if reply.Notes != "" && reply.Reply.NotesSHA256 == "" {
+			reply.Reply.NotesSHA256 = contracts.SHA256([]byte(reply.Notes))
+		}
+		request.Clarification = &reply
 	}
 	return operator.Call(ctx, socket, request)
 }
