@@ -85,3 +85,43 @@ observed completion time when confirmed. It contains no evidence about push
 or pull-request execution safety, required approvals, or publisher authority.
 Live Actions policy inspection, required environment approvals, draft writes,
 write reconciliation and review feedback remain in F09.
+
+
+## Preflight before creating a branch or draft
+
+Use the same independently reviewed target, omitting `draft_number` and
+`draft_id` until a draft exists.
+
+```sh
+factory draft-preflight --enrollment "$enrollment" --target "$reviewed_target"
+```
+
+The anonymous reader verifies the active public repository’s numeric identity
+and enrolled base ref. It checks the candidate branch prefix via the Git refs
+API. An existing branch at the intended candidate returns `reconcile`. A
+different branch tip, descendant ref, or changed base blocks a fresh attempt.
+An empty matching-ref response reports only that the exact ref had no match
+in that inventory. It does not establish ruleset, ancestor ref, or write
+eligibility.
+
+If GitHub exposes repository policy, the command records the Actions setting,
+default token permissions, review permissions and visible runner inventory.
+Disabled Actions, write-capable defaults or a visible self-hosted runner
+return `unconfirmed` with the observed reason. The expected check may come
+from another app, and individual jobs can select different permissions and
+runners. An unreadable policy also leaves the result unconfirmed. Qualifying
+the effective workflow requires its actual push and pull request definitions.
+
+Every receipt is observational. Before enabling a publisher, qualify the
+actual candidate and base event definitions and their transitive execution,
+including reusable workflows, actions, secrets, token overrides, environments,
+required-check producers and runner assignments. Confirm those facts through
+trusted effective repository and organization access on two disposable targets.
+Separate branch and draft writes must use exact durable reconciliation. This
+command issues at most seven anonymous GETs within the observer’s existing
+transport bounds and cannot authorize either write.
+
+[GitHub Actions permissions and default tokens](https://docs.github.com/en/rest/actions/permissions)
+· [Repository runner inventory](https://docs.github.com/en/rest/actions/self-hosted-runners#list-self-hosted-runners-for-a-repository)
+· [Organization runner groups](https://docs.github.com/en/rest/actions/self-hosted-runner-groups)
+· [Git references](https://docs.github.com/en/rest/git/refs#list-matching-references)

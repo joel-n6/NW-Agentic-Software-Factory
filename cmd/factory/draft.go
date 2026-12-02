@@ -11,11 +11,11 @@ import (
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/jsoninput"
 )
 
-func draftObserve(ctx context.Context, args []string, help io.Writer) (any, error) {
-	flags := flag.NewFlagSet("draft-observe", flag.ContinueOnError)
+func draftCommand(ctx context.Context, command string, args []string, help io.Writer) (any, error) {
+	flags := flag.NewFlagSet(command, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	enrollmentPath := flags.String("enrollment", "", "Independent local repository enrollment JSON")
-	targetPath := flags.String("target", "", "Operator-pinned existing draft and check JSON")
+	targetPath := flags.String("target", "", "Operator-reviewed draft target and check identity JSON")
 	if err := flags.Parse(args); err != nil {
 		if err == flag.ErrHelp {
 			flags.SetOutput(help)
@@ -34,6 +34,9 @@ func draftObserve(ctx context.Context, args []string, help io.Writer) (any, erro
 	var target github.Target
 	if err := jsoninput.Load(*targetPath, &target); err != nil {
 		return nil, err
+	}
+	if command == "draft-preflight" {
+		return github.Preflight(ctx, e, target)
 	}
 	return github.Observe(ctx, e, target)
 }

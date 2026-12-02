@@ -3,7 +3,7 @@ package github
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
 	"io"
 	"net/http"
 	"net/url"
@@ -121,7 +121,7 @@ func validRef(ref string) bool {
 	return true
 }
 
-func (t Target) validate(e contracts.Enrollment) error {
+func (t Target) validateTarget(e contracts.Enrollment) error {
 	if err := e.Validate(e.IssuedAt); err != nil {
 		return err
 	}
@@ -131,12 +131,22 @@ func (t Target) validate(e contracts.Enrollment) error {
 	}
 	if t.SchemaVersion != contracts.Version || !ownerName.MatchString(t.Owner) ||
 		!repositoryName.MatchString(t.Repository) || t.Repository == "." || t.Repository == ".." ||
-		t.RepositoryID == 0 || t.HeadRepositoryID == 0 || t.DraftID == 0 || t.DraftNumber == 0 || t.CheckAppID == 0 ||
+		t.RepositoryID == 0 || t.HeadRepositoryID == 0 || t.CheckAppID == 0 ||
 		!revision.MatchString(t.BaseSHA) || !revision.MatchString(t.HeadSHA) || !validRef(t.BaseBranch) ||
 		!validRef(t.HeadBranch) || t.BaseBranch == t.HeadBranch || t.BaseSHA == t.HeadSHA ||
 		len(t.CheckName) > 256 || strings.TrimSpace(t.CheckName) != t.CheckName || t.CheckName == "" ||
 		strings.ContainsAny(t.CheckName, "\r\n\x00") || t.Deadline.IsZero() || t.Deadline.Location() != time.UTC {
-		return contracts.Reject(contracts.CodeInvalid, "draft target requires exact repository, draft, revisions, branches, producer and UTC deadline")
+		return contracts.Reject(contracts.CodeInvalid, "draft target requires exact repository, revisions, branches, producer and UTC deadline")
+	}
+	return nil
+}
+
+func (t Target) validate(e contracts.Enrollment) error {
+	if err := t.validateTarget(e); err != nil {
+		return err
+	}
+	if t.DraftID == 0 || t.DraftNumber == 0 {
+		return contracts.Reject(contracts.CodeInvalid, "observation requires the exact existing draft number and ID")
 	}
 	return nil
 }
@@ -144,16 +154,20 @@ func (t Target) validate(e contracts.Enrollment) error {
 // Observe performs anonymous readback against the fixed public GitHub API.
 // No result from this observer confers authority to publish or merge.
 func Observe(ctx context.Context, e contracts.Enrollment, target Target) (Observation, error) {
+	client := anonymousClient()
+	defer client.CloseIdleConnections()
+	return observe(ctx, e, target, client, apiOrigin, time.Now)
+}
+
+func anonymousClient() *http.Client {
 	protocols := new(http.Protocols)
 	protocols.SetHTTP1(true)
 	transport := &http.Transport{DisableKeepAlives: true, TLSHandshakeTimeout: 5 * time.Second,
 		MaxResponseHeaderBytes: 64 << 10, Protocols: protocols}
-	defer transport.CloseIdleConnections()
-	client := &http.Client{
+	return &http.Client{
 		Transport:     transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	return observe(ctx, e, target, client, apiOrigin, time.Now)
 }
 
 type probe struct {
