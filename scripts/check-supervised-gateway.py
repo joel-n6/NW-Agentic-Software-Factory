@@ -664,7 +664,8 @@ def correlate_gateway(work, results):
 
 
 def check(lima_home, gateway_binary, recovery_check=False, text_only=False, projected_sha=None, preview_export=None,
-          linux_gateway=None, custodian_home=None, delivery_check=False, paired_delivery=None, installed=False):
+          linux_gateway=None, custodian_home=None, delivery_check=False, paired_delivery=None, installed=False,
+          postgres=None):
     require(os.uname().sysname == "Darwin" and os.uname().machine == "arm64")
     if (not lima_home.is_absolute() or not gateway_binary.is_absolute()
             or lima_home != lima_home.resolve() or lima_home == Path.home() / ".lima"
@@ -832,11 +833,11 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
                                         foreign_review=foreign_review)
 
                     read_reservations = lambda: read_pool(pool_dir)
-                    workflow_port = gateway_fixture["free_port"]()
+                    workflow_port = postgres.frontend if postgres else gateway_fixture["free_port"]()
                     if paired_delivery:
                         results, delivery_report = probe["exercise_pair"](
                             REPO, work, config, workflow_port, save, run, builder,
-                            read_reservations, guest, paired_delivery)
+                            read_reservations, guest, paired_delivery, postgres=postgres)
                         if installation:
                             for path in (work / "receipt.json", work / "peer" / "receipt.json"):
                                 receipt = json.loads(path.read_text())

@@ -41,7 +41,11 @@ class DeliveryFixture:
                        "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_NO_REPLACE_OBJECTS": "1"}
         return self.run("git", "-c", "core.hooksPath=/dev/null", *args, env=environment)
 
-    def start(self, *, target_name="a", project_mode="shared", start_temporal=True, require_clarification=False):
+    def start(self, **options):
+        self.prepare(**options)
+        return self.submit_prepared()
+
+    def prepare(self, *, target_name="a", project_mode="shared", start_temporal=True, require_clarification=False):
         work, cfg, save, run = self.work, self.cfg, self.save, self.run
         for name in ("plans", "candidates"):
             (work / name).mkdir(mode=0o700)
@@ -112,6 +116,8 @@ class DeliveryFixture:
         self.evidence = Path(old["evidence_root"])
         self.args = ("--manifest", self.manifest, "--enrollment", self.enrollment, "--receipt", self.receipt)
         run(self.bin, "enroll", "--enrollment", self.enrollment, "--receipt", self.receipt)
+
+    def submit_prepared(self):
         self.start_poller()
         self.admitted = self.invoke("submit")
         assert self.invoke("submit")["run"] == self.admitted["run"]
@@ -447,7 +453,7 @@ class DeliveryFixture:
             self.close()
 
 
-def exercise_pair(repo, work, config, port, save, run, builder, read_pool, guest, project_mode):
+def exercise_pair(repo, work, config, port, save, run, builder, read_pool, guest, project_mode, postgres=None):
     # Two separately reviewed source enrollments and owner sockets share the
     # same real Temporal database, runner, capacity pool and gateway.
     sibling = work / "peer"
@@ -461,8 +467,16 @@ def exercise_pair(repo, work, config, port, save, run, builder, read_pool, guest
     peer = DeliveryFixture(repo, sibling, config, port, save, run)
     primary.guest = peer.guest = guest
     try:
-        a = primary.start(project_mode=project_mode)
-        b = peer.start(target_name="b", project_mode=project_mode, start_temporal=False)
+        if postgres is None:
+            a = primary.start(project_mode=project_mode)
+            b = peer.start(target_name="b", project_mode=project_mode, start_temporal=False)
+        else:
+            primary.prepare(project_mode=project_mode, start_temporal=False)
+            peer.prepare(target_name="b", project_mode=project_mode, start_temporal=False)
+            postgres.snapshot("before-paired-admissions")
+            postgres.start_postgres()
+            postgres.start_temporal()
+            a, b = primary.submit_prepared(), peer.submit_prepared()
         scopes = [flow.admitted["scope"] for flow in (primary, peer)]
         assert scopes[0]["repository_id"] != scopes[1]["repository_id"]
         assert (scopes[0]["project_id"] == scopes[1]["project_id"]) == (project_mode == "shared")
@@ -483,10 +497,20 @@ def exercise_pair(repo, work, config, port, save, run, builder, read_pool, guest
                         note="Synthetic cross-repository check with the peer's actual verifier evidence.",
                         foreign_receipt=foreign["receipt"])
             assert flow.await_status("WAITING_DECISION", "review-input", 1) == own
-        final_a = primary.finish(review_a, read_pool())
-        final_b = peer.finish(review_b, read_pool())
+        recovery = None
+        if postgres is None:
+            final_a = primary.finish(review_a, read_pool())
+            final_b = peer.finish(review_b, read_pool())
+        else:
+            final_b = peer.finish(review_b, read_pool())
+            recovery = postgres.recover_pending(primary, peer, read_pool)
+            final_a = primary.finish(review_a, read_pool())
+            recovery = postgres.confirm_pending(primary, peer, read_pool, recovery)
         final_a["foreign_verifier_refused"] = final_b["foreign_verifier_refused"] = True
-        return [built_a, built_b], {"project_mode": project_mode, "enrollments": [final_a, final_b]}
+        report = {"project_mode": project_mode, "enrollments": [final_a, final_b]}
+        if recovery is not None:
+            report["physical_pending_recovery"] = recovery
+        return [built_a, built_b], report
     finally:
         peer.close()
         primary.close()

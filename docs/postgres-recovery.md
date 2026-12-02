@@ -84,3 +84,45 @@ the parent and reports
 `missing_lineage` for the absent child. Both checks leave the restored history
 unchanged. The JSON receipt contains identities and checksums from synthetic
 work.
+
+## Rehearse an installed delivery waiting for owner review
+
+Use a dedicated disposable worker guest and the same pinned gateway binary
+as the [supervised delivery fixture](delivery-fixture.md). The drill invokes
+the real installer, creates two separate synthetic projects, and uses the
+generated `factory` and `factoryd` commands. The builder and verifier run in
+Lima. The gateway uses only the local synthetic Responses peer and fixture
+credentials.
+
+```sh
+python3 -I scripts/check-postgres-restore.py \
+  --factory-bin "$PWD/bin" \
+  --pg-bin /absolute/path/to/postgresql-18.7/bin \
+  --server-archive "$verified_temporal_server_archive" \
+  --cli-archive "$verified_temporal_cli_archive" \
+  --pending-lima-home "$disposable_lima_home" \
+  --pending-gateway-bin "$agentgateway"
+```
+
+The drill copies PostgreSQL after both enrollments and before either task.
+It takes another cold copy while A awaits approval for its verified
+candidate and B has completed its handoff. It retains the installation
+registry, worker journals, synthetic reservations, candidate bundles and
+review evidence outside the database.
+
+The pinned Temporal CLI reports both original children missing from the older
+copy. The rehearsal keeps both factory pollers off after that result. On
+the current copy it compares both original parent and child histories and
+runs the completed peer's cold bundle check before polling. It starts only
+the original installed daemons, checks the exact pending candidate through
+the owner socket, refuses the peer's approval, and accepts the correct
+approval. A schedules only its original handoff and the final evidence
+write. B's histories, both existing synthetic reservations and all four
+confirmed worker stop receipts stay unchanged.
+
+This is an operator-controlled rehearsal of a waiting-for-approval run on
+one host. The pending readback uses restarted pollers. The older-copy
+refusal comes from Temporal's missing-history result and the rehearsal's
+decision to keep pollers stopped. Recovery of an active worker, missing
+candidate storage, or a coherent rollback of every local record requires
+separate evidence.
