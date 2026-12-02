@@ -27,7 +27,10 @@ type Service struct {
 	// Prepare validates fresh operator inputs before reserving the step. It
 	// may capture transient inputs for Runner.Start. Reconciliation never calls it.
 	Prepare func(context.Context, contracts.LaunchRequest) error
-	now     func() time.Time
+	// CapacitySHA256 requires the exact enrolled policy for every fresh launch.
+	// Recovery of an existing launch uses its verified, immutable identity.
+	CapacitySHA256 string
+	now            func() time.Time
 }
 
 func (s Service) clock() time.Time {
@@ -56,7 +59,7 @@ func (s Service) Start(ctx context.Context, request contracts.LaunchRequest) (co
 	if s.Prepare != nil || !now.Before(request.Deadline) {
 		// The scoped journal, when present, is the launch authority even if
 		// local preparation inputs are unavailable or the deadline has passed.
-		j, err := openJournal(ctx, s.Root, request.Ref, false)
+		j, err := openJournal(ctx, s.Root, request.Ref)
 		if err == nil {
 			defer j.close()
 			return s.retry(ctx, j, in)
@@ -82,21 +85,18 @@ func (s Service) Start(ctx context.Context, request contracts.LaunchRequest) (co
 			return contracts.LaunchReceipt{}, contracts.WithCause(contracts.CodeUnknown, "launch preparation was interrupted", err)
 		}
 	}
-	j, err := openJournal(ctx, s.Root, request.Ref, true)
+	r := contracts.LaunchReceipt{
+		SchemaVersion: contracts.Version, Ref: request.Ref, RequestDigest: in.RequestDigest,
+		RunnerID: request.RunnerID, BootID: request.BootID, UnitName: in.UnitName,
+		State: contracts.LaunchPending, CheckedAt: now, Deadline: request.Deadline, LeaseOccupied: true,
+	}
+	j, err := s.reserveStart(ctx, in, r)
 	if err != nil {
 		return contracts.LaunchReceipt{}, err
 	}
 	defer j.close()
 	if !j.fresh {
 		return s.retry(ctx, j, in)
-	}
-	r := contracts.LaunchReceipt{
-		SchemaVersion: contracts.Version, Ref: request.Ref, RequestDigest: in.RequestDigest,
-		RunnerID: request.RunnerID, BootID: request.BootID, UnitName: in.UnitName,
-		State: contracts.LaunchPending, CheckedAt: now, Deadline: request.Deadline, LeaseOccupied: true,
-	}
-	if err := j.initialize(in, r); err != nil {
-		return contracts.LaunchReceipt{}, err
 	}
 	start, stop := context.WithDeadline(ctx, request.Deadline)
 	defer stop()
@@ -168,7 +168,7 @@ func (s Service) existing(ctx context.Context, ref contracts.LaunchRef) (*journa
 	if s.Runner == nil {
 		return nil, contracts.Reject(contracts.CodeInvalid, "worker runner is required")
 	}
-	return openJournal(ctx, s.Root, ref, false)
+	return openJournal(ctx, s.Root, ref)
 }
 
 func (s Service) observe(ctx context.Context, j *journal, in contracts.LaunchInvocation, r contracts.LaunchReceipt) (contracts.LaunchReceipt, error) {

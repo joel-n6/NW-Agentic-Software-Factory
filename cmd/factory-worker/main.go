@@ -26,6 +26,7 @@ type config struct {
 	LimaHome            string `json:"lima_home"`
 	Instance            string `json:"instance"`
 	NativeProfileSHA256 string `json:"native_profile_sha256,omitempty"`
+	CapacitySHA256      string `json:"capacity_sha256,omitempty"`
 }
 
 func main() {
@@ -37,7 +38,7 @@ func main() {
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
-		fmt.Fprintln(stdout, "Usage: factory-worker <doctor|start|status|cancel> --config FILE [--request FILE | --ref FILE]")
+		fmt.Fprintln(stdout, "Usage: factory-worker <doctor|enroll-capacity|start|status|cancel> --config FILE [--limits FILE | --request FILE | --ref FILE]")
 		return 0
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -70,11 +71,13 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	flags.Usage = func() {}
-	var configFile, requestFile, refFile string
+	var configFile, requestFile, refFile, limitsFile string
 	var preparation preparationFlags
 	flags.StringVar(&configFile, "config", "", "Trusted worker configuration JSON")
 	switch command {
 	case "doctor":
+	case "enroll-capacity":
+		flags.StringVar(&limitsFile, "limits", "", "Operator-approved host and project limits JSON")
 	case "start":
 		flags.StringVar(&requestFile, "request", "", "Reviewed launch request JSON")
 		flags.StringVar(&preparation.config, "profile-config", "", "Reviewed synthetic profile configuration")
@@ -96,6 +99,7 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 		return nil, contracts.Reject(contracts.CodeInvalid, err.Error())
 	}
 	if flags.NArg() != 0 || configFile == "" || (command == "start" && requestFile == "") ||
+		(command == "enroll-capacity" && limitsFile == "") ||
 		((command == "status" || command == "cancel") && refFile == "") {
 		return nil, contracts.Reject(contracts.CodeInvalid, "supply the required file paths; see command --help")
 	}
@@ -109,6 +113,26 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 	}
 	if err := separateStateRoots(cfg.StateRoot, cfg.LimaHome); err != nil {
 		return nil, err
+	}
+	if command == "enroll-capacity" {
+		var limits worker.CapacityLimits
+		if err := jsoninput.Load(limitsFile, &limits); err != nil {
+			return nil, err
+		}
+		digest, err := limits.Digest()
+		if err != nil {
+			return nil, err
+		}
+		if cfg.CapacitySHA256 != "" && cfg.CapacitySHA256 != digest {
+			return nil, contracts.Reject(contracts.CodeConflict, "reviewed limits do not match the managed capacity pin")
+		}
+		if err := worker.EnrollCapacity(ctx, cfg.StateRoot, limits); err != nil {
+			return nil, err
+		}
+		return struct {
+			CapacitySHA256 string                `json:"capacity_sha256"`
+			Limits         worker.CapacityLimits `json:"limits"`
+		}{digest, limits}, nil
 	}
 	runner := &lima.Runner{LimaPath: cfg.LimaPath, LimaHome: cfg.LimaHome, Instance: cfg.Instance, NativeProfileSHA256: cfg.NativeProfileSHA256}
 	if command == "doctor" {
@@ -128,7 +152,7 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 			LiveRoute                    string        `json:"live_route"`
 		}{contracts.Version, true, identity, lima.NativeProfileSHA256(), apiAuthStatus(), "unqualified"}, nil
 	}
-	service := worker.Service{Root: cfg.StateRoot, Runner: runner}
+	service := worker.Service{Root: cfg.StateRoot, Runner: runner, CapacitySHA256: cfg.CapacitySHA256}
 	if command == "start" {
 		var request contracts.LaunchRequest
 		if err := jsoninput.Load(requestFile, &request); err != nil {
