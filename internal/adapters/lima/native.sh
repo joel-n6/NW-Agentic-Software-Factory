@@ -1,5 +1,5 @@
 # shellcheck shell=bash disable=SC2034,SC2154
-# Embedded with guest.sh only for an explicitly enabled offline smoke.
+# Embedded with guest.sh only for explicitly selected synthetic native smoke.
 native_prepared() {
   local ambient_entry
   if [[ -e /etc/codex || -L /etc/codex ]]; then
@@ -11,6 +11,14 @@ native_prepared() {
      $(stat -c '%u:%a' /opt/factory/bin/codex) = 0:755 && -x /usr/bin/python3 ]] &&
   printf '%s  /opt/factory/bin/codex\n' '873b852e63cd9f3b0fb7da3f7429c74ab5fd8a5b0fb84f8d227f517da031415a' |
     sha256sum --check --status
+}
+
+native_gateway_ready() {
+  local bridge=/run/factory-gateway-fixture owner=${SUDO_UID:-}
+  [[ $owner =~ ^[1-9][0-9]*$ && $owner != "$(id -u factoryworker)" ]] || return 1
+  [[ -d $bridge && ! -L $bridge && -S $bridge/gateway.sock && ! -L $bridge/gateway.sock ]] || return 1
+  [[ $(stat -c '%u:%a' -- "$bridge") = "$owner:700" &&
+     $(stat -c '%u:%a' -- "$bridge/gateway.sock") = "$owner:600" ]]
 }
 
 native_prepare() {
@@ -84,6 +92,11 @@ native_prepare_compiled() {
   printf '%s' "$prepared_payload" | base64 --decode |
     /usr/bin/python3 -I -B "$record/responder.py" stage "$record" "$prepared_manifest" "$prepared_revision" "$prepared_config" || return 1
   unset prepared_payload
+  if "$native_gateway"; then
+    local source=/run/factory-gateway-fixture/$unit.token
+    native_gateway_ready || return 1
+    [[ -f $source && ! -L $source && $(stat -c '%u:%g:%a:%s' -- "$source") = 0:0:400:44 ]] || return 1
+  fi
   local repo=$record/work/repo
   local git=(env -i PATH=/usr/bin:/bin GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_NO_REPLACE_OBJECTS=1
     git -c "safe.directory=$repo" -c maintenance.auto=false -c core.hooksPath=/dev/null -C "$repo")
@@ -105,7 +118,7 @@ native_start_gate() {
     -p 'ProtectHome=yes' -p 'ProtectSystem=strict' -p 'ProtectControlGroups=yes' -p "ReadWritePaths=$record" \
     -p 'NoNewPrivileges=yes' -p 'LimitCORE=0' -p 'LimitFSIZE=1048576' -p 'TasksMax=4' \
     -p 'StandardOutput=null' -p 'StandardError=null' \
-    /usr/bin/python3 -I -B "$record/responder.py" serve "$record" "$deadline" "$span" "$prepared_revision" >&2 || unknown
+    /usr/bin/python3 -I -B "$record/responder.py" serve "$record" "$deadline" "$span" "$prepared_revision" "$native_gateway" >&2 || unknown
   for ((i=0; i<40; i++)); do
     [[ -s $record/native-port ]] && break
     sleep 0.05
@@ -119,11 +132,18 @@ set -euo pipefail
 deadline=$1 port=$2
 [[ $(ls -1 /sys/class/net) = lo ]]
 provider=factory_fixture
+token=factory-synthetic-credential-only
 repo_check=(--skip-git-repo-check)
-if [[ $# = 6 ]]; then
+if [[ $# = 6 || $# = 7 ]]; then
   /usr/bin/python3 -I -B /run/factory-work/verify-profile.py mounted "$3" "$4" "$5" "$6"
   provider=factory_openai
   repo_check=()
+  if [[ $# = 7 ]]; then
+    [[ $7 = synthetic-gateway ]]
+    record=${6%/work}
+    read -r token < "/run/credentials/${record##*/}.service/gateway-token"
+    [[ $token =~ ^[A-Za-z0-9_-]{43}$ ]]
+  fi
 fi
 now_us=${EPOCHREALTIME/./}
 remaining_us=$((deadline * 1000000 - now_us))
@@ -131,7 +151,7 @@ remaining_us=$((deadline * 1000000 - now_us))
 printf -v clock '%d.%06ds' "$((remaining_us / 1000000))" "$((remaining_us % 1000000))"
 exec /usr/bin/timeout --kill-after=1s "$clock" \
   /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/run/factory-work/home \
-  CODEX_HOME=/run/factory-work/codex-home CODEX_API_KEY=factory-synthetic-credential-only \
+  CODEX_HOME=/run/factory-work/codex-home CODEX_API_KEY="$token" \
   /opt/factory/bin/codex exec --strict-config --ignore-rules --ephemeral --json \
   --sandbox read-only "${repo_check[@]}" --cd /run/factory-work/repo --model gpt-6.2-sol \
   -c "model_providers.$provider.base_url=\"http://127.0.0.1:$port/v1\"" \

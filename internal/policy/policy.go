@@ -69,6 +69,14 @@ func FixtureEffect() Effect {
 	}
 }
 
+func SyntheticGatewayEffect() Effect {
+	effect := FixtureEffect()
+	effect.Network = "loopback-and-private-relay"
+	effect.ModelRoute = "synthetic-host-gateway"
+	effect.Credentials = "dummy-launch-only"
+	return effect
+}
+
 // Grant is reviewed separately from the launch request and its measured facts.
 type Grant struct {
 	SchemaVersion  int       `json:"schema_version"`

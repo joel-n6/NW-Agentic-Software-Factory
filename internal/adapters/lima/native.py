@@ -1,9 +1,11 @@
-"""Synthetic one-request Responses fixture. There is no upstream client."""
+"""Supervised synthetic Responses fixture and optional fixed host relay."""
 import base64
 import errno
 import hashlib
+import http.client
 import json
 import os
+import socket
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 import stat
@@ -95,6 +97,13 @@ def response():
     return "".join("data: " + json.dumps(event, separators=(",", ":")) + "\n\n" for event in events).encode()
 
 
+class HostGateway(http.client.HTTPConnection):
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect("/run/factory-gateway-fixture/gateway.sock")
+
+
 class Gate(BaseHTTPRequestHandler):
     def setup(self):
         self.request.settimeout(3)
@@ -104,10 +113,13 @@ class Gate(BaseHTTPRequestHandler):
         pass
 
     def do_POST(self):
-        if self.path != "/v1/responses" or self.headers.get_all("Authorization") != [AUTHORIZATION]:
+        bearer = self.headers.get_all("Authorization", [])
+        if (self.path != "/v1/responses" or len(bearer) != 1
+                or (not self.server.gateway and bearer != [AUTHORIZATION])):
             self.send_error(403)
             return
-        if self.headers.get("Transfer-Encoding") or self.headers.get_content_type() != "application/json":
+        if (self.headers.get("Transfer-Encoding") or self.headers.get("Content-Encoding")
+                or self.headers.get_content_type() != "application/json"):
             self.send_error(400)
             return
         try:
@@ -121,6 +133,14 @@ class Gate(BaseHTTPRequestHandler):
             self.send_error(422)
             return
         try:
+            if self.server.gateway:
+                with (self.server.record / "gateway-attempt").open("x") as attempt:
+                    os.fsync(attempt.fileno())
+                stream = self.relay(body, bearer[0])
+                if stream is None:
+                    return
+            else:
+                stream = response()
             with (self.server.record / "native-served").open("x") as permit:
                 permit.write("synthetic-response-v1\n")
                 permit.flush()
@@ -133,22 +153,46 @@ class Gate(BaseHTTPRequestHandler):
         if time.time() >= self.server.deadline:
             self.send_error(408)
             return
-        stream = response()
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Content-Length", str(len(stream)))
         self.end_headers()
         self.wfile.write(stream)
 
+    def relay(self, body, bearer):
+        remaining = self.server.deadline - time.time()
+        if remaining <= 0:
+            self.send_error(408)
+            return None
+        conn = HostGateway("127.0.0.1", timeout=min(6, remaining))
+        try:
+            conn.request("POST", "/v1/responses", body, {
+                "Authorization": bearer, "Content-Type": "application/json",
+            })
+            upstream = conn.getresponse()
+            if upstream.status != 200:
+                self.send_error(upstream.status if 400 <= upstream.status <= 599 else 502)
+                return None
+            stream = upstream.read(MAX_REQUEST + 1)
+            if stream == response():
+                return stream
+        except (OSError, http.client.HTTPException):
+            pass
+        finally:
+            conn.close()
+        self.send_error(502)
+        return None
 
-def serve(record, deadline, delay, revision):
-    if revision and revision not in SUBJECTS:
+
+def serve(record, deadline, delay, revision, gateway):
+    if (revision or gateway) and revision not in SUBJECTS:
         return 1
     if time.time() >= deadline:
         return 124
     with HTTPServer(("127.0.0.1", 0), Gate) as gate:
         gate.timeout = 0.2
         gate.deadline, gate.record, gate.delay, gate.revision = deadline, record, delay, revision
+        gate.gateway = gateway
         with (record / "native-port").open("x") as ready:
             ready.write(str(gate.server_address[1]) + "\n")
         while time.time() < deadline:
@@ -318,7 +362,9 @@ if __name__ == "__main__":
     try:
         command = sys.argv[1]
         if command == "serve":
-            sys.exit(serve(Path(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]), sys.argv[5]))
+            if sys.argv[6] not in ("true", "false"):
+                sys.exit(2)
+            sys.exit(serve(Path(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]), sys.argv[5], sys.argv[6] == "true"))
         if command == "verify":
             sys.exit(verify(Path(sys.argv[2])))
         if command == "stage":

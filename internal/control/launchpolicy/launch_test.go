@@ -69,4 +69,23 @@ func TestManagedLaunchUsesMeasuredIdentityAndIndependentGrant(t *testing.T) {
 	otherPolicy.PolicySHA256 = strings.Repeat("0", 64)
 	_, err = Inspect(req, otherPolicy, identity, now)
 	wantConflict(err)
+
+	gateway := identity
+	gateway.SyntheticGateway = true
+	_, err = Inspect(req, manifest, gateway, now)
+	wantConflict(err)
+	gateway.NativeProfileSHA256 = lima.NativeProfileFor(true)
+	req.ProfileSHA256 = gateway.NativeProfileSHA256
+	gateway.RecipeSHA256 = strings.Repeat("5", 64)
+	measured, err := Inspect(req, manifest, gateway, now)
+	if err != nil || measured.Effect != policy.SyntheticGatewayEffect() {
+		t.Fatalf("unexpected synthetic gateway facts: %+v, %v", measured, err)
+	}
+	grant.Binding = measured.Binding
+	_, err = Authorize(context.Background(), grant, req, manifest, gateway, now)
+	wantConflict(err)
+	grant.Effect = measured.Effect
+	if allowed, err := Authorize(context.Background(), grant, req, manifest, gateway, now); err != nil || !allowed.Allowed {
+		t.Fatalf("exact synthetic gateway grant was denied: %+v, %v", allowed, err)
+	}
 }

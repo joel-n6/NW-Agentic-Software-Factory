@@ -34,6 +34,12 @@ if [[ ${1:-} = doctor ]]; then
   doctor
   if [[ $# = 2 ]]; then
     native_prepared
+    # The measured adapter preamble sets the fixture transport.
+    # shellcheck disable=SC2154
+    if "$native_gateway"; then
+      native_gateway_ready
+      printf 'synthetic_gateway=true\n'
+    fi
     printf 'native_profile_sha256=%s\n' "$2"
   fi
   exit 0
@@ -270,6 +276,7 @@ if [[ $operation = start && $new = true ]]; then
     ' fixture "$deadline" "$span")
   elif [[ -n $profile ]]; then
     native_prepared || unknown
+    if "$native_gateway" && [[ -z $prepared_manifest ]]; then unknown; fi
     if [[ -n $prepared_manifest ]]; then
       native_prepare_compiled || unknown
     else
@@ -291,6 +298,12 @@ if [[ $operation = start && $new = true ]]; then
       workload=(/bin/bash -c "$native_client" fixture "$deadline" "$port" \
         "$prepared_manifest" "$prepared_revision" "$prepared_config" "$record/work")
       writable="/run/factory-work/home /run/factory-work/codex-home"
+      if "$native_gateway"; then
+        workload+=(synthetic-gateway)
+        native_options+=(
+          -p "LoadCredential=gateway-token:/run/factory-gateway-fixture/$unit.token"
+          -p 'InaccessiblePaths=/run/factory-gateway-fixture')
+      fi
       native_options+=(
         -p 'ReadOnlyPaths=/run/factory-work/git'
         -p "InaccessiblePaths=$state_root"

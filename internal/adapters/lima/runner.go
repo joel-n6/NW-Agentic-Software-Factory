@@ -51,10 +51,19 @@ var nativeRecipe string
 //go:embed native.py
 var nativeResponder string
 
-// NativeProfileSHA256 identifies the closed, credential-free profile supported
-// by this binary. It is an operator opt-in and never resolved from a workspace.
+// NativeProfileSHA256 identifies the closed local-response profile.
 func NativeProfileSHA256() string {
-	return contracts.SHA256([]byte(nativeRecipe + "\x00" + nativeResponder))
+	return NativeProfileFor(false)
+}
+
+// NativeProfileFor identifies the exact shipped native recipe and its selected
+// fixture transport. A synthetic gateway pin cannot select the local responder.
+func NativeProfileFor(syntheticGateway bool) string {
+	content := nativeRecipe + "\x00" + nativeResponder
+	if syntheticGateway {
+		content += "\x00synthetic-host-gateway-v1"
+	}
+	return contracts.SHA256([]byte(content))
 }
 
 // Runner connects only to the named guest in the supplied private Lima state.
@@ -64,6 +73,7 @@ type Runner struct {
 	LimaHome            string
 	Instance            string
 	NativeProfileSHA256 string
+	SyntheticGateway    bool
 	Prepared            *PreparedPayload
 	CandidateInput      string
 }
@@ -81,11 +91,13 @@ type Identity struct {
 	GitVersion          string `json:"git_version"`
 	CodexVersion        string `json:"codex_version,omitempty"`
 	NativeProfileSHA256 string `json:"native_profile_sha256,omitempty"`
+	SyntheticGateway    bool   `json:"synthetic_gateway,omitempty"`
 }
 
 type transport struct {
 	path, home, instance, id, binaryDigest string
 	nativeProfile, recipe, startInput      string
+	syntheticGateway                       bool
 	env                                    []string
 }
 
@@ -128,15 +140,17 @@ func (r Runner) transport() (transport, error) {
 		}
 	}
 	recipe := guestRecipe
+	syntheticGateway := r.SyntheticGateway && r.NativeProfileSHA256 != ""
 	if r.NativeProfileSHA256 != "" {
-		if r.NativeProfileSHA256 != NativeProfileSHA256() {
+		if r.NativeProfileSHA256 != NativeProfileFor(syntheticGateway) {
 			return transport{}, contracts.Reject(contracts.CodeInvalid, "native smoke profile digest does not match this worker")
 		}
-		recipe = "native_responder=$(cat <<'FACTORY_OFFLINE_PY'\n" + nativeResponder + "FACTORY_OFFLINE_PY\n)\n" + nativeRecipe + "\n" + recipe
+		recipe = "native_gateway=" + strconv.FormatBool(syntheticGateway) + "\n" +
+			"native_responder=$(cat <<'FACTORY_OFFLINE_PY'\n" + nativeResponder + "FACTORY_OFFLINE_PY\n)\n" + nativeRecipe + "\n" + recipe
 	}
 	id := "lima-" + contracts.SHA256([]byte(home + "\x00" + r.Instance + "\x00" + binaryDigest + "\x00" + contracts.SHA256([]byte(recipe))))[:32]
 	return transport{path: path, home: home, instance: r.Instance, id: id, binaryDigest: binaryDigest,
-		nativeProfile: r.NativeProfileSHA256, recipe: recipe,
+		nativeProfile: r.NativeProfileSHA256, recipe: recipe, syntheticGateway: syntheticGateway,
 		env: []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "HOME=" + hostHome, "LIMA_HOME=" + home}}, nil
 }
 
@@ -237,11 +251,27 @@ func (t transport) identity(ctx context.Context) (Identity, error) {
 		return Identity{}, contracts.WithCause(codeSetupRequired, "guest user, cgroup, mount, or SSH preflight failed; verify the disposable VM setup", err)
 	}
 	if !bootPattern.MatchString(values["boot_id"]) || values["guest"] != "ubuntu-24.04" || values["systemd"] != "255" ||
-		values["kernel"] == "" || values["git"] == "" || values["native_profile_sha256"] != t.nativeProfile {
+		values["kernel"] == "" || values["git"] == "" || values["native_profile_sha256"] != t.nativeProfile ||
+		(values["synthetic_gateway"] == "true") != t.syntheticGateway {
 		return Identity{}, contracts.Reject(codeIncompatibleRunner, "guest did not report the prepared Ubuntu/systemd tuple")
 	}
 	return Identity{RunnerID: t.id, BootID: values["boot_id"], LimaVersion: limaVersion, LimaSHA256: t.binaryDigest, RecipeSHA256: contracts.SHA256([]byte(t.recipe)), GuestVersion: values["guest"],
-		GuestKernel: values["kernel"], SystemdVersion: values["systemd"], GitVersion: values["git"], CodexVersion: values["codex"], NativeProfileSHA256: t.nativeProfile}, nil
+		GuestKernel: values["kernel"], SystemdVersion: values["systemd"], GitVersion: values["git"], CodexVersion: values["codex"],
+		NativeProfileSHA256: t.nativeProfile, SyntheticGateway: t.syntheticGateway}, nil
+}
+
+// ValidateLaunchTransport requires a prepared profile and policy pin for the
+// relay. The supervisor checks the evaluated grant before dispatch.
+func (r Runner) ValidateLaunchTransport(request contracts.LaunchRequest) error {
+	if !r.SyntheticGateway && request.ProfileSHA256 == NativeProfileFor(true) {
+		return contracts.Reject(contracts.CodeConflict, "synthetic gateway profile requires the explicit operator transport selection")
+	}
+	if r.SyntheticGateway && (request.Kind != contracts.KindCodexSmoke || request.Prepared == nil ||
+		request.PolicySHA256 == "" || request.ProfileSHA256 != NativeProfileFor(true) ||
+		r.NativeProfileSHA256 != request.ProfileSHA256) {
+		return contracts.Reject(contracts.CodeConflict, "synthetic gateway requires its pinned prepared profile and managed launch policy")
+	}
+	return nil
 }
 
 func (r Runner) Start(ctx context.Context, launch contracts.LaunchInvocation) (contracts.RunnerObservation, error) {
@@ -257,6 +287,9 @@ func (r Runner) Stop(ctx context.Context, launch contracts.LaunchInvocation) (co
 }
 
 func (r Runner) operation(ctx context.Context, operation string, launch contracts.LaunchInvocation) (contracts.RunnerObservation, error) {
+	if err := r.ValidateLaunchTransport(launch.Request); err != nil {
+		return contracts.RunnerObservation{}, err
+	}
 	t, err := r.transport()
 	if err != nil {
 		return contracts.RunnerObservation{}, err

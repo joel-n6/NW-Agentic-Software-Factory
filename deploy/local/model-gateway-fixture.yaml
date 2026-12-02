@@ -39,6 +39,9 @@ routes:
           path: '"/permit" + request.pathAndQuery'
     backendAuth:
       key: dummy-upstream-only
+    transformations:
+      request:
+        replace: '{"content-type":"application/json","accept":"text/event-stream"}'
     retry:
       attempts: 0
       codes: []
@@ -47,3 +50,5 @@ routes:
         /v1/responses: responses
       overrides:
         max_output_tokens: 64
+        service_tier: default
+        store: false

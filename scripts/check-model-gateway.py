@@ -22,9 +22,10 @@ ROUTE = "/v1/responses"
 MODEL = "fixture-model"
 TOOL = {"type": "function", "name": "get_fixture", "parameters": {"type": "object"}}
 REQUEST = {"model": MODEL, "input": "Synthetic request", "tools": [TOOL], "stream": True,
-           "max_output_tokens": 400}
+           "max_output_tokens": 400, "service_tier": "priority", "store": True}
 RAW_REQUEST = json.dumps(REQUEST, indent=2).encode() + b"\n"
-UPSTREAM_REQUEST = {**REQUEST, "max_output_tokens": 64}
+UPSTREAM_REQUEST = {**REQUEST, "max_output_tokens": 64, "service_tier": "default", "store": False}
+UPSTREAM_HEADERS = {"accept", "authorization", "content-length", "content-type", "host"}
 USAGE = {"input_tokens": 18, "output_tokens": 8, "total_tokens": 26,
          "input_tokens_details": {"cached_tokens": 3}, "output_tokens_details": {"reasoning_tokens": 2}}
 EVENTS = [
@@ -76,6 +77,7 @@ class Upstream(FixtureHandler):
             matched = (
                 self.path == ROUTE and json.loads(body) == UPSTREAM_REQUEST
                 and self.headers.get_all("Authorization") == ["Bearer dummy-upstream-only"]
+                and set(map(str.lower, self.headers)) == UPSTREAM_HEADERS
             )
         self.server.calls.append(matched)
         if not matched:
@@ -178,16 +180,20 @@ def authorizer(binary, directory, state, grant, port):
 
 
 @contextmanager
-def gateway(binary, directory, upstream, authorizer):
+def gateway(binary, directory, upstream, authorizer, *, model=MODEL, management=True):
     ports = {}
     reserved = {upstream, authorizer}
-    for name in ("ADMIN", "STATS", "READY", "GATEWAY"):
+    names = ("ADMIN", "STATS", "READY", "GATEWAY") if management else ("GATEWAY",)
+    for name in names:
         while (port := free_port()) in reserved:
             pass
         ports[f"{name}_PORT"] = port
         reserved.add(port)
     template = Path(__file__).resolve().parents[1] / "deploy/local/model-gateway-fixture.yaml"
-    config = template.read_text()
+    config = template.read_text().replace(MODEL, model)
+    if not management:
+        for name in ("ADMIN", "STATS", "READY"):
+            config = config.replace(f'"127.0.0.1:{name}_PORT"', '"off"')
     for name, port in {**ports, "UPSTREAM_PORT": upstream, "AUTHORIZE_PORT": authorizer}.items():
         config = config.replace(name, str(port))
     path = directory / "route.yaml"
@@ -223,7 +229,8 @@ def request(port, token, path=ROUTE, body=RAW_REQUEST, *, allow_truncated=False)
     client = http.client.HTTPConnection("127.0.0.1", port, timeout=4)
     try:
         client.request("POST", path, body=body,
-                       headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
+                       headers={"Authorization": "Bearer " + token, "Content-Type": "application/json",
+                                "OpenAI-Organization": "dummy-worker-organization", "X-API-Key": "dummy-worker-key"})
         response = client.getresponse()
         first = response.readline()
         first_at = time.monotonic()
