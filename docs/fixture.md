@@ -4,6 +4,28 @@ The factory accepts a versioned task manifest for a disposable Git repository. T
 
 This is the F01/F02 evaluation path. It runs on loopback under one trusted operator, without provider accounts, repository credentials, or a tracker. Use the separate [isolated worker fixture](worker-fixture.md) to evaluate supervised process execution. The [local owner socket](operator.md) adds scoped task inspection and worker control. F11 covers the persistent PostgreSQL profile, authorization, and backup and restore. F27 covers factory self-development. [F01](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/6) · [F02](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/7) · [Implementation plan](implementation-plan.md)
 
+## Pinned support matrix
+
+These are the profiles exercised in the linked runbooks. The versions define
+the reproduced configurations. The standalone alpha remains in development.
+
+| Area | Tested configuration and scope |
+| --- | --- |
+| Host and worker | One observed macOS 27.2.1 arm64 host with Lima 2.2.1 and VZ, using the pinned Ubuntu 24.04 arm64 guest. The isolated worker fixture covers deterministic execution, bounded results, and stop proof. [Worker runbook](worker-fixture.md) |
+| Controller and state | Go 1.27.4 and Temporal Go SDK 1.52.0. Temporal CLI 1.10.1 with Server 1.32.2 runs the local SQLite fixture. PostgreSQL 18.7 with Temporal Server and SQL Tool 1.32.2 has a separate cold-restore drill. [Version pins](../deploy/local/versions.env) · [PostgreSQL drill](postgres-recovery.md) |
+| Coding tasks | Codex CLI 0.173.0 on Linux arm64 has a keyless synthetic Responses fixture. One live tool-free `percent.py` task used OpenAI Responses with the observed `gpt-6.2-sol` alias and Agentgateway 1.8.0 in a separate credential-custody guest. That trial covers its exact reviewed request and candidate. [Synthetic delivery](delivery-fixture.md) · [Live result](model-gateway-fixture.md#first-live-gateway-result) |
+| Git and publication | The fixture uses Git with SHA-256 support and hands off a checksummed Git bundle for independent verification and human review. GitHub Issues is the public planning surface. GitHub draft observation and preflight are read-only. Scoped App publication still needs its own trial. [Bundle handoff](delivery-fixture.md) · [Draft tooling](github-draft-observation.md) |
+| Optional task sources | Native manifest intake needs no external tracker. Beads 1.3.4 with Dolt 2.7.3 is qualified for read-only intake on the pinned local SQL setup. Linear is an optional planning projection with its own qualification. [Beads profile](beads-intake.md) · [Linear plan](implementation-plan.md) |
+
+[F11](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/43) still
+requires a clean operator run from a pinned release artifact, installed
+owner controls and durable recovery on the same persistent profile, the
+scoped GitHub draft exercise, support and retention instructions, and a
+measured comparison with manual single-agent work. Distributed artifacts
+need checksums, an SBOM and provenance. Factory self-development and
+subsequent application adoption are separate [F27](implementation-plan.md)
+work.
+
 ## Start the fixture
 
 Use the Go 1.27.4 toolchain, a Git build with SHA-256 support, and Temporal CLI 1.10.1 with Server 1.32.2. The Go dependencies and Temporal versions are pinned in [go.mod](../go.mod) and [versions.env](../deploy/local/versions.env). Run the commands from a fresh checkout in one shell.
@@ -75,7 +97,8 @@ Status includes the artifact's relative path, size, and SHA-256. Evidence lookup
 Use a fresh disposable fixture and the same pinned Temporal server when
 testing [installed ownership](adr/0012-installation-writable-repository-ownership.md).
 Build both binaries from the same reviewed checkout. The installer checks
-the daemon package and its installed-worker protocol before copying it.
+the daemon package, host platform, and installed-worker protocol before
+creating installation state.
 Before starting a poller, create one empty private installation root outside
 every Git checkout.
 
@@ -83,10 +106,23 @@ every Git checkout.
 install_root="$(cd "$run_dir" && pwd -P)/installation"
 mkdir -m 700 "$install_root"
 bin/factory install --root "$install_root" --factoryd "$PWD/bin/factoryd"
+"$install_root/bin/factory" doctor --enrollment "$fixture_dir/enrollment-a.json"
 "$install_root/bin/factory" enroll --enrollment "$fixture_dir/enrollment-a.json" \
   --receipt "$fixture_dir/receipt-a.json"
 "$install_root/bin/factoryd" --enrollment "$fixture_dir/enrollment-a.json"
 ```
+
+Start Temporal with the required retention before running `doctor`. The
+enrollment accepts `localhost:PORT`, `127.0.0.1:PORT`, or `[::1]:PORT`.
+For `localhost`, the controller tries both loopback addresses directly.
+The command reads the installed
+CLI and daemon pins, checks the daemon's host platform and protocol, verifies
+the registry witness and exact Git base, and describes the enrolled Temporal
+namespace and retention. It reports `unclaimed` or `matching-claim`. A
+competing owner fails with `conflict`. Doctor creates no claim, evidence
+directory, receipt, or workflow. Enrollment and polling remain separate steps.
+Release provenance and live worker/provider readiness have their own checks.
+[Worker doctor](worker-fixture.md#prepare-and-inspect)
 
 Use these same installed commands for enrollment and task operations across
 all projects. Each command locates the same registry through its installed
@@ -120,8 +156,9 @@ publish to GitHub or write to a task tracker. See the [complete recovery and
 retention procedure](postgres-recovery.md#keep-a-complete-recovery-set).
 
 Run the installed ownership regression against disposable Git and Temporal
-state. It exercises a linked-worktree race, an independent same-commit clone,
-exact replay after restart, and a raw poller already serving its own task.
+state. It exercises doctor before enrollment, a linked-worktree race, an
+independent same-commit clone, exact replay after restart, and a raw poller
+already serving its own task.
 
 ```sh
 go test -tags integration -run '^TestInstalledOwnership$' -count=1 ./test/integration
