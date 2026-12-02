@@ -134,20 +134,9 @@ func readPrepared(root *os.Root, canonical, key string, wanted binding) (Result,
 		return Result{}, contracts.WithCause(contracts.CodeMissingLineage, "candidate reservation is not available", err)
 	}
 	defer dir.Close()
-	var intent binding
-	if err := readRecord(dir, "intent.json", &intent); err != nil {
-		return Result{}, storageError("candidate reservation has unconfirmed intent", err)
-	}
-	wanted.ObjectFormat = intent.ObjectFormat
-	if intent != wanted || !supportedFormat(intent.ObjectFormat) {
-		return Result{}, contracts.Reject(contracts.CodeConflict, "stored candidate differs from the enrolled launch")
-	}
-	var ready preparation
-	if err := readRecord(dir, "prepared.json", &ready); err != nil {
-		return Result{}, storageError("candidate preparation is unconfirmed", err)
-	}
-	if ready.Binding != intent || !objectID(ready.Tree) {
-		return Result{}, storageError("candidate preparation receipt changed", nil)
+	ready, err := readPreparation(dir, wanted)
+	if err != nil {
+		return Result{}, err
 	}
 	if info, err := dir.Lstat("repo"); err != nil || !info.IsDir() {
 		return Result{}, storageError("prepared candidate checkout is unavailable", err)
@@ -155,7 +144,26 @@ func readPrepared(root *os.Root, canonical, key string, wanted binding) (Result,
 	if err := syncDirectory(dir); err != nil {
 		return Result{}, storageError("cannot confirm candidate preparation durability", err)
 	}
-	return resultAt(filepath.Join(canonical, key, "repo"), intent, intent.BaseRevision, ready.Tree), nil
+	return resultAt(filepath.Join(canonical, key, "repo"), ready.Binding, ready.Binding.BaseRevision, ready.Tree), nil
+}
+
+func readPreparation(dir *os.Root, wanted binding) (preparation, error) {
+	var intent binding
+	if err := readRecord(dir, "intent.json", &intent); err != nil {
+		return preparation{}, storageError("candidate reservation has unconfirmed intent", err)
+	}
+	wanted.ObjectFormat = intent.ObjectFormat
+	if intent != wanted || !supportedFormat(intent.ObjectFormat) {
+		return preparation{}, contracts.Reject(contracts.CodeConflict, "stored candidate differs from the enrolled launch")
+	}
+	var ready preparation
+	if err := readRecord(dir, "prepared.json", &ready); err != nil {
+		return preparation{}, storageError("candidate preparation is unconfirmed", err)
+	}
+	if ready.Binding != intent || !objectID(ready.Tree) {
+		return preparation{}, storageError("candidate preparation receipt changed", nil)
+	}
+	return ready, nil
 }
 
 func resultAt(worktree string, b binding, revision, tree string) Result {

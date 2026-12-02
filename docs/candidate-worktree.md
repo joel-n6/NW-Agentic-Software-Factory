@@ -53,7 +53,22 @@ Inspect reports the enrollment and launch binding, committed candidate ID, and G
 
 Repeating preparation with the exact enrollment and launch returns the original path, base commit, and base tree. It preserves local edits and works after enrollment expiry. To read the current committed candidate, use inspect. A different enrollment for the same launch conflicts. An interrupted preparation stays reserved as unconfirmed for operator reconciliation.
 
-This exercise qualifies local preparation and trusted manual edits. The worker experiment below exercises one reviewed edit, cleanup, and import of the actual fixture result. Running a general builder, importing patches, and publishing candidate bundles remain separate work.
+This exercise covers local preparation and trusted manual edits. The worker experiment below exercises one reviewed edit, cleanup, and import of the actual fixture result.
+
+## Preserve a candidate for independent review
+
+After committing the candidate, capture its full commit ID and request a local snapshot through the same enrollment and builder launch.
+
+```bash
+revision=$(git -C "$worktree" rev-parse --verify 'HEAD^{commit}')
+"$factory" candidate snapshot --root "$lab/attempts" \
+  --enrollment "$lab/pair/enrollment-a.json" --ref "$lab/ref-a.json" \
+  --revision "$revision" > "$lab/snapshot.json"
+```
+
+The returned directory contains `candidate.bundle` and `manifest.json`. The manifest identifies the enrollment, launch, base, commit, tree, Git object format, byte count and SHA-256 checksum. The command bounds the bundle at 64 MiB and restores it into an empty Git object database before publishing the two files together. It checks the single advertised HEAD, object integrity, and base ancestry. Repeating the command for a sealed revision reads and verifies that artifact even after the candidate worktree has advanced or been removed.
+
+The bundle includes the history reachable from the selected commit. Keep it in the enrolled access scope. A reviewer can inspect the same code locally without the original checkout or network access. The snapshot command records no test verdict, review decision, draft PR or approval to share the bundle. The delivery workflow tracks those decisions separately. [Delivery milestone](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/40)
 
 ## Exercise the fixed edit in a disposable worker
 

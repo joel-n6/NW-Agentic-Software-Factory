@@ -14,19 +14,23 @@ import (
 
 func candidateCommand(ctx context.Context, args []string, help io.Writer) (any, error) {
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" {
-		fmt.Fprintln(help, "Usage: factory candidate <prepare|inspect> --enrollment FILE --ref FILE --root DIRECTORY")
+		fmt.Fprintln(help, "Usage: factory candidate <prepare|inspect|snapshot> --enrollment FILE --ref FILE --root DIRECTORY")
+		fmt.Fprintln(help, "Snapshot also requires --revision FULL_COMMIT_ID.")
 		return nil, flag.ErrHelp
 	}
 	action := args[0]
-	if action != "prepare" && action != "inspect" {
+	if action != "prepare" && action != "inspect" && action != "snapshot" {
 		return nil, contracts.Reject(contracts.CodeInvalid, "unknown candidate command")
 	}
 	flags := flag.NewFlagSet(action, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	var enrollmentFile, refFile, root string
+	var enrollmentFile, refFile, root, revision string
 	flags.StringVar(&enrollmentFile, "enrollment", "", "Reviewed repository enrollment JSON")
 	flags.StringVar(&refFile, "ref", "", "Approved launch reference JSON")
 	flags.StringVar(&root, "root", "", "Existing private directory for candidate worktrees")
+	if action == "snapshot" {
+		flags.StringVar(&revision, "revision", "", "Exact candidate commit to seal for review")
+	}
 	if err := flags.Parse(args[1:]); err != nil {
 		if err == flag.ErrHelp {
 			flags.SetOutput(help)
@@ -48,6 +52,9 @@ func candidateCommand(ctx context.Context, args []string, help io.Writer) (any, 
 	}
 	if action == "prepare" {
 		return candidate.Prepare(ctx, root, enrollment, ref)
+	}
+	if action == "snapshot" {
+		return candidate.Snapshot(ctx, root, enrollment, ref, revision)
 	}
 	return candidate.Inspect(ctx, root, enrollment, ref)
 }
