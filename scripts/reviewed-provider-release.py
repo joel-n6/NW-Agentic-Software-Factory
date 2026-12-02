@@ -135,6 +135,9 @@ def verified_release(directory, release_sha, enrollment_path, enrollment_sha):
     require(DIGEST.fullmatch(enrollment_sha) and digest(raw) == enrollment_sha, "spend terms approval digest mismatch")
     release, enrollment = NATIVE["decode"](release_raw), NATIVE["decode"](raw)
     route, egress = transport(directory, release["peer"], release["listen"], release["callback"])
+    assets = {"route.yaml": sealed_bytes(directory / "route.yaml"),
+              "issuer.pem": sealed_bytes(directory / "roots.pem"),
+              "upstream.token": sealed_bytes(directory / "upstream.token", 512)}
     pinned = profiles(release["builder_home"], release["gateway_home"])
     require(release["schema_version"] == 1 and release["provider"] == HOST and release["route"] == GATEWAY["ROUTE"]
             and release["model"] == NATIVE["MODEL"] and OBSERVED_MODEL.fullmatch(release["observed_model"])
@@ -143,10 +146,10 @@ def verified_release(directory, release_sha, enrollment_path, enrollment_sha):
             and measured_binary(release["authorizer"]) == release["authorizer_sha256"]
             and measured_binary(release["lima"]) == release["lima_sha256"]
             and all(release[key] == hash for key, hash in pinned.items())
-            and sealed_bytes(directory / "route.yaml") == route and digest(route) == release["host_route_sha256"]
+            and assets["route.yaml"] == route and digest(assets["route.yaml"]) == release["host_route_sha256"]
             and sealed_bytes(directory / "egress.json") == egress and digest(egress) == release["egress_profile_sha256"]
-            and digest(sealed_bytes(directory / "roots.pem")) == release["tls_peer_policy_sha256"]
-            and digest(sealed_bytes(directory / "upstream.token", 512)) == release["upstream_credential_sha256"],
+            and digest(assets["issuer.pem"]) == release["tls_peer_policy_sha256"]
+            and digest(assets["upstream.token"]) == release["upstream_credential_sha256"],
             "release files, executable pins or fixed transport differ from approval")
     q, terms = enrollment["reviewed_quote"], enrollment["terms"]
     require(not enrollment.get("preview_only") and enrollment["reviewed_files"] == {
@@ -159,7 +162,7 @@ def verified_release(directory, release_sha, enrollment_path, enrollment_sha):
     expiry = datetime.fromisoformat(terms["expires_at"].replace("Z", "+00:00"))
     seconds = (expiry - datetime.now(timezone.utc)).total_seconds()
     require(0 < seconds <= 600, "quote must end within the next ten minutes")
-    return release, enrollment, egress, expiry
+    return release, enrollment, egress, expiry, assets
 
 
 def terminal_receipt(directory, enrollment):
@@ -209,7 +212,8 @@ def activate(args):
     directory = private_directory(args.directory)
     pool, review = private_directory(args.pool), private_directory(args.review_dir)
     require(not os.path.lexists(directory / "terminal-receipt.json"), "remove the stale terminal receipt before approval")
-    release, enrollment, _, expiry = verified_release(directory, args.release_sha256, args.enrollment, args.enrollment_sha256)
+    release, enrollment, _, expiry, assets = verified_release(
+        directory, args.release_sha256, args.enrollment, args.enrollment_sha256)
     guest_expiry = int(expiry.timestamp())
     lima = release["lima"]
     require(subprocess.check_output([lima, "--version"], timeout=5).strip() == b"limactl version 2.2.1", "unexpected Lima release")
@@ -241,7 +245,7 @@ def activate(args):
             with LINUX["supervised_linux"](directory, builder, builder_home, Path(release["gateway"]), RELAY,
                     release["callback"], GATEWAY, NATIVE, None, None,
                     custodian=(gateway, gateway_home, None), approved=release,
-                    lease_expiry=guest_expiry) as (port, compartment):
+                    lease_expiry=guest_expiry, approved_assets=assets) as (port, compartment):
                 print(json.dumps({"address": f"127.0.0.1:{port}", "review_socket": str(review / "review.sock"),
                                   "expires_at": expiry.isoformat(), "release_sha256": args.release_sha256}), flush=True)
                 while time.time() < guest_expiry:
