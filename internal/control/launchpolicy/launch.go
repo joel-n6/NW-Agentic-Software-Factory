@@ -44,13 +44,19 @@ func AuthorizeFacts(ctx context.Context, grant policy.Grant, facts policy.Facts)
 // InspectVerification builds policy facts after the candidate package verifies
 // the reviewed commit and exact fixture blob. It selects no native harness.
 func InspectVerification(request contracts.LaunchRequest, identity lima.Identity, now time.Time) (policy.Facts, error) {
+	return InspectVerificationFor(request, identity, now, lima.CandidateCheckSHA256())
+}
+
+// InspectVerificationFor binds the independently configured approved check.
+func InspectVerificationFor(request contracts.LaunchRequest, identity lima.Identity, now time.Time, approvedCheckSHA256 string) (policy.Facts, error) {
 	in, err := request.Invocation()
 	if err != nil {
 		return policy.Facts{}, err
 	}
 	check := request.Verification
-	if check == nil || request.PolicySHA256 != policy.Digest() || check.CheckSHA256 != lima.CandidateCheckSHA256() ||
-		identity.RunnerID != request.RunnerID || identity.BootID != request.BootID || identity.NativeProfileSHA256 != "" || identity.SyntheticGateway {
+	if check == nil || request.PolicySHA256 != policy.Digest() || check.CheckSHA256 != approvedCheckSHA256 ||
+		identity.RunnerID != request.RunnerID || identity.BootID != request.BootID || identity.NativeProfileSHA256 != "" ||
+		identity.SyntheticGateway || identity.ReviewedGateway || identity.PublicTaskGateway {
 		return policy.Facts{}, contracts.Reject(contracts.CodeConflict, "candidate check differs from its reviewed policy, definition or runner")
 	}
 	digest, err := contracts.Digest(check)
@@ -73,7 +79,9 @@ func Inspect(request contracts.LaunchRequest, manifest profiles.Manifest, identi
 		return policy.Facts{}, err
 	}
 	if !contracts.IsNativeKind(request.Kind) || (request.Kind == contracts.KindReviewedCodex) != identity.ReviewedGateway ||
-		request.Prepared == nil ||
+		(request.Kind == contracts.KindPublicTaskCodex) != identity.PublicTaskGateway ||
+		request.Prepared == nil || (request.PublicTask != nil && request.PublicTask.Model != identity.PublicTaskModel) ||
+		manifest.ModelRoute.Model != request.NativeModel() || !lima.PreparedModelMatches(request.Prepared.ConfigSHA256, request.NativeModel()) ||
 		request.PolicySHA256 != policy.Digest() || manifest.PolicySHA256 != request.PolicySHA256 ||
 		manifest.Launch != request.Ref || manifest.Digest != request.Prepared.ManifestSHA256 ||
 		manifest.SubjectRevision != request.Prepared.SubjectRevision || manifest.MCPRoute != profiles.MCPDisabled ||
@@ -87,7 +95,7 @@ func Inspect(request contracts.LaunchRequest, manifest profiles.Manifest, identi
 	effect := policy.FixtureEffect()
 	if identity.ReviewedGateway {
 		effect = policy.ReviewedGatewayEffect()
-	} else if identity.SyntheticGateway {
+	} else if identity.SyntheticGateway || identity.PublicTaskGateway {
 		effect = policy.SyntheticGatewayEffect()
 	}
 	return policy.Facts{

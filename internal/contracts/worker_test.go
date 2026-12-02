@@ -16,7 +16,7 @@ func TestNativeEffectiveProfileRequiresObservedLimits(t *testing.T) {
 		Route: NativeEffectRoute{Protocol: "openai-responses", Transport: "http", Upstream: "http://127.0.0.1:1234/v1", AuthMode: "synthetic-bearer", Authority: "loopback"},
 		MCP:   NativeMCPDenyAll{Mode: "disabled", Servers: []string{}, Tools: []string{}, Schemas: []string{}, Resources: []string{}},
 	}
-	if !effective.valid() {
+	if !effective.valid(CodexSmokeModel) {
 		t.Fatal("complete observed limits refused")
 	}
 	for name, change := range map[string]func(*NativeProfileReadback){
@@ -29,7 +29,7 @@ func TestNativeEffectiveProfileRequiresObservedLimits(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			changed := effective
 			change(&changed)
-			if changed.valid() {
+			if changed.valid(CodexSmokeModel) {
 				t.Fatal("incomplete or different effective profile accepted")
 			}
 		})
@@ -61,5 +61,15 @@ func TestDeterministicLaunchRetainsOriginalCanonicalIdentity(t *testing.T) {
 	native, err := request.Invocation()
 	if err != nil || native.RequestDigest == got.RequestDigest || native.UnitName != got.UnitName {
 		t.Fatalf("native profile failed to distinguish the request without changing its launch key: %+v %v", native, err)
+	}
+}
+
+func TestProviderCompletionMatchesPinnedModel(t *testing.T) {
+	if !matchesProviderModel(CodexSmokeModel, CodexSmokeModel+"-2026-11-20") ||
+		!matchesProviderModel(PublicTaskLunaModel, PublicTaskLunaModel) ||
+		matchesProviderModel(PublicTaskLunaModel, CodexSmokeModel) ||
+		matchesProviderModel(CodexSmokeModel, PublicTaskLunaModel) ||
+		matchesProviderModel(PublicTaskLunaModel, PublicTaskLunaModel+"-2026-11-20") {
+		t.Fatal("provider completion model does not match its measured request")
 	}
 }

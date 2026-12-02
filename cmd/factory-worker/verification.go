@@ -20,7 +20,7 @@ func prepareVerification(ctx context.Context, runner *lima.Runner, request contr
 	if err := jsoninput.Load(enrollmentFile, &enrollment); err != nil {
 		return policy.Facts{}, err
 	}
-	source, err := candidate.VerificationInput(ctx, root, enrollment, request)
+	source, err := candidate.VerificationInputFor(ctx, root, enrollment, request, runner.PythonCheck)
 	if err != nil {
 		return policy.Facts{}, err
 	}
@@ -28,7 +28,7 @@ func prepareVerification(ctx context.Context, runner *lima.Runner, request contr
 	if err != nil {
 		return policy.Facts{}, err
 	}
-	facts, err := launchpolicy.InspectVerification(request, identity, time.Now().UTC())
+	facts, err := launchpolicy.InspectVerificationFor(request, identity, time.Now().UTC(), runner.ExpectedCandidateCheckSHA256())
 	if err != nil {
 		return policy.Facts{}, err
 	}

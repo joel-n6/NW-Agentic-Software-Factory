@@ -12,6 +12,7 @@ const (
 	KindFixture              = "deterministic-fixture"
 	KindCodexSmoke           = "codex-smoke-offline"
 	KindReviewedCodex        = "codex-reviewed-responses"
+	KindPublicTaskCodex      = "codex-public-task-responses"
 	ReviewedOutputTokenLimit = 512
 	ReviewedArtifactLimit    = 8 * 1024
 	CodexSmokeModel          = "gpt-6.2-sol"
@@ -72,6 +73,7 @@ type LaunchRequest struct {
 	ProfileSHA256  string           `json:"profile_sha256,omitempty"`
 	Prepared       *PreparedProfile `json:"prepared_profile,omitempty"`
 	PolicySHA256   string           `json:"policy_sha256,omitempty"`
+	PublicTask     *PublicTaskInput `json:"public_task,omitempty"`
 
 	Candidate    *CandidateBinding `json:"candidate,omitempty"`
 	Verification *CandidateCheck   `json:"verification,omitempty"`
@@ -116,7 +118,7 @@ func (r LaunchRequest) Validate() error {
 		if r.ProfileSHA256 != "" || r.Prepared != nil {
 			return Reject(CodeInvalid, "deterministic fixture does not select a native profile")
 		}
-	case KindCodexSmoke, KindReviewedCodex:
+	case KindCodexSmoke, KindReviewedCodex, KindPublicTaskCodex:
 		if !IsDigest(r.ProfileSHA256) || (r.Prepared != nil && !r.Prepared.valid()) {
 			return Reject(CodeInvalid, "native smoke requires an exact profile digest")
 		}
@@ -132,8 +134,20 @@ func (r LaunchRequest) Validate() error {
 	if r.Kind != KindCandidateEdit && r.Candidate != nil {
 		return Reject(CodeInvalid, "candidate binding requires the candidate edit fixture")
 	}
-	if r.Kind == KindReviewedCodex && (r.PolicySHA256 == "" || r.FixtureSeconds != 0) {
+	if IsProposalKind(r.Kind) && (r.PolicySHA256 == "" || r.FixtureSeconds != 0) {
 		return Reject(CodeInvalid, "reviewed Responses launch requires a managed policy")
+	}
+	if (r.Kind == KindPublicTaskCodex) != (r.PublicTask != nil) {
+		return Reject(CodeConflict, "only an explicitly selected public task launch may carry task input")
+	}
+	if r.PublicTask != nil {
+		repair := r.Ref.StepID == "builder-repair" && r.Ref.AttemptID == "two" && r.Ref.LaunchID == "public-file"
+		if (r.PublicTask.Repair != nil) != repair {
+			return Reject(CodeConflict, "public task repair must use its scheduled second builder launch")
+		}
+		if err := r.PublicTask.Validate(); err != nil {
+			return err
+		}
 	}
 	if r.Verification != nil && (r.Kind != KindFixture || r.FixtureSeconds != 0 ||
 		!r.Verification.valid(r.Ref) || !IsDigest(r.PolicySHA256)) {
@@ -156,7 +170,11 @@ const ReviewedClampPrompt = "Propose one change to the public fixture percent.py
 	"as raw UTF-8 Python with a trailing LF. No Markdown fences, commentary, other files, or tool calls."
 
 func IsNativeKind(kind string) bool {
-	return kind == KindCodexSmoke || kind == KindReviewedCodex
+	return kind == KindCodexSmoke || IsProposalKind(kind)
+}
+
+func IsProposalKind(kind string) bool {
+	return kind == KindReviewedCodex || kind == KindPublicTaskCodex
 }
 
 // LaunchAuthorization is the independently evaluated allow decision for one
@@ -343,6 +361,14 @@ type ProviderUsage struct {
 }
 
 var providerModel = regexp.MustCompile(`^` + regexp.QuoteMeta(CodexSmokeModel) + `(-[0-9]{4}-[0-9]{2}-[0-9]{2})?$`)
+
+func matchesProviderModel(expected, observed string) bool {
+	if expected == PublicTaskLunaModel {
+		return observed == expected
+	}
+	return expected == CodexSmokeModel && providerModel.MatchString(observed)
+}
+
 var providerCorrelation = regexp.MustCompile(`^(req|resp)_[A-Za-z0-9_-]{1,120}$`)
 
 func (o RunnerObservation) Validate(in LaunchInvocation) error {
@@ -420,14 +446,15 @@ func (o RunnerObservation) validateNative(in LaunchInvocation) error {
 		(in.Request.Prepared != nil && (o.State == LaunchRunning || n.Result != nil) && !n.FilesVerified) {
 		return Reject(CodeConflict, "prepared native evidence does not match the verified launched files")
 	}
+	model := in.Request.NativeModel()
 	if e := n.EffectiveProfile; e != nil && (!n.FilesVerified || e.ManifestSHA256 != n.Prepared.ManifestSHA256 ||
-		e.ConfigSHA256 != n.Prepared.ConfigSHA256 || !e.valid()) {
+		e.ConfigSHA256 != n.Prepared.ConfigSHA256 || !e.valid(model)) {
 		return Reject(CodeConflict, "effective native profile does not match the verified fixture")
 	}
 	if p := n.ProviderResult; p != nil {
-		if in.Request.Kind != KindReviewedCodex || n.Result != nil || n.EffectiveProfile == nil || n.EffectiveProfile.Route.Authority != "host-gateway" ||
+		if !IsProposalKind(in.Request.Kind) || n.Result != nil || n.EffectiveProfile == nil || n.EffectiveProfile.Route.Authority != "host-gateway" ||
 			o.State != LaunchExited || o.ExitCode == nil || *o.ExitCode != 0 || !n.CompanionAbsent || n.CompanionInvocationID == "" ||
-			len(p.Artifact) < 1 || len(p.Artifact) > ReviewedArtifactLimit || !utf8.Valid(p.Artifact) || p.ArtifactSHA256 != SHA256(p.Artifact) || !providerModel.MatchString(p.Model) ||
+			len(p.Artifact) < 1 || len(p.Artifact) > ReviewedArtifactLimit || !utf8.Valid(p.Artifact) || p.ArtifactSHA256 != SHA256(p.Artifact) || !matchesProviderModel(model, p.Model) ||
 			!strings.HasPrefix(p.RequestID, "req_") || !providerCorrelation.MatchString(p.RequestID) ||
 			!strings.HasPrefix(p.ResponseID, "resp_") || !providerCorrelation.MatchString(p.ResponseID) ||
 			(p.Usage != nil && (p.Usage.InputTokens < 0 || p.Usage.InputTokens > 2_000_000 || p.Usage.OutputTokens < 0 || p.Usage.OutputTokens > ReviewedOutputTokenLimit ||
@@ -446,11 +473,11 @@ func (o RunnerObservation) validateNative(in LaunchInvocation) error {
 
 var nativePort = regexp.MustCompile(`^[1-9][0-9]{0,4}$`)
 
-func (e NativeProfileReadback) valid() bool {
+func (e NativeProfileReadback) valid(model string) bool {
 	portText, ok := strings.CutPrefix(e.Route.Upstream, "http://127.0.0.1:")
 	portText, suffix := strings.CutSuffix(portText, "/v1")
 	return ok && suffix && nativePort.MatchString(portText) && (len(portText) < 5 || portText <= "65535") &&
-		e.HarnessVersion == CodexSmokeVersion && e.HarnessSHA256 == CodexSmokeSHA256 && e.Model == CodexSmokeModel &&
+		e.HarnessVersion == CodexSmokeVersion && e.HarnessSHA256 == CodexSmokeSHA256 && e.Model == model &&
 		e.DeclaredUpstream == "https://api.openai.com/v1" && e.ApprovalPolicy == "never" && e.Sandbox == "read-only" &&
 		slices.Equal(e.SkillAliases, []string{"factory-review", "project-review"}) &&
 		e.NetworkAccess != nil && !*e.NetworkAccess && e.HooksDisabled && e.ShellDisabled && e.ExtensionsDisabled &&

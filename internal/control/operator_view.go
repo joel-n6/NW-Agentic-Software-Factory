@@ -83,6 +83,8 @@ func operatorWork(m contracts.Manifest, a contracts.Admission, now time.Time) co
 		w.State, w.Reason = "stopping", "cancellation was requested; stop proof is pending"
 	case "FINALIZING":
 		w.State, w.Reason = "running", "the admitted workflow is recording the reviewed handoff"
+	case contracts.DeliveryWaitingPlan:
+		w.State, w.Reason = "waiting-for-input", "the public-file builder needs an approved launch plan"
 	case "WAITING_CLARIFICATION":
 		w.State, w.Reason = "waiting-for-input", "the verified candidate needs an owner clarification"
 	case "WAITING_DECISION":
@@ -131,6 +133,11 @@ func projectDeliveryWork(w *contracts.OperatorWork, d *contracts.DeliveryProgres
 		w.EvidenceSHA256 = d.Receipt.EvidenceSHA256
 	}
 	switch d.State {
+	case contracts.DeliveryWaitingPlan:
+		w.Deadline = &d.Call.Deadline
+		if now.Before(d.Call.Deadline) {
+			w.PermittedNextActions = []string{"prepare-attempt", "cancel"}
+		}
 	case "WAITING_CLARIFICATION":
 		if d.Question == nil {
 			return

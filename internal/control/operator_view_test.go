@@ -89,3 +89,19 @@ func TestOperatorWorkLabelsHandoffAsRecordedAfterArtifactLoss(t *testing.T) {
 		t.Fatalf("summary misstated the recorded handoff as current artifact availability: %+v", view)
 	}
 }
+
+func TestOperatorWorkShowsPlanWaitBeforeDispatch(t *testing.T) {
+	now := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	wait := &contracts.DeliveryProgress{State: contracts.DeliveryWaitingPlan,
+		Call: contracts.DeliveryCall{Stage: contracts.DeliveryBuild, Deadline: now.Add(time.Minute)}}
+	a := contracts.Admission{State: wait.State, Delivery: wait}
+	view := operatorWork(contracts.Manifest{}, a, now)
+	if view.State != "waiting-for-input" || view.Deadline == nil || !view.Deadline.Equal(wait.Call.Deadline) ||
+		!slices.Equal(view.PermittedNextActions, []string{"prepare-attempt", "cancel"}) {
+		t.Fatalf("plan wait did not expose correct authority: %+v", view)
+	}
+	expired := operatorWork(contracts.Manifest{}, a, wait.Call.Deadline)
+	if len(expired.PermittedNextActions) != 0 {
+		t.Fatalf("expired plan wait offered an effect: %+v", expired)
+	}
+}

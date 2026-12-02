@@ -10,6 +10,7 @@ import (
 const (
 	MaxFixtureGitBundle = 16 * 1024
 	fixtureConfig       = "bb8a557585b2141402fcbd51b00b27644c2ed38c2224e19aa3141fbd69a86435"
+	lunaFixtureConfig   = "7313133b932235e2579bfac625b56cac015d099c9435b5462dfc57ac3a068093"
 	fixtureSubject      = "1bce7fdb35185a5454b6f4a83fd168768298213c7bec66e0773ffa957268e37d"
 )
 
@@ -38,6 +39,12 @@ func SupportsPreparedFixture(subject string, revision int) bool {
 	return ok && pin.profileRevision == revision
 }
 
+// PreparedModelMatches binds a compiler config revision to the observed route.
+func PreparedModelMatches(config, model string) bool {
+	return (model == contracts.CodexSmokeModel && config == fixtureConfig) ||
+		(model == contracts.PublicTaskLunaModel && config == lunaFixtureConfig)
+}
+
 // PreparedPayload is populated only from the verified compiler snapshot and
 // the closed synthetic fixture. It is never stored in a lifecycle receipt.
 type PreparedPayload struct {
@@ -55,7 +62,7 @@ func (p *PreparedPayload) Validate(want *contracts.PreparedProfile) error {
 	pin, ok := preparedFixtures[want.SubjectRevision]
 	if !ok || len(p.GitBundle) > MaxFixtureGitBundle || contracts.SHA256(p.GitBundle) != pin.bundleSHA256 || len(p.Files) != 4 ||
 		contracts.SHA256([]byte(p.Files["config.toml"])) != want.ConfigSHA256 || len(p.Files["config.toml"]) > 4096 ||
-		want.ConfigSHA256 != fixtureConfig {
+		(want.ConfigSHA256 != fixtureConfig && want.ConfigSHA256 != lunaFixtureConfig) {
 		return contracts.Reject(contracts.CodeConflict, "prepared payload does not match the pinned synthetic launch")
 	}
 	for name, digest := range map[string]string{

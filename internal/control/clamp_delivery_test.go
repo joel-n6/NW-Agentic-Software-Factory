@@ -53,7 +53,7 @@ func TestDeliverySignalFencesNativeStartWhilePlanIsMissing(t *testing.T) {
 			}, 0)
 			ctx = active
 		}
-		return builder.Proposal(ctx, call, ref, action)
+		return builder.Proposal(ctx, call, ref, action, "")
 	})
 	d := ClampDelivery{Enrollment: e, CandidateRoot: candidateRoot, Builder: watched}
 	act := activities.Delivery{Runner: d, Scope: e.Scope, ConfigSHA256: e.Delivery.ConfigSHA256, BaseRevision: e.BaseRevision}
@@ -91,7 +91,7 @@ func TestDeliverySignalFencesNativeStartWhilePlanIsMissing(t *testing.T) {
 	if p.Receipt.EvidenceSHA256 != wanted {
 		t.Fatalf("workflow stop was not bound to the worker fence: %+v", p.Receipt)
 	}
-	replayed, err := builder.Proposal(t.Context(), p.Call, ref, contracts.DeliveryCancel)
+	replayed, err := builder.Proposal(t.Context(), p.Call, ref, contracts.DeliveryCancel, "")
 	if err != nil || replayed.NoDispatch == nil {
 		t.Fatalf("owner restart could not read the no-dispatch fence: %+v %v", replayed, err)
 	}
@@ -140,13 +140,13 @@ func TestClampRepairRejectsIdenticalBlobBeforeWritingAnotherCommit(t *testing.T)
 
 type clampBuilderFunc func(context.Context, contracts.DeliveryCall, contracts.LaunchRef, string) (ClampProposal, error)
 
-func (f clampBuilderFunc) Proposal(ctx context.Context, call contracts.DeliveryCall, ref contracts.LaunchRef, action string) (ClampProposal, error) {
+func (f clampBuilderFunc) Proposal(ctx context.Context, call contracts.DeliveryCall, ref contracts.LaunchRef, action, _ string) (ClampProposal, error) {
 	return f(ctx, call, ref, action)
 }
 
 type clampTestBuilder struct{ artifact candidate.ProposalArtifact }
 
-func (b clampTestBuilder) Proposal(context.Context, contracts.DeliveryCall, contracts.LaunchRef, string) (ClampProposal, error) {
+func (b clampTestBuilder) Proposal(context.Context, contracts.DeliveryCall, contracts.LaunchRef, string, string) (ClampProposal, error) {
 	return ClampProposal{Artifact: &b.artifact}, nil
 }
 

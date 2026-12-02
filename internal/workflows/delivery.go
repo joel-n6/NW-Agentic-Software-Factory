@@ -16,6 +16,7 @@ const (
 	DeliveryControlSignal         = "delivery-control"
 	DeliveryDecisionDeadlineQuery = "delivery-decision-deadline"
 	DeliveryClarificationUpdate   = "delivery-clarification"
+	DeliveryPlanWaitChange        = "public-file-plan-wait"
 )
 
 // Delivery drives a bounded attempt followed by at most one explicitly
@@ -171,22 +172,51 @@ func Delivery(ctx workflow.Context, in contracts.FixtureInput) (contracts.Delive
 		now := workflow.Now(ctx).UTC()
 		return contracts.DeliveryCall{Scope: m.Scope, Run: run, RequestSHA256: in.RequestDigest,
 			ConfigSHA256: in.Enrollment.Delivery.ConfigSHA256, BaseRevision: m.BaseRevision,
+			File: in.Enrollment.Delivery.File, TaskSHA256: in.Enrollment.Delivery.TaskSHA256,
 			Stage: stage, Attempt: attempt, IssuedAt: now, Deadline: minTime(now.Add(contracts.DeliveryStageWindow), deadline),
 			Predecessor: predecessor, Candidate: candidate, Decision: authority}
+	}
+	planWait := in.Enrollment.Delivery.TaskSHA256 != "" &&
+		workflow.GetVersion(ctx, DeliveryPlanWaitChange, workflow.DefaultVersion, 1) == 1
+	startCtx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+		StartToCloseTimeout: 25 * time.Second, ScheduleToCloseTimeout: 80 * time.Second,
+		RetryPolicy: &temporal.RetryPolicy{MaximumAttempts: 1},
+	})
+	finishWithoutDispatch := func(call contracts.DeliveryCall, cancel bool) {
+		digest, _ := contracts.Digest(call)
+		outcome, reason := contracts.DeliveryRejected, "plan window elapsed before dispatch:"
+		progress.State = "FAILED"
+		if cancel {
+			outcome, reason = contracts.DeliveryStopped, "cancel recorded before dispatch:"
+			progress.State, progress.CancellationRequested = "STOPPED", true
+		}
+		progress.Receipt = &contracts.DeliveryStageResult{CallSHA256: digest, Outcome: outcome,
+			EvidenceSHA256: contracts.SHA256([]byte(reason + digest)), Candidate: call.Candidate}
+		if call.Stage == contracts.DeliveryBuild {
+			progress.Receipt.Candidate = ""
+		}
 	}
 	execute := func(call contracts.DeliveryCall) error {
 		progress = contracts.DeliveryProgress{Call: call, State: "RUNNING", Clarifications: progress.Clarifications}
 		drain()
 		if cancelled {
-			// At this point no Activity for this exact stage was scheduled.
-			digest, _ := contracts.Digest(call)
-			progress.State, progress.CancellationRequested = "STOPPED", true
-			progress.Receipt = &contracts.DeliveryStageResult{CallSHA256: digest, Outcome: contracts.DeliveryStopped,
-				EvidenceSHA256: contracts.SHA256([]byte("cancel recorded before dispatch:" + digest)), Candidate: call.Candidate}
-			if call.Stage == contracts.DeliveryBuild {
-				progress.Receipt.Candidate = ""
-			}
+			finishWithoutDispatch(call, true)
 			return nil
+		}
+		planSHA256 := ""
+		if planWait && call.Stage == contracts.DeliveryBuild {
+			progress.State = contracts.DeliveryWaitingPlan
+			var err error
+			planSHA256, err = awaitDeliveryPlan(ctx, call, func() bool { return cancelled })
+			if err != nil {
+				return err
+			}
+			drain()
+			if cancelled || !workflow.Now(ctx).Before(call.Deadline) || planSHA256 == "" {
+				finishWithoutDispatch(call, cancelled)
+				return nil
+			}
+			progress.State = "RUNNING"
 		}
 		action := contracts.DeliveryStart
 		fenceable := call.Stage == contracts.DeliveryBuild || call.Stage == contracts.DeliveryVerify
@@ -194,9 +224,12 @@ func Delivery(ctx workflow.Context, in contracts.FixtureInput) (contracts.Delive
 			var result contracts.DeliveryStageResult
 			reconcile = false
 			startedBeforeDeadline := workflow.Now(ctx).Before(call.Deadline)
-			future := workflow.ExecuteActivity(activityCtx, DeliveryActivity, contracts.DeliveryStep{
-				Call: call, Action: action,
-			})
+			stepCtx := activityCtx
+			step := contracts.DeliveryStep{Call: call, Action: action}
+			if action == contracts.DeliveryStart && planSHA256 != "" {
+				stepCtx, step.PlanSHA256 = startCtx, planSHA256
+			}
+			future := workflow.ExecuteActivity(stepCtx, DeliveryActivity, step)
 			if action == contracts.DeliveryStart && fenceable {
 				if err := workflow.Await(ctx, func() bool { return cancelled || future.IsReady() }); err != nil {
 					return err
@@ -352,7 +385,18 @@ func Delivery(ctx workflow.Context, in contracts.FixtureInput) (contracts.Delive
 			} else {
 				previousCandidate = result.Candidate
 				attempt++
-				call = next(contracts.DeliveryBuild, attempt, result.EvidenceSHA256, result.Candidate, decision)
+				repair := next(contracts.DeliveryBuild, attempt, result.EvidenceSHA256, result.Candidate, decision)
+				if repair.TaskSHA256 != "" {
+					switch {
+					case call.Stage == contracts.DeliveryVerify && result.Outcome == contracts.DeliveryRejected:
+						repair.RepairReason = contracts.RepairVerificationRejected
+					case call.Stage == contracts.DeliveryReview && result.Outcome == contracts.DeliveryAccepted:
+						repair.RepairReason = contracts.RepairOwnerRevision
+					default:
+						return contracts.DeliveryResult{Progress: progress}, rejected(contracts.Reject(contracts.CodeConflict, "no eligible public task repair evidence"))
+					}
+				}
+				call = repair
 			}
 		}
 	}

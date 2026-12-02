@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/lima"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 )
 
@@ -43,5 +44,41 @@ func TestClampDeliveryBindsExactReviewedSource(t *testing.T) {
 				t.Fatalf("expected exact source conflict, got %v", err)
 			}
 		})
+	}
+}
+
+func TestPublicTaskSelectsOnlyItsIndependentlyReviewedWorkerPair(t *testing.T) {
+	check := contracts.PythonCLICheck{SchemaVersion: contracts.Version, File: "minutes.py",
+		Cases: []contracts.PythonCLICase{{Stdin: "1\n", ExpectedStdout: "1\n"}}}
+	digest, err := check.Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := contracts.PublicFileTask{SchemaVersion: contracts.Version, File: check.File,
+		PreimageSHA256: contracts.SHA256([]byte("old file")), Instructions: "Round up.", CheckSHA256: digest}
+	cfg := ClampDeliveryConfig{Task: &task, Native: lima.WorkerConfig{
+		PublicTaskGateway: true, NativeProfileSHA256: lima.PublicTaskNativeProfileSHA256()},
+		Verifier: lima.WorkerConfig{PythonCheck: &check}}
+	expected, _ := contracts.Digest(task)
+	target, err := cfg.taskTarget()
+	if err != nil || target.TaskSHA256 != expected || target.File != task.File {
+		t.Fatalf("approved task differs from its target: %+v (%v)", target, err)
+	}
+	for _, modify := range []func(*ClampDeliveryConfig){
+		func(c *ClampDeliveryConfig) { c.Native.ReviewedGateway = true },
+		func(c *ClampDeliveryConfig) { c.Task = nil },
+		func(c *ClampDeliveryConfig) { c.Verifier.PythonCheck = nil },
+		func(c *ClampDeliveryConfig) { wrong := *c.Task; wrong.File = "other.py"; c.Task = &wrong },
+		func(c *ClampDeliveryConfig) {
+			wrong := *c.Verifier.PythonCheck
+			wrong.Cases = []contracts.PythonCLICase{{Stdin: "1\n", ExpectedStdout: "0\n"}}
+			c.Verifier.PythonCheck = &wrong
+		},
+	} {
+		wrong := cfg
+		modify(&wrong)
+		if _, err := wrong.taskTarget(); err == nil {
+			t.Fatal("accepted a substituted task runner or independent check")
+		}
 	}
 }
