@@ -1,5 +1,6 @@
-"""Read back concurrent prepared home and cache isolation in a disposable Lima guest."""
+"""Check concurrent prepared worker isolation in a disposable Lima guest."""
 
+import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
@@ -11,7 +12,33 @@ import time
 from uuid import uuid4
 
 
-def check(lab):
+REPO = Path(__file__).resolve().parent.parent
+PEER_RECEIPT = "FACTORY_NAMED_PEER_OPEN_EACCES"
+MARKER = ".cache/factory-prepared-scope"
+
+
+def probe_binary(root, env):
+    """Embed only a named file read into the exact mounted worker preflight."""
+    native = REPO / "internal/adapters/lima/native.py"
+    probe = Path(__file__).with_name("prepared-peer-probe.py").read_text()
+    recipe = native.read_text()
+    preflight = '    print("FACTORY_EFFECTIVE_PROFILE " + encoded, file=sys.stderr, flush=True)\n'
+    assert recipe.count(preflight) == 1 and recipe.count("def mounted(") == 1
+    addition = ('    if not verify_fixture_peer_marker(work, backing):\n'
+                '        return 1\n'
+                f'    print("{PEER_RECEIPT}", file=sys.stderr, flush=True)\n')
+    replacement = root / "native.py"
+    replacement.write_text(recipe.replace("def mounted(", probe + "\n\ndef mounted(")
+                           .replace(preflight, preflight + addition))
+    overlay = root / "overlay.json"
+    overlay.write_text(json.dumps({"Replace": {str(native): str(replacement)}}))
+    binary = root / "factory-worker"
+    subprocess.run(["go", "build", "-mod=readonly", "-overlay", overlay, "-o", binary, "./cmd/factory-worker"],
+                   cwd=REPO, env=env | {"GOENV": "off", "GOWORK": "off"}, check=True, timeout=180)
+    return binary
+
+
+def check(lab, probe_peer):
     factory, worker = (lab / "bin" / name for name in ("factory", "factory-worker"))
     profile_fixture = Path(__file__).with_name("check-native-profile-fixture.py")
     config = json.loads((lab / "config.json").read_text())
@@ -92,16 +119,18 @@ def check(lab):
             ]
             assert active[0]["unit_name"] != active[1]["unit_name"]
             assert active[0]["observation"]["invocation_id"] != active[1]["observation"]["invocation_id"]
+            backings = []
             for index, receipt in enumerate(active):
                 unit = receipt["unit_name"]
                 backing = f"/var/lib/factory-worker/{unit.removesuffix('.service')}/work"
+                backings.append(Path(backing))
                 bindings = guest("systemctl", "show", "--property=BindPaths", "--value", unit)
                 masks = guest("systemctl", "show", "--property=InaccessiblePaths", "--value", unit)
                 assert f"{backing}:/run/factory-work".encode() in bindings
                 assert b"/var/lib/factory-worker" in masks
                 expected = (launches[index][2] + "\n").encode()
                 for home in ("home", "codex-home"):
-                    marker = f"{backing}/{home}/.cache/factory-prepared-scope"
+                    marker = f"{backing}/{home}/{MARKER}"
                     deadline = time.monotonic() + 5
                     while time.monotonic() < deadline:
                         try:
@@ -111,6 +140,22 @@ def check(lab):
                             time.sleep(0.1)
                     else:
                         raise AssertionError("live worker did not write its scope marker")
+            if probe_peer:
+                # Release the unprivileged probes only after both files were
+                # positively identified and both services are actually active.
+                for index, backing in enumerate(backings):
+                    assert guest("systemctl", "is-active", active[index]["unit_name"]).strip() == b"active"
+                    assert guest("cat", str(backing / "repo/AGENTS.md")) == b"F21_CANDIDATE_AGENTS_MARKER\n"
+                    revision = active[index]["observation"]["native"]["prepared_profile"]["subject_revision"]
+                    assert guest("cat", str(backing / "git/HEAD")).strip() == revision.encode()
+                for index, backing in enumerate(backings):
+                    peer = backings[1 - index].parent.name
+                    guest("/usr/bin/python3", "-c",
+                          "from pathlib import Path;import os,pwd,sys;"
+                          "p=Path(sys.argv[1]);q=p.with_suffix('.tmp');"
+                          "q.write_text(sys.argv[2]);u=pwd.getpwnam('factoryworker');"
+                          "os.chown(q,u.pw_uid,u.pw_gid);q.chmod(0o400);q.rename(p)",
+                          str(backing / "home/.cache/factory-peer-target"), peer)
             closed = []
             for _, ref, manifest in launches:
                 end = time.monotonic() + 24
@@ -127,13 +172,21 @@ def check(lab):
                 assert effective["shell_disabled"] and effective["extensions_disabled"] and effective["hooks_disabled"]
                 assert effective["mcp"]["mode"] == "disabled" and not effective["network_access"]
                 closed.append(receipt["ref"]["scope"])
-            return {"project_mode": mode, "scopes": closed, "separate_home_and_cache": True, "tools_disabled": True}
+            result = {"project_mode": mode, "scopes": closed, "separate_home_and_cache": True, "tools_disabled": True}
+            if probe_peer:
+                for backing in backings:
+                    stderr = guest("cat", str(backing.parent / "stderr"))
+                    assert stderr.splitlines().count(PEER_RECEIPT.encode()) == 1
+                result["named_peer_opens_denied"] = ["checkout", "git-metadata", "home-cache", "harness-cache"]
+            return result
         finally:
             for _, ref, _ in launches:
                 run(worker, "cancel", "--config", base, "--ref", ref, check=False)
 
     os.umask(0o077)
     with tempfile.TemporaryDirectory(prefix="prepared-scope-", dir=lab) as work:
+        if probe_peer:
+            worker = probe_binary(Path(work), env)
         output = []
         for mode in ("shared", "separate"):
             root = Path(work) / mode
@@ -143,6 +196,10 @@ def check(lab):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2 or not __debug__:
-        raise SystemExit("Usage: python3 -I scripts/check-prepared-scope.py ABS_DISPOSABLE_LAB")
-    check(Path(sys.argv[1]).resolve())
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("lab", type=Path)
+    parser.add_argument("--probe-peer", action="store_true", help="build a temporary instrumented worker for named peer reads")
+    args = parser.parse_args()
+    if not __debug__:
+        parser.error("assertions must be enabled")
+    check(args.lab.resolve(), args.probe_peer)
