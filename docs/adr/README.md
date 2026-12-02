@@ -14,3 +14,5 @@ Accepted means the project has chosen a direction, not that the implementation e
 | [0004](0004-worker-and-publication-boundaries.md) | Proposed | Interchangeable workers and separate publication authority |
 | [0005](0005-repository-boundaries.md) | Proposed | One module with enforceable package boundaries |
 | [0006](0006-apache-2-license.md) | Accepted | Apache-2.0 project license |
+| [0007](0007-independent-gateways.md) | Proposed | Separate managed model and MCP gateway profiles |
+| [0008](0008-versioned-harness-profiles.md) | Proposed | Versioned harness profiles and two skill scopes |

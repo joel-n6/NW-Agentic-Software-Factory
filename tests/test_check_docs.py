@@ -57,6 +57,11 @@ class DocumentationChecks(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "nonempty acceptance"):
             checker.check_backlog()
 
+    def test_invalid_priority_is_rejected(self):
+        self.change_backlog(lambda data: data["issues"][0].update(priority="urgent-ish"))
+        with self.assertRaisesRegex(ValueError, "invalid priority"):
+            checker.check_backlog()
+
     def test_import_description_drift_is_rejected(self):
         self.change_backlog(lambda data: data["issues"][1].update(description="Unrelated work"))
         with self.assertRaisesRegex(ValueError, "import description differs"):
