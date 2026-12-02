@@ -168,6 +168,9 @@ func TestPendingReviewBindsExactBytesAndScope(t *testing.T) {
 	if got := check(p, request(t.Context(), key, original+" ")); got != http.StatusConflict {
 		t.Fatalf("concurrent callback replaced the pending body: %d", got)
 	}
+	if _, err := ReservedDispatch(t.Context(), root, p.enrollment); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("a pending review without a reservation returned a dispatch: %v", err)
+	}
 	if got := approve(t, reviewer, review); got != http.StatusNoContent {
 		t.Fatalf("approval failed: %d", got)
 	}
@@ -191,6 +194,40 @@ func TestPendingReviewBindsExactBytesAndScope(t *testing.T) {
 	}
 	if got := readLedger(t, root); len(got.Pending) != 1 || len(got.Reservations) != 1 {
 		t.Fatalf("uncertain delivery must retain the full reservation: %+v", got)
+	}
+	got, err := ReservedDispatch(t.Context(), root, p.enrollment)
+	if err != nil || got != review.CallbackID {
+		t.Fatalf("durably reserved callback differs from actual permit: %q, %v", got, err)
+	}
+	changed := p.enrollment
+	changed.HostRouteSHA256 = contracts.SHA256([]byte("different approved route"))
+	if _, err := ReservedDispatch(t.Context(), root, changed); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("a different enrollment disclosed the dispatch: %v", err)
+	}
+
+	// Existing stores keep their capacity holds but do not attest a callback.
+	old := readLedger(t, root)
+	old.Pending[0].CallbackID, old.Pending[0].EnrollmentSHA256 = "", ""
+	data, err := json.Marshal(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ledgerName), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReservedDispatch(t.Context(), root, p.enrollment); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("historical reservation acquired new attribution: %v", err)
+	}
+	if got := check(p, request(t.Context(), key, original)); got != http.StatusConflict {
+		t.Fatalf("historical reservation lost its one-use fence: %d", got)
+	}
+	another, key := testGrant(pool, 2, 3)
+	if got := check(newTestAuthorizer(t, root, another), request(t.Context(), key, syntheticBody)); got != http.StatusTooManyRequests {
+		t.Fatalf("historical reservation no longer reduces the available cap: %d", got)
+	}
+	unchanged, err := os.ReadFile(filepath.Join(root, ledgerName))
+	if err != nil || !bytes.Equal(unchanged, data) {
+		t.Fatalf("reconciliation changed the historical ledger: %v", err)
 	}
 }
 
