@@ -47,6 +47,22 @@ class DocumentationChecks(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unknown issue"):
             checker.check_backlog()
 
+    def test_unusable_prerequisite_alternatives_are_rejected(self):
+        for choices, error in [
+            (["F22"], "invalid prerequisite alternatives"),
+            (["F22", "F22"], "invalid prerequisite alternatives"),
+            (["F22", "F02"], "invalid prerequisite alternatives"),
+            (["F22", "F999"], "unknown issue"),
+            (["F22", "F11"], "cycle"),
+            (["F22", "F07"], "outside its milestone prerequisites"),
+        ]:
+            with self.subTest(choices=choices):
+                self.change_backlog(lambda data: next(
+                    issue for issue in data["issues"] if issue["key"] == "F11"
+                ).update(requiresOneOf=choices))
+                with self.assertRaisesRegex(ValueError, error):
+                    checker.check_backlog()
+
     def test_phase_drift_is_rejected(self):
         self.change_backlog(lambda data: data["milestones"][0]["issueKeys"].reverse())
         with self.assertRaisesRegex(ValueError, "different issues"):

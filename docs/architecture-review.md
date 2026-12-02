@@ -1,6 +1,6 @@
 # Architecture review: product completeness and scope
 
-**Reviewed 2026-12-01. Status: historical findings with design disposition below.** Baseline: `d633e2a1e59c025d118cfb442dfc2f3bae664bb1619e6481de3974d7423d3010`. The findings describe the architecture, 25-item backlog and implementation plan at that revision, not today's dependency graph. Competitor capabilities below are documented behavior, not results of installations or comparative benchmarks. This repository still has no factory runtime.
+**Reviewed 2026-12-01. Status: historical findings with design disposition below.** Baseline: `d633e2a1e59c025d118cfb442dfc2f3bae664bb1619e6481de3974d7423d3010`. The findings describe the architecture, 25-item backlog and implementation plan at that revision, not today's dependency graph. Competitor capabilities below are documented behavior, not results of installations or comparative benchmarks. At that revision, the factory had no runtime.
 
 **Subsequent decisions:** [ADR-0009](adr/0009-isolated-repositories-and-factory-first.md) requires multi-repository isolation and the order disposable fixtures → factory → second application. [ADR-0010](adr/0010-lean-release-and-community-planning.md) accepts the narrowed release and the design changes below. The [current architecture](architecture.md), [29-item backlog](backlog.json) and [implementation plan](implementation-plan.md) are authoritative for the implementation baseline. Historical recommendations and present-tense descriptions below retain their original review context.
 
@@ -78,7 +78,7 @@ The correction requires splitting responsibilities and acceptance tests, not sim
 
 ### R2 — High: qualify a real repository and operator journey
 
-F03 calls for qualifying one live route for one role on macOS, using the proposed Lima profile; that qualification is pending. F11 emphasizes the fixture and operational drills. Those are necessary but do not establish that someone can use the product on another repository. Move basic install/enroll/readiness behavior into F01/F03/F11 rather than leaving explicit install/doctor support only in F24.
+At the reviewed baseline, F03 also called for qualifying one live route on the proposed Lima profile. [ADR-0011](adr/0011-gateway-first-live-qualification.md) later allocated live qualification to F22 and F30. F11 emphasizes the fixture and operational drills. Those are necessary but do not establish that someone can use the product on another repository. Move basic install/enroll/readiness behavior into F01/F03/F11 rather than leaving explicit install/doctor support only in F24.
 
 Define one reviewed repository execution profile: base revision, supported runner/toolchain identity, setup commands, permitted network and credential references, prescribed checks and expected evidence. Show effective configuration and missing prerequisites before spending inference budget. Setup failure should distinguish environment, authentication and candidate failures. Reuse existing repository commands and a pinned supported environment; do not invent a build system or require every repository to adopt a new container format.
 
