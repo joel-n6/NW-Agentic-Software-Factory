@@ -231,6 +231,7 @@ request_max_retries = 0
 stream_max_retries = 0
 
 [features]
+unbounded_connection_retries = false
 shell_tool = false
 shell_snapshot = false
 shell_snapshot_v2 = false

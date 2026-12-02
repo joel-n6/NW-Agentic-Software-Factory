@@ -155,7 +155,7 @@ def check_inventory(results, control):
     assert config["mcp_servers"] == {}
     assert config["skills"]["include_instructions"] is True
     assert config["skills"]["bundled"]["enabled"] is False
-    for feature in ("shell_tool", "shell_snapshot", "shell_snapshot_v2", "hooks",
+    for feature in ("unbounded_connection_retries", "shell_tool", "shell_snapshot", "shell_snapshot_v2", "hooks",
                     "plugins", "apps", "enable_mcp_apps", "memories"):
         assert config["features"][feature] is False, feature
     provider = config["model_providers"]["factory_openai"]
