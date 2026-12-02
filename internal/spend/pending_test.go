@@ -13,14 +13,66 @@ import (
 	"testing"
 	"time"
 
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/lima"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/worker"
 )
+
+type pendingRunner struct {
+	start   func()
+	offline bool
+}
+
+func (r pendingRunner) Start(context.Context, contracts.LaunchInvocation) (contracts.RunnerObservation, error) {
+	if r.start != nil {
+		r.start()
+	}
+	return contracts.RunnerObservation{}, errors.New("synthetic start reply lost")
+}
+
+func (pendingRunner) Observe(context.Context, contracts.LaunchInvocation) (contracts.RunnerObservation, error) {
+	return contracts.RunnerObservation{}, errors.New("synthetic observation lost")
+}
+
+func (pendingRunner) Stop(context.Context, contracts.LaunchInvocation) (contracts.RunnerObservation, error) {
+	return contracts.RunnerObservation{}, errors.New("synthetic stop reply lost")
+}
+
+func pendingWorker(t *testing.T, grant Grant, runner pendingRunner) (worker.Service, contracts.LaunchRequest, PendingEnrollment) {
+	t.Helper()
+	state := filepath.Join(t.TempDir(), "worker")
+	if err := os.Mkdir(state, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	id, err := worker.JournalID(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sha := contracts.SHA256([]byte("synthetic configuration"))
+	request := contracts.LaunchRequest{SchemaVersion: contracts.Version, Ref: grant.Launch, Kind: contracts.KindCodexSmoke,
+		RunnerID: "fixture-runner", BootID: "fixture-boot", IssuedAt: grant.NotBefore, Deadline: grant.ExpiresAt,
+		OutputLimit: 2048, ProfileSHA256: lima.NativeProfileFor(!runner.offline), PolicySHA256: sha,
+		Prepared: &contracts.PreparedProfile{ManifestSHA256: sha, SubjectRevision: "fixture-base", ConfigSHA256: sha}}
+	invocation, err := request.Invocation()
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := worker.Service{Root: state, Runner: runner, Authorize: func(context.Context, contracts.LaunchRequest) (*contracts.LaunchAuthorization, error) {
+		return &contracts.LaunchAuthorization{SchemaVersion: contracts.Version, Allowed: true, RequestSHA256: invocation.RequestDigest,
+			PolicySHA256: sha, GrantSHA256: sha, FactsSHA256: sha, DecisionSHA256: sha}, nil
+	}}
+	grant.RequestSHA256, grant.RequestBytes = "", 0
+	return svc, request, PendingEnrollment{HostRouteSHA256: contracts.SHA256([]byte("checked route")), Terms: grant,
+		Worker: worker.DispatchBinding{StateRoot: state, JournalSHA256: id, RequestSHA256: invocation.RequestDigest}}
+}
 
 func testPending(t *testing.T, path string, grant Grant, wait time.Duration) *PendingAuthorizer {
 	t.Helper()
-	grant.RequestSHA256, grant.RequestBytes = "", 0
-	enrollment := PendingEnrollment{HostRouteSHA256: contracts.SHA256([]byte("checked route")), Terms: grant}
-	h, err := NewPendingAuthorizer(t.Context(), path, enrollment, wait)
+	svc, request, enrollment := pendingWorker(t, grant, pendingRunner{})
+	if _, err := svc.Start(t.Context(), request); err != nil {
+		t.Fatal(err)
+	}
+	h, err := NewPendingAuthorizer(t.Context(), path, enrollment, lima.NativeProfileFor(true), wait)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +177,10 @@ func TestPendingReviewBindsExactBytesAndScope(t *testing.T) {
 	}
 	// Treat delivery of this response as unknown. A restart cannot replay
 	// the approval or reauthorize either the exact or changed ingress.
-	p = testPending(t, root, g, ReviewWindow)
+	p, err := NewPendingAuthorizer(t.Context(), root, p.enrollment, lima.NativeProfileFor(true), ReviewWindow)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if got := approve(t, p.ReviewHandler(), review); got != http.StatusConflict {
 		t.Fatalf("restart reaccepted the approval: %d", got)
 	}
@@ -162,7 +217,10 @@ func TestUnapprovedCallbackKeepsDurableFence(t *testing.T) {
 			if got := check(p.ReviewHandler(), httptest.NewRequest(http.MethodGet, "/pending", nil)); got != http.StatusNotFound {
 				t.Fatalf("expired body was retained in review handler: %d", got)
 			}
-			p = testPending(t, root, g, ReviewWindow)
+			p, err := NewPendingAuthorizer(t.Context(), root, p.enrollment, lima.NativeProfileFor(true), ReviewWindow)
+			if err != nil {
+				t.Fatal(err)
+			}
 			if got := check(p, request(t.Context(), key, syntheticBody+" ")); got != http.StatusConflict {
 				t.Fatalf("changed body replaced abandoned review: %d", got)
 			}
@@ -278,5 +336,168 @@ func TestOwnerReviewChecksWallClockBeforeTimerFires(t *testing.T) {
 	}
 	if got := approve(t, handler, review); got != http.StatusConflict {
 		t.Fatalf("expired approval was accepted without a context signal: %d", got)
+	}
+}
+
+func TestWorkerCancellationFencesPendingDispatchAcrossRestarts(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		callback   bool
+		dispatched bool
+	}{
+		{name: "before first callback"},
+		{name: "while owner review is pending", callback: true},
+		{name: "after reservation can have dispatched", callback: true, dispatched: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, pool := testPool(t, 3)
+			grant, key := testGrant(pool, 1, 1)
+			svc, launch, enrollment := pendingWorker(t, grant, pendingRunner{})
+			if _, err := svc.Start(t.Context(), launch); err != nil {
+				t.Fatal(err)
+			}
+			p, err := NewPendingAuthorizer(t.Context(), root, enrollment, lima.NativeProfileFor(true), ReviewWindow)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var review PendingRequest
+			result := make(chan int, 1)
+			if tc.callback {
+				go func() { result <- check(p, request(t.Context(), key, syntheticBody)) }()
+				review, _ = currentPending(t, p.ReviewHandler())
+				if tc.dispatched {
+					if approve(t, p.ReviewHandler(), review) != http.StatusNoContent || <-result != http.StatusNoContent {
+						t.Fatal("synthetic dispatch did not win before cancellation")
+					}
+				}
+			}
+			cancelled, err := svc.Stop(t.Context(), launch.Ref)
+			if err != nil || cancelled.CancelRequestedAt == nil || cancelled.State != contracts.LaunchCancelPending || !cancelled.LeaseOccupied {
+				t.Fatalf("worker did not record cancellation while runner was unreachable: %+v %v", cancelled, err)
+			}
+			if tc.callback && !tc.dispatched {
+				if approve(t, p.ReviewHandler(), review) != http.StatusNoContent || <-result != http.StatusConflict {
+					t.Fatal("owner review after durable cancellation allowed a dispatch")
+				}
+			}
+			restarted, err := NewPendingAuthorizer(t.Context(), root, enrollment, lima.NativeProfileFor(true), ReviewWindow)
+			if err != nil || check(restarted, request(t.Context(), key, syntheticBody)) != http.StatusConflict {
+				t.Fatalf("restart reopened the cancelled launch: %v", err)
+			}
+			got := readLedger(t, root)
+			if (len(got.Pending) == 1) != tc.callback || (len(got.Reservations) == 1) != tc.dispatched ||
+				(tc.dispatched && got.Reservations[0].AmountMicroUSD != grant.WorstCaseMicroUSD) {
+				t.Fatalf("cancellation altered the admitted reservation or charged an unadmitted one: %+v", got)
+			}
+		})
+	}
+}
+
+func TestPendingRequiresExactWorkerJournalAndIntent(t *testing.T) {
+	root, pool := testPool(t, 1)
+	grant, key := testGrant(pool, 1, 1)
+	svc, launch, enrollment := pendingWorker(t, grant, pendingRunner{})
+	for _, change := range []func(*worker.DispatchBinding){
+		func(b *worker.DispatchBinding) { *b = worker.DispatchBinding{} },
+		func(b *worker.DispatchBinding) { b.JournalSHA256 = contracts.SHA256([]byte("other journal")) },
+	} {
+		altered := enrollment
+		change(&altered.Worker)
+		if _, err := NewPendingAuthorizer(t.Context(), root, altered, lima.NativeProfileFor(true), ReviewWindow); err == nil {
+			t.Fatal("pending authorizer accepted unbound or mismatched journal")
+		}
+	}
+	p, err := NewPendingAuthorizer(t.Context(), root, enrollment, lima.NativeProfileFor(true), ReviewWindow)
+	if err != nil || check(p, request(t.Context(), key, syntheticBody)) != http.StatusServiceUnavailable {
+		t.Fatalf("missing worker intent allowed a callback: %v", err)
+	}
+	if _, err := svc.Start(t.Context(), launch); err != nil {
+		t.Fatal(err)
+	}
+	enrollment.Worker.RequestSHA256 = contracts.SHA256([]byte("other request"))
+	p, err = NewPendingAuthorizer(t.Context(), root, enrollment, lima.NativeProfileFor(true), ReviewWindow)
+	if err != nil || check(p, request(t.Context(), key, syntheticBody)) != http.StatusConflict {
+		t.Fatalf("wrong request digest allowed a callback: %v", err)
+	}
+	if got := readLedger(t, root); len(got.Pending) != 0 || len(got.Reservations) != 0 {
+		t.Fatalf("unverified worker intent changed the ledger: %+v", got)
+	}
+}
+
+func TestPendingRejectsExactManagedInGuestProfile(t *testing.T) {
+	root, pool := testPool(t, 1)
+	grant, key := testGrant(pool, 1, 1)
+	svc, launch, enrollment := pendingWorker(t, grant, pendingRunner{offline: true})
+	if receipt, err := svc.Start(t.Context(), launch); err != nil || !receipt.LeaseOccupied || receipt.Authorization == nil {
+		t.Fatalf("the managed in-guest request must have real journal authority: %+v %v", receipt, err)
+	}
+	p, err := NewPendingAuthorizer(t.Context(), root, enrollment, lima.NativeProfileFor(true), ReviewWindow)
+	if err != nil || check(p, request(t.Context(), key, syntheticBody)) != http.StatusConflict {
+		t.Fatalf("a matching valid in-guest journal was admitted to the host gateway: %v", err)
+	}
+	if got := readLedger(t, root); len(got.Pending) != 0 || len(got.Reservations) != 0 {
+		t.Fatalf("wrong profile altered the pending ledger: %+v", got)
+	}
+}
+
+func TestWorkerStartLockBoundsPendingCallback(t *testing.T) {
+	for _, timeout := range []bool{false, true} {
+		t.Run(map[bool]string{false: "start completes within window", true: "window expires during start"}[timeout], func(t *testing.T) {
+			root, pool := testPool(t, 3)
+			grant, key := testGrant(pool, 1, 1)
+			entered, release := make(chan struct{}), make(chan struct{})
+			svc, launch, enrollment := pendingWorker(t, grant, pendingRunner{start: func() { close(entered); <-release }})
+			defer func() {
+				// Unblock the fixture even if an assertion failed.
+				select {
+				case <-release:
+				default:
+					close(release)
+				}
+			}()
+			started := make(chan error, 1)
+			go func() { _, err := svc.Start(t.Context(), launch); started <- err }()
+			select {
+			case <-entered:
+			case err := <-started:
+				t.Fatalf("worker did not acquire its step lock: %v", err)
+			case <-time.After(time.Second):
+				t.Fatal("worker did not reach synthetic start")
+			}
+			window := ReviewWindow
+			if timeout {
+				window = 60 * time.Millisecond
+			}
+			p, err := NewPendingAuthorizer(t.Context(), root, enrollment, lima.NativeProfileFor(true), window)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result := make(chan int, 1)
+			go func() { result <- check(p, request(t.Context(), key, syntheticBody)) }()
+			if timeout {
+				if got := <-result; got != http.StatusServiceUnavailable {
+					t.Fatalf("callback outlasted its worker lock window: %d", got)
+				}
+				if got := readLedger(t, root); len(got.Pending) != 0 || len(got.Reservations) != 0 {
+					t.Fatalf("expired lock wait mutated the ledger: %+v", got)
+				}
+			} else {
+				select {
+				case got := <-result:
+					t.Fatalf("callback returned before Start released its worker lock: %d", got)
+				case <-time.After(40 * time.Millisecond):
+				}
+			}
+			close(release)
+			if err := <-started; err != nil {
+				t.Fatal(err)
+			}
+			if !timeout {
+				review, _ := currentPending(t, p.ReviewHandler())
+				if approve(t, p.ReviewHandler(), review) != http.StatusNoContent || <-result != http.StatusNoContent {
+					t.Fatal("worker start and pending approval deadlocked or lost authority")
+				}
+			}
+		})
 	}
 }

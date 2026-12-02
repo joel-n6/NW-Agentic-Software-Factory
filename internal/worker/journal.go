@@ -48,6 +48,10 @@ func JournalID(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return journalID(canonical, info)
+}
+
+func journalID(canonical string, info os.FileInfo) (string, error) {
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	if !ok {
 		return "", contracts.Reject(contracts.CodeInvalid, "cannot verify private worker journal identity")

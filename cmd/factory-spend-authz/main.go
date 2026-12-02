@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/lima"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/spend"
 )
 
@@ -72,7 +73,9 @@ func run(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		handler, err := spend.NewPendingAuthorizer(ctx, *state, enrollment, spend.ReviewWindow)
+		// Select the host gateway recipe independently of the operator's exact
+		// worker hash. The in-guest responder uses a different native profile.
+		handler, err := spend.NewPendingAuthorizer(ctx, *state, enrollment, lima.NativeProfileFor(true), spend.ReviewWindow)
 		if err != nil {
 			return err
 		}

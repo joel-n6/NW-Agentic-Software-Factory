@@ -236,21 +236,31 @@ def check_partition(work, guest, port, state, receipt, request, ref, base, marke
 def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, state, mode, recovery=None):
     directory = work / mode
     directory.mkdir(mode=0o700)
+    worker = work / "factory-worker"
+    doctor = work / "doctor.json"
+    wrong_profile = mode == "wrong-profile"
+    if wrong_profile:
+        config = {**config, "synthetic_gateway": False}
+        config.pop("native_profile_sha256")
+        local = save(directory / "local.json", config)
+        available = json.loads(run(worker, "doctor", "--config", local))["native_available_profile_sha256"]
+        config["native_profile_sha256"] = available
+        save(local, config)
+        doctor = save(directory / "local-doctor.json", json.loads(run(worker, "doctor", "--config", local)))
     profile = directory / "profile"
     fixture = REPO / "scripts/check-native-profile-fixture.py"
     bundle = run(sys.executable, "-I", fixture, "--managed", profile, work / "factory",
-                 work / "doctor.json").decode().strip()
-    profile_fixture["write_worker_request"](Path(bundle), work / "doctor.json", directory, 0)
+                 doctor).decode().strip()
+    profile_fixture["write_worker_request"](Path(bundle), doctor, directory, 10 if wrong_profile else 0)
     request = directory / "launch.json"
     ref = directory / "ref.json"
     launch = json.loads(request.read_text())
     args = ("--request", request, "--profile-config", profile / "config.json",
             "--context-request", profile / "request.json", "--profile-root", profile / "out",
             "--subject-bundle", profile / "project.bundle")
-    worker = work / "factory-worker"
     base = save(work / "worker.json", config)
     facts = json.loads(run(worker, "inspect", "--config", base, *args))
-    assert facts["effect"]["model_route"] == "synthetic-host-gateway"
+    assert facts["effect"]["model_route"] == ("synthetic-responses" if wrong_profile else "synthetic-host-gateway")
     grant = {"schema_version": 1, "grant_id": "reviewed-gateway-fixture", "binding": facts["binding"],
              "effect": facts["effect"], "not_before": launch["issued_at"], "expires_at": launch["deadline"],
              "max_output_bytes": facts["output_limit"]}
@@ -269,6 +279,9 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
               "basis": "synthetic fixture units only"}
     envelope = save(directory / "enrollment.json", {
         "host_route_sha256": route_hash,
+        "worker": {"state_root": config["state_root"],
+                   "journal_sha256": json.loads(doctor.read_text())["journal_id"],
+                   "request_sha256": facts["binding"]["request_sha256"]},
         "terms": {
             "schema_version": 1, "pool": pool, "launch": launch["ref"], "route": "/v1/responses",
             "model": native_fixture["MODEL"], "credential_sha256": hashlib.sha256(state["token"].encode()).hexdigest(),
@@ -294,12 +307,39 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
                 assert owner_request(owner_socket, "GET", "/pending")[0] == 404
             finished = Event()
             reviewer = None
-            if mode != "denied":
+            if mode not in ("denied", "cancel-before", "wrong-profile"):
                 reviewer = Thread(target=review_pending,
                                   args=(owner_socket, launch, route_hash, state, finished))
                 reviewer.start()
             try:
                 receipt = json.loads(run(worker, "start", "--config", approved, *args))
+                if wrong_profile:
+                    end = time.monotonic() + 5
+                    while receipt["state"] == "unknown" and time.monotonic() < end:
+                        time.sleep(0.05)
+                        receipt = json.loads(run(worker, "status", "--config", base, "--ref", ref))
+                    assert receipt["state"] == "running" and receipt["authorization"]["allowed"]
+                    assert receipt["request_digest"] == facts["binding"]["request_sha256"]
+                    body = json.dumps({"model": native_fixture["MODEL"], "input": "ordinary wrong profile fixture"}).encode()
+                    assert gateway_fixture["request"](port, token, body=body)[0] == 409
+                    assert owner_request(owner_socket, "GET", "/pending")[0] == 404 and read_pool(pool_dir) == before
+                    receipt = json.loads(run(worker, "cancel", "--config", base, "--ref", ref))
+                if mode == "cancel-before":
+                    expires = time.monotonic() + 5
+                    while True:
+                        status, data = owner_request(owner_socket, "GET", "/pending")
+                        if status == 200:
+                            break
+                        assert status == 404 and time.monotonic() < expires
+                        time.sleep(0.025)
+                    snapshot = json.loads(data)
+                    state["review_request"] = snapshot["request"]
+                    state["reviewed"] = base64.b64decode(snapshot["body_base64"], validate=True)
+                    assert state["review_request"]["launch"] == launch["ref"]
+                    assert native_fixture["accepted"](state["reviewed"], state["revision"])
+                    receipt = json.loads(run(worker, "cancel", "--config", base, "--ref", ref))
+                    assert receipt["cancel_requested_at"]
+                    assert gateway_fixture["request"](port, state["token"], body=state["reviewed"])[0] == 409
                 if recovery is not None:
                     marker, plain, plain_identity = recovery
                     plain_ref = {**launch["ref"], "step_id": "waiting", "launch_id": "next"}
@@ -323,17 +363,19 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
                     assert not reviewer.is_alive()
             if "review_error" in state:
                 raise state["review_error"]
-            assert receipt["state"] == ("stopped" if recovery else "exited") and receipt["unit_name"] == unit and not receipt["lease_occupied"]
+            canceled = recovery is not None or mode in ("cancel-before", "wrong-profile")
+            assert receipt["state"] == ("stopped" if canceled else "exited") and receipt["unit_name"] == unit and not receipt["lease_occupied"]
             assert receipt["observation"]["stop_proof"] == {"unit_absent": True, "cgroup_absent": True, "start_fenced": True}
             native = receipt["observation"]["native"]
             assert native["companion_absent"] and native["files_verified"] and receipt["authorization"]
             assert native["prepared_profile"] == launch["prepared_profile"]
             assert owner_request(owner_socket, "GET", "/pending")[0] == 404
-            assert ("review_request" in state) == (mode != "denied")
+            reviewed = mode not in ("denied", "wrong-profile")
+            assert ("review_request" in state) == reviewed
             charged = mode in ("success", "outage", "partition")
             assert state["received"] == int(charged) and state["matched"] == charged
             status = None
-            if recovery is not None:
+            if canceled:
                 assert "result" not in native
             elif mode == "success":
                 assert receipt["observation"]["exit_code"] == 0
@@ -341,16 +383,16 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
                 assert usage["usage_source"] == "synthetic" and (usage["input_tokens"], usage["output_tokens"]) == (12, 4)
             else:
                 assert receipt["observation"]["exit_code"] != 0 and "result" not in native
-            if recovery is None:
+            if not canceled:
                 status = int(guest("cat", f"/var/lib/factory-worker/{unit.removesuffix('.service')}/gateway-status"))
                 assert status == {"success": 200, "denied": 403, "outage": 503, "cap": 429}[mode], (mode, status)
         after = read_pool(pool_dir)
         assert after["pool"] == before["pool"] == pool
         assert after.get("pending", [])[:len(before.get("pending", []))] == before.get("pending", [])
-        assert len(after.get("pending", [])) == len(before.get("pending", [])) + int(mode != "denied")
+        assert len(after.get("pending", [])) == len(before.get("pending", [])) + int(reviewed)
         assert after["reservations"][:len(before["reservations"])] == before["reservations"]
         assert len(after["reservations"]) == len(before["reservations"]) + int(charged)
-        if mode != "denied":
+        if reviewed:
             review = state["review_request"]
             fence = after["pending"][-1]
             assert fence["launch_sha256"] == unit.removeprefix("factory-").removesuffix(".service")
@@ -362,7 +404,7 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
             reservation = after["reservations"][-1]
             assert reservation["launch_sha256"] == after["pending"][-1]["launch_sha256"]
             assert reservation["amount_micro_usd"] == 1
-        if mode == "success":
+        if mode in ("success", "cancel-before"):
             # Restart the controller independently of the worker and replay
             # on the real gateway. Fresh callbacks cannot inherit approval.
             with pending_authorizer(work, directory, pool_dir, envelope, auth_port) as owner_socket:
@@ -412,7 +454,7 @@ def correlate_gateway(work, results):
             assert len(observed) <= 1
             assert not any(key.startswith("gen_ai.usage.") for row in observed for key in row)
             continue
-        if result["case"] == "cap":
+        if result["case"] in ("cap", "cancel-before"):
             assert not observed
             continue
         assert len(observed) == 1, (result["case"], len(observed))
@@ -524,10 +566,11 @@ def check(lima_home, gateway_binary, recovery_check=False):
                         doctor = json.loads(run(worker, "doctor", "--config", base))
                         assert doctor["api_auth"] == "missing" and doctor["identity"]["synthetic_gateway"]
                         save(work / "doctor.json", doctor)
-                        modes = ("partition", "success") if recovery_check else ("success", "denied", "outage", "cap")
+                        modes = (("wrong-profile", "cancel-before", "partition", "success") if recovery_check
+                                 else ("success", "denied", "outage", "cap"))
                         results = [exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, state,
                                             mode, recovery if mode == "partition" else None) for mode in modes]
-                        assert len({item["review"]["callback_id"] for item in results if item["review"]}) == (2 if recovery else 3)
+                        assert len({item["review"]["callback_id"] for item in results if item["review"]}) == 3
                         assert len({item["receipt"]["request_digest"] for item in results}) == len(modes)
                         assert sum(row["amount_micro_usd"] for row in read_pool(pool_dir)["reservations"]) == 2
                         assert hashlib.sha256((work / "route.yaml").read_bytes()).hexdigest() == route_hash
