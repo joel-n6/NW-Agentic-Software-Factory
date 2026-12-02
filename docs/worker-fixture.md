@@ -142,6 +142,35 @@ These guarantees apply within one configured, intact host journal and its matchi
 
 Drain outstanding launches with the tool and configuration that started them before changing the runner recipe or enabling the native profile. The recipe digest is part of the runner identity. A new identity refuses old launches, and old deterministic request digests remain valid with their original sealed identity.
 
+## Optional local capacity pool
+
+Enroll the private worker journal before using host and project capacity limits. All worker processes in the same host pool use that same `state_root` and a version of `factory-worker` that supports enrollment. Drain older worker binaries before sharing their journal with an enrolled pool. Separate journal roots each have their own limits.
+
+```json
+{
+  "schema_version": 1,
+  "host": 2,
+  "projects": [
+    {"project_id": "project-a", "limit": 1},
+    {"project_id": "project-b", "limit": 2}
+  ]
+}
+```
+
+Save the operator-reviewed limits as `.factory-local/worker/capacity.json`, then enroll them:
+
+```bash
+.factory-local/bin/factory-worker enroll-capacity \
+  --config .factory-local/worker/config.json \
+  --limits .factory-local/worker/capacity.json
+```
+
+Enrollment stores the limits in the private journal. All subsequent `start` calls to that root use the persisted limits. Repeating the same enrollment succeeds and changing the limits returns `conflict`. A fresh launch requires an enrolled project and an available host and project slot. A refusal leaves the launch identity unreserved, so the same unexpired request can be attempted after capacity frees up. Existing exact requests can recover their original evidence even when the pool is full or the request deadline has elapsed.
+
+A confirmed full pool returns `capacity`. If unconfirmed launches account for the denial, the runner returns `unknown`. Pending, running, unknown, and cancellation-pending launches all occupy capacity. A verified terminal receipt frees its slot after durable publication. Incomplete enrollment blocks fresh admission while status and cancellation remain available. A journal entry with damaged evidence keeps its slot. When scope cannot be verified, count it conservatively against the host and the requested project. Reconcile the original launch before changing journal state.
+
+This pool enforces local launch concurrency. Capability policy, provider usage budgets, and the full F05 enforcement suite remain separate work.
+
 ## Validation and remaining qualification
 
 The host race tests cover intent-before-dispatch, same-request races, changed identity, lost replies, a restarted service, missing receipt, deadline handling, stale observations, cancellation, and proof requirements. Adapter tests cover bounded output and control responses. `make check-go` runs these deterministic tests on ordinary hosted CI without a VM or credentials.

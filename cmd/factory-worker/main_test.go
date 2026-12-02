@@ -79,3 +79,29 @@ func TestStateRootsMustBeDisjointIncludingAliases(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestCapacityEnrollmentDoesNotContactLima(t *testing.T) {
+	dir := t.TempDir()
+	state := filepath.Join(dir, "state")
+	if err := os.Mkdir(state, 0700); err != nil {
+		t.Fatal(err)
+	}
+	configPath, limitsPath := filepath.Join(dir, "config.json"), filepath.Join(dir, "limits.json")
+	data, err := json.Marshal(config{SchemaVersion: 1, StateRoot: state, LimaPath: "/missing-lima", LimaHome: filepath.Join(dir, "lima"), Instance: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(configPath, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(limitsPath, []byte(`{"schema_version":1,"host":2,"projects":[{"project_id":"project-a","limit":1}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"enroll-capacity", "--config", configPath, "--limits", limitsPath}
+	for range 2 {
+		var stdout, stderr bytes.Buffer
+		if run(t.Context(), args, &stdout, &stderr) != 0 || stderr.Len() != 0 || !bytes.Contains(stdout.Bytes(), []byte(`"project-a"`)) {
+			t.Fatalf("capacity enrollment failed without a guest: %s %s", stdout.String(), stderr.String())
+		}
+	}
+}

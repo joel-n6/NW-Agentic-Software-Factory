@@ -30,6 +30,7 @@ const (
 	CodeMissingLineage = "missing_lineage"
 	CodeUnknown        = "unknown"
 	CodeEvidenceLost   = "evidence_lost"
+	CodeCapacity       = "capacity"
 )
 
 type Error struct {

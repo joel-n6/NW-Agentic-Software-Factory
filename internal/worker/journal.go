@@ -67,7 +67,16 @@ func validateRoot(path string) (string, os.FileInfo, error) {
 	return canonical, info, nil
 }
 
-func openJournal(ctx context.Context, path string, ref contracts.LaunchRef, create bool) (*journal, error) {
+func openJournal(ctx context.Context, path string, ref contracts.LaunchRef) (*journal, error) {
+	root, err := openJournalRoot(path)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	return openStep(ctx, root, ref, false)
+}
+
+func openJournalRoot(path string) (*os.Root, error) {
 	path, info, err := validateRoot(path)
 	if err != nil {
 		return nil, err
@@ -76,18 +85,26 @@ func openJournal(ctx context.Context, path string, ref contracts.LaunchRef, crea
 	if err != nil {
 		return nil, journalError("cannot open worker journal root", err)
 	}
-	defer root.Close()
 	rootDir, err := root.Open(".")
 	if err != nil {
+		root.Close()
 		return nil, journalError("cannot pin worker journal root", err)
 	}
 	actual, err := rootDir.Stat()
 	rootDir.Close()
 	if err != nil || !os.SameFile(info, actual) {
+		root.Close()
 		return nil, journalError("worker journal root changed while opening", err)
 	}
+	return root, nil
+}
 
-	key, err := contracts.Digest(stepIdentity{Scope: ref.Scope, Run: ref.Run, StepID: ref.StepID})
+func stepKey(ref contracts.LaunchRef) (string, error) {
+	return contracts.Digest(stepIdentity{Scope: ref.Scope, Run: ref.Run, StepID: ref.StepID})
+}
+
+func openStep(ctx context.Context, root *os.Root, ref contracts.LaunchRef, create bool) (*journal, error) {
+	key, err := stepKey(ref)
 	if err != nil {
 		return nil, err
 	}
@@ -103,7 +120,7 @@ func openJournal(ctx context.Context, path string, ref contracts.LaunchRef, crea
 			return nil, journalError("cannot reserve worker step", err)
 		}
 	}
-	info, err = root.Lstat(key)
+	info, err := root.Lstat(key)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, contracts.Reject(contracts.CodeMissingLineage, "worker step has no journal reservation")
 	}
@@ -132,31 +149,43 @@ func (j *journal) acquire(ctx context.Context, expected os.FileInfo) error {
 	if err != nil || !os.SameFile(expected, actual) {
 		return journalError("worker step directory changed while opening", err)
 	}
-	f, err := j.dir.OpenFile("lock", os.O_RDWR|os.O_CREATE|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0o600)
+	j.lock, err = lockJournal(ctx, j.dir, "lock")
+	return err
+}
+
+func lockJournal(ctx context.Context, dir *os.Root, name string) (*os.File, error) {
+	f, err := dir.OpenFile(name, os.O_RDWR|os.O_CREATE|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0o600)
 	if err != nil {
-		return journalError("cannot open worker step lock", err)
+		return nil, journalError("cannot open worker journal lock", err)
 	}
-	j.lock = f
+	if err := acquireJournalLock(ctx, f); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+func acquireJournalLock(ctx context.Context, f *os.File) error {
 	info, err := f.Stat()
 	if err != nil || !privateFile(info) {
-		return journalError("worker step lock must be a private regular file", err)
+		return journalError("worker journal lock must be a private regular file", err)
 	}
 	ticker := time.NewTicker(20 * time.Millisecond)
 	defer ticker.Stop()
 	for {
 		if err := ctx.Err(); err != nil {
-			return journalError("worker step lock wait ended before acquisition", err)
+			return journalError("worker journal lock wait ended before acquisition", err)
 		}
 		err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
 		if err == nil {
 			return nil
 		}
 		if !errors.Is(err, unix.EWOULDBLOCK) && !errors.Is(err, unix.EINTR) {
-			return journalError("cannot lock worker step", err)
+			return journalError("cannot lock worker journal", err)
 		}
 		select {
 		case <-ctx.Done():
-			return journalError("worker step lock wait ended before acquisition", ctx.Err())
+			return journalError("worker journal lock wait ended before acquisition", ctx.Err())
 		case <-ticker.C:
 		}
 	}
@@ -180,17 +209,10 @@ func (j *journal) initialize(in contracts.LaunchInvocation, receipt contracts.La
 }
 
 func (j *journal) read(ref contracts.LaunchRef) (contracts.LaunchInvocation, contracts.LaunchReceipt, error) {
-	var in contracts.LaunchInvocation
 	var receipt contracts.LaunchReceipt
-	if err := readFile(j.dir, intentFile, &in); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return in, receipt, contracts.WithCause(contracts.CodeMissingLineage, "existing reservation has no launch intent; reconcile before retry", err)
-		}
-		return in, receipt, journalError("existing worker reservation has missing or invalid intent; reconcile before retry", err)
-	}
-	want, err := in.Request.Invocation()
-	if err != nil || want.RequestDigest != in.RequestDigest || want.UnitName != in.UnitName {
-		return in, receipt, journalError("launch intent identity or digest failed verification", err)
+	in, err := readIntent(j.dir)
+	if err != nil {
+		return in, receipt, err
 	}
 	if in.Request.Ref != ref {
 		return in, receipt, contracts.Reject(contracts.CodeConflict, "worker step already has a different launch identity")
@@ -205,6 +227,21 @@ func (j *journal) read(ref contracts.LaunchRef) (contracts.LaunchInvocation, con
 		return in, receipt, err
 	}
 	return in, receipt, nil
+}
+
+func readIntent(dir *os.Root) (contracts.LaunchInvocation, error) {
+	var in contracts.LaunchInvocation
+	if err := readFile(dir, intentFile, &in); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return in, contracts.WithCause(contracts.CodeMissingLineage, "existing reservation has no launch intent; reconcile before retry", err)
+		}
+		return in, journalError("existing worker reservation has missing or invalid intent; reconcile before retry", err)
+	}
+	want, err := in.Request.Invocation()
+	if err != nil || want.RequestDigest != in.RequestDigest || want.UnitName != in.UnitName {
+		return in, journalError("launch intent identity or digest failed verification", err)
+	}
+	return in, nil
 }
 
 func verifyReceipt(in contracts.LaunchInvocation, r contracts.LaunchReceipt) error {
