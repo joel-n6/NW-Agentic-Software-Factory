@@ -19,7 +19,7 @@ internal/
   worker/                 Private launch journal and identity-bound supervision
   adapters/lima/          Pinned guest transport and systemd lifecycle evidence
   adapters/beads/         Qualified read-only task-source inspection
-  activities/             Typed bridge to filesystem evidence
+  activities/             Typed evidence and supervised process operations
   profiles/               Compiles pinned Codex settings and scoped skill files
   context/                Pinned role/skill resolution and cited Git retrieval
   jsoninput/              Bounded strict JSON input shared by commands and profiles

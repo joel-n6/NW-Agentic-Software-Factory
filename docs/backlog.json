@@ -227,7 +227,10 @@
         "Test lost completion, Activity timeout, late success, detached descendant and unconfirmed stop. A yet-unconfirmed process cannot trigger a replacement launch. Verify or quarantine its stop, artifacts and effect state before reuse.",
         "After supervisor or controller restart and a runner partition, refuse stale generation and launch receipts. Hold the affected capacity slot until stop is confirmed. Recovery and cancellation remain bound to the affected workspace and credentials."
       ],
-      "description": "Give each actual process launch a durable ID and journal before spawning. Reattach on Activity retry or surface uncertainty. Fence stale attempts and quarantine unresolved launches before reuse. Exercise native admission with no external task source.\n\nAcceptance criteria\n\n- Test lost completion, Activity timeout, late success, detached descendant and unconfirmed stop. A yet-unconfirmed process cannot trigger a replacement launch. Verify or quarantine its stop, artifacts and effect state before reuse.\n- After supervisor or controller restart and a runner partition, refuse stale generation and launch receipts. Hold the affected capacity slot until stop is confirmed. Recovery and cancellation remain bound to the affected workspace and credentials."
+      "description": "Give each actual process launch a durable ID and journal before spawning. Reattach on Activity retry or surface uncertainty. Fence stale attempts and quarantine unresolved launches before reuse. Exercise native admission with no external task source.\n\nAcceptance criteria\n\n- Test lost completion, Activity timeout, late success, detached descendant and unconfirmed stop. A yet-unconfirmed process cannot trigger a replacement launch. Verify or quarantine its stop, artifacts and effect state before reuse.\n- After supervisor or controller restart and a runner partition, refuse stale generation and launch receipts. Hold the affected capacity slot until stop is confirmed. Recovery and cancellation remain bound to the affected workspace and credentials.",
+      "implementationStatus": "in_progress",
+      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/23",
+      "evidence": "docs/worker-fixture.md"
     },
     {
       "key": "F26",

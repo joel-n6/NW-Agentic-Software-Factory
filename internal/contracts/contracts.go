@@ -58,17 +58,18 @@ type Scope struct {
 }
 
 type Enrollment struct {
-	SchemaVersion   int       `json:"schema_version"`
-	Scope           Scope     `json:"scope"`
-	EpochID         string    `json:"epoch_id"`
-	IssuedAt        time.Time `json:"issued_at"`
-	ExpiresAt       time.Time `json:"expires_at"`
-	RepositoryPath  string    `json:"repository_path"`
-	BaseRevision    string    `json:"base_revision"`
-	TemporalAddress string    `json:"temporal_address"`
-	Namespace       string    `json:"namespace"`
-	TaskQueue       string    `json:"task_queue"`
-	EvidenceRoot    string    `json:"evidence_root"`
+	SchemaVersion   int           `json:"schema_version"`
+	Scope           Scope         `json:"scope"`
+	EpochID         string        `json:"epoch_id"`
+	IssuedAt        time.Time     `json:"issued_at"`
+	ExpiresAt       time.Time     `json:"expires_at"`
+	RepositoryPath  string        `json:"repository_path"`
+	BaseRevision    string        `json:"base_revision"`
+	TemporalAddress string        `json:"temporal_address"`
+	Namespace       string        `json:"namespace"`
+	TaskQueue       string        `json:"task_queue"`
+	EvidenceRoot    string        `json:"evidence_root"`
+	Worker          *WorkerTarget `json:"worker,omitempty"`
 }
 
 type Manifest struct {
@@ -82,6 +83,7 @@ type Manifest struct {
 	Message       string    `json:"message"`
 	SourceURI     string    `json:"source_uri,omitempty"`
 	DelaySeconds  int       `json:"delay_seconds"`
+	ExecuteWorker bool      `json:"execute_worker,omitempty"`
 }
 
 type EnrollmentReceipt struct {
@@ -99,17 +101,18 @@ type RunRef struct {
 }
 
 type Admission struct {
-	SchemaVersion int       `json:"schema_version"`
-	Scope         Scope     `json:"scope"`
-	EpochID       string    `json:"epoch_id"`
-	TaskID        string    `json:"task_id"`
-	SubmissionID  string    `json:"submission_id"`
-	RequestDigest string    `json:"request_digest"`
-	AttemptID     string    `json:"attempt_id"`
-	State         string    `json:"state"`
-	Reason        string    `json:"reason,omitempty"`
-	Run           RunRef    `json:"run"`
-	Artifact      *Artifact `json:"artifact,omitempty"`
+	SchemaVersion int              `json:"schema_version"`
+	Scope         Scope            `json:"scope"`
+	EpochID       string           `json:"epoch_id"`
+	TaskID        string           `json:"task_id"`
+	SubmissionID  string           `json:"submission_id"`
+	RequestDigest string           `json:"request_digest"`
+	AttemptID     string           `json:"attempt_id"`
+	State         string           `json:"state"`
+	Reason        string           `json:"reason,omitempty"`
+	Run           RunRef           `json:"run"`
+	Artifact      *Artifact        `json:"artifact,omitempty"`
+	Process       *ProcessProgress `json:"process,omitempty"`
 }
 
 type Artifact struct {
@@ -122,6 +125,7 @@ type FixtureInput struct {
 	Enrollment    Enrollment `json:"enrollment"`
 	Manifest      Manifest   `json:"manifest"`
 	RequestDigest string     `json:"request_digest"`
+	Admission     *RunRef    `json:"admission,omitempty"`
 }
 
 type EvidenceWrite struct {
@@ -130,16 +134,17 @@ type EvidenceWrite struct {
 }
 
 type EvidenceDocument struct {
-	SchemaVersion int    `json:"schema_version"`
-	Scope         Scope  `json:"scope"`
-	EpochID       string `json:"epoch_id"`
-	TaskID        string `json:"task_id"`
-	SubmissionID  string `json:"submission_id"`
-	RequestDigest string `json:"request_digest"`
-	BaseRevision  string `json:"base_revision"`
-	AttemptID     string `json:"attempt_id"`
-	Message       string `json:"message"`
-	Run           RunRef `json:"run"`
+	SchemaVersion int              `json:"schema_version"`
+	Scope         Scope            `json:"scope"`
+	EpochID       string           `json:"epoch_id"`
+	TaskID        string           `json:"task_id"`
+	SubmissionID  string           `json:"submission_id"`
+	RequestDigest string           `json:"request_digest"`
+	BaseRevision  string           `json:"base_revision"`
+	AttemptID     string           `json:"attempt_id"`
+	Message       string           `json:"message"`
+	Run           RunRef           `json:"run"`
+	Process       *ProcessProgress `json:"process,omitempty"`
 }
 
 var slug = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$`)
@@ -173,8 +178,15 @@ func (e Enrollment) Validate(now time.Time) error {
 		!opaque(e.TaskQueue, 256) || !opaque(e.EvidenceRoot, 4096) {
 		return Reject(CodeInvalid, "enrollment requires a base revision and complete repository, Temporal, and evidence routing")
 	}
-	if e.TaskQueue != ExpectedTaskQueue(e.EvidenceRoot) {
-		return Reject(CodeConflict, "fixture task queue does not match its evidence root")
+	expectedQueue := ExpectedTaskQueue(e.EvidenceRoot)
+	if e.Worker != nil {
+		if err := e.Worker.Validate(); err != nil {
+			return err
+		}
+		expectedQueue = ExpectedWorkerTaskQueue(e.EvidenceRoot, e.Scope, *e.Worker)
+	}
+	if e.TaskQueue != expectedQueue {
+		return Reject(CodeConflict, "fixture task queue does not match its enrolled evidence, scope and worker route")
 	}
 	return nil
 }
@@ -203,6 +215,9 @@ func (m Manifest) Validate(e Enrollment, now time.Time) error {
 	if !validMessage(m.Message) || m.DelaySeconds < 0 || m.DelaySeconds > MaxDelay {
 		return Reject(CodeInvalid, "fixture message or delay exceeds its limit")
 	}
+	if m.ExecuteWorker && e.Worker == nil {
+		return Reject(CodeInvalid, "worker execution requires independently pinned enrollment")
+	}
 	if m.SourceURI != "" && !validURI(m.SourceURI) {
 		return Reject(CodeInvalid, "source_uri must be a bounded absolute URI without credentials")
 	}
@@ -215,6 +230,15 @@ func (d EvidenceDocument) Validate() error {
 		!opaque(d.AttemptID, 256) || !opaque(d.Run.WorkflowID, 256) || !opaque(d.Run.RunID, 256) ||
 		!opaque(d.BaseRevision, 256) || !IsDigest(d.RequestDigest) || !validMessage(d.Message) {
 		return Reject(CodeInvalid, "invalid fixture evidence document")
+	}
+	if p := d.Process; p != nil {
+		if p.Receipt == nil || p.State != "SUCCEEDED" || p.Receipt.LeaseOccupied ||
+			p.Call.Request.Ref.Scope != d.Scope || p.Call.Request.Ref.Run != d.Run ||
+			p.Call.Request.Ref.AttemptID != d.AttemptID || p.Receipt.Observation == nil ||
+			p.Receipt.Observation.ExitCode == nil || *p.Receipt.Observation.ExitCode != 0 {
+			return Reject(CodeConflict, "process evidence does not prove a successful stopped launch")
+		}
+		return p.Call.CheckReceipt(*p.Receipt)
 	}
 	return nil
 }

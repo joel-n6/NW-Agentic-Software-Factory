@@ -216,6 +216,24 @@ func (s Service) reserveStart(ctx context.Context, in contracts.LaunchInvocation
 	return j, nil
 }
 
+// ValidateCapacitySelection confirms the configured managed worker has not
+// omitted an already enrolled pool. Admission rechecks the pin under its lock.
+func ValidateCapacitySelection(path, pin string) error {
+	root, err := openJournalRoot(path)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	limits, err := readLimits(root)
+	if err != nil {
+		return err
+	}
+	if limits != nil && pin == "" {
+		return contracts.Reject(contracts.CodeConflict, "managed worker must pin the enrolled capacity pool")
+	}
+	return verifyCapacityPin(pin, limits)
+}
+
 func verifyCapacityPin(pin string, limits *CapacityLimits) error {
 	if pin == "" {
 		return nil

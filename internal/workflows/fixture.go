@@ -114,13 +114,24 @@ func Admission(ctx workflow.Context, in EnrollmentInput) error {
 			State: "ADMITTED", Run: contracts.RunRef{WorkflowID: m.WorkflowID()}}
 		records[m.SubmissionID] = r
 		inFlight++
-		childCtx := workflow.WithChildOptions(ctx, workflow.ChildWorkflowOptions{
+		options := workflow.ChildWorkflowOptions{
 			WorkflowID: r.Run.WorkflowID, TaskQueue: e.TaskQueue,
 			WorkflowIDReusePolicy:    enums.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE,
 			ParentClosePolicy:        enums.PARENT_CLOSE_POLICY_TERMINATE,
 			WorkflowExecutionTimeout: 3 * time.Minute,
-		})
-		future := workflow.ExecuteChildWorkflow(childCtx, FixtureWorkflow, contracts.FixtureInput{Enrollment: e, Manifest: m, RequestDigest: digest})
+		}
+		name := FixtureWorkflow
+		input := contracts.FixtureInput{Enrollment: e, Manifest: m, RequestDigest: digest}
+		if m.ExecuteWorker {
+			parent := workflow.GetInfo(ctx).WorkflowExecution
+			input.Admission = &contracts.RunRef{WorkflowID: parent.ID, RunID: parent.RunID}
+			name = ProcessFixtureWorkflow
+			// An unknown lease can wait for an explicit reconciliation. The
+			// launch itself still has a fixed process deadline.
+			options.WorkflowExecutionTimeout = 0
+		}
+		childCtx := workflow.WithChildOptions(ctx, options)
+		future := workflow.ExecuteChildWorkflow(childCtx, name, input)
 		var execution workflow.Execution
 		if err := future.GetChildWorkflowExecution().Get(ctx, &execution); err != nil {
 			inFlight--
@@ -131,6 +142,19 @@ func Admission(ctx workflow.Context, in EnrollmentInput) error {
 		r.State = "RUNNING"
 		workflow.Go(ctx, func(ctx workflow.Context) {
 			defer func() { inFlight-- }()
+			if m.ExecuteWorker {
+				var outcome contracts.ProcessResult
+				if err := future.Get(ctx, &outcome); err != nil {
+					r.State, r.Reason = "UNKNOWN", "process workflow ended without accepted worker proof"
+					return
+				}
+				if outcome.Progress.Validate(input, r.Run) != nil || (outcome.Progress.State == "SUCCEEDED" && outcome.Artifact == nil) {
+					r.State, r.Reason = "UNKNOWN", "process outcome differs from its admitted launch"
+					return
+				}
+				r.Process, r.Artifact, r.State = &outcome.Progress, outcome.Artifact, outcome.Progress.State
+				return
+			}
 			var artifact contracts.Artifact
 			if err := future.Get(ctx, &artifact); err != nil {
 				r.State, r.Reason = "FAILED", "fixture failed; inspect its pinned Temporal history"

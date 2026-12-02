@@ -415,3 +415,28 @@ func TestPeerProcessCanStartDuringDuplicateStepWait(t *testing.T) {
 		t.Fatalf("duplicate dispatched another runner: %v", err)
 	}
 }
+
+func TestManagedCapacitySelectionRequiresEnrolledPin(t *testing.T) {
+	root := privateRoot(t)
+	if err := ValidateCapacitySelection(root, ""); err != nil {
+		t.Fatal(err)
+	}
+	limits := CapacityLimits{SchemaVersion: contracts.Version, Host: 1,
+		Projects: []ProjectCapacity{{ProjectID: "project", Limit: 1}}}
+	if err := EnrollCapacity(t.Context(), root, limits); err != nil {
+		t.Fatal(err)
+	}
+	digest, err := limits.Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateCapacitySelection(root, ""); err == nil {
+		t.Fatal("a managed route silently dropped its enrolled capacity pin")
+	}
+	if err := ValidateCapacitySelection(root, contracts.SHA256([]byte("other pool"))); err == nil {
+		t.Fatal("a managed route accepted an unrelated capacity pin")
+	}
+	if err := ValidateCapacitySelection(root, digest); err != nil {
+		t.Fatal(err)
+	}
+}

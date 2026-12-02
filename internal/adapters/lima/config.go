@@ -1,0 +1,49 @@
+package lima
+
+import (
+	"path/filepath"
+
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+)
+
+// WorkerConfig is the trusted local operator configuration shared by the
+// standalone diagnostic and the managed deterministic worker.
+type WorkerConfig struct {
+	SchemaVersion       int    `json:"schema_version"`
+	StateRoot           string `json:"state_root"`
+	LimaPath            string `json:"lima_path"`
+	LimaHome            string `json:"lima_home"`
+	Instance            string `json:"instance"`
+	NativeProfileSHA256 string `json:"native_profile_sha256,omitempty"`
+	CapacitySHA256      string `json:"capacity_sha256,omitempty"`
+}
+
+func (c WorkerConfig) Validate() error {
+	if c.SchemaVersion != contracts.Version || !filepath.IsAbs(c.StateRoot) ||
+		!filepath.IsAbs(c.LimaPath) || !filepath.IsAbs(c.LimaHome) || c.Instance == "" {
+		return contracts.Reject(contracts.CodeInvalid, "worker config requires version 1, absolute paths, and an instance")
+	}
+	if c.CapacitySHA256 != "" && !contracts.IsDigest(c.CapacitySHA256) {
+		return contracts.Reject(contracts.CodeInvalid, "worker capacity requires an exact SHA-256 pin")
+	}
+	return SeparateStateRoots(c.StateRoot, c.LimaHome)
+}
+
+func (c WorkerConfig) Runner() *Runner {
+	return &Runner{LimaPath: c.LimaPath, LimaHome: c.LimaHome, Instance: c.Instance, NativeProfileSHA256: c.NativeProfileSHA256}
+}
+
+func SeparateStateRoots(state, limaHome string) error {
+	for _, path := range []*string{&state, &limaHome} {
+		if canonical, err := filepath.EvalSymlinks(*path); err == nil {
+			*path = canonical
+		}
+	}
+	for _, pair := range [][2]string{{state, limaHome}, {limaHome, state}} {
+		rel, err := filepath.Rel(pair[0], pair[1])
+		if err == nil && filepath.IsLocal(rel) {
+			return contracts.Reject(contracts.CodeInvalid, "host journal must be separate from other runtime or target directories")
+		}
+	}
+	return nil
+}
