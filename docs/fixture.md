@@ -118,6 +118,14 @@ different installation and cannot recover old receipts. This check covers
 one host and one installation. Local ownership grants no permission to
 publish to GitHub or write to a task tracker.
 
+Run the installed ownership regression against disposable Git and Temporal
+state. It exercises a linked-worktree race, an independent same-commit clone,
+exact replay after restart, and a raw poller already serving its own task.
+
+```sh
+go test -tags integration -run '^TestInstalledOwnership$' -count=1 ./test/integration
+```
+
 ## Retry and recovery rules
 
 An enrollment admits up to 128 distinct submissions in its 24-hour epoch. A repeated submission uses the same manifest and the same receipt. Changes to the manifest under that submission ID fail with a conflict. After expiry, new submissions and retries are refused. Read-only inspection remains possible while the original history is retained.
