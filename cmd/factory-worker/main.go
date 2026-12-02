@@ -15,18 +15,21 @@ import (
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/lima"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/control/launchpolicy"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/jsoninput"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/policy"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/worker"
 )
 
 type config struct {
-	SchemaVersion       int    `json:"schema_version"`
-	StateRoot           string `json:"state_root"`
-	LimaPath            string `json:"lima_path"`
-	LimaHome            string `json:"lima_home"`
-	Instance            string `json:"instance"`
-	NativeProfileSHA256 string `json:"native_profile_sha256,omitempty"`
-	CapacitySHA256      string `json:"capacity_sha256,omitempty"`
+	SchemaVersion       int           `json:"schema_version"`
+	StateRoot           string        `json:"state_root"`
+	LimaPath            string        `json:"lima_path"`
+	LimaHome            string        `json:"lima_home"`
+	Instance            string        `json:"instance"`
+	NativeProfileSHA256 string        `json:"native_profile_sha256,omitempty"`
+	CapacitySHA256      string        `json:"capacity_sha256,omitempty"`
+	ManagedGrant        *policy.Grant `json:"managed_grant,omitempty"`
 }
 
 func main() {
@@ -38,7 +41,7 @@ func main() {
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
-		fmt.Fprintln(stdout, "Usage: factory-worker <doctor|enroll-capacity|start|status|cancel> --config FILE [--limits FILE | --request FILE | --ref FILE]")
+		fmt.Fprintln(stdout, "Usage: factory-worker <doctor|enroll-capacity|inspect|start|status|cancel> --config FILE [--limits FILE | --request FILE | --ref FILE]")
 		return 0
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -78,7 +81,7 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 	case "doctor":
 	case "enroll-capacity":
 		flags.StringVar(&limitsFile, "limits", "", "Operator-approved host and project limits JSON")
-	case "start":
+	case "start", "inspect":
 		flags.StringVar(&requestFile, "request", "", "Reviewed launch request JSON")
 		flags.StringVar(&preparation.config, "profile-config", "", "Reviewed synthetic profile configuration")
 		flags.StringVar(&preparation.request, "context-request", "", "Synthetic context selection")
@@ -98,7 +101,7 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 		}
 		return nil, contracts.Reject(contracts.CodeInvalid, err.Error())
 	}
-	if flags.NArg() != 0 || configFile == "" || (command == "start" && requestFile == "") ||
+	if flags.NArg() != 0 || configFile == "" || ((command == "start" || command == "inspect") && requestFile == "") ||
 		(command == "enroll-capacity" && limitsFile == "") ||
 		((command == "status" || command == "cancel") && refFile == "") {
 		return nil, contracts.Reject(contracts.CodeInvalid, "supply the required file paths; see command --help")
@@ -147,13 +150,14 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 			SchemaVersion                int           `json:"schema_version"`
 			FixtureReady                 bool          `json:"fixture_ready"`
 			Identity                     lima.Identity `json:"identity"`
+			AvailablePolicySHA256        string        `json:"available_policy_sha256"`
 			NativeAvailableProfileSHA256 string        `json:"native_available_profile_sha256"`
 			APIAuth                      string        `json:"api_auth"`
 			LiveRoute                    string        `json:"live_route"`
-		}{contracts.Version, true, identity, lima.NativeProfileSHA256(), apiAuthStatus(), "unqualified"}, nil
+		}{contracts.Version, true, identity, policy.Digest(), lima.NativeProfileSHA256(), apiAuthStatus(), "unqualified"}, nil
 	}
 	service := worker.Service{Root: cfg.StateRoot, Runner: runner, CapacitySHA256: cfg.CapacitySHA256}
-	if command == "start" {
+	if command == "start" || command == "inspect" {
 		var request contracts.LaunchRequest
 		if err := jsoninput.Load(requestFile, &request); err != nil {
 			return nil, err
@@ -161,11 +165,42 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 		if err := request.Validate(); err != nil {
 			return nil, err
 		}
+		if command == "inspect" {
+			if request.Prepared == nil {
+				return nil, contracts.Reject(contracts.CodeInvalid, "inspection requires a prepared managed request")
+			}
+			launch, err := preparation.prepare(ctx, request)
+			if err != nil {
+				return nil, err
+			}
+			identity, err := runner.Identity(ctx)
+			if err != nil {
+				return nil, err
+			}
+			return launchpolicy.Inspect(request, launch.manifest, identity, time.Now().UTC())
+		}
+		var prepared *preparedLaunch
 		if request.Prepared != nil || preparation.present() {
 			service.Prepare = func(ctx context.Context, launch contracts.LaunchRequest) error {
 				var err error
-				runner.Prepared, err = preparation.prepare(ctx, launch)
-				return err
+				prepared, err = preparation.prepare(ctx, launch)
+				if err != nil {
+					return err
+				}
+				runner.Prepared = prepared.payload
+				return nil
+			}
+		}
+		if cfg.ManagedGrant != nil {
+			service.Authorize = func(ctx context.Context, launch contracts.LaunchRequest) (*contracts.LaunchAuthorization, error) {
+				if prepared == nil {
+					return nil, contracts.Reject(contracts.CodeInvalid, "managed launch requires verified profile inputs")
+				}
+				identity, err := runner.Identity(ctx)
+				if err != nil {
+					return nil, err
+				}
+				return launchpolicy.Authorize(ctx, *cfg.ManagedGrant, launch, prepared.manifest, identity, time.Now().UTC())
 			}
 		}
 		return service.Start(ctx, request)
