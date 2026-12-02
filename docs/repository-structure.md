@@ -15,15 +15,20 @@ cmd/factory/              Operator CLI for the local fixture
 cmd/factoryd/             Temporal poller for the local fixture
 internal/
   activities/             Typed bridge to filesystem evidence
+  context/                Pinned role/skill resolution and cited Git retrieval
+  jsoninput/              Bounded strict JSON input shared by commands and profiles
   contracts/              Versioned enrollment, task and evidence contracts
   control/                Enrollment validation and scoped Temporal operations
   evidence/               Scoped artifact writes, checksums and lookup
   fixture/                Disposable Git repositories and sample inputs
   workflows/              Deterministic admission and fixture workflows
+profiles/roles/          Reviewed builder and reviewer definitions
+skills/factory/          Explicitly selected factory skill packs
 deploy/local/versions.env Pinned Temporal development server versions
 docs/
   architecture.md         Accepted design and failure semantics
   fixture.md              Local fixture installation and recovery
+  context.md              Pinned role/context command and its qualification
   component-decisions.md  Reuse choices, licenses, and primary sources
   implementation-plan.md  Phase outcomes and stable backlog keys
   backlog.json            Portable issue definitions and dependency graph
@@ -42,12 +47,10 @@ Add these paths when their capabilities land.
 cmd/factory-worker/       Worker supervisor entry point
 internal/
   worker/                 Launch journal, process supervision, cancellation
-  context/                Cited context assembly and content digests
   policy/                 Policy inputs, evaluation, and verdict records
   adapters/               Beads, GitHub, model/harness, gateway-config and artifact-store adapters
   profiles/               Reviewed profile resolution and native configuration materialization
-profiles/                 Versioned role/model/tool capability manifests
-skills/factory/           Factory-owned skill packs, added with F04
+profiles/                 Further model/tool capability manifests
 policies/                 Versioned Rego policies and policy tests
 schemas/                  External manifest/receipt schemas once needed
 examples/                 Public task manifests, role definitions, fake worker
