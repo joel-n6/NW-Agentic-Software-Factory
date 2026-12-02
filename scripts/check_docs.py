@@ -105,6 +105,8 @@ def check_backlog():
             if not isinstance(milestone.get(field), str) or not milestone[field].strip():
                 raise ValueError(f"{key} requires nonempty {field}")
     for key, issue in issues.items():
+        if issue.get("priority", "normal") not in ("high", "normal", "low"):
+            raise ValueError(f"{key} has invalid priority")
         for field in ("title", "scope"):
             if not isinstance(issue.get(field), str) or not issue[field].strip():
                 raise ValueError(f"{key} requires nonempty {field}")
