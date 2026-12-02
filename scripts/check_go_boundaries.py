@@ -56,7 +56,7 @@ CANDIDATE_IMPORTS = CONTRACT_IMPORTS | {
     "strconv", "syscall", "golang.org/x/sys/unix",
 }
 LIMA_IMPORTS = CONTRACT_IMPORTS | {
-    CONTRACTS, "context", "embed", "encoding/base64", "io", "os", "os/exec",
+    CONTRACTS, JSONINPUT, "context", "embed", "encoding/base64", "io", "os", "os/exec",
     "path/filepath", "runtime", "strconv", "syscall",
 }
 SPEND_IMPORTS = CONTRACT_IMPORTS | {

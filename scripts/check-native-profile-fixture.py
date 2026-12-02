@@ -69,6 +69,34 @@ def make_fixture(directory, binary, *, worker=None, lima_home=None, policy_sha25
             "skills": ["review"],
         }
 
+    if worker is not None:
+        journal = directory / "journal"
+        journal.mkdir()
+        worker_config = directory / "worker.json"
+        doctor_path = directory / "doctor.json"
+        worker_values = {
+            "schema_version": 1, "state_root": str(journal), "lima_path": str(directory / "no-runner"),
+            "lima_home": str(directory / "no-lima-state"), "instance": "factory-f03",
+        }
+        identity = {"identity": {
+            "runner_id": "offline-test", "boot_id": "offline-test", "native_profile_sha256": "b" * 64,
+        }}
+        if lima_home is not None:
+            worker_values.update(lima_home=str(lima_home), lima_path=shutil.which("limactl"))
+            # The dedicated Lima instance uses the caller's home for its host identity.
+            # No provider, proxy or harness settings enter the child's environment.
+            environment["HOME"] = str(Path.home())
+            write(directory, worker_config.name, json.dumps(worker_values))
+            identity = json.loads(run(worker, "doctor", "--config", str(worker_config)))
+            assert identity["api_auth"] == "missing"
+            worker_values["native_profile_sha256"] = identity["native_available_profile_sha256"]
+            write(directory, worker_config.name, json.dumps(worker_values))
+            identity = json.loads(run(worker, "doctor", "--config", str(worker_config)))
+            assert identity["api_auth"] == "missing"
+            policy_sha256 = identity["available_policy_sha256"]
+        write(directory, worker_config.name, json.dumps(worker_values))
+        write(directory, doctor_path.name, json.dumps(identity))
+
     factory = make_repo("factory", "skills/factory")
     project = make_repo("project", ".factory/skills")
     launch = {
@@ -144,32 +172,6 @@ def make_fixture(directory, binary, *, worker=None, lima_home=None, policy_sha25
     unreviewed_bundle = directory / "unreviewed.bundle"
     run("git", "-C", str(project_repo), "bundle", "create", str(unreviewed_bundle), "HEAD")
 
-    journal = directory / "journal"
-    journal.mkdir()
-    worker_config = directory / "worker.json"
-    doctor_path = directory / "doctor.json"
-    worker_values = {
-        "schema_version": 1, "state_root": str(journal), "lima_path": str(directory / "no-runner"),
-        "lima_home": str(directory / "no-lima-state"), "instance": "factory-f03",
-    }
-    identity = {"identity": {
-        "runner_id": "offline-test", "boot_id": "offline-test", "native_profile_sha256": "b" * 64,
-    }}
-    if lima_home is not None:
-        worker_values.update(lima_home=str(lima_home), lima_path=shutil.which("limactl"))
-        # The dedicated Lima instance uses the caller's home for its host identity.
-        # No provider, proxy or harness settings enter the child's environment.
-        environment["HOME"] = str(Path.home())
-        write(directory, worker_config.name, json.dumps(worker_values))
-        identity = json.loads(run(worker, "doctor", "--config", str(worker_config)))
-        assert identity["api_auth"] == "missing"
-        worker_values["native_profile_sha256"] = identity["native_available_profile_sha256"]
-        write(directory, worker_config.name, json.dumps(worker_values))
-        identity = json.loads(run(worker, "doctor", "--config", str(worker_config)))
-        assert identity["api_auth"] == "missing"
-    write(directory, worker_config.name, json.dumps(worker_values))
-    write(directory, doctor_path.name, json.dumps(identity))
-
     def worker_args(receipt, config_name, subject_bundle, request_dir):
         write_worker_request(out / receipt["directory"], doctor_path, request_dir, 0)
         return (worker, "start", "--config", str(worker_config), "--request", str(request_dir / "launch.json"),
@@ -178,8 +180,15 @@ def make_fixture(directory, binary, *, worker=None, lima_home=None, policy_sha25
 
     for bundle_path in (unreviewed_bundle, new_bundle):
         rejected = worker_args(original, "config.json", bundle_path, directory / "rejected")
-        assert reject("conflict", *rejected) == "prepared payload does not match the pinned synthetic launch"
+        assert reject("conflict", rejected[0], "inspect", *rejected[2:]) == "prepared payload does not match the pinned synthetic launch"
         assert not any(journal.iterdir())
+
+    unsupported = deepcopy(config)
+    unsupported["profile"]["required_capabilities"].append("ambient-auto-import")
+    write(directory, "unsupported.json", json.dumps(unsupported))
+    rejected = worker_args(original, "unsupported.json", directory / "project.bundle", directory / "rejected")
+    reject("invalid", rejected[0], "inspect", *rejected[2:])
+    assert not any(journal.iterdir())
 
     # Model two distinct operator decisions with fresh launch identity, then restore the v1 pins.
     def future(name, revision, subject):
@@ -206,7 +215,7 @@ def make_fixture(directory, binary, *, worker=None, lima_home=None, policy_sha25
     ], "unreviewed_request": "invalid", "unreviewed_worker_bundle": "conflict"}
     if lima_home is not None:
         results["native_receipts"] = supervise(
-            directory, worker_args, run, receipts, worker, worker_config,
+            directory, worker_args, run, reject, receipts, worker, worker_config,
         )
         assert snapshot(original) == original_bytes
     else:
@@ -222,14 +231,25 @@ def make_fixture(directory, binary, *, worker=None, lima_home=None, policy_sha25
     print(json.dumps(results, sort_keys=True))
 
 
-def supervise(directory, worker_args, run, receipts, worker, worker_config):
+def supervise(directory, worker_args, run, reject, receipts, worker, worker_config):
     results, first_retry, first_journal = [], None, None
     cases = (("config.json", "project.bundle"), ("rollout.json", "project-v2.bundle"),
              ("rollback.json", "project.bundle"))
     for index, (manifest, (config, bundle)) in enumerate(zip(receipts, cases, strict=True)):
         request_dir = directory / f"launch-{index + 1}"
         args = worker_args(manifest, config, directory / bundle, request_dir)
-        receipt = json.loads(run(*args))
+        launch = json.loads((request_dir / "launch.json").read_text())
+        if index == 0:
+            reject("invalid", *args)
+            assert not any((directory / "journal").iterdir())
+        facts = json.loads(run(worker, "inspect", *args[2:]))
+        grant = {"schema_version": 1, "grant_id": "native-profile-rollout", "binding": facts["binding"],
+                 "effect": facts["effect"], "not_before": launch["issued_at"], "expires_at": launch["deadline"],
+                 "max_output_bytes": facts["output_limit"]}
+        approved = json.loads(worker_config.read_text())
+        approved["managed_grant"] = grant
+        write(request_dir, "approved.json", json.dumps(approved))
+        receipt = json.loads(run(worker, "start", "--config", str(request_dir / "approved.json"), *args[4:]))
         end = monotonic() + 50
         while receipt["lease_occupied"] and monotonic() < end:
             sleep(0.25)
@@ -237,7 +257,17 @@ def supervise(directory, worker_args, run, receipts, worker, worker_config):
         native = receipt["observation"]["native"]
         assert receipt["state"] == "exited" and not receipt["lease_occupied"] and receipt["observation"]["exit_code"] == 0
         assert native["files_verified"] and native["companion_absent"] and native["result"]["usage_source"] == "synthetic"
-        assert native["prepared_profile"] == json.loads((request_dir / "launch.json").read_text())["prepared_profile"]
+        assert native["prepared_profile"] == launch["prepared_profile"]
+        assert receipt["authorization"]["policy_sha256"] == manifest["policy_sha256"]
+        assert receipt["authorization"]["request_sha256"] == receipt["request_digest"]
+        assert facts["binding"]["launch"] == manifest["launch"] == receipt["ref"]
+        assert facts["binding"]["manifest_sha256"] == manifest["digest"]
+        effective = native["effective_profile"]
+        assert effective["manifest_sha256"] == manifest["digest"] and effective["harness_sha256"] == CODEX_SHA256
+        assert effective["declared_upstream"] == manifest["model_route"]["upstream"]
+        assert effective["route"]["authority"] == "loopback" and effective["route"]["upstream"].startswith("http://127.0.0.1:")
+        assert effective["mcp"] == {"mode": "disabled", "servers": [], "tools": [], "schemas": [], "resources": []}
+        assert effective["hooks_disabled"] and effective["skill_aliases"] == ["factory-review", "project-review"]
         assert receipt["observation"]["stop_proof"] == {
             "unit_absent": True, "cgroup_absent": True, "start_fenced": True,
         }
@@ -264,6 +294,15 @@ def check_receipt(bundle, receipt_path, control):
     assert receipt["profile_revision"] == manifest["profile_revision"]
     assert receipt["observed_subject_revision"] == manifest["subject_revision"]
     assert receipt["compiled_model_route_readback"] == manifest["model_route"]
+    observed = receipt["observed_fixture_route"]
+    if control:
+        assert observed is None
+    else:
+        assert observed["upstream"].startswith("http://127.0.0.1:") and observed["authority"] == "loopback"
+        assert observed["model"] == manifest["model_route"]["model"]
+    assert receipt["effective_configuration"]["mcp"] == {
+        "mode": "disabled", "servers": [], "tools": [], "schemas": [], "resources": [],
+    }
     assert receipt["observed_input_sha256"] == {x["path"]: x["sha256"] for x in manifest["inputs"]}
     assert receipt["observed_harness"] == {
         "name": manifest["harness"], "version": manifest["harness_version"], "sha256": manifest["harness_sha256"],
