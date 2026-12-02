@@ -20,18 +20,25 @@ func TestCandidateCheckBindsScopeAndVerdict(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	exit := 1
+	exit := 0
 	digest, err := Digest(check)
 	if err != nil {
 		t.Fatal(err)
 	}
 	observation := RunnerObservation{State: LaunchExited, ExitCode: &exit,
+		Output:       OutputSummary{StdoutSHA256: sum},
 		StopProof:    &StopProof{UnitAbsent: true, CgroupAbsent: true, StartFenced: true},
-		Verification: &CandidateCheckResult{BindingSHA256: digest, Verdict: "failed"}}
+		Verification: &CandidateCheckResult{BindingSHA256: digest, Verdict: "failed", ObservedSHA256: sum}}
 	if err := observation.validateVerification(launch); err != nil {
 		t.Fatal(err)
 	}
 	observation.Verification.Verdict = "passed"
+	observation.Verification.ObservedSHA256 = ""
+	if observation.validateVerification(launch) == nil {
+		t.Fatal("exit code alone accepted as a pass")
+	}
+	observation.Verification.ObservedSHA256 = sum
+	exit = 1
 	if observation.validateVerification(launch) == nil {
 		t.Fatal("failing status accepted as a pass")
 	}

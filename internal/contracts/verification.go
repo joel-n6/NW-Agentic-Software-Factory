@@ -37,7 +37,7 @@ func (c CandidateCheck) valid(ref LaunchRef) bool {
 type CandidateCheckResult struct {
 	BindingSHA256  string `json:"binding_sha256"`
 	Verdict        string `json:"verdict"`
-	ObservedSHA256 string `json:"observed_sha256,omitempty"`
+	ObservedSHA256 string `json:"observed_sha256"`
 }
 
 func (o RunnerObservation) validateVerification(in LaunchInvocation) error {
@@ -53,10 +53,9 @@ func (o RunnerObservation) validateVerification(in LaunchInvocation) error {
 		return Reject(CodeConflict, "candidate verification requires the exact completed launch and stop proof")
 	}
 	digest, err := Digest(check)
-	legacy := result.ObservedSHA256 == "" && (*o.ExitCode == 0 && result.Verdict == "passed" || *o.ExitCode == 1 && result.Verdict == "failed")
 	observed := *o.ExitCode == 0 && IsDigest(result.ObservedSHA256) && result.ObservedSHA256 == o.Output.StdoutSHA256 &&
 		!o.Output.Truncated && (result.Verdict == "passed" || result.Verdict == "failed")
-	if err != nil || digest != result.BindingSHA256 || !(legacy || observed) {
+	if err != nil || digest != result.BindingSHA256 || !observed {
 		return Reject(CodeConflict, "candidate verification differs from the approved binding or exit status")
 	}
 	return nil
