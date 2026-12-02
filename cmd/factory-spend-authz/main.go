@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/lima"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/jsoninput"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/spend"
 )
 
@@ -31,12 +33,26 @@ func main() {
 
 func run(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: factory-spend-authz <init|serve|serve-pending|reserved-dispatch> --state DIRECTORY [options]")
+		return errors.New("usage: factory-spend-authz <init|serve|serve-pending|reserved-dispatch|public-task-projection> [options]")
 	}
 	action := args[0]
 	fs := flag.NewFlagSet(action, flag.ContinueOnError)
 	state := fs.String("state", "", "Existing operator-owned private pool directory")
 	switch action {
+	case "public-task-projection":
+		input := fs.String("input", "", "Reviewed public task and exact preimage JSON")
+		if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 || *input == "" || *state != "" {
+			return errors.New("supply only the reviewed public task input")
+		}
+		var task contracts.PublicTaskInput
+		if err := jsoninput.Load(*input, &task); err != nil {
+			return err
+		}
+		projection, err := spend.ReviewPublicTask(task)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(projection)
 	case "init":
 		ceiling := fs.Int64("limit-micro-usd", 0, "Reviewed hard ceiling in integer micro-USD")
 		if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 || *state == "" {
@@ -84,6 +100,7 @@ func run(ctx context.Context, args []string) error {
 		reviewDir := fs.String("review-dir", "", "Private owner directory for review.sock")
 		reviewed := fs.Bool("reviewed-gateway", false, "Require the separately priced provider route and worker profile")
 		preview := fs.Bool("preview-reviewed-gateway", false, "Expose one owner-only request preview and deny every permit")
+		publicTask := fs.Bool("public-task-gateway", false, "Require an exact synthetic public task projection and worker profile")
 		if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 || *state == "" || *config == "" || *reviewDir == "" {
 			return errors.New("supply the private state, enrollment, and review directory")
 		}
@@ -93,12 +110,15 @@ func run(ctx context.Context, args []string) error {
 		}
 		// Select the host gateway recipe independently of the operator's exact
 		// worker hash. The in-guest responder uses a different native profile.
-		if *preview != enrollment.PreviewOnly || (*preview && *reviewed) || *reviewed != (enrollment.Quote != nil) {
-			return errors.New("reviewed gateway selection requires explicit activation and a priced quote")
+		if *preview != enrollment.PreviewOnly || (*preview && *reviewed) ||
+			*reviewed != (enrollment.Quote != nil) || *publicTask != (enrollment.PublicTask != nil) {
+			return errors.New("gateway mode must match its reviewed enrollment")
 		}
 		profile := lima.NativeProfileFor(true)
 		if *reviewed || *preview {
 			profile = lima.ReviewedNativeProfileSHA256()
+		} else if *publicTask {
+			profile = lima.PublicTaskNativeProfileSHA256()
 		}
 		handler, err := spend.NewPendingAuthorizer(ctx, *state, enrollment, profile, spend.ReviewWindow)
 		if err != nil {

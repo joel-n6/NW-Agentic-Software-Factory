@@ -171,6 +171,7 @@ func Delivery(ctx workflow.Context, in contracts.FixtureInput) (contracts.Delive
 		now := workflow.Now(ctx).UTC()
 		return contracts.DeliveryCall{Scope: m.Scope, Run: run, RequestSHA256: in.RequestDigest,
 			ConfigSHA256: in.Enrollment.Delivery.ConfigSHA256, BaseRevision: m.BaseRevision,
+			File: in.Enrollment.Delivery.File, TaskSHA256: in.Enrollment.Delivery.TaskSHA256,
 			Stage: stage, Attempt: attempt, IssuedAt: now, Deadline: minTime(now.Add(contracts.DeliveryStageWindow), deadline),
 			Predecessor: predecessor, Candidate: candidate, Decision: authority}
 	}
@@ -352,7 +353,18 @@ func Delivery(ctx workflow.Context, in contracts.FixtureInput) (contracts.Delive
 			} else {
 				previousCandidate = result.Candidate
 				attempt++
-				call = next(contracts.DeliveryBuild, attempt, result.EvidenceSHA256, result.Candidate, decision)
+				repair := next(contracts.DeliveryBuild, attempt, result.EvidenceSHA256, result.Candidate, decision)
+				if repair.TaskSHA256 != "" {
+					switch {
+					case call.Stage == contracts.DeliveryVerify && result.Outcome == contracts.DeliveryRejected:
+						repair.RepairReason = contracts.RepairVerificationRejected
+					case call.Stage == contracts.DeliveryReview && result.Outcome == contracts.DeliveryAccepted:
+						repair.RepairReason = contracts.RepairOwnerRevision
+					default:
+						return contracts.DeliveryResult{Progress: progress}, rejected(contracts.Reject(contracts.CodeConflict, "no eligible public task repair evidence"))
+					}
+				}
+				call = repair
 			}
 		}
 	}

@@ -5,31 +5,35 @@ import (
 	"time"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/lima"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/candidate"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/worker"
 )
 
-// ClampDeliveryConfig enrolls one reviewed, public single-file fixture. The
+// ClampDeliveryConfig enrolls one reviewed single-file task or the legacy fixture. The
 // native plan and exact OPA authorization remain per-launch approvals.
 type ClampDeliveryConfig struct {
-	SchemaVersion    int                    `json:"schema_version"`
-	SourceEnrollment contracts.Enrollment   `json:"source_enrollment"`
-	CandidateRoot    string                 `json:"candidate_root"`
-	PlansRoot        string                 `json:"plans_root"`
-	Native           lima.WorkerConfig      `json:"native_worker"`
-	Verifier         lima.WorkerConfig      `json:"verifier_worker"`
-	NativeTarget     contracts.WorkerTarget `json:"native_target"`
-	VerifierTarget   contracts.WorkerTarget `json:"verifier_target"`
+	SchemaVersion    int                       `json:"schema_version"`
+	SourceEnrollment contracts.Enrollment      `json:"source_enrollment"`
+	CandidateRoot    string                    `json:"candidate_root"`
+	PlansRoot        string                    `json:"plans_root"`
+	Native           lima.WorkerConfig         `json:"native_worker"`
+	Verifier         lima.WorkerConfig         `json:"verifier_worker"`
+	NativeTarget     contracts.WorkerTarget    `json:"native_target"`
+	VerifierTarget   contracts.WorkerTarget    `json:"verifier_target"`
+	Task             *contracts.PublicFileTask `json:"public_task,omitempty"`
 }
 
 func (v ClampDeliveryConfig) bind(e contracts.Enrollment) (contracts.Enrollment, error) {
 	if err := v.checkSource(e); err != nil {
 		return e, err
 	}
-	if v.SchemaVersion != contracts.Version ||
-		!v.Native.ReviewedGateway || v.Native.SyntheticGateway ||
-		v.Native.NativeProfileSHA256 != lima.ReviewedNativeProfileSHA256() ||
-		v.Verifier.NativeProfileSHA256 != "" || v.Verifier.SyntheticGateway || v.Verifier.ReviewedGateway ||
+	target, err := v.taskTarget()
+	if err != nil {
+		return e, err
+	}
+	if v.SchemaVersion != contracts.Version || v.Native.PythonCheck != nil || v.Native.SyntheticGateway ||
+		v.Verifier.NativeProfileSHA256 != "" || v.Verifier.SyntheticGateway || v.Verifier.ReviewedGateway || v.Verifier.PublicTaskGateway ||
 		v.Native.StateRoot != v.Verifier.StateRoot || v.Native.CapacitySHA256 != v.Verifier.CapacitySHA256 ||
 		!contracts.IsDigest(v.Native.CapacitySHA256) || v.NativeTarget.Validate() != nil || v.VerifierTarget.Validate() != nil ||
 		v.NativeTarget.CapacitySHA256 != v.Native.CapacitySHA256 || v.VerifierTarget.CapacitySHA256 != v.Verifier.CapacitySHA256 ||
@@ -68,13 +72,42 @@ func (v ClampDeliveryConfig) bind(e contracts.Enrollment) (contracts.Enrollment,
 	if err != nil {
 		return e, err
 	}
-	target := contracts.DeliveryTarget{ConfigSHA256: digest}
+	target.ConfigSHA256 = digest
 	if e.Delivery != nil && *e.Delivery != target {
 		return e, contracts.Reject(contracts.CodeConflict, "reviewed delivery config differs from enrollment")
+	}
+	if v.Task != nil {
+		if err := candidate.VerifyEnrolledProposalPreimage(context.Background(), e, *v.Task); err != nil {
+			return e, err
+		}
 	}
 	e.Delivery = &target
 	e.TaskQueue = contracts.ExpectedDeliveryTaskQueue(e.EvidenceRoot, e.Scope, target)
 	return e, e.Validate(e.IssuedAt)
+}
+
+func (v ClampDeliveryConfig) taskTarget() (contracts.DeliveryTarget, error) {
+	if v.Task == nil {
+		if !v.Native.ReviewedGateway || v.Native.PublicTaskGateway ||
+			v.Native.NativeProfileSHA256 != lima.ReviewedNativeProfileSHA256() || v.Verifier.PythonCheck != nil {
+			return contracts.DeliveryTarget{}, contracts.Reject(contracts.CodeConflict, "legacy delivery requires its reviewed clamp builder and verifier")
+		}
+		return contracts.DeliveryTarget{}, nil
+	}
+	if err := v.Task.Validate(); err != nil {
+		return contracts.DeliveryTarget{}, err
+	}
+	if !v.Native.PublicTaskGateway || v.Native.ReviewedGateway ||
+		v.Native.NativeProfileSHA256 != lima.PublicTaskNativeProfileSHA256() ||
+		v.Verifier.PythonCheck == nil || v.Verifier.PythonCheck.File != v.Task.File {
+		return contracts.DeliveryTarget{}, contracts.Reject(contracts.CodeConflict, "public task requires its isolated synthetic builder and file verifier")
+	}
+	check, err := v.Verifier.PythonCheck.Digest()
+	if err != nil || check != v.Task.CheckSHA256 {
+		return contracts.DeliveryTarget{}, contracts.WithCause(contracts.CodeConflict, "verifier differs from the task's independently reviewed check", err)
+	}
+	digest, err := contracts.Digest(*v.Task)
+	return contracts.DeliveryTarget{File: v.Task.File, TaskSHA256: digest}, err
 }
 
 // checkSource compares the unchanged source identity used both at initial
@@ -150,9 +183,10 @@ func (c *Controller) ServeClampDelivery(ctx context.Context, cfg ClampDeliveryCo
 	}
 	// Persisted requests still require the exact observed runner and boot.
 	// A different boot can report uncertainty but cannot replace a lease.
-	return c.ServeDelivery(ctx, bound.Delivery.ConfigSHA256, ClampDelivery{
-		Enrollment: c.enrollment, CandidateRoot: cfg.CandidateRoot,
+	delivery := ClampDelivery{
+		Enrollment: c.enrollment, CandidateRoot: cfg.CandidateRoot, Task: cfg.Task,
 		Verifier: cfg.Verifier, VerificationTarget: verify,
-		Builder: clampNative{config: cfg.Native, target: native, plans: cfg.PlansRoot},
-	})
+	}
+	delivery.Builder = clampNative{config: cfg.Native, target: native, plans: cfg.PlansRoot, task: cfg.Task, repair: delivery.repairInput}
+	return c.ServeDelivery(ctx, bound.Delivery.ConfigSHA256, delivery)
 }

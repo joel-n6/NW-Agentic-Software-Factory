@@ -12,6 +12,7 @@ const (
 	KindFixture              = "deterministic-fixture"
 	KindCodexSmoke           = "codex-smoke-offline"
 	KindReviewedCodex        = "codex-reviewed-responses"
+	KindPublicTaskCodex      = "codex-public-task-responses"
 	ReviewedOutputTokenLimit = 512
 	ReviewedArtifactLimit    = 8 * 1024
 	CodexSmokeModel          = "gpt-6.2-sol"
@@ -72,6 +73,7 @@ type LaunchRequest struct {
 	ProfileSHA256  string           `json:"profile_sha256,omitempty"`
 	Prepared       *PreparedProfile `json:"prepared_profile,omitempty"`
 	PolicySHA256   string           `json:"policy_sha256,omitempty"`
+	PublicTask     *PublicTaskInput `json:"public_task,omitempty"`
 
 	Candidate    *CandidateBinding `json:"candidate,omitempty"`
 	Verification *CandidateCheck   `json:"verification,omitempty"`
@@ -116,7 +118,7 @@ func (r LaunchRequest) Validate() error {
 		if r.ProfileSHA256 != "" || r.Prepared != nil {
 			return Reject(CodeInvalid, "deterministic fixture does not select a native profile")
 		}
-	case KindCodexSmoke, KindReviewedCodex:
+	case KindCodexSmoke, KindReviewedCodex, KindPublicTaskCodex:
 		if !IsDigest(r.ProfileSHA256) || (r.Prepared != nil && !r.Prepared.valid()) {
 			return Reject(CodeInvalid, "native smoke requires an exact profile digest")
 		}
@@ -132,8 +134,20 @@ func (r LaunchRequest) Validate() error {
 	if r.Kind != KindCandidateEdit && r.Candidate != nil {
 		return Reject(CodeInvalid, "candidate binding requires the candidate edit fixture")
 	}
-	if r.Kind == KindReviewedCodex && (r.PolicySHA256 == "" || r.FixtureSeconds != 0) {
+	if IsProposalKind(r.Kind) && (r.PolicySHA256 == "" || r.FixtureSeconds != 0) {
 		return Reject(CodeInvalid, "reviewed Responses launch requires a managed policy")
+	}
+	if (r.Kind == KindPublicTaskCodex) != (r.PublicTask != nil) {
+		return Reject(CodeConflict, "only an explicitly selected public task launch may carry task input")
+	}
+	if r.PublicTask != nil {
+		repair := r.Ref.StepID == "builder-repair" && r.Ref.AttemptID == "two" && r.Ref.LaunchID == "public-file"
+		if (r.PublicTask.Repair != nil) != repair {
+			return Reject(CodeConflict, "public task repair must use its scheduled second builder launch")
+		}
+		if err := r.PublicTask.Validate(); err != nil {
+			return err
+		}
 	}
 	if r.Verification != nil && (r.Kind != KindFixture || r.FixtureSeconds != 0 ||
 		!r.Verification.valid(r.Ref) || !IsDigest(r.PolicySHA256)) {
@@ -156,7 +170,11 @@ const ReviewedClampPrompt = "Propose one change to the public fixture percent.py
 	"as raw UTF-8 Python with a trailing LF. No Markdown fences, commentary, other files, or tool calls."
 
 func IsNativeKind(kind string) bool {
-	return kind == KindCodexSmoke || kind == KindReviewedCodex
+	return kind == KindCodexSmoke || IsProposalKind(kind)
+}
+
+func IsProposalKind(kind string) bool {
+	return kind == KindReviewedCodex || kind == KindPublicTaskCodex
 }
 
 // LaunchAuthorization is the independently evaluated allow decision for one
@@ -425,7 +443,7 @@ func (o RunnerObservation) validateNative(in LaunchInvocation) error {
 		return Reject(CodeConflict, "effective native profile does not match the verified fixture")
 	}
 	if p := n.ProviderResult; p != nil {
-		if in.Request.Kind != KindReviewedCodex || n.Result != nil || n.EffectiveProfile == nil || n.EffectiveProfile.Route.Authority != "host-gateway" ||
+		if !IsProposalKind(in.Request.Kind) || n.Result != nil || n.EffectiveProfile == nil || n.EffectiveProfile.Route.Authority != "host-gateway" ||
 			o.State != LaunchExited || o.ExitCode == nil || *o.ExitCode != 0 || !n.CompanionAbsent || n.CompanionInvocationID == "" ||
 			len(p.Artifact) < 1 || len(p.Artifact) > ReviewedArtifactLimit || !utf8.Valid(p.Artifact) || p.ArtifactSHA256 != SHA256(p.Artifact) || !providerModel.MatchString(p.Model) ||
 			!strings.HasPrefix(p.RequestID, "req_") || !providerCorrelation.MatchString(p.RequestID) ||

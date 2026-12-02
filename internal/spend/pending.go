@@ -31,6 +31,7 @@ type PendingEnrollment struct {
 	Terms           Grant                  `json:"terms"`
 	Quote           *ReviewedQuote         `json:"reviewed_quote,omitempty"`
 	ReviewedFiles   *ReviewedRouteFiles    `json:"reviewed_files,omitempty"`
+	PublicTask      *PublicTaskProjection  `json:"public_task_projection,omitempty"`
 	PreviewOnly     bool                   `json:"preview_only,omitempty"`
 }
 
@@ -54,6 +55,11 @@ func (e PendingEnrollment) validate() error {
 	}
 	if (e.Quote == nil) != (e.ReviewedFiles == nil) {
 		return errors.New("reviewed quote requires sealed route and TLS policy files")
+	}
+	if task := e.PublicTask; task != nil && (e.PreviewOnly || e.Quote != nil || e.Terms.Model != contracts.CodexSmokeModel ||
+		!contracts.IsDigest(task.Binding.TaskSHA256) || !contracts.IsDigest(task.Binding.PromptSHA256) ||
+		!contracts.IsDigest(task.RequestSHA256)) {
+		return errors.New("public task projection requires an exact synthetic binding and cannot authorize a priced route")
 	}
 	if q := e.Quote; q != nil {
 		amount, err := q.worstCase()
@@ -220,7 +226,13 @@ func (a *PendingAuthorizer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
-	if q := a.enrollment.Quote; a.enrollment.PreviewOnly || q != nil {
+	if task := a.enrollment.PublicTask; task != nil {
+		projected, err := projectedRequestDigestFor(body, task.Binding.PromptSHA256, true)
+		if err != nil || projected != task.RequestSHA256 {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+	} else if q := a.enrollment.Quote; a.enrollment.PreviewOnly || q != nil {
 		projected, err := projectedRequestDigest(body)
 		if err != nil || (q != nil && (projected != q.ProjectedRequestSHA256 || !time.Now().Before(q.ExpiresAt) ||
 			!a.enrollment.ReviewedFiles.matches(*q))) {
@@ -318,7 +330,11 @@ func (a *PendingAuthorizer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (a *PendingAuthorizer) withWorker(ctx context.Context, admit func() error) error {
 	terms := a.enrollment.Terms
-	err := a.enrollment.Worker.WithDispatch(ctx, terms.Launch, a.profileSHA256, terms.ExpiresAt, admit)
+	var task *contracts.PublicTaskBinding
+	if a.enrollment.PublicTask != nil {
+		task = &a.enrollment.PublicTask.Binding
+	}
+	err := a.enrollment.Worker.WithProjectedDispatch(ctx, terms.Launch, a.profileSHA256, terms.ExpiresAt, task, admit)
 	var failure *contracts.Error
 	if errors.As(err, &failure) && failure.Code == contracts.CodeConflict {
 		return ErrConsumed

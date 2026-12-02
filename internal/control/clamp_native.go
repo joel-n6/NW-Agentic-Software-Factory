@@ -36,6 +36,8 @@ type clampNative struct {
 	config lima.WorkerConfig
 	target contracts.WorkerTarget
 	plans  string
+	task   *contracts.PublicFileTask
+	repair func(context.Context, contracts.DeliveryCall) (contracts.PublicTaskRepair, error)
 }
 
 func (n clampNative) Proposal(ctx context.Context, call contracts.DeliveryCall, ref contracts.LaunchRef, action string) (ClampProposal, error) {
@@ -59,6 +61,18 @@ func (n clampNative) Proposal(ctx context.Context, call contracts.DeliveryCall, 
 	case contracts.DeliveryStart:
 		var prepared *launchpolicy.PreparedLaunch
 		service.Prepare = func(ctx context.Context, request contracts.LaunchRequest) error {
+			if request.PublicTask != nil && request.PublicTask.Repair != nil {
+				if n.repair == nil {
+					return contracts.Reject(contracts.CodeInvalid, "public task repair requires retained evidence")
+				}
+				prior, err := n.repair(ctx, plan.Call)
+				if err != nil {
+					return err
+				}
+				if prior != *request.PublicTask.Repair {
+					return contracts.Reject(contracts.CodeConflict, "repair input differs from the retained prior proposal")
+				}
+			}
 			var err error
 			prepared, err = plan.Input.Open(ctx, request)
 			if err == nil {
@@ -136,8 +150,7 @@ func (n clampNative) readPlan(ctx context.Context, call contracts.DeliveryCall, 
 	if plan.SchemaVersion != contracts.Version || stage.Validate() != nil || stage.Stage != contracts.DeliveryBuild ||
 		stage.Scope != call.Scope || stage.Run != call.Run || stage.RequestSHA256 != call.RequestSHA256 ||
 		stage.ConfigSHA256 != call.ConfigSHA256 || stage.BaseRevision != call.BaseRevision || stage.Attempt != call.Attempt ||
-		plan.PromptSHA256 != contracts.SHA256([]byte(contracts.ReviewedClampPrompt)) ||
-		plan.BaseSHA256 != contracts.SHA256([]byte(clampBase)) {
+		stage.File != call.File || stage.TaskSHA256 != call.TaskSHA256 {
 		return plan, contracts.Reject(contracts.CodeConflict, "native plan differs from enrolled public task and builder")
 	}
 	expectedStage, _ := contracts.Digest(stage)
@@ -146,10 +159,30 @@ func (n clampNative) readPlan(ctx context.Context, call contracts.DeliveryCall, 
 		return plan, contracts.Reject(contracts.CodeConflict, "native plan differs from the scheduled build stage")
 	}
 	r := plan.Request
-	if r.Ref != ref || r.RunnerID != n.target.RunnerID || r.BootID != n.target.BootID || r.Kind != contracts.KindReviewedCodex ||
+	if r.Ref != ref || r.RunnerID != n.target.RunnerID || r.BootID != n.target.BootID ||
 		r.ProfileSHA256 != n.config.NativeProfileSHA256 || r.PolicySHA256 != policy.Digest() || r.Prepared == nil ||
 		!r.IssuedAt.Equal(stage.IssuedAt) || !r.Deadline.Equal(stage.Deadline) || r.Validate() != nil {
 		return plan, contracts.Reject(contracts.CodeConflict, "native request differs from the scheduled stage and reviewed worker")
+	}
+	prompt, base := contracts.ReviewedClampPrompt, contracts.SHA256([]byte(clampBase))
+	if n.task == nil {
+		if r.Kind != contracts.KindReviewedCodex || r.PublicTask != nil || stage.TaskSHA256 != "" {
+			return plan, contracts.Reject(contracts.CodeConflict, "legacy native request differs from the reviewed clamp")
+		}
+	} else {
+		digest, _ := contracts.Digest(*n.task)
+		if r.Kind != contracts.KindPublicTaskCodex || r.PublicTask == nil || r.PublicTask.Task != *n.task ||
+			stage.File != n.task.File || stage.TaskSHA256 != digest {
+			return plan, contracts.Reject(contracts.CodeConflict, "native request differs from the enrolled public task")
+		}
+		if repair := r.PublicTask.Repair; repair != nil &&
+			(repair.CandidateRevision != stage.Candidate || repair.EvidenceSHA256 != stage.Predecessor || repair.Reason != stage.RepairReason) {
+			return plan, contracts.Reject(contracts.CodeConflict, "native repair differs from the scheduled candidate and decision")
+		}
+		prompt, base = r.PublicTask.Prompt(), n.task.PreimageSHA256
+	}
+	if plan.PromptSHA256 != contracts.SHA256([]byte(prompt)) || plan.BaseSHA256 != base {
+		return plan, contracts.Reject(contracts.CodeConflict, "native plan differs from the exact task prompt and preimage")
 	}
 	return plan, nil
 }

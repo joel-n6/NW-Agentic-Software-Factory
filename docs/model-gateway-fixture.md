@@ -103,6 +103,29 @@ The clamp route preserves the selected user task and the supported Responses str
 
 An operator-attested external quote binds the reviewed route and TLS-policy SHA-256, pricing evidence, exact projected input, model, expiry, one dispatch, and a 512-token output cap including reasoning. Use the maximum applicable rates across context bands and cache-write rules. Rates are integer micro-USD per million tokens. The authorizer computes the rounded-up full input bound at the larger uncached or all-in cache-write rate, including any surcharge, plus the full output bound. The cap includes retained reservations for missing or unresolved usage. Real provider operation still needs verified live endpoint and egress enrollment, independently checked token limits and current pricing, and external result and cost reconciliation. The fixture authorizes neither live generation nor reimbursement.
 
+### Exercise an operator-pinned public file task
+
+With the same prepared guest and gateway binary, run the supervised fixture with `--public-task`.
+It sends a rounding task and the original `minutes.py` text through stock Codex to a synthetic
+Responses server. The scripted replacement exists only in that synthetic server. The result
+receipt binds the proposal bytes to the approved native launch and both stopped units.
+
+For a local launch, select `public_task_gateway` on the worker and use the matching native
+profile digest from `factory-worker doctor`. A `codex-public-task-responses` launch carries
+`public_task` containing the reviewed `task` and its exact UTF-8 `preimage`. The task pins the
+file, original file SHA-256, instructions, and independent check digest. Review the normal
+worker grant with `factory-worker inspect`, which binds the task input to the launch request.
+Run `factory-spend-authz public-task-projection --input FILE` on the same `public_task` object.
+Copy the resulting proof into `public_task_projection` in the pending enrollment and select
+`serve-pending --public-task-gateway`. The authorizer compares the exact prompt and projection
+with the pending callback, then checks the task and prompt against the durable authorized
+worker request before allowing a synthetic reservation. The owner review still approves
+only the exact bounded callback.
+
+This mode uses locally generated dummy credentials and refuses a priced quote. The existing
+reviewed release still permits only the original public clamp projection. Keep the task
+description and preimage public. The native harness remains read-only with tools disabled.
+
 ### Exercise the exact egress compartment
 
 Use the same disposable macOS arm64/Lima setup and add the official `agentgateway-linux-arm64` v1.8.0 binary. Verify its SHA-256 `a797d8d74f7536ba93b3622208e4e868f792f35999c9e1fa7ca4af09fab91e42` before running. The checker verifies the binary again on the host and inside the guest. The guest needs its bundled `ip`, `nft`, `setpriv` and systemd commands. [Agentgateway v1.8.0 release assets](https://github.com/agentgateway/agentgateway/releases/expanded_assets/v1.8.0)

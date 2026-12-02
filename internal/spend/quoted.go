@@ -85,7 +85,31 @@ func matchesSealedFile(path, digest string) bool {
 	return err == nil && len(raw) == int(info.Size()) && contracts.SHA256(raw) == digest
 }
 
+// PublicTaskProjection binds a keyless synthetic launch to the exact billable
+// envelope that the operator reviewed. It supplies no pricing authority.
+type PublicTaskProjection struct {
+	Binding       contracts.PublicTaskBinding `json:"binding"`
+	RequestSHA256 string                      `json:"request_sha256"`
+}
+
+func ReviewPublicTask(input contracts.PublicTaskInput) (PublicTaskProjection, error) {
+	binding, err := input.Binding()
+	if err != nil {
+		return PublicTaskProjection{}, err
+	}
+	request, err := textProjectionDigest([]map[string]any{{"type": "message", "role": "user",
+		"content": []map[string]string{{"type": "input_text", "text": input.Prompt()}}}})
+	if err != nil {
+		return PublicTaskProjection{}, err
+	}
+	return PublicTaskProjection{Binding: binding, RequestSHA256: request}, nil
+}
+
 func projectedRequestDigest(raw []byte) (string, error) {
+	return projectedRequestDigestFor(raw, contracts.SHA256([]byte(contracts.ReviewedClampPrompt)), false)
+}
+
+func projectedRequestDigestFor(raw []byte, promptSHA256 string, publicTaskMessage bool) (string, error) {
 	var envelope map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &envelope); err != nil {
 		return "", err
@@ -141,13 +165,23 @@ func projectedRequestDigest(raw []byte) (string, error) {
 			inputTextBytes += len(text)
 			content = append(content, map[string]string{"type": partType, "text": text})
 		}
-		if role == "user" && len(content) == 1 && content[0]["text"] == contracts.ReviewedClampPrompt {
-			messages = append(messages, map[string]any{"type": kind, "role": role, "content": content})
+		if role == "user" {
+			matches := len(content) == 1 && contracts.SHA256([]byte(content[0]["text"])) == promptSHA256
+			if publicTaskMessage && strings.HasPrefix(content[0]["text"], contracts.PublicTaskPromptPrefix) && !matches {
+				return "", errors.New("public task contains an unapproved task message")
+			}
+			if matches {
+				messages = append(messages, map[string]any{"type": kind, "role": role, "content": content})
+			}
 		}
 	}
 	if declarations != 1 || len(messages) != 1 || inputTextBytes < 1 || inputTextBytes > 16_384 {
 		return "", errors.New("reviewed text fixture input exceeds limits")
 	}
+	return textProjectionDigest(messages)
+}
+
+func textProjectionDigest(messages []map[string]any) (string, error) {
 	var output bytes.Buffer
 	encoder := json.NewEncoder(&output)
 	encoder.SetEscapeHTML(false)

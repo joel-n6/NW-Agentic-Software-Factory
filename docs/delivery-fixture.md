@@ -144,3 +144,44 @@ The fixture uses a simulated owner with synthetic findings. Its automated
 checks cover scoped custody, exact decision binding and isolated behavior.
 A reviewed live milestone requires substantive independent findings,
 an authenticated human decision, and its own qualified provider route.
+
+## Deliver an enrolled public Python file through the synthetic route
+
+The opt-in single-file mode uses the regular installed delivery queue, owner
+socket, scoped Git proposal and bundle handoff. The operator's private
+delivery configuration selects a `public_task` with a schema version,
+literal tracked file path, exact preimage SHA-256, public instructions and
+the digest of the independent check. The trusted verifier configuration
+contains the Python CLI cases. The builder receives the approved public
+instructions and pinned file bytes. The launch binds the check digest. Keep expected
+outputs, credentials and private source material out of builder context.
+
+Run the credential-free calibration on the pinned disposable worker and
+stock gateway from this runbook.
+
+```sh
+python3 -I scripts/check-supervised-gateway.py "$lima_home" "$agentgateway" --public-task-delivery
+```
+
+The calibration enrolls a small `minutes.py` command. The native worker
+receives its candidate text from a synthetic loopback Responses upstream.
+The first candidate fails an isolated stdin/stdout check. Use the owner
+socket's exact repair and clarification path to advance the second attempt.
+The final review binds the checked candidate and independently reopened Git
+bundle. The run compares cold readback to the exact admitted handoff after
+stopping the poller.
+
+The enrollment pins the task for every attempt. For the one supported
+repair, the controller reopens the previous candidate and verifies its
+file bytes against the retained proposal and the accepted owner decision.
+The second model request carries those bytes and a fixed reason for the
+repair: verification rejected the candidate, or the owner requested a
+revision after verification. The request excludes owner notes, verifier
+cases and diagnostic text. The second attempt requires its own exact
+projection approval, spend reservation and independent verification.
+The calibration checks that the two projected requests have different
+digests and that the repair's prior file matches the first worker artifact.
+
+A different task needs its own reviewed enrollment. This mode uses the
+synthetic-only worker route. Live paid delivery retains the separately
+qualified fixed clamp projection.

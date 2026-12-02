@@ -32,6 +32,8 @@ const (
 
 type DeliveryTarget struct {
 	ConfigSHA256 string `json:"config_sha256"`
+	File         string `json:"file,omitempty"`
+	TaskSHA256   string `json:"task_sha256,omitempty"`
 }
 
 // DeliveryCall records one immutable stage before it can have effects.
@@ -42,6 +44,8 @@ type DeliveryCall struct {
 	RequestSHA256 string            `json:"request_sha256"`
 	ConfigSHA256  string            `json:"config_sha256"`
 	BaseRevision  string            `json:"base_revision"`
+	File          string            `json:"file,omitempty"`
+	TaskSHA256    string            `json:"task_sha256,omitempty"`
 	Stage         string            `json:"stage"`
 	Attempt       int               `json:"attempt"`
 	IssuedAt      time.Time         `json:"issued_at"`
@@ -49,6 +53,7 @@ type DeliveryCall struct {
 	Predecessor   string            `json:"predecessor_sha256,omitempty"`
 	Candidate     string            `json:"candidate_revision,omitempty"`
 	Decision      *DeliveryDecision `json:"decision,omitempty"`
+	RepairReason  string            `json:"repair_reason,omitempty"`
 }
 
 type DeliveryControl struct {
@@ -110,6 +115,19 @@ type DeliveryProgress struct {
 	Clarifications        []ClarificationReceipt `json:"clarifications,omitempty"`
 }
 
+// ApprovedFile resolves the persisted legacy clamp selection and the explicit
+// file selected by newer single-file task enrollments.
+func (c DeliveryCall) ApprovedFile() string {
+	if c.File == "" {
+		return CheckFixturePath
+	}
+	return c.File
+}
+
+func validDeliveryTask(file, digest string) bool {
+	return file == "" && digest == "" || ValidProposalPath(file) && IsDigest(digest)
+}
+
 func ExpectedDeliveryTaskQueue(evidenceRoot string, scope Scope, target DeliveryTarget) string {
 	digest, _ := Digest(struct {
 		Root   string
@@ -132,10 +150,15 @@ func (d DeliveryDecision) Validate() error {
 func (c DeliveryCall) Validate() error {
 	if c.Scope.Validate() != nil || !opaque(c.Run.WorkflowID, 256) || !opaque(c.Run.RunID, 256) ||
 		!IsDigest(c.RequestSHA256) || !IsDigest(c.ConfigSHA256) || !opaque(c.BaseRevision, 256) ||
+		!validDeliveryTask(c.File, c.TaskSHA256) ||
 		c.Attempt < 1 || c.Attempt > 2 || !canonicalTime(c.IssuedAt) || !canonicalTime(c.Deadline) ||
 		!c.IssuedAt.Before(c.Deadline) || c.Deadline.Sub(c.IssuedAt) > DeliveryStageWindow ||
 		(c.Predecessor != "" && !IsDigest(c.Predecessor)) {
 		return Reject(CodeInvalid, "invalid scoped delivery stage")
+	}
+	genericRepair := c.TaskSHA256 != "" && c.Stage == DeliveryBuild && c.Attempt == 2
+	if genericRepair && !validRepairReason(c.RepairReason) || !genericRepair && c.RepairReason != "" {
+		return Reject(CodeInvalid, "only the scheduled public task repair carries a closed reason")
 	}
 	if c.Decision != nil && (c.Decision.Validate() != nil || c.Decision.Run != c.Run ||
 		c.Decision.RequestSHA256 != c.RequestSHA256 || c.Decision.Candidate != c.Candidate ||
@@ -187,7 +210,7 @@ func (c DeliveryCall) CheckResult(r DeliveryStageResult) error {
 		if (c.Stage == DeliveryReview || c.Stage == DeliveryHandoff) && r.Outcome == DeliveryAccepted {
 			view := r.Review
 			if view != nil && view.BaseRevision == c.BaseRevision && view.CandidateRevision == c.Candidate &&
-				opaque(view.Tree, 256) && view.File == CheckFixturePath && IsDigest(view.BlobSHA256) &&
+				opaque(view.Tree, 256) && view.File == c.ApprovedFile() && IsDigest(view.BlobSHA256) &&
 				IsDigest(view.ProposalSHA256) && IsDigest(view.VerificationSHA256) && IsDigest(view.ObservedSHA256) &&
 				validDeliveryArtifact(view.Bundle) {
 				viewDigest, _ := Digest(view)
@@ -220,7 +243,8 @@ func (p DeliveryProgress) Validate(in FixtureInput, run RunRef) error {
 	c := p.Call
 	if in.Enrollment.Delivery == nil || c.Validate() != nil ||
 		c.Scope != in.Manifest.Scope || c.Run != run || c.RequestSHA256 != in.RequestDigest ||
-		c.ConfigSHA256 != in.Enrollment.Delivery.ConfigSHA256 || c.BaseRevision != in.Manifest.BaseRevision {
+		c.ConfigSHA256 != in.Enrollment.Delivery.ConfigSHA256 || c.BaseRevision != in.Manifest.BaseRevision ||
+		c.File != in.Enrollment.Delivery.File || c.TaskSHA256 != in.Enrollment.Delivery.TaskSHA256 {
 		return Reject(CodeConflict, "delivery progress does not match the admitted run")
 	}
 	if p.Receipt != nil {

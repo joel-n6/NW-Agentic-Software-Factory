@@ -94,23 +94,6 @@ func proposalText(data []byte) bool {
 		!bytes.ContainsFunc(data, func(r rune) bool { return r != '\n' && r != '\t' && (r < 32 || r == 127) })
 }
 
-func proposalPath(name string) bool {
-	if name == "." || len(name) > 240 || !fs.ValidPath(name) {
-		return false
-	}
-	for _, component := range strings.Split(name, "/") {
-		if strings.HasPrefix(component, ".") || strings.HasPrefix(component, "-") {
-			return false
-		}
-		for _, ch := range component {
-			if !((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || strings.ContainsRune("._-", ch)) {
-				return false
-			}
-		}
-	}
-	return true
-}
-
 // ApplyProposal creates a commit using Git objects and an isolated index. It
 // installs the expected commit only in the prepared private checkout. An
 // existing intent can reconcile that exact commit after an interrupted reply.
@@ -121,7 +104,7 @@ func ApplyProposal(ctx context.Context, path string, e contracts.Enrollment, ref
 	if err != nil {
 		return ProposalReceipt{}, err
 	}
-	if scope.SchemaVersion != contracts.Version || !proposalPath(scope.File) || !objectID(scope.BaseTree) ||
+	if scope.SchemaVersion != contracts.Version || !contracts.ValidProposalPath(scope.File) || !objectID(scope.BaseTree) ||
 		!contracts.IsDigest(scope.WorkspaceSHA256) || !contracts.IsDigest(scope.PreimageSHA256) ||
 		!proposalText(output.Text) || output.SHA256 != contracts.SHA256(output.Text) ||
 		(output.Source != OperatorProposal && output.Source != WorkerProposal) {
@@ -270,17 +253,22 @@ func checkProposalWorktree(attempt *os.Root, path, digest string) error {
 }
 
 func checkProposalFile(ctx context.Context, checkout, revision, file, digest string) error {
+	_, err := readProposalBlob(ctx, checkout, revision, file, digest)
+	return err
+}
+
+func readProposalBlob(ctx context.Context, checkout, revision, file, digest string) ([]byte, error) {
 	entry, err := gitOutput(ctx, checkout, 1024, "ls-tree", "-z", revision, "--", file)
 	meta, name, separated := strings.Cut(string(entry), "\t")
 	fields := strings.Fields(meta)
 	if err != nil || !separated || name != file+"\x00" || len(fields) != 3 || fields[0] != "100644" || fields[1] != "blob" || !objectID(fields[2]) {
-		return contracts.WithCause(contracts.CodeConflict, "proposal requires one existing nonexecutable tracked file", err)
+		return nil, contracts.WithCause(contracts.CodeConflict, "proposal requires one existing nonexecutable tracked file", err)
 	}
 	data, err := gitOutput(ctx, checkout, MaxProposalBytes, "cat-file", "blob", fields[2])
 	if err != nil || !proposalText(data) || contracts.SHA256(data) != digest {
-		return contracts.WithCause(contracts.CodeConflict, "proposal file differs from its reviewed text digest", err)
+		return nil, contracts.WithCause(contracts.CodeConflict, "proposal file differs from its reviewed text digest", err)
 	}
-	return nil
+	return data, nil
 }
 
 func proposeCommit(ctx context.Context, attempt *os.Root, checkout string, receipt ProposalReceipt, text []byte) (ProposalReceipt, error) {
@@ -372,7 +360,7 @@ func ReadAppliedProposal(ctx context.Context, path string, e contracts.Enrollmen
 	if planned != result || scopeDigest != result.ScopeSHA256 || scope.Launch != ref ||
 		scope.EnrollmentSHA256 != wanted.EnrollmentSHA256 || scope.BaseRevision != wanted.BaseRevision ||
 		scope.WorkspaceSHA256 != prepared.WorkspaceSHA256 || scope.BaseTree != prepared.Tree ||
-		!proposalPath(scope.File) || !objectID(result.CandidateRevision) || !objectID(result.Tree) ||
+		!contracts.ValidProposalPath(scope.File) || !objectID(result.CandidateRevision) || !objectID(result.Tree) ||
 		!contracts.IsDigest(result.OutputSHA256) || !contracts.IsDigest(scope.PreimageSHA256) {
 		return ProposalReceipt{}, contracts.Reject(contracts.CodeConflict, "applied proposal differs from the prepared checkout")
 	}
@@ -389,8 +377,39 @@ func ReadAppliedProposal(ctx context.Context, path string, e contracts.Enrollmen
 // VerifyProposalPreimage checks the public task's immutable Git input. It
 // reads the pinned base rather than any working-tree text.
 func VerifyProposalPreimage(ctx context.Context, prepared Result, name, expected string) error {
-	if !proposalPath(name) || !contracts.IsDigest(expected) {
+	if !contracts.ValidProposalPath(name) || !contracts.IsDigest(expected) {
 		return contracts.Reject(contracts.CodeInvalid, "invalid approved proposal preimage")
 	}
 	return checkProposalFile(ctx, prepared.Worktree, prepared.Binding.BaseRevision, name, expected)
+}
+
+// VerifyEnrolledProposalPreimage checks the sealed input before candidate state
+// exists. Applying a proposal also checks the exact prepared checkout.
+func VerifyEnrolledProposalPreimage(ctx context.Context, e contracts.Enrollment, task contracts.PublicFileTask) error {
+	if err := task.Validate(); err != nil {
+		return err
+	}
+	ctx, stop := context.WithTimeout(ctx, workspaceTimeout)
+	defer stop()
+	source, err := sourceRepo(ctx, e.RepositoryPath, e.BaseRevision)
+	if err != nil {
+		return err
+	}
+	return checkProposalFile(ctx, source.path, e.BaseRevision, task.File, task.PreimageSHA256)
+}
+
+// ReadAppliedProposalText reads the exact immutable blob of a verified proposal.
+func ReadAppliedProposalText(ctx context.Context, root string, e contracts.Enrollment, receipt ProposalReceipt) (string, error) {
+	ctx, stop := context.WithTimeout(ctx, workspaceTimeout)
+	defer stop()
+	retained, err := ReadAppliedProposal(ctx, root, e, receipt.Scope.Launch)
+	if err != nil || retained != receipt {
+		return "", contracts.WithCause(contracts.CodeConflict, "retained proposal differs from the requested text", err)
+	}
+	current, err := Inspect(ctx, root, e, receipt.Scope.Launch)
+	if err != nil || current.Candidate != receipt.CandidateRevision || current.Tree != receipt.Tree {
+		return "", contracts.WithCause(contracts.CodeConflict, "retained proposal snapshot changed", err)
+	}
+	raw, err := readProposalBlob(ctx, current.Worktree, receipt.CandidateRevision, receipt.Scope.File, receipt.OutputSHA256)
+	return string(raw), err
 }
