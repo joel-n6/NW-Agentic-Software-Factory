@@ -33,7 +33,7 @@ func fixture(t *testing.T) (Request, resolved.Packet) {
 	}
 	signPacket(t, &packet)
 	request := Request{
-		SchemaVersion: 1, ProfileRevision: 1,
+		SchemaVersion: 1, ProfileRevision: 1, SubjectRevision: "opaque-revision",
 		Launch: contracts.LaunchRef{Scope: subject, Run: contracts.RunRef{WorkflowID: "workflow", RunID: "run"},
 			StepID: "build", AttemptID: "attempt", LaunchID: "launch-one"},
 		HarnessVersion: CodexVersion, HarnessSHA256: CodexSHA256,
@@ -143,6 +143,131 @@ func TestCompileRejectsInvalidInputs(t *testing.T) {
 			_, err := Compile(req, packet)
 			requireCode(t, err, contracts.CodeInvalid)
 		})
+	}
+}
+
+func TestCompiledProfileBindsReviewedSubjectRevision(t *testing.T) {
+	req, packet := fixture(t)
+	// Self-development can use two revisions of the same repository identity.
+	packet.Role.Citation.Scope = packet.Subject
+	packet.Skills[0].Citation.Scope = packet.Subject
+	packet.Skills[1].Citation.Revision = "subject-pin-one"
+	req.SubjectRevision = "subject-pin-one"
+	signPacket(t, &packet)
+	first := compileFixture(t, req, packet)
+	if first.manifest.SubjectRevision != req.SubjectRevision ||
+		first.manifest.RoleSource.Revision != "opaque-revision" ||
+		first.manifest.Skills[1].Source.Revision != req.SubjectRevision {
+		t.Fatal("profile failed to preserve distinct factory and project pins")
+	}
+	req.SubjectRevision = "subject-pin-two"
+	_, err := Compile(req, packet)
+	requireCode(t, err, contracts.CodeInvalid)
+
+	// Even with zero project context or selected skills, the reviewed base
+	// stays independently bound to this launch's manifest.
+	packet.Skills = packet.Skills[:1]
+	signPacket(t, &packet)
+	changed := compileFixture(t, req, packet)
+	req.SubjectRevision = "subject-pin-three"
+	revised := compileFixture(t, req, packet)
+	if changed.manifest.ContextSHA256 != revised.manifest.ContextSHA256 ||
+		changed.manifest.Digest == revised.manifest.Digest ||
+		changed.manifest.Directory != revised.manifest.Directory {
+		t.Fatal("changed subject pin must change the sealed manifest without replacing the launch reservation")
+	}
+}
+
+func TestCompileAcceptsF04OptionalContextOutcomes(t *testing.T) {
+	req, packet := fixture(t)
+	pin := packet.Skills[1].Citation
+	pin.Path = "source.md"
+	pin.SHA256 = contracts.SHA256([]byte("section\fbreak"))
+	packet.Results = []resolved.Result{
+		{Source: resolved.Source{Scope: packet.Subject, Revision: req.SubjectRevision, Path: "large.md"}, Status: resolved.BudgetExceeded},
+		{Source: resolved.Source{Scope: packet.Subject, Revision: "unreviewed", Path: "stale.md"}, Status: resolved.Stale},
+		{Source: resolved.Source{Scope: packet.Subject, Revision: req.SubjectRevision, Path: pin.Path}, Status: resolved.Available, Citation: &pin, Content: "section\fbreak"},
+	}
+	signPacket(t, &packet)
+	compileFixture(t, req, packet)
+
+	packet.Results[2].Source.Revision, pin.Revision = "other-reviewed-base", "other-reviewed-base"
+	signPacket(t, &packet)
+	_, err := Compile(req, packet)
+	requireCode(t, err, contracts.CodeInvalid)
+
+	packet.Results[2].Source.Revision, pin.Revision = req.SubjectRevision, req.SubjectRevision
+	packet.Results[0].Status = resolved.Unmatched
+	signPacket(t, &packet)
+	_, err = Compile(req, packet)
+	requireCode(t, err, contracts.CodeInvalid)
+}
+
+func TestSkillDescriptionRejectsUnsupportedYAMLAndRendersQuotedProse(t *testing.T) {
+	for _, value := range []string{"[some, values]", "&anchor description", "!custom description", "|", "true", "'unsupported quoting'"} {
+		skill := resolved.Skill{Name: "sample", Content: "---\nname: sample\ndescription: " + value + "\n---\nSkill body.\n"}
+		_, err := renderSkill(skill, "factory-sample")
+		requireCode(t, err, contracts.CodeInvalid)
+	}
+	for _, value := range []string{`"role: evidence & tools"`, "role: evidence & tools"} {
+		skill := resolved.Skill{Name: "sample", Content: "---\nname: sample\ndescription: " + value + "\n---\nSkill body.\n"}
+		want := "---\nname: factory-sample\ndescription: \"role: evidence \\u0026 tools\"\n---\nSkill body.\n"
+		got, err := renderSkill(skill, "factory-sample")
+		if err != nil || got != want {
+			t.Fatalf("quoted native description = %q, %v", got, err)
+		}
+	}
+}
+
+func TestReturnedProfileCannotMutateSealedBundle(t *testing.T) {
+	req, packet := fixture(t)
+	bundle := compileFixture(t, req, packet)
+	root := filepath.Join(t.TempDir(), "bundle")
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := Materialize(root, bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := os.ReadFile(filepath.Join(root, receipt.Directory, "manifest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt.Capabilities[0].Status = "modified"
+	receipt.Skills[0].NativeAlias = "modified"
+	receipt.Inputs[0].Path = "modified"
+	receipt.Layout.ReadOnlyMounts[0].Target = "modified"
+	receipt.Layout.MaskPaths[0] = "modified"
+	receipt.Layout.RequiredExecOptions[0] = "modified"
+	repeat := filepath.Join(t.TempDir(), "replica")
+	if err := os.Mkdir(repeat, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	unchanged, err := Materialize(repeat, bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := os.ReadFile(filepath.Join(repeat, unchanged.Directory, "manifest.json"))
+	if err != nil || string(first) != string(next) {
+		t.Fatalf("editing a returned manifest changed the sealed bundle: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(root, receipt.Directory, ".manifest.pending")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unexpected staged manifest after publication: %v", err)
+	}
+}
+
+func TestProfileOutputRefusesHarnessDirectoryAliases(t *testing.T) {
+	req, packet := fixture(t)
+	bundle := compileFixture(t, req, packet)
+	for _, alias := range []string{".CoDeX", ".AgEnTs", ".GiT"} {
+		ancestor := filepath.Join(t.TempDir(), alias)
+		nested := filepath.Join(ancestor, "private")
+		if err := os.MkdirAll(nested, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		_, err := Materialize(nested, bundle)
+		requireCode(t, err, contracts.CodeInvalid)
 	}
 }
 

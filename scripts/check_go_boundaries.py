@@ -8,6 +8,7 @@ MODULE = "github.com/joel-n6/NW-Agentic-Software-Factory"
 CONTRACTS = f"{MODULE}/internal/contracts"
 WORKFLOWS = f"{MODULE}/internal/workflows"
 CONTEXT = f"{MODULE}/internal/context"
+PROFILES = f"{MODULE}/internal/profiles"
 JSONINPUT = f"{MODULE}/internal/jsoninput"
 BEADS = f"{MODULE}/internal/adapters/beads"
 WORKER = f"{MODULE}/internal/worker"
@@ -29,6 +30,9 @@ WORKFLOW_IMPORTS = CONTRACT_IMPORTS | {
 CONTEXT_IMPORTS = CONTRACT_IMPORTS | {
     CONTRACTS, JSONINPUT, "cmp", "context", "io/fs", "os", "os/exec",
     "path/filepath", "strconv",
+}
+PROFILES_IMPORTS = CONTRACT_IMPORTS | {
+    CONTEXT, CONTRACTS, "cmp", "io/fs", "os", "path/filepath", "syscall",
 }
 JSONINPUT_IMPORTS = CONTRACT_IMPORTS | {CONTRACTS, "io", "os", "golang.org/x/sys/unix"}
 BEADS_IMPORTS = CONTRACT_IMPORTS | {
@@ -52,6 +56,8 @@ def allowed_imports(package):
         return WORKFLOW_IMPORTS
     if package == CONTEXT or package.startswith(f"{CONTEXT}/"):
         return CONTEXT_IMPORTS
+    if package == PROFILES or package.startswith(f"{PROFILES}/"):
+        return PROFILES_IMPORTS
     if package == JSONINPUT or package.startswith(f"{JSONINPUT}/"):
         return JSONINPUT_IMPORTS
     if package == BEADS or package.startswith(f"{BEADS}/"):
@@ -83,7 +89,7 @@ def main():
         if allowed is not None:
             checked.add(package)
             failures.extend(f"{package} imports {path}" for path in imports if path not in allowed)
-    failures.extend(f"Required package was not checked: {package}" for package in {CONTRACTS, WORKFLOWS, CONTEXT, JSONINPUT, BEADS, WORKER, LIMA} - checked)
+    failures.extend(f"Required package was not checked: {package}" for package in {CONTRACTS, WORKFLOWS, CONTEXT, JSONINPUT, BEADS, WORKER, LIMA, PROFILES} - checked)
     if failures:
         print("Go import boundary errors:", *sorted(failures), sep="\n", file=sys.stderr)
         return 1

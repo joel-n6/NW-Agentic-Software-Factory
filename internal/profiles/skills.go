@@ -11,11 +11,10 @@ import (
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 )
 
-func compileSkills(packet resolved.Packet) ([]Skill, []file, error) {
+func compileSkills(packet resolved.Packet, subjectRevision string) ([]Skill, []file, error) {
 	skills := make([]Skill, 0, len(packet.Skills))
 	files := make([]file, 0, len(packet.Skills))
 	seen := make(map[string]bool, len(packet.Skills))
-	projectRevision := ""
 	for _, skill := range packet.Skills {
 		var prefix string
 		switch skill.Scope {
@@ -28,10 +27,9 @@ func compileSkills(packet resolved.Packet) ([]Skill, []file, error) {
 		case "project":
 			prefix = ".factory/skills/"
 			if skill.Citation.Scope != packet.Subject ||
-				(projectRevision != "" && projectRevision != skill.Citation.Revision) {
+				skill.Citation.Revision != subjectRevision {
 				return nil, nil, contracts.Reject(contracts.CodeInvalid, "project skill does not match the enrolled project pin")
 			}
-			projectRevision = skill.Citation.Revision
 		default:
 			return nil, nil, contracts.Reject(contracts.CodeInvalid, "unknown skill scope")
 		}
@@ -90,11 +88,15 @@ func renderSkill(skill resolved.Skill, alias string) (string, error) {
 		case "name":
 			name = value
 		case "description":
-			description = value
-			if strings.HasPrefix(value, "\"") {
-				if err := json.Unmarshal([]byte(value), &description); err != nil {
+			description = strings.TrimSpace(value)
+			if strings.HasPrefix(description, "\"") {
+				if err := json.Unmarshal([]byte(description), &description); err != nil {
 					return "", contracts.Reject(contracts.CodeInvalid, "skill description has invalid quoting")
 				}
+			} else if description != "" && (strings.ContainsRune("'|>[{]}#&*!%@", rune(description[0])) ||
+				strings.HasPrefix(description, "- ") || strings.HasPrefix(description, "? ") ||
+				strings.HasPrefix(description, ": ") || json.Valid([]byte(description))) {
+				return "", contracts.Reject(contracts.CodeInvalid, "skill description requires plain text or a JSON-quoted string")
 			}
 		default:
 			return "", err

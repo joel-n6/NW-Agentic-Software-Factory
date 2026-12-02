@@ -55,6 +55,10 @@ func compileProfile(ctx context.Context, args []string, help io.Writer) (any, er
 	if err != nil {
 		return nil, err
 	}
+	cfg.Profile.SubjectRevision, err = factorycontext.VerifySubjectRevision(ctx, cfg.Context)
+	if err != nil {
+		return nil, err
+	}
 	bundle, err := profiles.Compile(cfg.Profile, packet)
 	if err != nil {
 		return nil, err

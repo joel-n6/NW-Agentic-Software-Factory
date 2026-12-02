@@ -28,10 +28,12 @@ const (
 )
 
 // Request must come from reviewed operator inputs. Task text, candidate files
-// and retrieved context have no authority to select its values.
+// and retrieved context have no authority to select its values. SubjectRevision
+// is populated from the verified operator pin after decoding.
 type Request struct {
 	SchemaVersion        int                 `json:"schema_version"`
 	Launch               contracts.LaunchRef `json:"launch"`
+	SubjectRevision      string              `json:"-"`
 	ProfileRevision      int                 `json:"profile_revision"`
 	HarnessVersion       string              `json:"harness_version"`
 	HarnessSHA256        string              `json:"harness_sha256"`
@@ -98,6 +100,7 @@ type Manifest struct {
 	SchemaVersion       int                 `json:"schema_version"`
 	Directory           string              `json:"directory"`
 	Launch              contracts.LaunchRef `json:"launch"`
+	SubjectRevision     string              `json:"subject_revision"`
 	ProfileRevision     int                 `json:"profile_revision"`
 	Harness             string              `json:"harness"`
 	HarnessPlatform     string              `json:"harness_platform"`

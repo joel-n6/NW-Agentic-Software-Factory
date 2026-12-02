@@ -5,6 +5,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"syscall"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
@@ -42,7 +44,18 @@ func Materialize(path string, bundle Bundle) (Manifest, error) {
 	if err := writeBundle(dir, bundle); err != nil {
 		return Manifest{}, writeError(err)
 	}
-	return bundle.manifest, nil
+	return cloneManifest(bundle.manifest), nil
+}
+
+// A caller can edit its receipt without mutating the compiler's sealed bundle.
+func cloneManifest(manifest Manifest) Manifest {
+	manifest.Capabilities = slices.Clone(manifest.Capabilities)
+	manifest.Skills = slices.Clone(manifest.Skills)
+	manifest.Inputs = slices.Clone(manifest.Inputs)
+	manifest.Layout.ReadOnlyMounts = slices.Clone(manifest.Layout.ReadOnlyMounts)
+	manifest.Layout.MaskPaths = slices.Clone(manifest.Layout.MaskPaths)
+	manifest.Layout.RequiredExecOptions = slices.Clone(manifest.Layout.RequiredExecOptions)
+	return manifest
 }
 
 func writeBundle(dir *os.Root, bundle Bundle) error {
@@ -67,11 +80,22 @@ func writeBundle(dir *os.Root, bundle Bundle) error {
 	if err := syncDirectory(dir, "skills"); err != nil {
 		return err
 	}
+	if err := syncDirectory(dir, "."); err != nil {
+		return err
+	}
 	data, err := json.MarshalIndent(bundle.manifest, "", "  ")
 	if err != nil {
 		return err
 	}
-	if err := writeExclusive(dir, "manifest.json", append(data, '\n')); err != nil {
+	// Publish the manifest only once its complete bytes are durable.
+	const staged = ".manifest.pending"
+	if err := writeExclusive(dir, staged, append(data, '\n')); err != nil {
+		return err
+	}
+	if err := dir.Link(staged, "manifest.json"); err != nil {
+		return err
+	}
+	if err := dir.Remove(staged); err != nil {
 		return err
 	}
 	return syncDirectory(dir, ".")
@@ -108,7 +132,7 @@ func openOutputRoot(path string) (*os.Root, error) {
 func checkAncestry(path string) error {
 	for dir := path; ; dir = filepath.Dir(dir) {
 		base := filepath.Base(dir)
-		if base == ".git" || base == ".codex" || base == ".agents" {
+		if strings.EqualFold(base, ".git") || strings.EqualFold(base, ".codex") || strings.EqualFold(base, ".agents") {
 			return contracts.Reject(contracts.CodeInvalid, "profile output must be separate from Git and existing harness settings")
 		}
 		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {

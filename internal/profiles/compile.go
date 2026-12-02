@@ -24,8 +24,8 @@ func Compile(req Request, packet resolved.Packet) (Bundle, error) {
 	}
 	if req.SchemaVersion != Version || req.ProfileRevision < 1 ||
 		req.HarnessVersion != CodexVersion || req.HarnessSHA256 != CodexSHA256 ||
-		!contracts.IsDigest(req.PolicySHA256) {
-		return Bundle{}, contracts.Reject(contracts.CodeInvalid, "unsupported profile version, harness pin, or policy digest")
+		!contracts.IsDigest(req.PolicySHA256) || !opaque(req.SubjectRevision) {
+		return Bundle{}, contracts.Reject(contracts.CodeInvalid, "unsupported profile version, harness pin, policy digest, or subject revision")
 	}
 	if req.Model != CodexModel || req.ModelRoute != ModelResponsesHTTP || req.MCPRoute != MCPDisabled {
 		return Bundle{}, contracts.Reject(contracts.CodeInvalid, "unsupported model, model route, or MCP route")
@@ -34,7 +34,7 @@ func Compile(req Request, packet resolved.Packet) (Bundle, error) {
 	if err != nil {
 		return Bundle{}, err
 	}
-	if err := validatePacket(req.Launch.Scope, packet); err != nil {
+	if err := validatePacket(req.Launch.Scope, req.SubjectRevision, packet); err != nil {
 		return Bundle{}, err
 	}
 
@@ -42,7 +42,7 @@ func Compile(req Request, packet resolved.Packet) (Bundle, error) {
 	if err != nil {
 		return Bundle{}, err
 	}
-	skills, files, err := compileSkills(packet)
+	skills, files, err := compileSkills(packet, req.SubjectRevision)
 	if err != nil {
 		return Bundle{}, err
 	}
@@ -57,7 +57,7 @@ func Compile(req Request, packet resolved.Packet) (Bundle, error) {
 	}
 	manifest := Manifest{
 		SchemaVersion: Version, Directory: "launch-" + launchDigest, Launch: req.Launch,
-		ProfileRevision: req.ProfileRevision, Harness: "codex", HarnessPlatform: "linux-arm64",
+		SubjectRevision: req.SubjectRevision, ProfileRevision: req.ProfileRevision, Harness: "codex", HarnessPlatform: "linux-arm64",
 		HarnessVersion: CodexVersion, HarnessSHA256: CodexSHA256, PolicySHA256: req.PolicySHA256,
 		ContextSHA256: packet.Digest, Role: packet.Role.ID, RoleSource: packet.Role.Citation,
 		WorktreeAccess: packet.Role.WorktreeAccess, Capabilities: capabilities, Skills: skills, Inputs: inputs,
@@ -104,7 +104,7 @@ func compileCapabilities(required, optional []string) ([]Capability, error) {
 	return result, nil
 }
 
-func validatePacket(subject contracts.Scope, packet resolved.Packet) error {
+func validatePacket(subject contracts.Scope, subjectRevision string, packet resolved.Packet) error {
 	if packet.SchemaVersion != resolved.Version || packet.Subject != subject || len(packet.Query) > 256 ||
 		!validText(packet.Query) || len(packet.Skills) > resolved.MaxSkills || len(packet.Results) > resolved.MaxSources {
 		return contracts.Reject(contracts.CodeInvalid, "unsupported context packet or mismatched launch scope")
@@ -129,19 +129,25 @@ func validatePacket(subject contracts.Scope, packet resolved.Packet) error {
 			(result.Source.Revision != "" && !opaque(result.Source.Revision)) {
 			return contracts.Reject(contracts.CodeInvalid, "invalid resolved context source")
 		}
+		if result.Source.Scope == subject && result.Status != resolved.Stale && result.Status != resolved.Denied &&
+			result.Source.Revision != subjectRevision {
+			return contracts.Reject(contracts.CodeInvalid, "resolved context does not match the reviewed subject revision")
+		}
+		if citation := result.Citation; citation != nil && (!validCitation(*citation) ||
+			citation.Scope != result.Source.Scope || citation.Path != result.Source.Path ||
+			citation.Revision != result.Source.Revision) {
+			return contracts.Reject(contracts.CodeInvalid, "resolved context does not match its source citation")
+		}
 		switch result.Status {
 		case resolved.Available:
-			if result.Citation == nil || !validCitation(*result.Citation) ||
-				result.Citation.Scope != result.Source.Scope || result.Citation.Path != result.Source.Path ||
-				(result.Source.Revision != "" && result.Citation.Revision != result.Source.Revision) ||
-				len(result.Content) > resolved.MaxBlobBytes || !validText(result.Content) ||
+			if result.Citation == nil || len(result.Content) > resolved.MaxBlobBytes ||
+				!utf8.ValidString(result.Content) || strings.ContainsRune(result.Content, 0) ||
 				result.Citation.SHA256 != contracts.SHA256([]byte(result.Content)) {
 				return contracts.Reject(contracts.CodeInvalid, "resolved context content does not match its citation")
 			}
 		case resolved.Unmatched, resolved.BudgetExceeded:
-			if result.Citation == nil || !validCitation(*result.Citation) || result.Content != "" ||
-				result.Citation.Scope != result.Source.Scope || result.Citation.Path != result.Source.Path ||
-				(result.Source.Revision != "" && result.Citation.Revision != result.Source.Revision) {
+			// Oversized blobs are rejected before their contents can be cited.
+			if result.Content != "" || (result.Status == resolved.Unmatched && result.Citation == nil) {
 				return contracts.Reject(contracts.CodeInvalid, "filtered context does not match its source")
 			}
 		case resolved.Missing, resolved.Stale, resolved.Denied:
