@@ -1,9 +1,12 @@
+"""Observe one compiled, synthetic launch inside an isolated Lima guest."""
+
 import hashlib
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 from pathlib import Path
 import selectors
+import socket
 import subprocess
 import sys
 from threading import Thread
@@ -12,62 +15,134 @@ import time
 workspace = Path("/run/factory-work")
 cwd = str(workspace / "repo")
 binary = Path("/opt/factory/bin/codex")
-control = len(sys.argv) == 2 and sys.argv[1] == "unmasked-system"
-with binary.open("rb") as stream:
-    assert hashlib.file_digest(stream, "sha256").hexdigest() == (
-        "873b852e63cd9f3b0fb7da3f7429c74ab5fd8a5b0fb84f8d227f517da031415a"
-    )
-environment = {'HOME':'/run/factory-work/home','CODEX_HOME':'/run/factory-work/codex-home', 'PATH':'/usr/bin:/bin', 'LC_ALL':'C'}
-with open('/run/factory-work/state/protocol.stderr', 'wb') as errors, subprocess.Popen(
-    [str(binary), "app-server", "--strict-config", "--stdio"],
-    cwd=cwd,env=environment,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=errors,bufsize=0,
-) as proc:
-    try:
-        poll = selectors.DefaultSelector()
-        poll.register(proc.stdout,selectors.EVENT_READ)
-        buffered = b''
+binary_sha256 = "873b852e63cd9f3b0fb7da3f7429c74ab5fd8a5b0fb84f8d227f517da031415a"
+environment = {
+    "HOME": str(workspace / "home"), "CODEX_HOME": str(workspace / "codex-home"),
+    "PATH": "/usr/bin:/bin", "LC_ALL": "C", "GIT_CONFIG_GLOBAL": "/dev/null",
+    "GIT_CONFIG_NOSYSTEM": "1", "GIT_NO_REPLACE_OBJECTS": "1",
+}
+skill_aliases = ("factory-review", "project-review")
+mount_targets = {
+    "config.toml": workspace / "codex-home" / "config.toml",
+    "instructions.md": workspace / "instructions.md",
+    "skills": workspace / "home" / ".agents" / "skills",
+}
+supported_masks = (
+    "/etc/codex", "/.agents/skills", "/run/.agents/skills",
+    str(workspace / ".agents" / "skills"), str(workspace / "repo" / ".agents" / "skills"),
+    str(workspace / "repo" / ".codex"),
+)
+supported_exec_options = (
+    "--strict-config", "--ignore-rules", "--ephemeral", "--json", "--cd", cwd, "--model", "gpt-6.2-sol",
+)
+
+
+def load_manifest(path):
+    assert not path.is_symlink() and path.stat().st_size <= 65536
+    manifest = json.loads(path.read_text())
+    assert manifest["schema_version"] == 1
+    assert manifest["native_qualification"] == "unverified"
+    assert manifest["harness"] == "codex" and manifest["harness_platform"] == "linux-arm64"
+    assert manifest["harness_version"] == "0.173.0" and manifest["harness_sha256"] == binary_sha256
+    expected_layout = {
+        "home": environment["HOME"], "codex_home": environment["CODEX_HOME"],
+        "working_directory": cwd, "mask_paths": list(supported_masks),
+        "read_only_mounts": [{"source": k, "target": str(v)} for k, v in mount_targets.items()],
+        "required_exec_options": list(supported_exec_options),
+    }
+    assert manifest["layout"] == expected_layout, "unsupported diagnostic layout"
+    assert [item["native_alias"] for item in manifest["skills"]] == list(skill_aliases)
+    inputs = [entry["path"] for entry in manifest["inputs"]]
+    assert inputs == sorted(["config.toml", "instructions.md", *(
+        "skills/" + alias + "/SKILL.md" for alias in skill_aliases
+    )])
+    return manifest
+
+
+def verify_inputs(manifest, locate):
+    observed = {}
+    for entry in manifest["inputs"]:
+        path = locate(entry["path"])
+        assert path.is_file() and not path.is_symlink()
+        assert 0 < entry["bytes"] <= 32768 and path.stat().st_size == entry["bytes"]
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        assert digest == entry["sha256"], f"staged input digest changed: {entry['path']}"
+        observed[entry["path"]] = digest
+    return observed
+
+
+def bindings(root, control):
+    manifest = load_manifest(root / "manifest.json")
+    verify_inputs(manifest, lambda name: root / "assets" / name)
+    layout = manifest["layout"]
+    mounts = [f"{root / 'assets' / x['source']}:{x['target']}" for x in layout["read_only_mounts"]]
+    for target in layout["mask_paths"]:
+        source = root / "work" / ("system" if control and target == "/etc/codex" else "empty")
+        mounts.append(f"{source}:{target}")
+    print(" ".join(mounts))
+
+
+def mounted_input(name):
+    top, _, relative = name.partition("/")
+    return mount_targets[top] / relative if relative else mount_targets[top]
+
+
+def read_inventory():
+    with (workspace / "state" / "protocol.stderr").open("wb") as errors, subprocess.Popen(
+        [str(binary), "app-server", "--strict-config", "--stdio"], cwd=cwd, env=environment,
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors, bufsize=0,
+    ) as process, selectors.DefaultSelector() as poll:
+        poll.register(process.stdout, selectors.EVENT_READ)
+        buffered = b""
+
         def send(message):
-            proc.stdin.write(json.dumps(message).encode()+b'\n')
-        def request(id_, method, params):
-            global buffered
-            send({'id':id_,'method':method,'params':params})
+            process.stdin.write(json.dumps(message).encode() + b"\n")
+
+        def request(request_id, method, params):
+            nonlocal buffered
+            send({"id": request_id, "method": method, "params": params})
             deadline = time.monotonic() + 7
             while time.monotonic() < deadline:
-                line, nl, remaining = buffered.partition(b'\n')
-                if nl:
+                line, newline, remainder = buffered.partition(b"\n")
+                if newline:
                     item = json.loads(line)
-                    buffered = remaining
-                    if item.get('id') == id_:
-                        if 'error' in item:
-                            raise ValueError(f'{method}: {item["error"]}')
-                        return item['result']
-                elif poll.select(deadline-time.monotonic()):
-                    received = os.read(proc.stdout.fileno(),65536)
+                    buffered = remainder
+                    if item.get("id") == request_id:
+                        if "error" in item:
+                            raise ValueError(f"{method}: {item['error']}")
+                        return item["result"]
+                elif poll.select(deadline - time.monotonic()):
+                    received = os.read(process.stdout.fileno(), 65536)
                     if not received:
-                        raise ValueError(f'{method}: app server exited before response')
+                        raise ValueError(f"{method}: app server exited before response")
                     buffered += received
-                    if len(buffered) > 1024*1024:
-                        raise ValueError(f'{method}: oversized response')
+                    if len(buffered) > 1024 * 1024:
+                        raise ValueError(f"{method}: oversized response")
             raise TimeoutError(method)
 
-        request(1,'initialize',{'clientInfo':{'name':'factory_profile_fixture','version':'1.0.0'},'capabilities':{'experimentalApi':True}})
-        send({'method':'initialized'})
-        results = {
-            'config':request(2,'config/read',{'cwd':cwd,'includeLayers':True}),
-            'skills':request(3,'skills/list',{'cwds':[cwd],'forceReload':True}),
-            'hooks':request(4,'hooks/list',{'cwds':[cwd]}),
-            'mcp':request(5,'mcpServerStatus/list',{'detail':'toolsAndAuthOnly'}),
-            'thread':request(6,'thread/start',{'cwd':cwd,'ephemeral':True}),
-        }
-    finally:
-        proc.terminate()
         try:
-            proc.wait(timeout=3)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+            request(1, "initialize", {
+                "clientInfo": {"name": "factory_profile_fixture", "version": "1.0.0"},
+                "capabilities": {"experimentalApi": True},
+            })
+            send({"method": "initialized"})
+            return {
+                "config": request(2, "config/read", {"cwd": cwd, "includeLayers": True}),
+                "skills": request(3, "skills/list", {"cwds": [cwd], "forceReload": True}),
+                "hooks": request(4, "hooks/list", {"cwds": [cwd]}),
+                "mcp": request(5, "mcpServerStatus/list", {"detail": "toolsAndAuthOnly"}),
+                "thread": request(6, "thread/start", {"cwd": cwd, "ephemeral": True}),
+            }
+        finally:
+            process.terminate()
+            try:
+                process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
 
 
-def check_inventory():
+def check_inventory(results, control):
     config_result = results["config"]
     config = config_result["config"]
     assert config["model"] == "gpt-6.2-sol"
@@ -117,7 +192,7 @@ def check_inventory():
     return [skill["name"] for skill in skills]
 
 
-def check_fixture_turn():
+def check_fixture_turn(exec_options):
     # The only streamed provider response is this synthetic local message.
     # The transient unit has its own network namespace. This server has no
     # upstream client, and the harness environment carries synthetic auth only.
@@ -162,8 +237,7 @@ def check_fixture_turn():
         worker.start()
         port = server.server_address[1]
         output = subprocess.check_output(
-            [str(binary), "exec", "--strict-config", "--ignore-rules", "--ephemeral", "--json",
-             "--cd", cwd, "--model", "gpt-6.2-sol", "--skip-git-repo-check",
+            [str(binary), "exec", *exec_options,
              "-c", f'model_providers.factory_openai.base_url="http://127.0.0.1:{port}/v1"',
              "Reply with F21_SYNTHETIC_REPLY and nothing else."],
             cwd=cwd, env={**environment, "CODEX_API_KEY": "factory-synthetic-profile"},
@@ -179,13 +253,48 @@ def check_fixture_turn():
     return len(request_results)
 
 
-skills = check_inventory()
-receipt = {
-    "codex": results["thread"]["thread"]["cliVersion"],
-    "compiled_model_route_readback": results["config"]["config"]["model_providers"]["factory_openai"]["base_url"],
-    "skill_aliases": skills, "hooks": 0, "mcp_servers": 0,
-    "candidate_instruction_sources": results["thread"]["instructionSources"],
-    "system_layer_control": control,
-    "local_fixture_requests": 0 if control else check_fixture_turn(),
-}
-print(json.dumps(receipt, sort_keys=True))
+
+def probe(control):
+    assert [name for _, name in socket.if_nameindex()] == ["lo"], "expected loopback-only network"
+    manifest = load_manifest(workspace / "manifest.json")
+    for target in [*mount_targets.values(), *supported_masks]:
+        assert os.statvfs(target).f_flag & os.ST_RDONLY, f"expected a read-only bind mount at {target}"
+    observed_inputs = verify_inputs(manifest, mounted_input)
+    with binary.open("rb") as stream:
+        harness_sha256 = hashlib.file_digest(stream, "sha256").hexdigest()
+    assert harness_sha256 == manifest["harness_sha256"]
+    revision = subprocess.check_output(
+        ["git", "rev-parse", "--verify", "HEAD^{commit}"], cwd=cwd, env=environment, text=True, timeout=4,
+    ).strip()
+    assert revision == manifest["subject_revision"]
+    object_format = subprocess.check_output(
+        ["git", "rev-parse", "--show-object-format"], cwd=cwd, env=environment, text=True, timeout=4,
+    ).strip()
+    assert object_format == "sha256"
+    results = read_inventory()
+    skills = check_inventory(results, control)
+    calls = 0 if control else check_fixture_turn(manifest["layout"]["required_exec_options"])
+    print(json.dumps({
+        "schema_version": 1,
+        "test": "unmasked-system-control" if control else "masked-native-profile",
+        "launch": manifest["launch"], "manifest_sha256": manifest["digest"],
+        "context_sha256": manifest["context_sha256"], "policy_sha256": manifest["policy_sha256"],
+        "profile_revision": manifest["profile_revision"], "observed_subject_revision": revision,
+        "git_object_format": object_format, "observed_input_sha256": observed_inputs,
+        "observed_harness": {
+            "name": "codex", "version": results["thread"]["thread"]["cliVersion"],
+            "sha256": harness_sha256,
+        },
+        "compiled_model_route_readback": manifest["model_route"],
+        "skill_aliases": skills, "hooks": 0, "mcp_servers": 0,
+        "candidate_instruction_sources": results["thread"]["instructionSources"],
+        "ambient_system_layer": "synthetic-control-observed" if control else "masked",
+        "local_fixture_requests": calls, "provider_inference": "not-exercised",
+    }, sort_keys=True))
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["--mounts"]:
+        bindings(Path(sys.argv[2]), sys.argv[3] == "1")
+    else:
+        probe(sys.argv[1:] == ["unmasked-system"])

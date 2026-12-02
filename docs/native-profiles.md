@@ -67,3 +67,20 @@ A prepared launch owns its directory. A repeat against that directory reports a 
 ## Runtime evidence
 
 The manifest lists the read-only mounts, masked paths, clean homes and native command options a runner needs to apply. `native_qualification: unverified` means the operator has a compiled bundle. Before dispatch, the supervisor must verify the selected base revision, harness and file hashes, set up the isolated home, apply the mount layout, and check the effective native settings. The provider route, policy enforcement and candidate isolation each need runtime evidence. Follow [the profile implementation issue](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/17).
+
+## Run the native fixture
+
+On the [qualified macOS arm64 host and Lima version](worker-fixture.md), run the following commands from the factory checkout. The installer verifies both the release archive and the Linux arm64 executable. It installs Codex in the disposable guest. To reuse a downloaded archive, pass its absolute path as the second argument to the installer.
+
+```bash
+lab=$(mktemp -d)
+scripts/worker-lab.sh "$lab/lima"
+scripts/install-lab-codex.sh "$lab/lima"
+go build -o "$lab/factory" ./cmd/factory
+scripts/check-native-profile.sh "$lab/lima" "$lab/factory"
+LIMA_HOME="$lab/lima" limactl stop factory-f03
+```
+
+The fixture checks the settings reported by the pinned Codex binary, initiates one turn against a loopback responder, and checks which instructions and skills reach that responder. A separate control exposes a synthetic system configuration to show that the readback detects it. The offline turn uses synthetic authentication. Direct provider inference, general candidate execution and controller policy enforcement require separate qualification.
+
+The qualified fixture used Codex CLI 0.173.0 on Linux arm64 and a Git SHA-256 checkout. The masked run observed the expected subject commit, matched every mounted input digest, loaded only `factory-review` and `project-review`, and reported zero hooks and MCP servers. The candidate startup-hook marker stayed absent after the turn. Each JSON receipt records the launch identity, manifest and input digests, effective configuration, subject commit and observed harness version. The control runs without an inference turn.
