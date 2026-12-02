@@ -1,5 +1,6 @@
 """Run candidate code in its own confined process and emit only observed values."""
 
+import base64
 import json
 import os
 import runpy
@@ -20,7 +21,7 @@ def main():
     else:
         sock.close()
         return 2
-    inputs = json.loads(sys.argv[2])
+    inputs = json.loads(base64.b64decode(sys.argv[2], validate=True))
     evaluate = runpy.run_path("/fixture/percent.py")["clamp_percent"]
     print(json.dumps([evaluate(value) for value in inputs], separators=(",", ":")))
     return 0

@@ -307,7 +307,7 @@ if [[ $operation = start && $new = true ]]; then
       -p 'BindReadOnlyPaths=/usr/bin/python3.12 /usr/bin/env /usr/lib/python3.12 /usr/lib/aarch64-linux-gnu')
     native_options=(-p 'CapabilityBoundingSet=' -p 'RestrictAddressFamilies=AF_UNIX' -p 'MemoryMax=96M')
     # shellcheck disable=SC2154
-    workload=(/usr/bin/python3.12 -I -B -S /fixture/check.py "$(id -u factoryworker)" "$candidate_check_inputs")
+    workload=(/usr/bin/python3.12 -I -B -S /fixture/check.py "$(id -u factoryworker)" "$candidate_check_inputs_b64")
   elif [[ $candidate = true ]]; then
     writable=/run/factory-work/repo
     native_options=(-p "InaccessiblePaths=$state_root" -p 'ProtectProc=invisible' -p 'ProtectKernelTunables=yes')

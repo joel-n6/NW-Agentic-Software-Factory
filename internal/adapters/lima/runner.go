@@ -164,7 +164,7 @@ func (r Runner) transport() (transport, error) {
 			"native_responder=$(cat <<'FACTORY_OFFLINE_PY'\n" + nativeResponder + "FACTORY_OFFLINE_PY\n)\n" + nativeRecipe + "\n" + recipe
 	} else {
 		inputs, _ := json.Marshal(candidateCheckDefinition.Inputs)
-		recipe = "candidate_check_inputs='" + string(inputs) + "'\n" +
+		recipe = "candidate_check_inputs_b64=" + base64.StdEncoding.EncodeToString(inputs) + "\n" +
 			"candidate_check_recipe=$(cat <<'FACTORY_CHECK_PY'\n" + candidateCheckSource + "FACTORY_CHECK_PY\n)\n" + recipe
 	}
 	id := "lima-" + contracts.SHA256([]byte(home + "\x00" + r.Instance + "\x00" + binaryDigest + "\x00" + contracts.SHA256([]byte(recipe))))[:32]
