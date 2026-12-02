@@ -238,7 +238,7 @@
       "title": "Qualify concurrent repository isolation",
       "milestone": "M2",
       "priority": "high",
-      "implementationStatus": "in_progress",
+      "implementationStatus": "implemented",
       "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/47",
       "evidence": "docs/repository-isolation.md",
       "dependsOn": [

@@ -121,9 +121,15 @@ func TestOperatorRejectsForeignPeerAndUntrustedFields(t *testing.T) {
 	h := handle(100, func(context.Context, uint32, Request) (contracts.Admission, error) {
 		t.Error("unauthorized or invalid request was dispatched")
 		return contracts.Admission{}, nil
-	}, func(context.Context, string) (contracts.OperatorWorkPage, error) {
-		t.Error("unauthorized or invalid work request was dispatched")
-		return contracts.OperatorWorkPage{}, nil
+	}, ViewHandlers{
+		List: func(context.Context, string) (contracts.OperatorWorkPage, error) {
+			t.Error("unauthorized or invalid work request was dispatched")
+			return contracts.OperatorWorkPage{}, nil
+		},
+		Export: func(context.Context, Request) (contracts.EvidenceExport, error) {
+			t.Error("unauthorized or invalid export request was dispatched")
+			return contracts.EvidenceExport{}, nil
+		},
 	})
 	for _, tc := range []struct {
 		identity peer
@@ -136,6 +142,8 @@ func TestOperatorRejectsForeignPeerAndUntrustedFields(t *testing.T) {
 		{peer{uid: 100, valid: true}, endpoint, []byte(`{"schema_version":1,"operation":"cancel","run_id":"run","manifest":{},"actor":100}`), http.StatusBadRequest},
 		{peer{uid: 100, valid: true}, endpoint, []byte(`{"schema_version":1,"operation":"cancel","run_id":"run","manifest":{},"receipt_path":"local"}`), http.StatusBadRequest},
 		{peer{uid: 100, valid: true}, endpoint, []byte(`{"schema_version":1,"operation":"cancel","run_id":"run","run_id":"different","manifest":{}}`), http.StatusBadRequest},
+		{peer{uid: 101, valid: true}, endpoint, []byte(`{"schema_version":1,"operation":"export","run_id":"run","manifest":{}}`), http.StatusForbidden},
+		{peer{uid: 100, valid: true}, endpoint, []byte(`{"schema_version":1,"operation":"export","run_id":"run","manifest":{},"artifact_path":"/private"}`), http.StatusBadRequest},
 		{peer{uid: 101, valid: true}, listEndpoint, []byte(`{"schema_version":1}`), http.StatusForbidden},
 		{peer{uid: 100, valid: true}, listEndpoint, []byte(`{"schema_version":1,"scope":{"repository_id":"foreign"}}`), http.StatusBadRequest},
 		{peer{uid: 100, valid: true}, listEndpoint, []byte(`{"schema_version":1,"after":"../foreign"}`), http.StatusBadRequest},
