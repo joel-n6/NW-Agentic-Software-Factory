@@ -78,6 +78,67 @@ The receipt labels the compiled native model route separately from the selected 
 
 On a successful durable authorization, the Go authorizer emits the callback identity. Agentgateway projects that trusted identity to the synthetic upstream as `X-Client-Request-Id` and denies callers that supply their own correlation IDs. The receipt correlates the dispatch with the separately returned synthetic `X-Request-Id`. It records the model and usage observed on the completed stream and leaves usage absent on the upstream 503. The synthetic upstream returns a distinct fixed model label so the check can verify that the observed label came from the stream. The check verifies that its raw request and credentials stay out of gateway access logs. These observations carry no billing, settlement or administrative authority.
 
+### Exercise one text-only request through verified TLS
+
+Add `--text-only` to the same supervised command. The pinned Codex build sends a developer `additional_tools` item with a tool namespace even when shell, MCP and extensions are disabled. The fixture reviewer checks the observed native text envelope and its exact pending fingerprint. Agentgateway projects only the allowed text messages, pins the model and default service tier, disables tools and storage, and caps output at 64 tokens. The existing one-use permit still applies to the original request. A synthetic TLS peer independently checks the forwarded fields, bounded overrides, trusted dispatch header and distinct upstream credential. Receipts retain the projected body hash and size from that peer, the measured CA and route hashes, and the gateway’s returned synthetic model, request ID and usage when observed. Prompt contents remain out of receipts and gateway logs.
+
+This check keeps the worker’s synthetic effect and result. It runs on loopback and supplies no live provider authority. A real grant needs an independent bound on billable input for the exact projected body, current prices for every enabled billable dimension, and the pinned upstream identity and output-limit contract. A text byte limit and synthetic usage cannot supply that bound. An incomplete stream or unknown usage keeps its reservation booked.
+
+### Preview and exercise the reviewed public coding route
+
+Use the same disposable Lima setup and pinned gateway. To capture only the reviewed public `percent.py` task for an independent input count, run:
+
+```sh
+preview_dir=$(mktemp -d)
+chmod 700 "$preview_dir"
+python3 -I scripts/check-supervised-gateway.py "$lab/lima" "$gateway_bin" \
+  --preview-public-clamp "$preview_dir/projected.json"
+```
+
+The preview uses a separately pinned `codex-reviewed-responses` launch and the owner-only pending socket. It verifies the native incoming envelope, keeps only the exact selected public user message, and rejects ambiguity or substitution. Generated developer instructions, skills inventory, environment, metadata, and all tool declarations stay out of the projected file. The preview refuses even an exact approval, sends zero requests to the local TLS peer and makes zero reservations. The file contains the canonical semantic projection with its SHA-256. The actual wire SHA is observed separately during the TLS exercise because JSON member ordering can differ.
+
+Use `--reviewed-provider` with the same command and without an export path to test the same measured launch and typed result against a local TLS stub. It captures the preview, then uses sealed route and TLS-policy files, the exact projection digest, a quote with explicit synthetic rates, and one launch-scoped bearer. The gateway's distinct upstream bearer stays on the host. The finished receipt preserves the exact bounded UTF-8 proposal and its hash in the private journal with the request and response IDs, model, stop proof, and observed usage if present. The worktree stays read-only. No provider access or repository write is granted by this fixture.
+
+The clamp route preserves the selected user task and the supported Responses stream lifecycle, including text updates, completion, observed model identity and usage. The worker buffers the bounded Responses stream for verification before relaying it, so this does not measure incremental delivery or time to first token. The outgoing request contains no harness-generated developer instructions, skills, tool declarations or environment context. This qualifies one text-only coding proposal. Transparent Codex behavior, native tool execution and general chat fidelity require separate evidence. The hosted synthetic fixture still checks full event streaming and tool argument deltas independently.
+
+An operator-attested external quote binds the reviewed route and TLS-policy SHA-256, pricing evidence, exact projected input, model, expiry, one dispatch, and a 512-token output cap including reasoning. Use the maximum applicable rates across context bands and cache-write rules. Rates are integer micro-USD per million tokens. The authorizer computes the rounded-up full input bound at the larger uncached or all-in cache-write rate, including any surcharge, plus the full output bound. The cap includes retained reservations for missing or unresolved usage. Real provider operation still needs verified live endpoint and egress enrollment, independently checked token limits and current pricing, and external result and cost reconciliation. The fixture authorizes neither live generation nor reimbursement.
+
+### Exercise the exact egress compartment
+
+Use the same disposable macOS arm64/Lima setup and add the official `agentgateway-linux-arm64` v1.8.0 binary. Verify its SHA-256 `a797d8d74f7536ba93b3622208e4e868f792f35999c9e1fa7ca4af09fab91e42` before running. The checker verifies the binary again on the host and inside the guest. The guest needs its bundled `ip`, `nft`, `setpriv` and systemd commands. [Agentgateway v1.8.0 release assets](https://github.com/agentgateway/agentgateway/releases/expanded_assets/v1.8.0)
+
+```sh
+python3 -I scripts/check-supervised-gateway.py "$lab/lima" "$gateway_bin" \
+  --reviewed-linux-gateway "$linux_gateway_bin"
+```
+
+The checker keeps the authoritative launch journal and pending authorizer on macOS. The same scoped SSH connection binds the worker's private Unix relay to the gateway and carries authorization callbacks back over a second owner-only Unix socket. The stock Linux gateway runs without privileges in its own network namespace. nftables permits one synthetic TLS peer `/32` and TCP port and replies to the designated local SSH ingress. There is no default route. The worker cannot read the callback socket or the peer credential. The checker measures the guest route and CA against the sealed host copies before dispatch and again after gateway restart.
+
+The separate TLS namespace records the expected Host, SNI, TLS version, projected request and trusted dispatch header. One case drops the admitted TLS connection before response headers. Verify the unchanged full reservation, absence of a provider result or observed usage, and no new dispatch after both the gateway and authorizer restart. An additional fresh request encounters the exhausted pool. The drill deletes both namespaces, the staged compartment and the scoped sockets. It supplies no external connection or live key. A reviewed real deployment still needs the exact provider IP route enforced in this compartment and a separately approved live quote and reconciliation.
+
+### Prepare a future external transport release
+
+The default checks stay on loopback. External activation requires a separately authorized pilot, current tariff evidence and an independent input-count bound for the exact public projection. The stock macOS sandbox rejected exact public-IP rules in the release drill. The activation command probes the approved address rule before opening a listener and refuses that host. An externally qualified deployment needs an independently enforced exact-address egress rule. Build `factory`, `factory-worker` and `factory-spend-authz` from the reviewed release. Use Python 3.11 or later. Obtain a key limited to the approved provider project and Responses permission. Put the key at `upstream.token` and the reviewed CA bundle at `roots.pem` in one canonical owner-only directory (`0700`). Both files must be regular owner-read-only files (`0400`). Do not store these files in a checkout, shell history or worker mount. Independently confirm one eligible global IPv4 address for the reviewed provider. The released gateway has no DNS, redirects or alternate destinations.
+
+```sh
+python3 -I scripts/reviewed-provider-release.py prepare "$release_dir" \
+  --gateway "$gateway_bin" --authorizer "$lab/bin/factory-spend-authz" \
+  --peer "$reviewed_ipv4" --listen "$gateway_port" --callback "$callback_port" \
+  --observed-model "$reviewed_response_model"
+```
+
+`prepare` writes three sealed files and opens no listeners. Review their digests and the exact response model before approving the release. The gateway connects to only the approved IP on port 443. Its request URL rewrite sets `api.openai.com` as the HTTP authority. SNI and certificate verification use the same hostname and the sealed CA bundle. The stock gateway supports TLS 1.2 and 1.3. The local peer drill measured TLS 1.3 with a peer that required it. The file-backed provider credential supplies the only upstream authorization header. Workers receive an unrelated one-launch bearer through the private relay; provider credentials never enter their filesystem or environment.
+
+Prepare the managed worker using the same [Lima and profile setup](native-profiles.md). Select `reviewed_gateway: true` with `synthetic_gateway` absent, run `doctor` to obtain the exact available profile and policy SHA-256, and bring up the same private Unix relay as the supervised check before verifying the pinned native identity. The relay exposes only the approved host loopback data port. Generate one scoped random bearer and install it in the guest companion directory as the full systemd unit name followed by `.token` with mode `0400`. Use `check-native-profile-fixture.py --managed PROFILE FACTORY DOCTOR` to compile the public fixture, then `--worker-request BUNDLE DOCTOR REQUEST_DIR 0` to write the `codex-reviewed-responses` request. Use `factory-worker inspect` with that request and its prepared profile arguments to measure the exact launch and expected effect. Enroll an independent managed grant over those facts. Prepare the owner-only pending enrollment with the same launch, request and journal digests and the reviewed hostname/CA/route and pricing constraints. Hash the complete enrollment file and keep it sealed. The inspected request, grant and price quote must still be within their deadlines.
+
+```sh
+python3 -I scripts/reviewed-provider-release.py activate "$release_dir" \
+  --release-sha256 "$approved_release_sha" --enrollment "$sealed_enrollment" \
+  --enrollment-sha256 "$approved_enrollment_sha" --pool "$private_pool" --review-dir "$review_dir"
+```
+
+`activate` rechecks the release, gateway and authorizer binaries, credential file, route and egress policy, and exact approved enrollment before starting the two processes. The authorizer verifies the quote and active worker journal. Start the one prepared worker with its reviewed grant. The trusted local reviewer inspects the one pending callback and only approves its exact identity. Once the worker returns complete stop proof, publish the matching terminal status as `terminal-receipt.json` in the release directory using a private temp file, mode `0400` and an atomic rename. The gateway and authorizer then exit and compare the gateway's dispatch ID, provider request ID, returned model and observed usage with the terminal result. They also exit on the approved deadline or operator interrupt. Stop the private relay, remove the guest launch credential and revoke the external key independently. Preserve the private ledger and reconcile the provider account record; missing trace or billing information keeps the reservation held. This procedure remains externally unqualified until the separately approved pilot passes.
+
 ### Exercise cancellation during control loss
 
 Run the same check with `--recovery`. A valid managed in-guest launch with its exact journal and request digest cannot create an owner review or a spend reservation on the host gateway. The CLI then cancels a gateway worker while its exact request awaits review. Replay through the running authorizer and after restart forwards nothing and creates no spend reservation. Next the synthetic upstream holds an accepted request, and a test transport drops observation and stop calls for that launch. Fresh worker CLI processes record an unconfirmed cancellation, reattach to the same worker and companion, and deny the waiting request in the one-slot journal. Restoring control verifies both units and cgroups are gone, the start fence is set, and the unit's scoped credential is absent. The waiting request can then start. The fixture deletes its own staged dummy token. Replaying the consumed credential and request through the gateway cannot forward again, and the reservation remains booked. A subsequent native launch with a fresh dummy credential can still complete.

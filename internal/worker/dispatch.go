@@ -56,7 +56,7 @@ func (b DispatchBinding) WithDispatch(ctx context.Context, ref contracts.LaunchR
 	if err != nil {
 		return err
 	}
-	if in.RequestDigest != b.RequestSHA256 || in.Request.Kind != contracts.KindCodexSmoke || in.Request.ProfileSHA256 != profileSHA256 || in.Authorization == nil ||
+	if in.RequestDigest != b.RequestSHA256 || !contracts.IsNativeKind(in.Request.Kind) || in.Request.ProfileSHA256 != profileSHA256 || in.Authorization == nil ||
 		!receipt.LeaseOccupied || receipt.CancelRequestedAt != nil ||
 		(receipt.State != contracts.LaunchRunning && receipt.State != contracts.LaunchUnknown) ||
 		expires.After(in.Request.Deadline) || !time.Now().Before(expires) {
