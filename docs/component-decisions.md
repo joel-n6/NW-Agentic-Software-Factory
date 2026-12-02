@@ -4,6 +4,8 @@ These are the selected foundation and independently qualified extensions for the
 
 The first installation reuses Go, Temporal/PostgreSQL, embedded OPA, Lima, Git, a native coding CLI and GitHub's review surface when selected. Build the admission/delivery contracts, supervisor, profile/context resolver, scoped effect adapters, evidence and operator CLI. The factory does not build a coding harness, model proxy, tool proxy, issue tracker or workflow engine. Local manifests, files and JSON/CSV results avoid extra task, artifact and research services in alpha.
 
+The implemented [development fixture](fixture.md) pins Go 1.27.4, Temporal Go SDK 1.52.0, CLI 1.10.1 and its embedded server 1.32.2. [go.mod](../go.mod) and [go.sum](../go.sum) record the assembled modules. The `golang.org/x/net` override removes known advisories in the SDK's original dependency set. Nexus annotations use the [license-only MIT commit](https://github.com/nexus-rpc/nexus-proto-annotations/commit/835bd8d49cb45c8efa22614164b90335f7e56918). CI checks known vulnerabilities and the licenses of application and test dependencies. OPA, Lima and provider dependencies are added only with the behavior they implement.
+
 | Capability | Reuse | Factory code and qualification |
 | --- | --- | --- |
 | Durable execution | [Temporal Server](https://github.com/temporalio/temporal/blob/main/LICENSE) and [Go SDK](https://github.com/temporalio/sdk-go/blob/main/LICENSE), MIT. [PostgreSQL](https://www.postgresql.org/about/licence/), PostgreSQL License. | Implement admission, delivery, quota and publication workflows. Use Temporal histories for coordination and PostgreSQL for Temporal persistence. The factory has no second scheduler. |

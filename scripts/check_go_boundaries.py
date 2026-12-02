@@ -1,0 +1,62 @@
+"""Check direct imports in the deterministic Go packages."""
+
+import subprocess
+import sys
+
+
+MODULE = "github.com/joel-n6/NW-Agentic-Software-Factory"
+CONTRACTS = f"{MODULE}/internal/contracts"
+WORKFLOWS = f"{MODULE}/internal/workflows"
+
+# Explicit allowlists prevent an accidental dependency on an SDK, process,
+# filesystem, or networking package. Time types and durations are allowed.
+# Workflow code reads the logical clock and creates timers through the SDK.
+CONTRACT_IMPORTS = frozenset({
+    "bytes", "crypto/sha256", "encoding/hex", "encoding/json", "errors", "fmt",
+    "net/url", "regexp", "slices", "strings", "time", "unicode", "unicode/utf8",
+})
+WORKFLOW_IMPORTS = CONTRACT_IMPORTS | {
+    CONTRACTS,
+    "go.temporal.io/api/enums/v1",
+    "go.temporal.io/sdk/temporal",
+    "go.temporal.io/sdk/workflow",
+}
+
+
+def allowed_imports(package):
+    if package == CONTRACTS or package.startswith(f"{CONTRACTS}/"):
+        return CONTRACT_IMPORTS
+    if package == WORKFLOWS or package.startswith(f"{WORKFLOWS}/"):
+        return WORKFLOW_IMPORTS
+    return None
+
+
+def main():
+    # go list applies the platform's build constraints and resolves import paths.
+    # Inspect production imports so SDK replay and filesystem fixtures can live
+    # alongside the packages they test.
+    imports_format = '{{.ImportPath}}{{range .Imports}}{{printf "\\t%s" .}}{{end}}'
+    listing = subprocess.run(
+        ["go", "list", "-f", imports_format, "./internal/..."],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    if listing.returncode:
+        return listing.returncode
+    checked = set()
+    failures = []
+    for line in listing.stdout.splitlines():
+        package, *imports = line.split("\t")
+        allowed = allowed_imports(package)
+        if allowed is not None:
+            checked.add(package)
+            failures.extend(f"{package} imports {path}" for path in imports if path not in allowed)
+    failures.extend(f"Required package was not checked: {package}" for package in {CONTRACTS, WORKFLOWS} - checked)
+    if failures:
+        print("Go import boundary errors:", *sorted(failures), sep="\n", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
