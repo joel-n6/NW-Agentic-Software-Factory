@@ -73,11 +73,11 @@ class Lab:
         self.address = f"127.0.0.1:{self.frontend}"
         self.processes = {}
 
-    def run(self, *args, timeout=25, check=True, extra_env=None):
+    def run(self, *args, timeout=25, check=True, extra_env=None, input_bytes=None):
         # The only password consumers get the private value in their own
-        # environment or read the owner-only configuration.
+        # environment or through a pipe.
         env = self.env | (extra_env or {})
-        result = subprocess.run(args, cwd=self.root, env=env, capture_output=True, timeout=timeout)
+        result = subprocess.run(args, cwd=self.root, env=env, input=input_bytes, capture_output=True, timeout=timeout)
         if check and result.returncode != 0:
             raise RuntimeError(f"{Path(args[0]).name} failed with exit {result.returncode}")
         return result
@@ -113,11 +113,11 @@ class Lab:
         return self.run(self.root / "temporal", "--disable-config-env", "--disable-config-file",
                         "--address", self.address, *args, timeout=12)
 
-    def start(self, name, *args):
+    def start(self, name, *args, extra_env=None):
         require(name not in self.processes, f"duplicate {name} start")
         with (self.root / f"{name}.log").open("ab") as log:
             self.processes[name] = subprocess.Popen(
-                args, cwd=self.root, env=self.env, stdout=log, stderr=log, start_new_session=True
+                args, cwd=self.root, env=self.env | (extra_env or {}), stdout=log, stderr=log, start_new_session=True
             )
 
     def stop(self):
@@ -160,7 +160,8 @@ class Lab:
 
     def start_temporal(self):
         self.start("temporal", self.root / "temporal-server", "--config-file",
-                   self.root / "server.yaml", "--allow-no-auth", "start")
+                   self.root / "server.yaml", "--allow-no-auth", "start",
+                   extra_env={"FACTORY_LAB_PG_PASSWORD": self.secret})
         self.ready("temporal", lambda: self.cli("operator", "cluster", "health") is not None)
 
     def prepare(self, args):
@@ -169,11 +170,9 @@ class Lab:
         for executable in ("postgres", "initdb", "pg_isready", "createdb"):
             version = self.pg_command(executable, "--version").stdout.decode().split()
             require(len(version) > 2 and version[2] == POSTGRES, f"{executable} must be PostgreSQL {POSTGRES}")
-        secret_file = self.root / "init-password"
-        secret_file.write_text(self.secret + "\n")
         self.pg_command("initdb", "-D", self.database, "--no-locale", "-E", "UTF8", "-U",
-                        "factory_lab", "-A", "scram-sha-256", "--pwfile", secret_file)
-        secret_file.unlink()
+                        "factory_lab", "-A", "scram-sha-256", "--pwfile", "/dev/stdin",
+                        input_bytes=(self.secret + "\n").encode())
         self.start_postgres()
         stores = {}
         for name in ("temporal", "visibility"):
@@ -187,7 +186,7 @@ class Lab:
             stores[name] = {"sql": {"pluginName": "postgres12", "databaseName": name,
                                     "connectAddr": f"127.0.0.1:{self.pg_port}",
                                     "connectProtocol": "tcp", "user": "factory_lab",
-                                    "password": self.secret, "maxConns": 5, "maxIdleConns": 2}}
+                                    "password": "INSERT_PASSWORD_TEMPLATE", "maxConns": 5, "maxIdleConns": 2}}
         services = {}
         for index, name in enumerate(("frontend", "matching", "history", "worker")):
             services[name] = {"rpc": {
@@ -195,7 +194,7 @@ class Lab:
                 "grpcPort": self.frontend if index == 0 else self.service_ports[index - 1],
                 "membershipPort": self.service_ports[3 + index],
             }}
-        (self.root / "server.yaml").write_text(json.dumps({
+        template = json.dumps({
             "log": {"stdout": True, "level": "warn"},
             "persistence": {"numHistoryShards": 4, "defaultStore": "temporal",
                             "visibilityStore": "visibility", "datastores": stores},
@@ -206,7 +205,10 @@ class Lab:
                                 "clusterInformation": {"active": {"enabled": True, "initialFailoverVersion": 1,
                                                                    "rpcName": "frontend", "rpcAddress": self.address}}},
             "publicClient": {"hostPort": self.address},
-        }))
+        })
+        # The pinned server expands its own configuration template at startup.
+        template = template.replace('"INSERT_PASSWORD_TEMPLATE"', '{{ env "FACTORY_LAB_PG_PASSWORD" | quote }}')
+        (self.root / "server.yaml").write_text("# enable-template\n" + template)
 
     def start_poller(self):
         self.start("poller", self.factory / "factoryd", "--enrollment", self.pair / "enrollment-a.json")
