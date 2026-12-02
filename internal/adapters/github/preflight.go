@@ -3,6 +3,7 @@ package github
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -12,18 +13,79 @@ import (
 // PublicationPreflight reports directly observed facts before a draft exists.
 // The anonymous reader never grants publication or reviews workflow contents.
 type PublicationPreflight struct {
-	SchemaVersion           int       `json:"schema_version"`
-	Target                  Target    `json:"target"`
-	State                   string    `json:"state"`
-	Reason                  string    `json:"reason"`
-	ObservedAt              time.Time `json:"observed_at"`
-	APIRequests             int       `json:"api_requests"`
-	BaseRefMatched          bool      `json:"base_ref_matched"`
-	CandidateRef            string    `json:"candidate_ref,omitempty"`
-	ActionsEnabled          *bool     `json:"actions_enabled,omitempty"`
-	DefaultTokenPermissions string    `json:"default_token_permissions,omitempty"`
-	ActionsCanApprove       *bool     `json:"actions_can_approve,omitempty"`
-	RepositoryRunnerCount   *int      `json:"repository_runner_count,omitempty"`
+	SchemaVersion           int           `json:"schema_version"`
+	Target                  Target        `json:"target"`
+	State                   string        `json:"state"`
+	Reason                  string        `json:"reason"`
+	ObservedAt              time.Time     `json:"observed_at"`
+	APIRequests             int           `json:"api_requests"`
+	BaseRefMatched          bool          `json:"base_ref_matched"`
+	BaseRulesets            *BaseRulesets `json:"base_rulesets,omitempty"`
+	CandidateRef            string        `json:"candidate_ref,omitempty"`
+	ActionsEnabled          *bool         `json:"actions_enabled,omitempty"`
+	DefaultTokenPermissions string        `json:"default_token_permissions,omitempty"`
+	ActionsCanApprove       *bool         `json:"actions_can_approve,omitempty"`
+	RepositoryRunnerCount   *int          `json:"repository_runner_count,omitempty"`
+}
+
+// BaseRulesets summarizes just the active rulesets returned for the enrolled
+// base. Classic protection, bypass authority and individual reviews are separate.
+type BaseRulesets struct {
+	Unavailable              string `json:"unavailable,omitempty"`
+	PullRequestRule          *bool  `json:"pull_request_rule,omitempty"`
+	MaxRequiredApprovalCount *int   `json:"max_required_approval_count,omitempty"`
+	PinnedCheckRequired      *bool  `json:"pinned_check_required,omitempty"`
+}
+
+func readBaseRulesets(ctx context.Context, p *probe, root string, t Target) *BaseRulesets {
+	var rules *[]struct {
+		Type       string `json:"type"`
+		Parameters struct {
+			Approvals *int `json:"required_approving_review_count"`
+			Checks    *[]struct {
+				Context string `json:"context"`
+				AppID   *int64 `json:"integration_id"`
+			} `json:"required_status_checks"`
+		} `json:"parameters"`
+	}
+	header, why := p.get(ctx, root+"/rules/branches/"+url.PathEscape(t.BaseBranch)+"?per_page=100", &rules)
+	if why != "" {
+		return &BaseRulesets{Unavailable: why}
+	}
+	incomplete := &BaseRulesets{Unavailable: "incomplete_rule_inventory"}
+	if rules == nil || len(*rules) > 100 || len(header.Values("Link")) != 0 {
+		return incomplete
+	}
+	prRule, pinned := false, false
+	var approvals *int
+	for _, rule := range *rules {
+		switch rule.Type {
+		case "":
+			return incomplete
+		case "pull_request":
+			n := rule.Parameters.Approvals
+			if n == nil || *n < 0 {
+				return incomplete
+			}
+			prRule = true
+			if approvals == nil || *n > *approvals {
+				approvals = n
+			}
+		case "required_status_checks":
+			if rule.Parameters.Checks == nil {
+				return incomplete
+			}
+			for _, check := range *rule.Parameters.Checks {
+				if check.Context == "" {
+					return incomplete
+				}
+				if check.Context == t.CheckName && check.AppID != nil && *check.AppID > 0 && uint64(*check.AppID) == t.CheckAppID {
+					pinned = true
+				}
+			}
+		}
+	}
+	return &BaseRulesets{PullRequestRule: &prRule, MaxRequiredApprovalCount: approvals, PinnedCheckRequired: &pinned}
 }
 
 type reference struct {
@@ -142,6 +204,7 @@ func preflight(ctx context.Context, e contracts.Enrollment, t Target, client *ht
 		return set("reconcile", "candidate_branch_already_exists")
 	}
 	out.CandidateRef = "exact_ref_not_listed"
+	out.BaseRulesets = readBaseRulesets(ctx, &requests, root, t)
 
 	var policy struct {
 		Enabled *bool `json:"enabled"`

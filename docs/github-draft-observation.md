@@ -104,6 +104,21 @@ An empty matching-ref response reports only that the exact ref had no match
 in that inventory. It does not establish ruleset, ancestor ref, or write
 eligibility.
 
+Before querying Actions settings, the command reads active rulesets for the
+enrolled base branch. `base_rulesets` reports whether a pull-request rule was
+listed, the highest numeric approval count across those rules, and whether a
+status-check rule requires both the enrolled check name and its exact GitHub
+App ID. A count of zero means a pull-request rule specified zero. An absent
+count with `pull_request_rule: false` means no such rule was listed. An
+incomplete or inaccessible inventory reports `unavailable` and omits all three
+facts. The Actions inspection continues.
+
+These observations apply to a branch name at read time. Classic protection,
+code-owner and team requirements, actor-specific bypass, and the identity of
+an eventual reviewer need separate evidence. For the factory's first change
+to itself, verify the publisher has no bypass and independently confirm a
+human reviewed the exact candidate before observing its protected merge.
+
 If GitHub exposes repository policy, the command records the Actions setting,
 default token permissions, review permissions and visible runner inventory.
 Disabled Actions, write-capable defaults or a visible self-hosted runner
@@ -118,10 +133,11 @@ including reusable workflows, actions, secrets, token overrides, environments,
 required-check producers and runner assignments. Confirm those facts through
 trusted effective repository and organization access on two disposable targets.
 Separate branch and draft writes must use exact durable reconciliation. This
-command issues at most seven anonymous GETs within the observer’s existing
+command issues at most eight anonymous GETs within the observer’s existing
 transport bounds and cannot authorize either write.
 
-[GitHub Actions permissions and default tokens](https://docs.github.com/en/rest/actions/permissions)
+[Active rulesets for a branch](https://docs.github.com/en/rest/repos/rules#get-rules-for-a-branch)
+· [GitHub Actions permissions and default tokens](https://docs.github.com/en/rest/actions/permissions)
 · [Repository runner inventory](https://docs.github.com/en/rest/actions/self-hosted-runners#list-self-hosted-runners-for-a-repository)
 · [Organization runner groups](https://docs.github.com/en/rest/actions/self-hosted-runner-groups)
 · [Git references](https://docs.github.com/en/rest/git/refs#list-matching-references)
