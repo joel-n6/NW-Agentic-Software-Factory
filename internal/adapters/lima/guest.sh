@@ -8,6 +8,7 @@ boot_id=$(cat /proc/sys/kernel/random/boot_id)
 
 prepared() {
   [[ $(id -u) = 0 && $(uname -m) = aarch64 ]]
+  [[ -x /usr/bin/setsid ]]
   [[ -d $state_root && ! -L $state_root && $(stat -c '%u:%g:%a' -- "$state_root") = 0:0:700 ]]
   [[ $(id -Gn factoryworker) = factoryworker && $(id -u factoryworker) != 0 ]]
   [[ ! -e /run/host-services/ssh-auth.sock ]]
@@ -351,7 +352,15 @@ exec /usr/bin/timeout --kill-after=1s "$limit" /bin/bash -c '
   before_deadline "$1"
   printf "fixture: started\n"
   printf "fixture: diagnostic\n" >&2
-  sleep "$2"
+  # Its independent session is still in the unit cgroup. Bound the sleep
+  # directly as well because the outer timeout signals its own process group.
+  budget_us=$(( $1 * 1000000 - ${EPOCHREALTIME/./} ))
+  requested_us=$(( $2 * 1000000 ))
+  (( budget_us > 0 )) || exit 124
+  sleep_us=$(( requested_us < budget_us ? requested_us : budget_us ))
+  printf -v duration "%d.%06ds" "$(( sleep_us / 1000000 ))" "$(( sleep_us % 1000000 ))"
+  /usr/bin/setsid --fork --wait /usr/bin/sleep "$duration"
+  (( sleep_us == requested_us )) || exit 124
   before_deadline "$1"
   printf "fixture: complete\n"
 ' fixture "$deadline" "$span"
