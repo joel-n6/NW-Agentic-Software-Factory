@@ -213,6 +213,15 @@ The fixed workload uses the guest's `setsid` to start a bounded sleep child in i
 
 The host race tests cover intent-before-dispatch, same-request races, changed identity, lost replies, a restarted service, missing receipt, deadline handling, stale observations, cancellation, and proof requirements. Adapter tests cover bounded output and control responses. `make check-go` runs these deterministic tests on ordinary hosted CI without a VM or credentials.
 
+With the same disposable Lima settings and the pinned Temporal CLI available, run the real Activity timeout drill:
+
+```bash
+FACTORY_TEST_LIMA_HOME="$lima_state" FACTORY_TEST_LIMA_PATH="$lima_path" \
+  go test -tags integration -count=1 -v ./test/integration -run '^TestTemporalLostWorkerCompletion$'
+```
+
+The check admits a native fixture task through the operator CLI, runs the actual Lima worker, and withholds its first Activity completion after storing the terminal worker receipt. Temporal's real start-to-close timeout retries the same launch. The test records a CLI cancellation before that retry answers and submits the old successful completion to the private server. Temporal refuses the expired Activity task token, accepts the retry's exact original worker receipt, and records cancellation without a success artifact. A separate repository cannot use the sole slot before stop proof and can start afterward. The check uses one SQLite development server. The [F11 PostgreSQL restore drill](implementation-plan.md#phase-4--standalone-alpha-and-factory-adoption) qualifies persistent restore separately.
+
 The disposable guest additionally passed natural completion, a duplicate with the same invocation, cancellation with unit/cgroup/fence proof, deadline termination with exit 124, and output truncation. The exact embedded payload, invoked after its deadline, exited 124 with no output or fixture work. Substituted Lima executables were refused before preflight and during later observations; their side-effect markers were absent and the host retained the lease. An initial namespace setup failure was detected and corrected before the passing runs. Exact local evidence remains outside source control.
 
 The supervised native smoke exercised completion and duplicate retry with the same two invocation IDs, 48-byte retained truncation, a lost observation that held its lease, exact recovery, cancellation, and deadline cleanup without a synthetic result. The published scope is the credential-free trusted fixture. This satisfies the credential-free F03 lifecycle criteria on the pinned tuple. Live provider supervision is tracked separately for the [gateway](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/28) and [direct](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/29) routes.
