@@ -11,6 +11,7 @@ import platform
 import secrets
 import select
 import socket
+import ssl
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -20,6 +21,7 @@ import time
 SHA256 = "06e7baa793d07482e97e17baa225595b2f2880374ad28275d0955b2f84ece17b"
 ROUTE = "/v1/responses"
 MODEL = "fixture-model"
+TLS_HOSTNAME = "approved.test"
 TOOL = {"type": "function", "name": "get_fixture", "parameters": {"type": "object"}}
 REQUEST = {"model": MODEL, "input": "Synthetic request", "tools": [TOOL], "stream": True,
            "max_output_tokens": 400, "service_tier": "priority", "store": True}
@@ -76,6 +78,7 @@ class Upstream(FixtureHandler):
         with suppress(json.JSONDecodeError, UnicodeDecodeError):
             matched = (
                 self.path == ROUTE and json.loads(body) == UPSTREAM_REQUEST
+                and isinstance(self.connection, ssl.SSLSocket) and self.connection.version() == "TLSv1.3"
                 and self.headers.get_all("Authorization") == ["Bearer dummy-upstream-only"]
                 and set(map(str.lower, self.headers)) == UPSTREAM_HEADERS
             )
@@ -106,8 +109,10 @@ class Upstream(FixtureHandler):
 
 
 @contextmanager
-def serve(handler, **state):
+def serve(handler, *, tls=None, **state):
     with HTTPServer(("127.0.0.1", 0), handler) as server:
+        if tls is not None:
+            server.socket = tls.wrap_socket(server.socket, server_side=True)
         vars(server).update(state)
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -116,6 +121,40 @@ def serve(handler, **state):
         finally:
             server.shutdown()
             thread.join(timeout=2)
+
+
+def upstream_tls(directory):
+    config = directory / "tls.cnf"
+    config.write_text(f"""[req]
+distinguished_name = subject
+[subject]
+[ca]
+basicConstraints = critical,CA:TRUE
+keyUsage = critical,keyCertSign
+[server]
+basicConstraints = critical,CA:FALSE
+keyUsage = critical,digitalSignature,keyEncipherment
+extendedKeyUsage = serverAuth
+subjectAltName = DNS:{TLS_HOSTNAME}
+""")
+
+    def openssl(*args):
+        subprocess.run(["/usr/bin/openssl", *args], cwd=directory, env=local_environment(directory),
+                       check=True, timeout=15, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+
+    for name in ("issuer", "unrelated"):
+        openssl("req", "-new", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                "-subj", f"/CN=Fixture {name}", "-config", config, "-extensions", "ca",
+                "-keyout", f"{name}.key", "-out", f"{name}.pem")
+    openssl("req", "-new", "-newkey", "rsa:2048", "-nodes", "-subj", f"/CN={TLS_HOSTNAME}",
+            "-config", config, "-keyout", "server.key", "-out", "server.csr")
+    openssl("x509", "-req", "-in", "server.csr", "-CA", "issuer.pem", "-CAkey", "issuer.key",
+            "-set_serial", "1", "-days", "1", "-extfile", config, "-extensions", "server", "-out", "server.pem")
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_3
+    context.set_alpn_protocols(["http/1.1"])
+    context.load_cert_chain(directory / "server.pem", directory / "server.key")
+    return context
 
 
 def free_port():
@@ -180,7 +219,8 @@ def authorizer(binary, directory, state, grant, port):
 
 
 @contextmanager
-def gateway(binary, directory, upstream, authorizer, *, model=MODEL, management=True, correlation=False):
+def gateway(binary, directory, upstream, authorizer, *, model=MODEL, management=True, correlation=False,
+            upstream_peer=None):
     ports = {}
     reserved = {upstream, authorizer}
     names = ("ADMIN", "STATS", "READY", "GATEWAY") if management else ("GATEWAY",)
@@ -215,6 +255,14 @@ config:
         config = config.replace("    retry:\n", """        set:
           x-client-request-id: 'extauthz.factory_dispatch_id'
     retry:
+""", 1)
+    if upstream_peer is not None:
+        root, hostname = upstream_peer
+        config = config.replace("    backendAuth:\n", f"""    backendTLS:
+      root: {json.dumps(str(root))}
+      hostname: {json.dumps(hostname)}
+      alpn: [http/1.1]
+    backendAuth:
 """, 1)
     if not management:
         for name in ("ADMIN", "STATS", "READY"):
@@ -295,19 +343,27 @@ def check(binary, spend):
             digest.update(block)
         if digest.hexdigest() != SHA256:
             raise SystemExit("Expected the exact Agentgateway v1.8.0 darwin-arm64 release.")
-    with TemporaryDirectory(prefix="factory-model-gateway-") as temp, serve(Upstream, calls=[], fault=None) as upstream:
-        temp = Path(temp)
+    with TemporaryDirectory(prefix="factory-model-gateway-") as directory, serve(
+        Upstream, tls=upstream_tls(Path(directory)), calls=[], fault=None,
+    ) as upstream:
+        temp = Path(directory)
+        verified_peer = (temp / "issuer.pem", TLS_HOSTNAME)
+        wrong_peers = (
+            ("wrong-issuer", (temp / "unrelated.pem", TLS_HOSTNAME), "UnknownIssuer"),
+            ("wrong-name", (temp / "issuer.pem", "other.test"), "certificate not valid for name"),
+        )
+        limit = 1 + len(FAULTS) + len(wrong_peers)
         state = temp / "spend"
         state.mkdir(mode=0o700)
         pool = json.loads(subprocess.check_output(
-            [str(spend), "init", "--state", str(state), "--limit-micro-usd", str(1 + len(FAULTS))],
+            [str(spend), "init", "--state", str(state), "--limit-micro-usd", str(limit)],
             cwd=temp, env=local_environment(temp), timeout=5,
         ))
         ledger = state / "reservations.json"
         auth_port = free_port()
         stream_token, stream_grant = synthetic_grant(temp, pool, "stream")
         faults = {fault: synthetic_grant(temp, pool, fault) for fault in FAULTS}
-        with gateway(binary, temp, upstream.server_port, auth_port) as port:
+        with gateway(binary, temp, upstream.server_port, auth_port, upstream_peer=verified_peer) as port:
             with authorizer(spend, temp, state, stream_grant, auth_port):
                 assert request(port, stream_token, "/v1/models")[0] == 404
                 assert request(port, "wrong-synthetic-token")[0] == 403
@@ -340,10 +396,26 @@ def check(binary, spend):
         completed = [row for row in rows if row.get("gen_ai.usage.input_tokens") == USAGE["input_tokens"]]
         assert len(completed) == 1 and completed[0].get("gen_ai.usage.output_tokens") == USAGE["output_tokens"]
         assert "gen_ai.response.model" not in completed[0]
-        # Each failure has unknown billed usage. Check that both processes
-        # restart without making any accepted grant reusable.
         assert ledger.read_bytes() == after_fault
-        with gateway(binary, temp, upstream.server_port, auth_port) as port:
+        upstream.fault = None
+        for label, peer, diagnostic in wrong_peers:
+            token, grant = faults[label] = synthetic_grant(temp, pool, label)
+            with gateway(binary, temp, upstream.server_port, auth_port, upstream_peer=peer) as port:
+                with authorizer(spend, temp, state, grant, auth_port):
+                    assert request(port, token)[0] == 503, label
+                    after_fault = ledger.read_bytes()
+                    current = json.loads(after_fault)["reservations"]
+                    assert current[:-1] == retained and current[-1]["amount_micro_usd"] == 1, label
+                    assert request(port, token)[0] == 409, label
+                    assert ledger.read_bytes() == after_fault and upstream.calls == [True] * (1 + len(FAULTS)), label
+                    retained = current
+            assert diagnostic in (temp / "gateway.log").read_text(), label
+
+        # Retry even peer refusals against a restarted gateway with valid TLS.
+        # Every reservation stays booked when usage is uncertain.
+        with gateway(binary, temp, upstream.server_port, auth_port, upstream_peer=verified_peer) as port:
+            with authorizer(spend, temp, state, stream_grant, auth_port):
+                assert request(port, stream_token)[0] == 409
             for fault, (token, grant) in faults.items():
                 with authorizer(spend, temp, state, grant, auth_port):
                     assert request(port, token)[0] == 409, fault
@@ -351,8 +423,8 @@ def check(binary, spend):
             with authorizer(spend, temp, state, excess_grant, auth_port):
                 assert request(port, excess_token)[0] == 429
         assert ledger.read_bytes() == after_fault and upstream.calls == [True] * (1 + len(FAULTS))
-    print("Native Responses SSE and separate dummy credentials verified.")
-    print("Each upstream fault received one request. Reservations survived restart, retries were denied, and the full pool denied fresh work.")
+    print("Native Responses SSE, bounded overrides, separate dummy credentials, and the configured TLS peer verified.")
+    print("Untrusted TLS peers received no HTTP request; all fault reservations survived restart and the pool denied fresh work.")
 
 
 if __name__ == "__main__":
