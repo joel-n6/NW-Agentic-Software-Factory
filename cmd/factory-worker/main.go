@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/lima"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/candidate"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/control/launchpolicy"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/jsoninput"
@@ -68,6 +69,7 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 	flags.SetOutput(io.Discard)
 	flags.Usage = func() {}
 	var configFile, requestFile, refFile, limitsFile, enrollmentFile string
+	var candidateRoot, candidateEnrollment string
 	var preparation preparationFlags
 	flags.StringVar(&configFile, "config", "", "Trusted worker configuration JSON")
 	switch command {
@@ -81,6 +83,10 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 		flags.StringVar(&preparation.request, "context-request", "", "Synthetic context selection")
 		flags.StringVar(&preparation.root, "profile-root", "", "Private root of the verified prepared profile")
 		flags.StringVar(&preparation.subjectBundle, "subject-bundle", "", "Pinned synthetic subject Git bundle")
+		if command == "start" {
+			flags.StringVar(&candidateRoot, "candidate-root", "", "Private root of the prepared synthetic candidate")
+			flags.StringVar(&candidateEnrollment, "candidate-enrollment", "", "Reviewed enrollment for the synthetic candidate")
+		}
 	case "status", "cancel":
 		flags.StringVar(&refFile, "ref", "", "Exact scope, run, step, attempt, and launch identity JSON")
 	default:
@@ -183,7 +189,25 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 			return launchpolicy.Inspect(request, launch.manifest, identity, time.Now().UTC())
 		}
 		var prepared *preparedLaunch
-		if request.Prepared != nil || preparation.present() {
+		if request.Kind == contracts.KindCandidateEdit {
+			if preparation.present() || cfg.NativeProfileSHA256 != "" || cfg.ManagedGrant != nil {
+				return nil, contracts.Reject(contracts.CodeConflict, "candidate fixture requires the credential-free worker without a native profile")
+			}
+			service.Prepare = func(ctx context.Context, launch contracts.LaunchRequest) error {
+				if candidateRoot == "" || candidateEnrollment == "" {
+					return contracts.Reject(contracts.CodeInvalid, "fresh candidate edit requires its prepared workspace and enrollment")
+				}
+				var enrollment contracts.Enrollment
+				if err := jsoninput.Load(candidateEnrollment, &enrollment); err != nil {
+					return err
+				}
+				input, err := candidate.WorkerInput(ctx, candidateRoot, enrollment, launch)
+				runner.CandidateInput = input
+				return err
+			}
+		} else if candidateRoot != "" || candidateEnrollment != "" {
+			return nil, contracts.Reject(contracts.CodeInvalid, "candidate input flags require a candidate edit request")
+		} else if request.Prepared != nil || preparation.present() {
 			service.Prepare = func(ctx context.Context, launch contracts.LaunchRequest) error {
 				var err error
 				prepared, err = preparation.prepare(ctx, launch)

@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	_ "embed"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -57,13 +58,14 @@ func NativeProfileSHA256() string {
 }
 
 // Runner connects only to the named guest in the supplied private Lima state.
-// This backend accepts the deterministic fixture route only.
+// This backend accepts only closed fixture routes.
 type Runner struct {
 	LimaPath            string
 	LimaHome            string
 	Instance            string
 	NativeProfileSHA256 string
 	Prepared            *PreparedPayload
+	CandidateInput      string
 }
 
 // Identity is the observed host/guest tuple, excluding local paths and auth data.
@@ -266,6 +268,12 @@ func (r Runner) operation(ctx context.Context, operation string, launch contract
 		}
 		t.startInput = input
 	}
+	if operation == "start" && launch.Request.Kind == contracts.KindCandidateEdit {
+		if r.CandidateInput != contracts.CandidateFixtureBase {
+			return contracts.RunnerObservation{}, contracts.Reject(contracts.CodeConflict, "candidate edit needs the verified synthetic input")
+		}
+		t.startInput = "candidate_payload=" + base64.StdEncoding.EncodeToString([]byte(r.CandidateInput)) + "\n"
+	}
 	return t.operation(ctx, operation, launch)
 }
 
@@ -306,6 +314,11 @@ func (t transport) operation(ctx context.Context, operation string, launch contr
 		strconv.FormatInt(request.Deadline.Unix(), 10), strconv.Itoa(request.FixtureSeconds), strconv.Itoa(request.OutputLimit)}
 	if request.Kind == contracts.KindCodexSmoke {
 		args = append(args, t.nativeProfile)
+	} else if request.Kind == contracts.KindCandidateEdit {
+		if t.nativeProfile != "" {
+			return contracts.RunnerObservation{}, contracts.Reject(contracts.CodeConflict, "candidate fixture does not use a native profile")
+		}
+		args = append(args, "candidate-edit")
 	}
 	if p := request.Prepared; p != nil {
 		if _, ok := preparedFixtures[p.SubjectRevision]; !ok {
@@ -362,6 +375,11 @@ func observation(launch contracts.LaunchInvocation, values map[string]string, no
 		return o, errors.New("guest returned an invalid lifecycle state")
 	}
 	o.State = values["state"]
+	if values["candidate_workspace_absent"] == "true" {
+		o.Candidate = &contracts.CandidateObservation{WorkspaceAbsent: true, ResultSHA256: values["candidate_result_sha256"]}
+	} else if values["candidate_workspace_absent"] != "" || values["candidate_result_sha256"] != "" {
+		return o, errors.New("guest returned incomplete candidate workspace evidence")
+	}
 	if launch.Request.Kind == contracts.KindCodexSmoke {
 		companion := values["companion_invocation_id"]
 		absent := values["companion_absent"]

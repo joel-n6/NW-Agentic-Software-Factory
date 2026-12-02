@@ -41,6 +41,11 @@ fi
 if [[ $# != 7 && $# != 8 && $# != 11 ]]; then exit 2; fi
 operation=$1 unit=$2 expected_boot=$3 digest=$4 deadline=$5 span=$6 limit=$7
 profile=${8:-}
+candidate=false
+if [[ $profile = candidate-edit && $# = 8 ]]; then
+  candidate=true
+  profile=''
+fi
 prepared_manifest=${9:-} prepared_revision=${10:-} prepared_config=${11:-}
 if [[ $# = 11 ]]; then
   [[ -n $profile && $prepared_manifest =~ ^[0-9a-f]{64}$ && $prepared_config =~ ^[0-9a-f]{64}$ ]]
@@ -174,6 +179,15 @@ report_fenced() {
   read_unit
   learn_invocation
   [[ $load = not-found && $active = inactive && -z $group && ! -d $group_dir ]] || unknown
+  if [[ $candidate = true ]]; then
+    rm -rf --one-file-system -- "$record/work" || unknown
+    [[ ! -e $record/work && ! -L $record/work ]] || unknown
+    sync -f "$record" || unknown
+    printf 'candidate_workspace_absent=true\n'
+    if [[ -f $record/candidate_result && -f $record/exit && $(cat "$record/exit") = 0 ]]; then
+      printf 'candidate_result_sha256=%s\n' "$(cat "$record/candidate_result")"
+    fi
+  fi
   printf 'invocation_id=%s\nunit_absent=true\ncgroup_absent=true\nstart_fenced=true\n' "$invocation"
   if [[ -n $profile ]]; then
     report_gate true
@@ -213,20 +227,46 @@ if [[ $operation = start && $new = true ]]; then
   if [[ ! -e /run/factory-work ]]; then install -d -m 0700 -o root -g root /run/factory-work; fi
   [[ -d /run/factory-work && ! -L /run/factory-work && $(stat -c '%u:%g:%a' /run/factory-work) = 0:0:700 ]] || unknown
   mkdir -p -- "$record/work/repo" "$record/work/home"
-  git_dir=()
-  if [[ -n $prepared_manifest ]]; then
-    git_dir=(--separate-git-dir "$record/work/git")
+  if [[ $candidate = true ]]; then
+    [[ ${candidate_payload:-} = IyBEaXNwb3NhYmxlIGZhY3RvcnkgZml4dHVyZQo= ]] || unknown
+    printf '%s' "$candidate_payload" | base64 --decode > "$record/work/repo/README.md"
+    chmod 0755 "$record/work" "$record/work/repo" "$record/work/home"
+    chown factoryworker:factoryworker -- "$record/work/repo/README.md"
+  else
+    git_dir=()
+    if [[ -n $prepared_manifest ]]; then
+      git_dir=(--separate-git-dir "$record/work/git")
+    fi
+    env -i PATH=/usr/bin:/bin GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+      git -C "$record/work/repo" -c init.defaultBranch=main init --quiet --template= --object-format=sha256 "${git_dir[@]}"
+    chown -R factoryworker:factoryworker -- "$record/work"
   fi
-  env -i PATH=/usr/bin:/bin GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
-    git -C "$record/work/repo" -c init.defaultBranch=main init --quiet --template= --object-format=sha256 "${git_dir[@]}"
-  chown -R factoryworker:factoryworker -- "$record/work"
   install -m 0600 /dev/null "$record/stdout"
   install -m 0600 /dev/null "$record/stderr"
   remaining=$(( deadline - $(date +%s) ))
   (( remaining > 0 && remaining <= 600 )) || unknown
   workload=() native_options=() internal_limit=$limit task_limit=16
   writable=/run/factory-work
-  if [[ -n $profile ]]; then
+  if [[ $candidate = true ]]; then
+    writable=/run/factory-work/repo
+    native_options=(-p "InaccessiblePaths=$state_root" -p 'ProtectProc=invisible' -p 'ProtectKernelTunables=yes')
+    # No Git directory, controller storage, or user-selected command is staged.
+    # The fixed workload checks ordinary path access before making a single edit.
+    workload=(/bin/bash -c '
+      set -euo pipefail
+      deadline=$1 span=$2
+      before_deadline() { (( ${EPOCHREALTIME%%.*} < deadline )) || exit 124; }
+      before_deadline
+      [[ ! -e .git && ! -r /var/lib/factory-worker && ! -w /run/factory-work && ! -w /etc ]]
+      [[ -f README.md && -w README.md && ! -w . ]]
+      remaining_us=$(( deadline * 1000000 - ${EPOCHREALTIME/./} ))
+      (( remaining_us > 0 )) || exit 124
+      printf -v duration "%d.%06ds" "$(( remaining_us / 1000000 ))" "$(( remaining_us % 1000000 ))"
+      /usr/bin/timeout --kill-after=1s "$duration" /usr/bin/sleep "$span"
+      before_deadline
+      printf "\nScoped worker edit.\n" >> README.md
+    ' fixture "$deadline" "$span")
+  elif [[ -n $profile ]]; then
     native_prepared || unknown
     if [[ -n $prepared_manifest ]]; then
       native_prepare_compiled || unknown
@@ -352,6 +392,14 @@ if [[ $load = loaded && -n $invocation ]]; then
       native_artifact=$(/usr/bin/python3 -I -B "$record/responder.py" verify "$record"); then
       [[ $native_artifact =~ ^[0-9a-f]{64}$ ]] || unknown
       persist "$record/native_artifact" "$native_artifact"
+    fi
+    if [[ $candidate = true && $status = 0 ]]; then
+      readme=$record/work/repo/README.md
+      if [[ -f $readme && ! -L $readme ]] &&
+        cmp -s -- "$readme" <(printf '# Disposable factory fixture\n\nScoped worker edit.\n'); then
+        artifact=$(sha256sum -- "$readme")
+        persist "$record/candidate_result" "${artifact%% *}"
+      fi
     fi
     persist "$record/exit" "$status"
     persist "$record/fence" "$digest"

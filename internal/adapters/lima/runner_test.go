@@ -129,6 +129,42 @@ func TestObservationRequiresCompleteStopProof(t *testing.T) {
 	}
 }
 
+func TestCandidateObservationRequiresCleanedWorkspaceAndExactResult(t *testing.T) {
+	request := launchFixture(t).Request
+	request.Kind = contracts.KindCandidateEdit
+	request.OutputLimit = 4096
+	request.Candidate = &contracts.CandidateBinding{
+		EnrollmentSHA256: contracts.SHA256([]byte("enrollment")), BaseRevision: "fixture-object-id",
+	}
+	in, err := request.Invocation()
+	if err != nil {
+		t.Fatal(err)
+	}
+	values := exitResponse(in)
+	values["exit_code"] = "0"
+	values["candidate_workspace_absent"] = "true"
+	values["candidate_result_sha256"] = contracts.SHA256([]byte(contracts.CandidateFixtureResult))
+	o, err := observation(in, values, time.Now().UTC())
+	if err != nil || !o.StopProof.Complete() || o.Candidate == nil || !o.Candidate.WorkspaceAbsent {
+		t.Fatalf("verified candidate result rejected: %+v %v", o, err)
+	}
+	for _, change := range []struct{ field, value string }{
+		{"candidate_workspace_absent", ""},
+		{"candidate_result_sha256", strings.Repeat("a", 64)},
+		{"start_fenced", "false"},
+		{"state", contracts.LaunchStopped},
+	} {
+		t.Run(change.field, func(t *testing.T) {
+			previous := values[change.field]
+			values[change.field] = change.value
+			defer func() { values[change.field] = previous }()
+			if _, err := observation(in, values, time.Now().UTC()); err == nil {
+				t.Fatal("accepted mismatched or incomplete writable candidate evidence")
+			}
+		})
+	}
+}
+
 func TestNativeObservationBindsProfileCompanionAndArtifact(t *testing.T) {
 	request := launchFixture(t).Request
 	request.Kind = contracts.KindCodexSmoke

@@ -53,4 +53,39 @@ Inspect reports the enrollment and launch binding, committed candidate ID, and G
 
 Repeating preparation with the exact enrollment and launch returns the original path, base commit, and base tree. It preserves local edits and works after enrollment expiry. To read the current committed candidate, use inspect. A different enrollment for the same launch conflicts. An interrupted preparation stays reserved as unconfirmed for operator reconciliation.
 
-This exercise qualifies local preparation and trusted manual edits. A future builder still needs the worker-side mount and process controls that grant writes only to that candidate. Candidate bundle publication, worker isolation, and evaluation of untrusted code remain separate acceptance work.
+This exercise qualifies local preparation and trusted manual edits. The worker experiment below exercises one reviewed edit and its cleanup. Running a general builder, importing patches, and publishing candidate bundles remain separate work.
+
+## Exercise the fixed edit in a disposable worker
+
+Use the pinned macOS arm64/Lima setup from the [worker runbook](worker-fixture.md). Give the experiment a fresh, private guest and host journal. Updates to the embedded guest recipe change the runner identity. Finish or reconcile occupied launches with their original binary and guest before switching binaries.
+
+```bash
+lab=$(mktemp -d)
+scripts/worker-lab.sh "$lab/lima"
+mkdir -m 700 "$lab/state" "$lab/bin"
+go build -o "$lab/bin/" ./cmd/factory ./cmd/factory-worker
+python3 - "$lab" <<'PY'
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+
+os.umask(0o077)
+lab = Path(sys.argv[1]).resolve()
+config = dict(schema_version=1, state_root=str(lab / 'state'),
+              lima_path=shutil.which('limactl'), lima_home=str(lab / 'lima'), instance='factory-f03')
+(lab / 'config.json').write_text(json.dumps(config) + '\n')
+PY
+env -i HOME="$HOME" PATH="$PATH" "$lab/bin/factory-worker" doctor \
+  --config "$lab/config.json" > "$lab/doctor.json"
+env -i HOME="$HOME" PATH="$PATH" python3 -I scripts/check-worker-candidate-fixture.py "$lab" shared sha256
+env -i HOME="$HOME" PATH="$PATH" python3 -I scripts/check-worker-candidate-fixture.py "$lab" separate sha1
+LIMA_HOME="$lab/lima" limactl stop factory-f03
+```
+
+The optional `candidate-edit-fixture` launch kind requires the exact prepared enrollment and base. A fresh `factory-worker start` takes `--candidate-root` and `--candidate-enrollment` in addition to the reviewed request. The operator starts this closed fixture directly on a dedicated runner. Exact retries use the durable launch record and can omit the preparation flags. A foreign enrollment, dirty candidate, or changed base fails before dispatch.
+
+Only the fixed `README.md` bytes are sent to the guest. The unit runs as the unprivileged worker account with a private network, a read-only system, and no host mounts or Git metadata. The fixed command checks the workspace and journal paths before modifying the one staged file. Guest root verifies the expected result independently after the process exits. Completion or cancellation releases the host lease only after the unit, cgroup, and guest workspace are gone and the launch is fenced. A zero process exit without the stored result digest is unverified.
+
+The drill starts both repositories with colliding local run, step, attempt, and launch IDs. It cancels one, verifies that the other completes, and checks both source repositories and the canceled candidate. The operator then matches the known fixed bytes against the successful receipt, replaces the test file atomically in its selected local candidate, and verifies the resulting Git commit and tree. This experiment does not import arbitrary guest data. It exercises a narrow part of F05, F08, and F26. General writable execution, cross-scope tools and credentials, and end-to-end admission and publication need separate qualification.
