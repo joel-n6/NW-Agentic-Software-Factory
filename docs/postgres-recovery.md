@@ -18,6 +18,69 @@ The script stops the poller, Temporal, and PostgreSQL before copying the entire 
 - The newer copy recovers both exact parent and child identities and the checksummed artifact without starting a factory poller. Swapping the receipts or the checkpoints between repositories returns `conflict`.
 - The older copy contains both parent enrollments and predates the tasks. Both restore checks return `missing_lineage`. The script reads the parents' histories before and after the refusal to verify they were unchanged.
 
-The only success output is a compact JSON receipt with the tested versions, run identities, artifact checksums, and refusal codes. The script uses a private temporary directory, generates a disposable database password, stops owned processes, and removes its temporary files. The checker recognizes deterministic fixture admissions and refuses scoped delivery checkpoints. If a restore check is unconfirmed, keep the original inputs and disable affected automation until the operator reconciles the exact lineage.
+The only success output is a compact JSON receipt with the tested versions, run identities, artifact checksums, and refusal codes. The script uses a private temporary directory, generates a disposable database password, stops owned processes, and removes its temporary files. If a restore check is unconfirmed, keep the original inputs and disable affected automation until the operator reconciles the exact lineage.
 
 This rehearsal uses the local TCP trust boundary for Temporal and a private PostgreSQL cluster. It tests a cold physical copy with retained evidence. F11 still covers the release operating profile, restoration of evidence storage, and operator procedures for other recovery cases.
+
+## Inspect a completed delivery after restart
+
+Keep the enrollment, receipt, original task manifest, and a separately saved
+successful `factory status` response. Keep the scoped evidence directory and
+managed candidate snapshot store with the recovery inputs. Restart Temporal
+with the recovered state and leave the factory pollers and guests stopped.
+
+```sh
+factory restore-check --enrollment "$enrollment" --receipt "$receipt" \
+  --manifest "$manifest" --checkpoint "$checkpoint" \
+  --candidate-root "$candidate_root"
+```
+
+The command verifies the enrollment and the exact child start and completed
+close in persisted Temporal history. It also requires the parent's recorded
+completion to match that child result. It checks the retained handoff,
+clarification when required, and the exact final approval and findings. It
+restores the reviewed Git bundle into a temporary independent object store,
+then compares its size, checksum and candidate tree with the recorded handoff.
+This requires the original source worktree with its pinned base and the
+retained managed snapshot records. The independent object store is created
+in system temporary storage, outside the recovery inputs.
+
+The returned admission describes the existing successful handoff. Missing
+lineage, incomplete delivery, changed evidence or a changed snapshot makes the
+check fail. Keep affected automation stopped while the failure is reconciled.
+The command reads persisted history directly and requires no workflow query,
+guest, model credential or active worker.
+
+Reproduce this path after a full restart of the disposable SQLite-backed
+Temporal server. The test uses synthetic builder and verifier activities,
+an actual Git proposal and snapshot, and retained approval and handoff
+evidence. It exercises delivery with and without clarification, and refuses a
+tampered bundle, missing or changed approval findings, tampered evidence and
+a missing recorded child.
+
+```sh
+go test -tags integration -run '^TestColdDeliveryRestore$' -count=1 -v ./test/integration
+```
+
+## Rehearse physical recovery of a completed delivery
+
+Use the same pinned PostgreSQL tools and verified Temporal archives. Build the
+credential-free integration test and supply it to the existing drill:
+
+```sh
+go test -c -tags integration -o bin/factory-restore-fixture ./test/integration
+python3 -I scripts/check-postgres-restore.py \
+  --factory-bin "$PWD/bin" \
+  --pg-bin /absolute/path/to/postgresql-18.7/bin \
+  --delivery-seed "$PWD/bin/factory-restore-fixture"
+```
+
+The drill completes one synthetic delivery using the same fixture as the
+SQLite restart test. It retains a PostgreSQL copy made after parent enrollment
+and a second copy made after the handoff. The newer copy returns the original
+candidate and bundle with zero polling workers. It also refuses a changed
+candidate checkpoint or a missing retained approval. The older copy retains
+the parent and reports
+`missing_lineage` for the absent child. Both checks leave the restored history
+unchanged. The JSON receipt contains identities and checksums from synthetic
+work.
