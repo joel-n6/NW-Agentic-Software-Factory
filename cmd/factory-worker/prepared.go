@@ -62,7 +62,7 @@ func (f preparationFlags) prepare(ctx context.Context, request contracts.LaunchR
 	if manifest.Launch.Scope != fixtureScope || manifest.RoleSource.Scope != factoryScope ||
 		layoutSHA != "741ee81c0bfc8a4128e0673351f2d2639d626f96a53dc3d0a1554e3ee753e74b" ||
 		manifest.RoleSource.Revision != "45a4991b3f54321fe22a44c30318a93f73b1c2b92fcb6c7dc21b9461d5db8272" ||
-		manifest.Role != "builder" || manifest.ProfileRevision != 1 {
+		manifest.Role != "builder" || !lima.SupportsPreparedFixture(manifest.SubjectRevision, manifest.ProfileRevision) {
 		return nil, contracts.Reject(contracts.CodeInvalid, "prepared worker accepts only the pinned synthetic profile")
 	}
 	if !filepath.IsAbs(f.subjectBundle) {

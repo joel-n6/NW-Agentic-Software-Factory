@@ -64,6 +64,35 @@ The native alias includes the skill's scope. For example, selecting a skill name
 
 A prepared launch owns its directory. A repeat against that directory reports a conflict. On a partial write, preserve the reservation for inspection. The manifest is written after the inputs. For a later launch, select a new launch identity and the desired reviewed pins. Rolling back the profile means preparing those earlier inputs for a new launch.
 
+### Check rollout and rollback locally
+
+This host-only check builds the existing factory and worker CLIs and uses the same synthetic Git fixture as the native test. It requires Git with SHA-256 support, the pinned Go toolchain, and Python 3.
+
+```bash
+lab=$(mktemp -d)
+go build -o "$lab/" ./cmd/factory ./cmd/factory-worker
+python3 -I scripts/check-native-profile-fixture.py --rollout \
+  "$lab/fixture" "$lab/factory" "$lab/factory-worker"
+```
+
+The compiler verifies revisions 1, 2 and 1 again under three fresh launch identities. The rollout changes the reviewed subject commit and project skill. Rollback restores the original input hashes, and the original staged files and receipt remain byte for byte intact. The worker refuses a changed Git bundle when revision 1 is pinned, before it journals a launch or contacts a runner. The check emits the three manifest digests and the refusal results as JSON.
+
+Hosted pull-request checks run `make check-profile-rollout` and parse the diagnostic retry settings with Python 3.11 or newer. The opt-in Lima run covers native execution, mounted-input verification and stop proof.
+
+To exercise the same sequence through the actual supervisor, provision a fresh [disposable Lima lab](worker-fixture.md#supervise-a-prepared-profile) and pass its absolute state path as the final argument.
+
+```bash
+scripts/worker-lab.sh "$lab/lima"
+scripts/install-lab-codex.sh "$lab/lima"
+python3 -I scripts/check-native-profile-fixture.py --rollout \
+  "$lab/native-fixture" "$lab/factory" "$lab/factory-worker" "$lab/lima"
+LIMA_HOME="$lab/lima" limactl stop factory-f03
+```
+
+The worker accepts two reviewed synthetic revisions. The guest checks the Git bundle, complete mounted skill bytes and exact read-only checkout. The loopback responder requires the revision-specific project skill description in the actual Codex turn. Each native receipt binds its manifest and checkout and includes proof of both units and cgroups stopping before the lease releases. A repeat of the original request returns its unchanged terminal receipt after rollback.
+
+The experiment uses one fixed prompt and keyless transport. The native fixture uses this exact role, two approved skill packs and the two pinned Git bundles. The old profile and runner identities remain tied to the original recipe binary. Drain or reconcile launches with that binary and its existing configuration before enrolling a new recipe. This test covers profile changes within the same enrolled recipe.
+
 ## Runtime evidence
 
 The manifest lists the read-only mounts, masked paths, clean homes and native command options a runner needs to apply. `native_qualification: unverified` means the operator has a compiled bundle. Before dispatch, the supervisor must verify the selected base revision, harness and file hashes, set up the isolated home, apply the mount layout, and check the effective native settings. The provider route, policy enforcement and candidate isolation each need runtime evidence. Follow [the profile implementation issue](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/17).
