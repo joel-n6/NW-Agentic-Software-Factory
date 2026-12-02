@@ -8,7 +8,16 @@ launch=factory-f22-origin.service
 engine=factory-f22-agentgateway.service
 
 case "${1:-}" in
-setup)
+setup|setup-routed)
+    routed=false
+    if [[ $1 = setup-routed ]]; then
+        routed=true
+        # Only the dedicated VZ fixture's private host alias is eligible.
+        [[ $3 = 192.168.5.2 && $4 =~ ^[0-9]{4,5}$ && $4 -ge 1024 && $4 -le 65535 ]]
+        [[ ! -e /opt/factory/bin/codex && ! -e /home/factoryworker ]]
+        [[ $(ip -4 route show default) = 'default via 192.168.5.2 dev eth0 '* ]]
+        ! nft list table ip factory_f22_routed >/dev/null 2>&1
+    fi
     [[ ! -e $root && ! -L $root ]]
     ! ip netns list | awk '{print $1}' | grep -Fx -e "$gateway" -e "$peer"
     ! ip link show dev f22ingress >/dev/null 2>&1
@@ -24,28 +33,55 @@ setup)
     mkdir -m 0700 bridge
     chown "$2" bridge
     ip netns add "$gateway"
-    ip netns add "$peer"
+    if ! "$routed"; then ip netns add "$peer"; fi
     ip link add f22ingress type veth peer name f22front
     ip link set f22front netns "$gateway"
     ip addr add 198.18.101.1/30 dev f22ingress
     ip link set f22ingress up
     ip -n "$gateway" addr add 198.18.101.2/30 dev f22front
-    ip link add f22uplink type veth peer name f22origin
-    ip link set f22uplink netns "$gateway"
-    ip link set f22origin netns "$peer"
-    ip -n "$gateway" addr add 198.18.101.5/30 dev f22uplink
-    ip -n "$peer" addr add 198.18.101.6/30 dev f22origin
+    destination=198.18.101.6
+    destination_port=18443
+    destination_interface=f22uplink
     ip -n "$gateway" link set f22front up
-    ip -n "$gateway" link set f22uplink up
-    ip -n "$peer" link set f22origin up
     ip -n "$gateway" link set lo up
-    ip -n "$peer" link set lo up
-    ip netns exec "$gateway" nft -f - <<'RULES'
+    if "$routed"; then
+        destination=$3
+        destination_port=$4
+        destination_interface=f22front
+        ip -n "$gateway" route add "$destination/32" via 198.18.101.1 dev f22front
+        sysctl -n net.ipv4.ip_forward > prior-forwarding
+        sysctl -q -w net.ipv4.ip_forward=1
+        nft -f - <<RULES
+table ip factory_f22_routed {
+  chain forward {
+    type filter hook forward priority 0; policy accept;
+    iifname "f22ingress" oifname "eth0" ip saddr 198.18.101.2/32 ip daddr $destination/32 tcp dport $destination_port accept
+    iifname "f22ingress" drop
+    iifname "eth0" oifname "f22ingress" ip saddr $destination/32 tcp sport $destination_port ct state established accept
+    oifname "f22ingress" drop
+  }
+  chain postroute {
+    type nat hook postrouting priority srcnat; policy accept;
+    iifname "f22ingress" oifname "eth0" ip saddr 198.18.101.2/32 ip daddr $destination/32 tcp dport $destination_port masquerade
+  }
+}
+RULES
+    else
+        ip link add f22uplink type veth peer name f22origin
+        ip link set f22uplink netns "$gateway"
+        ip link set f22origin netns "$peer"
+        ip -n "$gateway" addr add 198.18.101.5/30 dev f22uplink
+        ip -n "$peer" addr add 198.18.101.6/30 dev f22origin
+        ip -n "$gateway" link set f22uplink up
+        ip -n "$peer" link set f22origin up
+        ip -n "$peer" link set lo up
+    fi
+    ip netns exec "$gateway" nft -f - <<RULES
 table inet factory {
   chain outbound {
     type filter hook output priority 0; policy drop;
     oifname "f22front" ip daddr 198.18.101.1/32 ct state established accept
-    oifname "f22uplink" ip daddr 198.18.101.6/32 tcp dport 18443 counter accept
+    oifname "$destination_interface" ip daddr $destination/32 tcp dport $destination_port counter accept
   }
   chain inbound {
     type filter hook input priority 0; policy drop;
@@ -54,9 +90,11 @@ table inet factory {
   }
 }
 RULES
-    systemd-run --quiet --unit "$launch" --property="StandardOutput=append:$root/peer.jsonl" \
-        --property="WorkingDirectory=$root" /usr/sbin/ip netns exec "$peer" \
-        /usr/bin/python3 -I "$root/origin.py"
+    if ! "$routed"; then
+        systemd-run --quiet --unit "$launch" --property="StandardOutput=append:$root/peer.jsonl" \
+            --property="WorkingDirectory=$root" /usr/sbin/ip netns exec "$peer" \
+            /usr/bin/python3 -I "$root/origin.py"
+    fi
     ;;
 start)
     cd "$root"
@@ -86,6 +124,12 @@ cleanup)
     ip netns del "$gateway" || true
     ip netns del "$peer" || true
     ip link del f22ingress 2>/dev/null || true
+    if [[ -f $root/prior-forwarding ]]; then
+        nft delete table ip factory_f22_routed 2>/dev/null || true
+        read -r initial < "$root/prior-forwarding"
+        [[ $initial = 0 || $initial = 1 ]]
+        sysctl -q -w "net.ipv4.ip_forward=$initial"
+    fi
     [[ -d $root && ! -L $root ]] && rm -rf --one-file-system "$root"
     ;;
 *) exit 2;;

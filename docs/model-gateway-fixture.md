@@ -116,6 +116,20 @@ The checker keeps the authoritative launch journal and pending authorizer on mac
 
 The separate TLS namespace records the expected Host, SNI, TLS version, projected request and trusted dispatch header. One case drops the admitted TLS connection before response headers. Verify the unchanged full reservation, absence of a provider result or observed usage, and no new dispatch after both the gateway and authorizer restart. An additional fresh request encounters the exhausted pool. The drill deletes both namespaces, the staged compartment and the scoped sockets. It supplies no external connection or live key. A reviewed real deployment still needs the exact provider IP route enforced in this compartment and a separately approved live quote and reconciliation.
 
+### Exercise custody and routed egress with separate guests
+
+The routed check uses an additional [gateway-only Lima guest](../deploy/local/gateway-lima.yaml). It has no Codex binary, builder account, host mounts or SSH agent forwarding. Use a new short, private `LIMA_HOME` outside the builder state and start `gateway` from the pinned image. The builder fixture remains a separate VM.
+
+```sh
+mkdir -m 700 "$gateway_lima"
+LIMA_HOME="$gateway_lima" limactl --tty=false start --name gateway deploy/local/gateway-lima.yaml
+python3 -I scripts/check-supervised-gateway.py "$lab/lima" "$gateway_bin" \
+  --reviewed-routed-gateway "$linux_gateway_bin" "$gateway_lima"
+LIMA_HOME="$gateway_lima" limactl stop gateway
+```
+
+This compartment reaches an independently held host loopback TLS fixture through the gateway guest's private VZ network interface. The custodian uses one namespace `/32` route and scoped nftables rules for the exact destination and port. A narrow forward and NAT rule in the disposable gateway guest handles only that source and tuple. The builder cannot access the custodian's files. The one-use bearer, TLS trust, exact public projection and retained-reservation checks match the isolated drill. Cleanup removes the compartment and restores the custodian's initial forwarding setting. The check leaves host-wide network rules untouched. It supplies no real credential, public upstream socket or billing authority.
+
 ### Prepare a future external transport release
 
 The default checks stay on loopback. External activation requires a separately authorized pilot, current tariff evidence and an independent input-count bound for the exact public projection. The stock macOS sandbox rejected exact public-IP rules in the release drill. The activation command probes the approved address rule before opening a listener and refuses that host. An externally qualified deployment needs an independently enforced exact-address egress rule. Build `factory`, `factory-worker` and `factory-spend-authz` from the reviewed release. Use Python 3.11 or later. Obtain a key limited to the approved provider project and Responses permission. Put the key at `upstream.token` and the reviewed CA bundle at `roots.pem` in one canonical owner-only directory (`0700`). Both files must be regular owner-read-only files (`0400`). Do not store these files in a checkout, shell history or worker mount. Independently confirm one eligible global IPv4 address for the reviewed provider. The released gateway has no DNS, redirects or alternate destinations.

@@ -241,7 +241,10 @@ class Upstream(gateway_fixture["FixtureHandler"]):
             with suppress(OSError):
                 self.reply(503, X_Request_Id=state["provider_request_id"])
             return
-        if state["mode"] == "outage":
+        if state["mode"] == "loss":
+            self.close_connection = True
+            self.connection.shutdown(socket.SHUT_RDWR)
+        elif state["mode"] == "outage":
             self.reply(503, Retry_After="7", X_Request_Id=state["provider_request_id"])
         else:
             stream = reviewed_fixture_sse() if state["reviewed_provider"] else native_fixture["response"](gateway=True)
@@ -627,7 +630,7 @@ def correlate_gateway(work, results):
 
 
 def check(lima_home, gateway_binary, recovery_check=False, text_only=False, projected_sha=None, preview_export=None,
-          linux_gateway=None):
+          linux_gateway=None, custodian_home=None):
     assert os.uname().sysname == "Darwin" and os.uname().machine == "arm64"
     if (not lima_home.is_absolute() or not gateway_binary.is_absolute()
             or lima_home != lima_home.resolve() or lima_home == Path.home() / ".lima"
@@ -695,9 +698,26 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
                 if linux_gateway is not None:
                     release = runpy.run_path(str(REPO / "scripts/reviewed-provider-release.py"))
                     linux = runpy.run_path(str(REPO / "scripts/check-supervised-linux-gateway.py"))
+                    custodian = None
+                    if custodian_home is not None:
+                        assert (custodian_home.is_absolute() and custodian_home == custodian_home.resolve()
+                                and custodian_home != lima_home and custodian_home != Path.home() / ".lima"
+                                and re.match(r"^/private/(?:tmp|var/folders)/", str(custodian_home)))
+                        info = custodian_home.stat()
+                        assert info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o700
+                        custodian_env = {**env, "LIMA_HOME": str(custodian_home)}
+
+                        def custodian_guest(*args, root=True, data=None):
+                            prefix = ("sudo", "-n") if root else ()
+                            return run(lima, "--tty=false", "shell", "--workdir", "/tmp", "gateway", *prefix, *args,
+                                       data=data, env=custodian_env)
+
+                        tls = gateway_fixture["upstream_tls"](work)
+                        origin = stack.enter_context(gateway_fixture["serve"](Upstream, tls=tls, state=state))
+                        custodian = (custodian_guest, custodian_home, origin.server_port)
                     port, compartment = stack.enter_context(linux["supervised_linux"](work, guest, lima_home,
                         linux_gateway, relay, auth_port, gateway_fixture, native_fixture, reviewed_fixture_sse(),
-                        canonical_body(release["public_projection"]())))
+                        canonical_body(release["public_projection"]()), custodian=custodian))
                 else:
                     credential = None
                     if projected_sha:
@@ -771,22 +791,25 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
 
 if __name__ == "__main__":
     option = sys.argv[3:] or [""]
-    if (len(sys.argv) not in (3, 4, 5) or
+    if (len(sys.argv) not in (3, 4, 5, 6) or
+            (len(option) == 3 and option[0] != "--reviewed-routed-gateway") or
             (len(option) == 2 and option[0] not in ("--preview-public-clamp", "--reviewed-linux-gateway")) or
             (len(option) == 1 and option[0] not in ("", "--recovery", "--text-only", "--reviewed-provider"))):
-        raise SystemExit("Usage: python3 -I scripts/check-supervised-gateway.py ABS_LIMA_HOME ABS_AGENTGATEWAY [--recovery|--text-only|--reviewed-provider|--preview-public-clamp ABS_EXPORT|--reviewed-linux-gateway ABS_LINUX_BIN]")
+        raise SystemExit("Usage: python3 -I scripts/check-supervised-gateway.py ABS_LIMA_HOME ABS_AGENTGATEWAY [--recovery|--text-only|--reviewed-provider|--preview-public-clamp ABS_EXPORT|--reviewed-linux-gateway ABS_LINUX_BIN|--reviewed-routed-gateway ABS_LINUX_BIN ABS_GATEWAY_HOME]")
     fixture_args = tuple(map(Path, sys.argv[1:3]))
     if option[0] == "--preview-public-clamp":
         receipt = check(*fixture_args, text_only=True, projected_sha="preview", preview_export=option[1])
-    elif option[0] in ("--reviewed-provider", "--reviewed-linux-gateway"):
+    elif option[0] in ("--reviewed-provider", "--reviewed-linux-gateway", "--reviewed-routed-gateway"):
         with TemporaryDirectory(prefix="factory-price-preview-") as directory:
             export = str(Path(directory).resolve() / "preview.json")
             preflight = check(*fixture_args, text_only=True, projected_sha="preview", preview_export=export)
             projected_sha = preflight["results"][0]["projected_request"]["reviewed_semantic_sha256"]
-            linux = Path(option[1]) if option[0] == "--reviewed-linux-gateway" else None
+            linux = Path(option[1]) if len(option) > 1 else None
             if linux is not None and (not linux.is_absolute() or linux != linux.resolve()):
                 raise SystemExit("use the canonical Linux binary path")
-            receipt = check(*fixture_args, text_only=True, projected_sha=projected_sha, linux_gateway=linux)
+            custodian = Path(option[2]) if option[0] == "--reviewed-routed-gateway" else None
+            receipt = check(*fixture_args, text_only=True, projected_sha=projected_sha, linux_gateway=linux,
+                            custodian_home=custodian)
     else:
         receipt = check(*fixture_args, recovery_check=option[0] == "--recovery", text_only=option[0] == "--text-only")
     print(json.dumps(receipt, sort_keys=True))
