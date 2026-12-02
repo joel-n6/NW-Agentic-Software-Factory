@@ -9,6 +9,7 @@ import (
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/lima"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/policy"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/profiles"
 )
 
@@ -20,7 +21,12 @@ func (f preparationFlags) present() bool {
 	return f.config != "" || f.request != "" || f.root != "" || f.subjectBundle != ""
 }
 
-func (f preparationFlags) prepare(ctx context.Context, request contracts.LaunchRequest) (*lima.PreparedPayload, error) {
+type preparedLaunch struct {
+	payload  *lima.PreparedPayload
+	manifest profiles.Manifest
+}
+
+func (f preparationFlags) prepare(ctx context.Context, request contracts.LaunchRequest) (*preparedLaunch, error) {
 	if request.Prepared == nil && !f.present() {
 		return nil, nil
 	}
@@ -34,6 +40,11 @@ func (f preparationFlags) prepare(ctx context.Context, request contracts.LaunchR
 	manifest, files, err := profiles.Snapshot(f.root, bundle)
 	if err != nil {
 		return nil, err
+	}
+	if manifest.PolicySHA256 == policy.Digest() || request.PolicySHA256 != "" {
+		if manifest.PolicySHA256 != policy.Digest() || request.PolicySHA256 != manifest.PolicySHA256 {
+			return nil, contracts.Reject(contracts.CodeConflict, "prepared manifest requires the selected managed policy")
+		}
 	}
 	expected := contracts.PreparedProfile{
 		ManifestSHA256: manifest.Digest, SubjectRevision: manifest.SubjectRevision,
@@ -74,5 +85,5 @@ func (f preparationFlags) prepare(ctx context.Context, request contracts.LaunchR
 	if err := payload.Validate(request.Prepared); err != nil {
 		return nil, err
 	}
-	return payload, nil
+	return &preparedLaunch{payload: payload, manifest: manifest}, nil
 }

@@ -59,6 +59,7 @@ type LaunchRequest struct {
 	FixtureSeconds int              `json:"fixture_seconds"`
 	ProfileSHA256  string           `json:"profile_sha256,omitempty"`
 	Prepared       *PreparedProfile `json:"prepared_profile,omitempty"`
+	PolicySHA256   string           `json:"policy_sha256,omitempty"`
 }
 
 // PreparedProfile binds a verified compiler artifact and exact subject base
@@ -100,15 +101,42 @@ func (r LaunchRequest) Validate() error {
 	default:
 		return Reject(CodeInvalid, "unsupported launch kind")
 	}
+	if r.PolicySHA256 != "" && (r.Kind != KindCodexSmoke || r.Prepared == nil || !IsDigest(r.PolicySHA256)) {
+		return Reject(CodeInvalid, "managed policy requires a prepared native smoke and an exact policy digest")
+	}
+	return nil
+}
+
+// LaunchAuthorization is the independently evaluated allow decision for one
+// exact managed request. Its digests identify the reviewed grant and actual
+// facts without storing their contents in the worker journal.
+type LaunchAuthorization struct {
+	SchemaVersion  int    `json:"schema_version"`
+	Allowed        bool   `json:"allowed"`
+	RequestSHA256  string `json:"request_sha256"`
+	PolicySHA256   string `json:"policy_sha256"`
+	GrantSHA256    string `json:"grant_sha256"`
+	FactsSHA256    string `json:"facts_sha256"`
+	DecisionSHA256 string `json:"decision_sha256"`
+}
+
+func (a LaunchAuthorization) Validate(requestDigest, policyDigest string) error {
+	if a.SchemaVersion != Version || !a.Allowed ||
+		!IsDigest(a.RequestSHA256) || a.RequestSHA256 != requestDigest ||
+		!IsDigest(a.PolicySHA256) || a.PolicySHA256 != policyDigest ||
+		!IsDigest(a.GrantSHA256) || !IsDigest(a.FactsSHA256) || !IsDigest(a.DecisionSHA256) {
+		return Reject(CodeInvalid, "managed launch requires a valid allow decision bound to its request and policy")
+	}
 	return nil
 }
 
 // LaunchInvocation adds deterministic, systemd-safe identities to the validated
 // request. A backend must independently check its live runner and boot ID.
 type LaunchInvocation struct {
-	Request       LaunchRequest `json:"request"`
-	RequestDigest string        `json:"request_digest"`
-	UnitName      string        `json:"unit_name"`
+	Request       LaunchRequest        `json:"request"`
+	RequestDigest string               `json:"request_digest"`
+	UnitName      string               `json:"unit_name"`
+	Authorization *LaunchAuthorization `json:"authorization,omitempty"`
 }
 
 func (in LaunchInvocation) CompanionUnit() string {
@@ -286,18 +314,19 @@ func (o OutputSummary) validate(limit int) error {
 // observation. An occupied lease remains reserved even when the process status
 // and output are unknown.
 type LaunchReceipt struct {
-	SchemaVersion     int                `json:"schema_version"`
-	Ref               LaunchRef          `json:"ref"`
-	RequestDigest     string             `json:"request_digest"`
-	RunnerID          string             `json:"runner_id"`
-	BootID            string             `json:"boot_id"`
-	UnitName          string             `json:"unit_name"`
-	State             string             `json:"state"`
-	CheckedAt         time.Time          `json:"checked_at"`
-	Deadline          time.Time          `json:"deadline"`
-	DeadlineElapsed   bool               `json:"deadline_elapsed"`
-	CancelRequestedAt *time.Time         `json:"cancel_requested_at,omitempty"`
-	LeaseOccupied     bool               `json:"lease_occupied"`
-	Reason            string             `json:"reason,omitempty"`
-	Observation       *RunnerObservation `json:"observation,omitempty"`
+	SchemaVersion     int                  `json:"schema_version"`
+	Ref               LaunchRef            `json:"ref"`
+	RequestDigest     string               `json:"request_digest"`
+	RunnerID          string               `json:"runner_id"`
+	BootID            string               `json:"boot_id"`
+	UnitName          string               `json:"unit_name"`
+	State             string               `json:"state"`
+	CheckedAt         time.Time            `json:"checked_at"`
+	Deadline          time.Time            `json:"deadline"`
+	DeadlineElapsed   bool                 `json:"deadline_elapsed"`
+	CancelRequestedAt *time.Time           `json:"cancel_requested_at,omitempty"`
+	LeaseOccupied     bool                 `json:"lease_occupied"`
+	Reason            string               `json:"reason,omitempty"`
+	Observation       *RunnerObservation   `json:"observation,omitempty"`
+	Authorization     *LaunchAuthorization `json:"authorization,omitempty"`
 }

@@ -25,6 +25,8 @@ internal/
   jsoninput/              Bounded strict JSON input shared by commands and profiles
   contracts/              Versioned enrollment, task and evidence contracts
   control/                Enrollment validation and scoped Temporal operations
+  control/launchpolicy/   Host-side authorization of a prepared synthetic run
+  policy/                 Embedded OPA rule, measured inputs and decisions
   evidence/               Scoped artifact writes, checksums and lookup
   fixture/                Disposable Git repositories and sample inputs
   workflows/              Deterministic admission and fixture workflows
@@ -36,6 +38,7 @@ docs/
   fixture.md              Local fixture installation and recovery
   context.md              Pinned role/context command and its qualification
   worker-fixture.md       Isolated offline process experiment and limits
+  managed-launch.md       Operator grant, inspection and authorization evidence
   component-decisions.md  Reuse choices, licenses, and primary sources
   implementation-plan.md  Phase outcomes and stable backlog keys
   backlog.json            Portable issue definitions and dependency graph
@@ -53,10 +56,8 @@ Add these paths when their capabilities land.
 
 ```text
 internal/
-  policy/                 Policy inputs, evaluation, and verdict records
   adapters/               Beads read intake and planned GitHub, harness, gateway and artifact adapters
 profiles/                 Further model/tool capability manifests
-policies/                 Versioned Rego policies and policy tests
 schemas/                  External manifest/receipt schemas once needed
 examples/                 Public task manifests, role definitions, fake worker
 test/integration/         Disposable cross-component and fault tests

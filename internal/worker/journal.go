@@ -214,6 +214,16 @@ func (j *journal) read(ref contracts.LaunchRef) (contracts.LaunchInvocation, con
 	if err != nil {
 		return in, receipt, err
 	}
+	if in.Request.PolicySHA256 != "" {
+		if in.Authorization == nil {
+			return in, receipt, journalError("managed launch intent is missing its allow decision", nil)
+		}
+		if err := in.Authorization.Validate(in.RequestDigest, in.Request.PolicySHA256); err != nil {
+			return in, receipt, journalError("managed launch intent allow decision failed verification", err)
+		}
+	} else if in.Authorization != nil {
+		return in, receipt, journalError("diagnostic launch intent contains unexpected authorization", nil)
+	}
 	if in.Request.Ref != ref {
 		return in, receipt, contracts.Reject(contracts.CodeConflict, "worker step already has a different launch identity")
 	}
@@ -251,6 +261,10 @@ func verifyReceipt(in contracts.LaunchInvocation, r contracts.LaunchReceipt) err
 		(r.CancelRequestedAt != nil && (r.CancelRequestedAt.Location() != time.UTC ||
 			r.CancelRequestedAt.Before(in.Request.IssuedAt) || r.CancelRequestedAt.After(r.CheckedAt))) {
 		return journalError("persisted launch receipt failed identity or clock verification", nil)
+	}
+	if (in.Authorization == nil) != (r.Authorization == nil) ||
+		(in.Authorization != nil && *in.Authorization != *r.Authorization) {
+		return journalError("persisted launch receipt authorization differs from launch intent", nil)
 	}
 	if r.State == contracts.LaunchCancelPending && r.CancelRequestedAt == nil ||
 		r.CancelRequestedAt != nil && r.State != contracts.LaunchCancelPending && r.State != contracts.LaunchStopped {

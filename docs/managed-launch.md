@@ -1,0 +1,56 @@
+# Authorize a prepared fixture launch
+
+The host can require an explicit operator grant before dispatching the [prepared native fixture](worker-fixture.md). An embedded OPA rule admits one read-only launch on the measured runner and boot. The allowed effect uses the synthetic loopback responder, synthetic authentication, disabled MCP, and read-only checkout and Git metadata. Both the prepared manifest and the worker request select the policy by its SHA-256 digest. A missing grant or a different digest refuses a fresh launch before it reserves a slot.
+
+The trusted host CLI calls the controller policy package and the worker supervisor in one process. The guest has no policy evaluator or grant file. The worker configuration is an operator input. Keep it outside candidate control. A grant identifies the launch, base commit, role, profile manifest, context, harness, request and runner recipe. It bounds the output and deadline. The host records the decision with the launch intent before dispatch. After a restart, the matching receipt lets an operator observe or stop the original process even if the grant has expired or been retired.
+
+Embedding OPA adds no running service. With Go 1.27.4 on macOS arm64, the stripped `factory-worker` binary measured 3.6 MiB before this change and 22.0 MiB with the evaluator. The host evaluates the rule once for each fresh managed launch.
+
+## Exercise the reviewed synthetic fixture
+
+Follow the [worker setup](worker-fixture.md) through native doctor readback. Build the factory and worker from the same revision. The commands below create a disposable fixture, give its request a five-minute window and inspect the facts the host would evaluate. Inspection never schedules a launch.
+
+```bash
+factory="$PWD/.factory-local/bin/factory"
+worker="$PWD/.factory-local/bin/factory-worker"
+base="$PWD/.factory-local/worker/native-config.json"
+lab=$(mktemp -d)
+"$worker" doctor --config "$base" > "$lab/doctor.json"
+bundle=$(python3 -I scripts/check-native-profile-fixture.py --managed \
+  "$lab/fixture" "$factory" "$lab/doctor.json")
+python3 -I scripts/check-native-profile-fixture.py --worker-request \
+  "$bundle" "$lab/doctor.json" "$lab" 0
+inputs=(--request "$lab/launch.json" --profile-config "$lab/fixture/config.json"
+        --context-request "$lab/fixture/request.json" --profile-root "$lab/fixture/out"
+        --subject-bundle "$lab/fixture/project.bundle")
+"$worker" inspect --config "$base" "${inputs[@]}" > "$lab/facts.json"
+cat "$lab/facts.json"
+```
+
+Review the identities, effect and bounds against the work you approved. For this specific synthetic exercise, the following block writes the reviewed values to a separate private worker configuration and submits that single launch. A changed request or a later launch needs its own grant.
+
+```bash
+python3 - "$base" "$lab" <<'PY'
+import json
+import os
+from pathlib import Path
+import sys
+
+os.umask(0o077)
+lab = Path(sys.argv[2])
+config = json.loads(Path(sys.argv[1]).read_text())
+request = json.loads((lab / "launch.json").read_text())
+facts = json.loads((lab / "facts.json").read_text())
+config["managed_grant"] = {
+    "schema_version": 1, "grant_id": "reviewed-synthetic-fixture",
+    "binding": facts["binding"], "effect": facts["effect"],
+    "not_before": request["issued_at"], "expires_at": request["deadline"],
+    "max_output_bytes": facts["output_limit"],
+}
+(lab / "approved.json").write_text(json.dumps(config))
+PY
+"$worker" start --config "$lab/approved.json" "${inputs[@]}"
+"$worker" status --config "$base" --ref "$lab/ref.json"
+```
+
+The receipt's `authorization` contains the request, policy, grant, facts and decision digests. A policy denial returns an error. A missing process observation keeps the existing slot occupied until the worker establishes stop proof. The separate [F05 issue](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/20) tracks isolation and enforcement for additional workloads. This fixture authorizes one synthetic turn. It supplies no publication or source-tracker access.
