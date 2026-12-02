@@ -112,6 +112,9 @@ func Admission(ctx workflow.Context, in EnrollmentInput) error {
 		r := &contracts.Admission{SchemaVersion: contracts.Version, Scope: m.Scope, EpochID: m.EpochID,
 			TaskID: m.TaskID, SubmissionID: m.SubmissionID, RequestDigest: digest, AttemptID: "fixture-1",
 			State: "ADMITTED", Run: contracts.RunRef{WorkflowID: m.WorkflowID()}}
+		if m.DeliverCandidate {
+			r.AttemptID = contracts.DeliveryAttemptID
+		}
 		records[m.SubmissionID] = r
 		inFlight++
 		options := workflow.ChildWorkflowOptions{
@@ -122,10 +125,13 @@ func Admission(ctx workflow.Context, in EnrollmentInput) error {
 		}
 		name := FixtureWorkflow
 		input := contracts.FixtureInput{Enrollment: e, Manifest: m, RequestDigest: digest}
-		if m.ExecuteWorker {
+		if m.ExecuteWorker || m.DeliverCandidate {
 			parent := workflow.GetInfo(ctx).WorkflowExecution
 			input.Admission = &contracts.RunRef{WorkflowID: parent.ID, RunID: parent.RunID}
 			name = ProcessFixtureWorkflow
+			if m.DeliverCandidate {
+				name = DeliveryWorkflow
+			}
 			// An unknown lease can wait for an explicit reconciliation. The
 			// launch itself still has a fixed process deadline.
 			options.WorkflowExecutionTimeout = 0
@@ -142,6 +148,16 @@ func Admission(ctx workflow.Context, in EnrollmentInput) error {
 		r.State = "RUNNING"
 		workflow.Go(ctx, func(ctx workflow.Context) {
 			defer func() { inFlight-- }()
+			if m.DeliverCandidate {
+				var result contracts.DeliveryResult
+				if err := future.Get(ctx, &result); err != nil || result.Progress.Validate(input, r.Run) != nil ||
+					(result.Evidence != nil) != (result.Progress.State == "SUCCEEDED") {
+					r.State, r.Reason = "UNKNOWN", "delivery ended without accepted stage proof"
+					return
+				}
+				r.Delivery, r.Artifact, r.State = &result.Progress, result.Evidence, result.Progress.State
+				return
+			}
 			if m.ExecuteWorker {
 				var outcome contracts.ProcessResult
 				if err := future.Get(ctx, &outcome); err != nil {

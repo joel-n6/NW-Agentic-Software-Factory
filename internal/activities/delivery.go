@@ -1,0 +1,45 @@
+package activities
+
+import (
+	"context"
+
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+	"go.temporal.io/sdk/temporal"
+)
+
+// DeliveryRunner implements the fixed enrolled delivery steps. Start, Observe
+// and Cancel receive the same immutable call. Observe must never create an effect.
+type DeliveryRunner interface {
+	Advance(context.Context, contracts.DeliveryStep) (contracts.DeliveryStageResult, error)
+}
+
+type Delivery struct {
+	Runner       DeliveryRunner
+	Scope        contracts.Scope
+	ConfigSHA256 string
+	BaseRevision string
+}
+
+func (d Delivery) Advance(ctx context.Context, step contracts.DeliveryStep) (contracts.DeliveryStageResult, error) {
+	call := step.Call
+	if d.Runner == nil || call.Validate() != nil || d.Scope != call.Scope ||
+		d.ConfigSHA256 != call.ConfigSHA256 || d.BaseRevision != call.BaseRevision {
+		return contracts.DeliveryStageResult{}, temporal.NewNonRetryableApplicationError(
+			"delivery step differs from enrolled route", contracts.CodeConflict, nil)
+	}
+	switch step.Action {
+	case contracts.DeliveryStart, contracts.DeliveryObserve, contracts.DeliveryCancel:
+	default:
+		return contracts.DeliveryStageResult{}, temporal.NewNonRetryableApplicationError(
+			"unsupported delivery action", contracts.CodeInvalid, nil)
+	}
+	result, err := d.Runner.Advance(ctx, step)
+	if err != nil {
+		return contracts.DeliveryStageResult{}, err
+	}
+	if err := call.CheckResult(result); err != nil {
+		return contracts.DeliveryStageResult{}, temporal.NewNonRetryableApplicationError(
+			"delivery result differs from its exact stage", contracts.CodeConflict, nil)
+	}
+	return result, nil
+}

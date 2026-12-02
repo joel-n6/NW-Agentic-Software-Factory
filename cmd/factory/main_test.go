@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -46,5 +47,55 @@ func TestBadFlagsReturnStructuredError(t *testing.T) {
 	var failure contracts.Error
 	if err := json.Unmarshal(stderr.Bytes(), &failure); err != nil || failure.Code != contracts.CodeInvalid || out.Len() != 0 {
 		t.Fatalf("expected structured invalid error and empty stdout: %s %s", out.String(), stderr.String())
+	}
+}
+
+func TestRestoreCheckRejectsDeliveryBeforeReadingCheckpointOrDialing(t *testing.T) {
+	root := t.TempDir()
+	pair, err := fixture.Create(t.Context(), fixture.Options{Directory: filepath.Join(root, "fixture"), ProjectMode: "shared", Port: fixture.DefaultPort})
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := pair.Repositories[0]
+	load := func(path string, out any) {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(data, out); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save := func(path string, value any) {
+		t.Helper()
+		data, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var enrollment contracts.Enrollment
+	var manifest contracts.Manifest
+	load(target.Enrollment, &enrollment)
+	load(target.Manifest, &manifest)
+	enrollment.Delivery = &contracts.DeliveryTarget{ConfigSHA256: contracts.SHA256([]byte("reviewed delivery config"))}
+	enrollment.TaskQueue = contracts.ExpectedDeliveryTaskQueue(enrollment.EvidenceRoot, enrollment.Scope, *enrollment.Delivery)
+	manifest.DeliverCandidate, manifest.DelaySeconds = true, 0
+	save(target.Enrollment, enrollment)
+	save(target.Manifest, manifest)
+	if err := manifest.Validate(enrollment, manifest.IssuedAt); err != nil {
+		t.Fatal(err)
+	}
+	var out, stderr bytes.Buffer
+	code := run(t.Context(), []string{"restore-check", "--enrollment", target.Enrollment,
+		"--manifest", target.Manifest, "--receipt", filepath.Join(root, "absent-receipt.json"),
+		"--checkpoint", filepath.Join(root, "absent-checkpoint.json")}, &out, &stderr)
+	var failure contracts.Error
+	if err := json.Unmarshal(stderr.Bytes(), &failure); code == 0 || out.Len() != 0 || err != nil ||
+		failure.Code != contracts.CodeInvalid || failure.Message != "restore-check supports deterministic fixture admissions only" {
+		t.Fatalf("expected the offline profile refusal, got code %d, output %q, error %q", code, out.String(), stderr.String())
 	}
 }

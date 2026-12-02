@@ -58,32 +58,34 @@ type Scope struct {
 }
 
 type Enrollment struct {
-	SchemaVersion   int           `json:"schema_version"`
-	Scope           Scope         `json:"scope"`
-	EpochID         string        `json:"epoch_id"`
-	IssuedAt        time.Time     `json:"issued_at"`
-	ExpiresAt       time.Time     `json:"expires_at"`
-	RepositoryPath  string        `json:"repository_path"`
-	BaseRevision    string        `json:"base_revision"`
-	TemporalAddress string        `json:"temporal_address"`
-	Namespace       string        `json:"namespace"`
-	TaskQueue       string        `json:"task_queue"`
-	EvidenceRoot    string        `json:"evidence_root"`
-	Worker          *WorkerTarget `json:"worker,omitempty"`
+	SchemaVersion   int             `json:"schema_version"`
+	Scope           Scope           `json:"scope"`
+	EpochID         string          `json:"epoch_id"`
+	IssuedAt        time.Time       `json:"issued_at"`
+	ExpiresAt       time.Time       `json:"expires_at"`
+	RepositoryPath  string          `json:"repository_path"`
+	BaseRevision    string          `json:"base_revision"`
+	TemporalAddress string          `json:"temporal_address"`
+	Namespace       string          `json:"namespace"`
+	TaskQueue       string          `json:"task_queue"`
+	EvidenceRoot    string          `json:"evidence_root"`
+	Worker          *WorkerTarget   `json:"worker,omitempty"`
+	Delivery        *DeliveryTarget `json:"delivery,omitempty"`
 }
 
 type Manifest struct {
-	SchemaVersion int       `json:"schema_version"`
-	Scope         Scope     `json:"scope"`
-	EpochID       string    `json:"epoch_id"`
-	TaskID        string    `json:"task_id"`
-	SubmissionID  string    `json:"submission_id"`
-	IssuedAt      time.Time `json:"issued_at"`
-	BaseRevision  string    `json:"base_revision"`
-	Message       string    `json:"message"`
-	SourceURI     string    `json:"source_uri,omitempty"`
-	DelaySeconds  int       `json:"delay_seconds"`
-	ExecuteWorker bool      `json:"execute_worker,omitempty"`
+	SchemaVersion    int       `json:"schema_version"`
+	Scope            Scope     `json:"scope"`
+	EpochID          string    `json:"epoch_id"`
+	TaskID           string    `json:"task_id"`
+	SubmissionID     string    `json:"submission_id"`
+	IssuedAt         time.Time `json:"issued_at"`
+	BaseRevision     string    `json:"base_revision"`
+	Message          string    `json:"message"`
+	SourceURI        string    `json:"source_uri,omitempty"`
+	DelaySeconds     int       `json:"delay_seconds"`
+	ExecuteWorker    bool      `json:"execute_worker,omitempty"`
+	DeliverCandidate bool      `json:"deliver_candidate,omitempty"`
 }
 
 type EnrollmentReceipt struct {
@@ -101,18 +103,19 @@ type RunRef struct {
 }
 
 type Admission struct {
-	SchemaVersion int              `json:"schema_version"`
-	Scope         Scope            `json:"scope"`
-	EpochID       string           `json:"epoch_id"`
-	TaskID        string           `json:"task_id"`
-	SubmissionID  string           `json:"submission_id"`
-	RequestDigest string           `json:"request_digest"`
-	AttemptID     string           `json:"attempt_id"`
-	State         string           `json:"state"`
-	Reason        string           `json:"reason,omitempty"`
-	Run           RunRef           `json:"run"`
-	Artifact      *Artifact        `json:"artifact,omitempty"`
-	Process       *ProcessProgress `json:"process,omitempty"`
+	SchemaVersion int               `json:"schema_version"`
+	Scope         Scope             `json:"scope"`
+	EpochID       string            `json:"epoch_id"`
+	TaskID        string            `json:"task_id"`
+	SubmissionID  string            `json:"submission_id"`
+	RequestDigest string            `json:"request_digest"`
+	AttemptID     string            `json:"attempt_id"`
+	State         string            `json:"state"`
+	Reason        string            `json:"reason,omitempty"`
+	Run           RunRef            `json:"run"`
+	Artifact      *Artifact         `json:"artifact,omitempty"`
+	Process       *ProcessProgress  `json:"process,omitempty"`
+	Delivery      *DeliveryProgress `json:"delivery,omitempty"`
 }
 
 type Artifact struct {
@@ -134,17 +137,18 @@ type EvidenceWrite struct {
 }
 
 type EvidenceDocument struct {
-	SchemaVersion int              `json:"schema_version"`
-	Scope         Scope            `json:"scope"`
-	EpochID       string           `json:"epoch_id"`
-	TaskID        string           `json:"task_id"`
-	SubmissionID  string           `json:"submission_id"`
-	RequestDigest string           `json:"request_digest"`
-	BaseRevision  string           `json:"base_revision"`
-	AttemptID     string           `json:"attempt_id"`
-	Message       string           `json:"message"`
-	Run           RunRef           `json:"run"`
-	Process       *ProcessProgress `json:"process,omitempty"`
+	SchemaVersion int               `json:"schema_version"`
+	Scope         Scope             `json:"scope"`
+	EpochID       string            `json:"epoch_id"`
+	TaskID        string            `json:"task_id"`
+	SubmissionID  string            `json:"submission_id"`
+	RequestDigest string            `json:"request_digest"`
+	BaseRevision  string            `json:"base_revision"`
+	AttemptID     string            `json:"attempt_id"`
+	Message       string            `json:"message"`
+	Run           RunRef            `json:"run"`
+	Process       *ProcessProgress  `json:"process,omitempty"`
+	Delivery      *DeliveryProgress `json:"delivery,omitempty"`
 }
 
 var slug = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$`)
@@ -185,6 +189,12 @@ func (e Enrollment) Validate(now time.Time) error {
 		}
 		expectedQueue = ExpectedWorkerTaskQueue(e.EvidenceRoot, e.Scope, *e.Worker)
 	}
+	if e.Delivery != nil {
+		if e.Worker != nil || !IsDigest(e.Delivery.ConfigSHA256) {
+			return Reject(CodeInvalid, "delivery enrollment requires one independently reviewed configuration")
+		}
+		expectedQueue = ExpectedDeliveryTaskQueue(e.EvidenceRoot, e.Scope, *e.Delivery)
+	}
 	if e.TaskQueue != expectedQueue {
 		return Reject(CodeConflict, "fixture task queue does not match its enrolled evidence, scope and worker route")
 	}
@@ -218,6 +228,9 @@ func (m Manifest) Validate(e Enrollment, now time.Time) error {
 	if m.ExecuteWorker && e.Worker == nil {
 		return Reject(CodeInvalid, "worker execution requires independently pinned enrollment")
 	}
+	if m.DeliverCandidate != (e.Delivery != nil) || m.DeliverCandidate && (m.ExecuteWorker || m.DelaySeconds != 0) {
+		return Reject(CodeInvalid, "candidate delivery requires its exact enrolled route and no fixture execution")
+	}
 	if m.SourceURI != "" && !validURI(m.SourceURI) {
 		return Reject(CodeInvalid, "source_uri must be a bounded absolute URI without credentials")
 	}
@@ -230,6 +243,15 @@ func (d EvidenceDocument) Validate() error {
 		!opaque(d.AttemptID, 256) || !opaque(d.Run.WorkflowID, 256) || !opaque(d.Run.RunID, 256) ||
 		!opaque(d.BaseRevision, 256) || !IsDigest(d.RequestDigest) || !validMessage(d.Message) {
 		return Reject(CodeInvalid, "invalid fixture evidence document")
+	}
+	if p := d.Delivery; p != nil {
+		c := p.Call
+		if d.Process != nil || c.Validate() != nil || c.Scope != d.Scope || c.Run != d.Run || c.RequestSHA256 != d.RequestDigest ||
+			c.BaseRevision != d.BaseRevision || c.Stage != DeliveryHandoff || p.State != "SUCCEEDED" ||
+			p.Receipt == nil || p.Receipt.Outcome != DeliveryAccepted {
+			return Reject(CodeConflict, "delivery evidence differs from the approved handoff")
+		}
+		return c.CheckResult(*p.Receipt)
 	}
 	if p := d.Process; p != nil {
 		if p.Receipt == nil || p.State != "SUCCEEDED" || p.Receipt.LeaseOccupied ||

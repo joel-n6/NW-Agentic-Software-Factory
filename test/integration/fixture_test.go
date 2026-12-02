@@ -204,6 +204,10 @@ func recovery(t *testing.T, repo, factory, factoryd, mode string) {
 	checkpointA, checkpointB := filepath.Join(root, "checkpoint-a.json"), filepath.Join(root, "checkpoint-b.json")
 	write(t, checkpointA, finishedA)
 	write(t, checkpointB, finishedB)
+	checkpointForeignResult := filepath.Join(root, "checkpoint-foreign-result.json")
+	withDelivery := finishedA
+	withDelivery.Delivery = &contracts.DeliveryProgress{}
+	write(t, checkpointForeignResult, withDelivery)
 	restoreArgs := func(target fixture.Target, checkpoint string) []string {
 		return append(manifestArgs("restore-check", target, target.Manifest), "--checkpoint", checkpoint)
 	}
@@ -226,6 +230,7 @@ func recovery(t *testing.T, repo, factory, factoryd, mode string) {
 			}
 		}
 		reject(t, root, contracts.CodeConflict, factory, restoreArgs(a, checkpointB)...)
+		reject(t, root, contracts.CodeConflict, factory, restoreArgs(a, checkpointForeignResult)...)
 		controller = start(t, ctx, root, factoryd, "--enrollment", a.Enrollment)
 	}
 	restartServer(false)

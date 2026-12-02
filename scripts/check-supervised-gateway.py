@@ -52,12 +52,14 @@ def expect_code(code, *args):
         raise RuntimeError(f"expected worker command to fail with {code}")
 
 
-def build_worker(work):
+def build_worker(work, with_delivery=False):
     env = {key: os.environ[key] for key in ("HOME", "PATH") if key in os.environ}
     env.update(GOCACHE=str(work / "go-cache"), GOENV="off", GOWORK="off",
                GOTOOLCHAIN="local", GOPROXY="off", GOSUMDB="off")
-    run("go", "build", "-o", str(work) + "/", "./cmd/factory", "./cmd/factory-worker",
-        "./cmd/factory-spend-authz", env=env)
+    binaries = ["./cmd/factory", "./cmd/factory-worker", "./cmd/factory-spend-authz"]
+    if with_delivery:
+        binaries.append("./cmd/factoryd")
+    run("go", "build", "-o", str(work) + "/", *binaries, env=env)
 
 
 class OwnerConnection(http.client.HTTPConnection):
@@ -176,8 +178,8 @@ FIXTURE_SNAPSHOT = "gpt-6.2-sol-2026-11-20"
 FIXTURE_PROPOSAL = "def clamp_percent(value):\n    return max(0, min(100, value))\n"
 
 
-def reviewed_fixture_sse():
-    raw = native_fixture["response"](gateway=True, observed_model=FIXTURE_SNAPSHOT, reply=FIXTURE_PROPOSAL)
+def reviewed_fixture_sse(proposal=FIXTURE_PROPOSAL):
+    raw = native_fixture["response"](gateway=True, observed_model=FIXTURE_SNAPSHOT, reply=proposal)
     created, message_done, completed = [json.loads(line[6:]) for line in raw.splitlines() if line.startswith(b"data: ")]
     message = message_done["item"]
     part = message["content"][0]
@@ -194,8 +196,8 @@ def reviewed_fixture_sse():
         {"type": "response.output_item.added", "output_index": 1,
          "item": {**message, "status": "in_progress", "content": []}},
         {"type": "response.content_part.added", **common, "part": {**part, "text": ""}},
-        {"type": "response.output_text.delta", **common, "delta": FIXTURE_PROPOSAL},
-        {"type": "response.output_text.done", **common, "text": FIXTURE_PROPOSAL},
+        {"type": "response.output_text.delta", **common, "delta": proposal},
+        {"type": "response.output_text.done", **common, "text": proposal},
         {"type": "response.content_part.done", **common, "part": part},
         message_done, completed,
     ]
@@ -244,7 +246,8 @@ class Upstream(gateway_fixture["FixtureHandler"]):
         if state["mode"] == "outage":
             self.reply(503, Retry_After="7", X_Request_Id=state["provider_request_id"])
         else:
-            stream = reviewed_fixture_sse() if state["reviewed_provider"] else native_fixture["response"](gateway=True)
+            stream = (reviewed_fixture_sse(state.get("replacement", FIXTURE_PROPOSAL))
+                      if state["reviewed_provider"] else native_fixture["response"](gateway=True))
             self.reply(200, stream, Content_Type="text/event-stream",
                        X_Request_Id=state["provider_request_id"])
 
@@ -325,8 +328,8 @@ def check_partition(work, guest, port, state, receipt, request, ref, base, marke
 
 
 def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, state, mode, recovery=None,
-             text_only=False, projected_sha=None, compartment=None):
-    directory = work / mode
+             text_only=False, projected_sha=None, compartment=None, delivery=None, progress=None):
+    directory = work / (f"delivery-attempt-{progress['call']['attempt']}" if progress else mode)
     directory.mkdir(mode=0o700)
     worker = work / "factory-worker"
     doctor = work / "doctor.json"
@@ -343,10 +346,15 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
     fixture = REPO / "scripts/check-native-profile-fixture.py"
     bundle = run(sys.executable, "-I", fixture, "--managed", profile, work / "factory",
                  doctor).decode().strip()
+    if delivery:
+        bundle = delivery.bind_profile(profile, progress)
     profile_fixture["write_worker_request"](Path(bundle), doctor, directory, 10 if wrong_profile else 0)
     request = directory / "launch.json"
     ref = directory / "ref.json"
     launch = json.loads(request.read_text())
+    if delivery:
+        launch.update(issued_at=progress["call"]["issued_at"], deadline=progress["call"]["deadline"])
+        save(request, launch)
     assert (launch["kind"] == "codex-reviewed-responses") == bool(projected_sha)
     args = ("--request", request, "--profile-config", profile / "config.json",
             "--context-request", profile / "request.json", "--profile-root", profile / "out",
@@ -367,6 +375,8 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
                  output_tokens=native_fixture["PROVIDER_OUTPUT_LIMIT"] if projected_sha else 64)
     if recovery is not None:
         state.update(arrival=Event(), release=Event(), response_released=Event())
+    if delivery and progress["call"]["attempt"] == 1:
+        state["replacement"] = "def clamp_percent(value):\n    return max(0, min(99, value))\n"
     token = secrets.token_urlsafe(32) if mode == "denied" else state["token"]
     unit = "factory-" + hashlib.sha256(json.dumps(launch["ref"], separators=(",", ":")).encode()).hexdigest() + ".service"
     token_path = f"{BRIDGE}/{unit}.token"
@@ -431,7 +441,10 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
                                   args=(owner_socket, launch, route_hash, state, finished))
                 reviewer.start()
             try:
-                receipt = json.loads(run(worker, "start", "--config", approved, *args))
+                if delivery:
+                    receipt = delivery.launch(profile, progress, native_fixture["CLAMP_PROMPT"], launch, grant, base, ref)
+                else:
+                    receipt = json.loads(run(worker, "start", "--config", approved, *args))
                 if wrong_profile:
                     end = time.monotonic() + 5
                     while receipt["state"] == "unknown" and time.monotonic() < end:
@@ -505,7 +518,7 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
                     assert "result" not in native and result["request_id"] == state["provider_request_id"]
                     assert result["model"] == FIXTURE_SNAPSHOT and result["response_id"] == native_fixture["RESPONSE_ID"]
                     artifact = base64.b64decode(result["artifact"], validate=True)
-                    assert artifact == b"def clamp_percent(value):\n    return max(0, min(100, value))\n"
+                    assert artifact == state.get("replacement", FIXTURE_PROPOSAL).encode()
                     assert hashlib.sha256(artifact).hexdigest() == result["artifact_sha256"]
                     assert result["usage"] == {"input_tokens": 12, "output_tokens": 4, "cached_tokens": 1, "reasoning_tokens": 2}
                 else:
@@ -627,7 +640,7 @@ def correlate_gateway(work, results):
 
 
 def check(lima_home, gateway_binary, recovery_check=False, text_only=False, projected_sha=None, preview_export=None,
-          linux_gateway=None):
+          linux_gateway=None, delivery_check=False):
     assert os.uname().sysname == "Darwin" and os.uname().machine == "arm64"
     if (not lima_home.is_absolute() or not gateway_binary.is_absolute()
             or lima_home != lima_home.resolve() or lima_home == Path.home() / ".lima"
@@ -650,7 +663,7 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
     os.umask(0o077)
     with TemporaryDirectory(prefix="factory-supervised-gw-", dir="/tmp") as temp:
         work = Path(temp)
-        build_worker(work)
+        build_worker(work, with_delivery=delivery_check)
         journal = work / "journal"
         journal.mkdir(mode=0o700)
         config = {"schema_version": 1, "state_root": str(journal), "lima_path": lima,
@@ -659,6 +672,13 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
         base = save(work / "worker.json", config)
         worker = work / "factory-worker"
         recovery = None
+        delivery_report = None
+        if delivery_check:
+            limits = save(work / "delivery-capacity.json", {"schema_version": 1, "host": 1,
+                          "projects": [{"project_id": "project-test", "limit": 1}]})
+            enrolled = json.loads(run(worker, "enroll-capacity", "--config", base, "--limits", limits))
+            config["capacity_sha256"] = enrolled["capacity_sha256"]
+            save(base, config)
         if recovery_check:
             intercept, marker = partition_transport(work, lima)
             config["lima_path"] = str(intercept)
@@ -746,12 +766,25 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
                          else ("success", "denied", "loss" if compartment else "outage", "cap"))
                 if preview_export is not None:
                     modes = ("preview",)
-                results = [exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, state,
-                                    mode, recovery if mode == "partition" else None, text_only=text_only,
-                                    projected_sha=projected_sha, compartment=compartment)
-                           for mode in modes]
-                assert len({item["review"]["callback_id"] for item in results if item["review"]}) == (1 if preview_export else 3)
-                assert len({item["receipt"]["request_digest"] for item in results}) == len(modes)
+                if delivery_check:
+                    probe = runpy.run_path(str(REPO / "scripts/check-delivery-fixture.py"))["DeliveryFixture"]
+                    flow = probe(REPO, work, config, gateway_fixture["free_port"](), save, run)
+
+                    def builder(progress):
+                        return exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool,
+                                        state, "success", text_only=True, projected_sha=projected_sha,
+                                        delivery=flow, progress=progress)
+
+                    results, delivery_report = flow.exercise(builder, lambda: read_pool(pool_dir), guest)
+                    expected_calls = 2
+                else:
+                    results = [exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, state,
+                                        mode, recovery if mode == "partition" else None, text_only=text_only,
+                                        projected_sha=projected_sha, compartment=compartment)
+                               for mode in modes]
+                    expected_calls = 1 if preview_export else 3
+                assert len({item["review"]["callback_id"] for item in results if item["review"]}) == expected_calls
+                assert len({item["receipt"]["request_digest"] for item in results}) == len(results)
                 assert sum(row["amount_micro_usd"] for row in read_pool(pool_dir)["reservations"]) == (0 if preview_export else 2)
                 assert hashlib.sha256((work / "route.yaml").read_bytes()).hexdigest() == route_hash
             correlate_gateway(work, results)
@@ -763,7 +796,10 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
                 with open(preview_export, "xb") as exported:
                     exported.write(payload)
                 assert hashlib.sha256(payload).hexdigest() == results[0]["projected_request"]["reviewed_semantic_sha256"]
-            return {"synthetic_only": True, "host_route_sha256": route_hash, "pool": pool, "results": results}
+            report = {"synthetic_only": True, "host_route_sha256": route_hash, "pool": pool, "results": results}
+            if delivery_check:
+                report["delivery"] = delivery_report
+            return report
         finally:
             guest("rm", "-f", relay)
             guest("rmdir", BRIDGE)
@@ -773,12 +809,12 @@ if __name__ == "__main__":
     option = sys.argv[3:] or [""]
     if (len(sys.argv) not in (3, 4, 5) or
             (len(option) == 2 and option[0] not in ("--preview-public-clamp", "--reviewed-linux-gateway")) or
-            (len(option) == 1 and option[0] not in ("", "--recovery", "--text-only", "--reviewed-provider"))):
-        raise SystemExit("Usage: python3 -I scripts/check-supervised-gateway.py ABS_LIMA_HOME ABS_AGENTGATEWAY [--recovery|--text-only|--reviewed-provider|--preview-public-clamp ABS_EXPORT|--reviewed-linux-gateway ABS_LINUX_BIN]")
+            (len(option) == 1 and option[0] not in ("", "--recovery", "--text-only", "--reviewed-provider", "--delivery"))):
+        raise SystemExit("Usage: python3 -I scripts/check-supervised-gateway.py ABS_LIMA_HOME ABS_AGENTGATEWAY [--recovery|--text-only|--reviewed-provider|--delivery|--preview-public-clamp ABS_EXPORT|--reviewed-linux-gateway ABS_LINUX_BIN]")
     fixture_args = tuple(map(Path, sys.argv[1:3]))
     if option[0] == "--preview-public-clamp":
         receipt = check(*fixture_args, text_only=True, projected_sha="preview", preview_export=option[1])
-    elif option[0] in ("--reviewed-provider", "--reviewed-linux-gateway"):
+    elif option[0] in ("--reviewed-provider", "--reviewed-linux-gateway", "--delivery"):
         with TemporaryDirectory(prefix="factory-price-preview-") as directory:
             export = str(Path(directory).resolve() / "preview.json")
             preflight = check(*fixture_args, text_only=True, projected_sha="preview", preview_export=export)
@@ -786,7 +822,8 @@ if __name__ == "__main__":
             linux = Path(option[1]) if option[0] == "--reviewed-linux-gateway" else None
             if linux is not None and (not linux.is_absolute() or linux != linux.resolve()):
                 raise SystemExit("use the canonical Linux binary path")
-            receipt = check(*fixture_args, text_only=True, projected_sha=projected_sha, linux_gateway=linux)
+            receipt = check(*fixture_args, text_only=True, projected_sha=projected_sha, linux_gateway=linux,
+                            delivery_check=option[0] == "--delivery")
     else:
         receipt = check(*fixture_args, recovery_check=option[0] == "--recovery", text_only=option[0] == "--text-only")
     print(json.dumps(receipt, sort_keys=True))
