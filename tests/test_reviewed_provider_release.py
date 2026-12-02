@@ -8,6 +8,7 @@ import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 release = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/reviewed-provider-release.py"))
 
@@ -86,3 +87,24 @@ class ReviewedReleaseTest(unittest.TestCase):
                 release["transport"](self.work, ip, 18191, 18192)
         with self.assertRaises(ValueError):
             release["transport"](self.work, "8.8.8.8", 18191, 18191)
+
+    def test_terminal_result_requires_the_independently_reserved_callback(self):
+        dispatch = "d" * 64
+        model = "gpt-6.2-sol"
+        usage = {"input_tokens": 3, "output_tokens": 2}
+        response = {"request_id": "fixture-request", "model": model, "usage": usage}
+        row = {"factory.provider_request_id": response["request_id"], "factory.dispatch_id": dispatch,
+               "gen_ai.request.model": model, "gen_ai.response.model": model,
+               "gen_ai.usage.input_tokens": 3, "gen_ai.usage.output_tokens": 2}
+        (self.work / "gateway.log").write_text(json.dumps(row) + "\n")
+        manifest = {"model": model, "observed_model": model, "authorizer": self.bin}
+        pool, terms = self.work / "pool", self.work / "terms.json"
+        with patch("subprocess.check_output") as read:
+            read.return_value = json.dumps({"dispatch_id": dispatch}).encode()
+            trace = release["terminal_trace"](self.work, manifest, response, pool, terms)
+            self.assertEqual(trace["dispatch_id"], dispatch)
+            read.assert_called_once_with([self.bin, "reserved-dispatch", "--state", str(pool),
+                                          "--enrollment", str(terms)], timeout=5)
+            read.return_value = json.dumps({"dispatch_id": "e" * 64}).encode()
+            with self.assertRaisesRegex(ValueError, "reserved callback"):
+                release["terminal_trace"](self.work, manifest, response, pool, terms)

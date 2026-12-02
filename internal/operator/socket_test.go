@@ -121,21 +121,28 @@ func TestOperatorRejectsForeignPeerAndUntrustedFields(t *testing.T) {
 	h := handle(100, func(context.Context, uint32, Request) (contracts.Admission, error) {
 		t.Error("unauthorized or invalid request was dispatched")
 		return contracts.Admission{}, nil
+	}, func(context.Context, string) (contracts.OperatorWorkPage, error) {
+		t.Error("unauthorized or invalid work request was dispatched")
+		return contracts.OperatorWorkPage{}, nil
 	})
 	for _, tc := range []struct {
 		identity peer
+		path     string
 		body     []byte
 		want     int
 	}{
-		{peer{uid: 101, valid: true}, []byte(`{}`), http.StatusForbidden},
-		{peer{uid: 100, valid: false}, []byte(`{}`), http.StatusForbidden},
-		{peer{uid: 100, valid: true}, []byte(`{"schema_version":1,"operation":"cancel","run_id":"run","manifest":{},"actor":100}`), http.StatusBadRequest},
-		{peer{uid: 100, valid: true}, []byte(`{"schema_version":1,"operation":"cancel","run_id":"run","manifest":{},"receipt_path":"local"}`), http.StatusBadRequest},
-		{peer{uid: 100, valid: true}, []byte(`{"schema_version":1,"operation":"cancel","run_id":"run","run_id":"different","manifest":{}}`), http.StatusBadRequest},
-		{peer{uid: 100, valid: true}, bytes.Repeat([]byte("x"), maxWire+1), http.StatusBadRequest},
+		{peer{uid: 101, valid: true}, endpoint, []byte(`{}`), http.StatusForbidden},
+		{peer{uid: 100, valid: false}, endpoint, []byte(`{}`), http.StatusForbidden},
+		{peer{uid: 100, valid: true}, endpoint, []byte(`{"schema_version":1,"operation":"cancel","run_id":"run","manifest":{},"actor":100}`), http.StatusBadRequest},
+		{peer{uid: 100, valid: true}, endpoint, []byte(`{"schema_version":1,"operation":"cancel","run_id":"run","manifest":{},"receipt_path":"local"}`), http.StatusBadRequest},
+		{peer{uid: 100, valid: true}, endpoint, []byte(`{"schema_version":1,"operation":"cancel","run_id":"run","run_id":"different","manifest":{}}`), http.StatusBadRequest},
+		{peer{uid: 101, valid: true}, listEndpoint, []byte(`{"schema_version":1}`), http.StatusForbidden},
+		{peer{uid: 100, valid: true}, listEndpoint, []byte(`{"schema_version":1,"scope":{"repository_id":"foreign"}}`), http.StatusBadRequest},
+		{peer{uid: 100, valid: true}, listEndpoint, []byte(`{"schema_version":1,"after":"../foreign"}`), http.StatusBadRequest},
+		{peer{uid: 100, valid: true}, endpoint, bytes.Repeat([]byte("x"), maxWire+1), http.StatusBadRequest},
 	} {
 		ctx := context.WithValue(t.Context(), peerKey{}, tc.identity)
-		req := httptest.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(tc.body))
+		req := httptest.NewRequestWithContext(ctx, http.MethodPost, tc.path, bytes.NewReader(tc.body))
 		req.Header.Set("Content-Type", "application/json")
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)

@@ -26,16 +26,23 @@ import (
 )
 
 type Controller struct {
-	client      client.Client
-	enrollment  contracts.Enrollment
-	namespaceID string
-	now         func() time.Time
+	client       client.Client
+	enrollment   contracts.Enrollment
+	namespaceID  string
+	installation *Installation
+	now          func() time.Time
 }
 
 // Open uses the trusted operator's loopback evaluation server. Its TCP
 // administration stays within that trust boundary even with an operator socket.
 func Open(ctx context.Context, e contracts.Enrollment) (*Controller, error) {
-	if err := ValidateLocal(ctx, e); err != nil {
+	return OpenInstalled(ctx, e, nil, false)
+}
+
+// OpenInstalled selects the owner-verified installation for this process.
+// enroll permits Init to reserve a new claim after verifying inputs.
+func OpenInstalled(ctx context.Context, e contracts.Enrollment, installation *Installation, enroll bool) (*Controller, error) {
+	if err := ValidateForInstallation(ctx, e, installation); err != nil {
 		return nil, err
 	}
 	c, err := client.DialContext(ctx, client.Options{HostPort: e.TemporalAddress, Namespace: e.Namespace,
@@ -53,13 +60,28 @@ func Open(ctx context.Context, e contracts.Enrollment) (*Controller, error) {
 		c.Close()
 		return nil, contracts.Reject(contracts.CodeInvalid, "registered namespace with at least 72 hours of retention is required")
 	}
-	return &Controller{client: c, enrollment: e, namespaceID: ns.NamespaceInfo.Id, now: time.Now}, nil
+	controller := &Controller{client: c, enrollment: e, namespaceID: ns.NamespaceInfo.Id, installation: installation, now: time.Now}
+	if !enroll {
+		if err := controller.requireOwnership(ctx); err != nil {
+			c.Close()
+			return nil, err
+		}
+	}
+	return controller, nil
 }
 
 func (c *Controller) Close() { c.client.Close() }
 
 // ValidateLocal checks actual Git identity rather than trusting a path or ref alias.
 func ValidateLocal(ctx context.Context, e contracts.Enrollment) error {
+	return ValidateForInstallation(ctx, e, nil)
+}
+
+func ValidateForInstallation(ctx context.Context, e contracts.Enrollment, installation *Installation) error {
+	gitBin := "git"
+	if installation != nil {
+		gitBin = installedGit
+	}
 	if err := e.Validate(e.IssuedAt); err != nil {
 		return err
 	}
@@ -74,11 +96,14 @@ func ValidateLocal(ctx context.Context, e contracts.Enrollment) error {
 	if err != nil {
 		return contracts.WithCause(contracts.CodeInvalid, "repository path cannot be resolved", err)
 	}
-	root, err := git(ctx, repo, "rev-parse", "--show-toplevel")
+	root, err := gitWith(ctx, gitBin, repo, "rev-parse", "--show-toplevel")
 	if err != nil || root != repo {
 		return contracts.Reject(contracts.CodeInvalid, "repository path must resolve to the enrolled Git root")
 	}
-	base, err := git(ctx, repo, "rev-parse", "--verify", "--end-of-options", e.BaseRevision+"^{commit}")
+	if installation != nil && (nested(installation.root, repo) || nested(repo, installation.root)) {
+		return contracts.Reject(contracts.CodeInvalid, "worktree and installation roots must be separate")
+	}
+	base, err := gitWith(ctx, gitBin, repo, "rev-parse", "--verify", "--end-of-options", e.BaseRevision+"^{commit}")
 	if err != nil || base != e.BaseRevision {
 		return contracts.Reject(contracts.CodeConflict, "enrollment must pin a full existing commit object ID")
 	}
@@ -94,7 +119,7 @@ func ValidateLocal(ctx context.Context, e contracts.Enrollment) error {
 					return contracts.Reject(contracts.CodeInvalid, "existing evidence root must be a private directory")
 				}
 			}
-			if _, gitErr := git(ctx, resolved, "rev-parse", "--git-dir"); gitErr == nil {
+			if _, gitErr := gitWith(ctx, gitBin, resolved, "rev-parse", "--git-dir"); gitErr == nil {
 				return contracts.Reject(contracts.CodeInvalid, "evidence must be outside every Git worktree")
 			}
 			dest := filepath.Join(resolved, suffix)
@@ -124,15 +149,38 @@ func nested(parent, child string) bool {
 }
 
 func git(ctx context.Context, repo string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", repo}, args...)...)
+	return gitWith(ctx, "git", repo, args...)
+}
+
+func gitWith(ctx context.Context, binary, repo string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, binary, append([]string{"-C", repo}, args...)...)
 	for _, item := range os.Environ() {
 		if !strings.HasPrefix(item, "GIT_") {
 			cmd.Env = append(cmd.Env, item)
 		}
 	}
-	cmd.Env = append(cmd.Env, "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1")
+	cmd.Env = append(cmd.Env, "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1", "GIT_NO_LAZY_FETCH=1", "GIT_TERMINAL_PROMPT=0", "GIT_ALLOW_PROTOCOL=")
 	out, err := cmd.Output()
 	return strings.TrimSpace(string(out)), err
+}
+
+func (c *Controller) installationID() string {
+	if c.installation == nil {
+		return ""
+	}
+	return c.installation.ID
+}
+
+func (c *Controller) taskQueue() string {
+	return c.enrollment.PollQueue(c.installationID())
+}
+
+func (c *Controller) requireOwnership(ctx context.Context) error {
+	if c.installation == nil {
+		return nil
+	}
+	_, err := c.installation.own(ctx, c.enrollment, c.namespaceID, false)
+	return err
 }
 
 func (c *Controller) checkReceipt(r contracts.EnrollmentReceipt, allowPending bool) error {
@@ -140,7 +188,7 @@ func (c *Controller) checkReceipt(r contracts.EnrollmentReceipt, allowPending bo
 	if err != nil {
 		return err
 	}
-	if r.SchemaVersion != contracts.Version || r.EnrollmentDigest != digest || r.NamespaceID != c.namespaceID || r.WorkflowID != c.enrollment.WorkflowID() {
+	if r.SchemaVersion != contracts.Version || r.EnrollmentDigest != digest || r.NamespaceID != c.namespaceID || r.InstallationID != c.installationID() || r.WorkflowID != c.enrollment.WorkflowID() {
 		return contracts.Reject(contracts.CodeConflict, "receipt does not match enrolled scope, configuration, or namespace")
 	}
 	if r.State == "ACTIVE" && r.RunID != "" {
@@ -154,6 +202,9 @@ func (c *Controller) checkReceipt(r contracts.EnrollmentReceipt, allowPending bo
 
 func (c *Controller) verifyEnrollment(ctx context.Context, r contracts.EnrollmentReceipt) (string, error) {
 	if err := c.checkReceipt(r, true); err != nil {
+		return "", err
+	}
+	if err := c.requireOwnership(ctx); err != nil {
 		return "", err
 	}
 	// Empty RunID is allowed ONLY to reconcile the already persisted bootstrap
@@ -171,7 +222,7 @@ func (c *Controller) verifyEnrollment(ctx context.Context, r contracts.Enrollmen
 		return "", err
 	}
 	digest, err := contracts.Digest(in.Enrollment)
-	if err != nil || digest != r.EnrollmentDigest || in.NamespaceID != r.NamespaceID {
+	if err != nil || digest != r.EnrollmentDigest || in.NamespaceID != r.NamespaceID || in.InstallationID != r.InstallationID {
 		return "", contracts.Reject(contracts.CodeConflict, "existing enrollment history has different immutable input")
 	}
 	return runID, nil
@@ -189,6 +240,9 @@ func (c *Controller) firstInput(ctx context.Context, workflowID, runID, name str
 	start := event.GetWorkflowExecutionStartedEventAttributes()
 	if start == nil || start.GetWorkflowType().GetName() != name || start.GetContinuedExecutionRunId() != "" {
 		return contracts.Reject(contracts.CodeMissingLineage, "workflow lineage is not the admitted initial run")
+	}
+	if c.installation != nil && start.GetTaskQueue().GetName() != c.taskQueue() {
+		return contracts.Reject(contracts.CodeConflict, "history uses a different installed queue")
 	}
 	if len(parent) != 0 {
 		actual := start.GetParentWorkflowExecution()
@@ -219,7 +273,7 @@ func (c *Controller) Init(ctx context.Context, path string) (contracts.Enrollmen
 	if err != nil {
 		return contracts.EnrollmentReceipt{}, err
 	}
-	r := contracts.EnrollmentReceipt{SchemaVersion: contracts.Version, EnrollmentDigest: digest, NamespaceID: c.namespaceID, WorkflowID: e.WorkflowID(), State: "PENDING"}
+	r := contracts.EnrollmentReceipt{SchemaVersion: contracts.Version, EnrollmentDigest: digest, NamespaceID: c.namespaceID, InstallationID: c.installationID(), WorkflowID: e.WorkflowID(), State: "PENDING"}
 	// The caller's receipt is a copy. The immutable bootstrap intent has one
 	// canonical path per enrollment, so choosing another output path cannot
 	// turn missing Temporal history into permission to start again.
@@ -236,8 +290,30 @@ func (c *Controller) Init(ctx context.Context, path string) (contracts.Enrollmen
 	if nested(intentDir, path) {
 		return r, contracts.Reject(contracts.CodeInvalid, "receipt output cannot use the reserved enrollment state directory")
 	}
-	if _, err := git(ctx, outputParent, "rev-parse", "--git-dir"); err == nil {
+	gitBin := "git"
+	if c.installation != nil {
+		gitBin = installedGit
+		if nested(c.installation.root, path) {
+			return r, contracts.Reject(contracts.CodeInvalid, "receipt must be outside the private installation")
+		}
+	}
+	if _, err := gitWith(ctx, gitBin, outputParent, "rev-parse", "--git-dir"); err == nil {
 		return r, contracts.Reject(contracts.CodeInvalid, "receipt must be outside Git worktrees")
+	}
+	canonical := filepath.Join(intentDir, e.WorkflowID()+".json")
+	if c.installation != nil {
+		// Reserve ownership before any caller receipt or Temporal start. If local
+		// intent already exists, missing ownership cannot be replaced.
+		_, canonErr := os.Lstat(canonical)
+		_, receiptErr := os.Lstat(path)
+		allowNew := errors.Is(canonErr, os.ErrNotExist) && errors.Is(receiptErr, os.ErrNotExist)
+		fresh, err := c.installation.own(ctx, e, c.namespaceID, allowNew)
+		if err != nil {
+			return r, err
+		}
+		if !fresh && canonErr != nil {
+			return r, contracts.Reject(contracts.CodeMissingLineage, "existing ownership has no canonical bootstrap intent; reconcile without starting a replacement")
+		}
 	}
 	for _, dir := range []string{e.EvidenceRoot, intentDir} {
 		if err := os.MkdirAll(dir, 0700); err != nil {
@@ -248,7 +324,6 @@ func (c *Controller) Init(ctx context.Context, path string) (contracts.Enrollmen
 			return r, contracts.Reject(contracts.CodeInvalid, "bootstrap state must be a private directory without symlinks")
 		}
 	}
-	canonical := filepath.Join(intentDir, e.WorkflowID()+".json")
 	// Reserve and validate the output path before any start or overwrite.
 	outputCreated, err := createIntent(path, r)
 	if err != nil {
@@ -286,12 +361,12 @@ func (c *Controller) Init(ctx context.Context, path string) (contracts.Enrollmen
 			// unconfirmed launches retain their admission and reconcile later.
 			workflowTimeout = 0
 		}
-		run, err = c.client.ExecuteWorkflow(ctx, client.StartWorkflowOptions{ID: r.WorkflowID, TaskQueue: e.TaskQueue,
+		run, err = c.client.ExecuteWorkflow(ctx, client.StartWorkflowOptions{ID: r.WorkflowID, TaskQueue: c.taskQueue(),
 			WorkflowIDReusePolicy:                    enums.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE,
 			WorkflowIDConflictPolicy:                 enums.WORKFLOW_ID_CONFLICT_POLICY_FAIL,
 			WorkflowExecutionErrorWhenAlreadyStarted: true,
 			WorkflowExecutionTimeout:                 workflowTimeout},
-			workflows.AdmissionWorkflow, workflows.EnrollmentInput{Enrollment: e, NamespaceID: c.namespaceID})
+			workflows.AdmissionWorkflow, workflows.EnrollmentInput{Enrollment: e, NamespaceID: c.namespaceID, InstallationID: c.installationID()})
 		if err == nil {
 			r.RunID = run.GetRunID()
 		} else {
@@ -377,10 +452,12 @@ func (c *Controller) Status(ctx context.Context, r contracts.EnrollmentReceipt, 
 	if result.Error != nil {
 		return contracts.Admission{}, result.Error
 	}
-	a := result.Admission
+	return c.readAdmission(ctx, r, m, result.Admission)
+}
+
+func (c *Controller) readAdmission(ctx context.Context, r contracts.EnrollmentReceipt, m contracts.Manifest, a contracts.Admission) (contracts.Admission, error) {
 	digest, _ := contracts.Digest(m)
-	if a.SchemaVersion != contracts.Version || a.Scope != m.Scope || a.EpochID != m.EpochID || a.TaskID != m.TaskID ||
-		a.SubmissionID != m.SubmissionID || a.RequestDigest != digest || a.Run.WorkflowID != m.WorkflowID() {
+	if !matchesAdmission(m, a, digest) {
 		return a, contracts.Reject(contracts.CodeConflict, "status does not match the requested task and scope")
 	}
 	if a.Run.RunID != "" {
@@ -396,7 +473,7 @@ func (c *Controller) Status(ctx context.Context, r contracts.EnrollmentReceipt, 
 			return a, err
 		}
 		actual, err := contracts.Digest(input)
-		expectedInput := contracts.FixtureInput{Enrollment: c.enrollment, Manifest: m, RequestDigest: digest}
+		expectedInput := contracts.FixtureInput{Enrollment: c.enrollment, Manifest: m, RequestDigest: digest, InstallationID: c.installationID()}
 		if m.ExecuteWorker || m.DeliverCandidate {
 			expectedInput.Admission = &parent
 		}
@@ -417,6 +494,11 @@ func (c *Controller) Status(ctx context.Context, r contracts.EnrollmentReceipt, 
 		return a, contracts.Reject(contracts.CodeMissingLineage, "confirmed state has no pinned child run")
 	}
 	return a, nil
+}
+
+func matchesAdmission(m contracts.Manifest, a contracts.Admission, digest string) bool {
+	return a.SchemaVersion == contracts.Version && a.Scope == m.Scope && a.EpochID == m.EpochID && a.TaskID == m.TaskID &&
+		a.SubmissionID == m.SubmissionID && a.RequestDigest == digest && a.Run.WorkflowID == m.WorkflowID()
 }
 
 func (c *Controller) readProcess(ctx context.Context, input contracts.FixtureInput, a *contracts.Admission) error {

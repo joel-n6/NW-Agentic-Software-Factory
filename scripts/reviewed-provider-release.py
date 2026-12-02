@@ -176,7 +176,7 @@ def terminal_receipt(directory, enrollment):
     return observed.get("native", {}).get("provider_result") or {}
 
 
-def terminal_trace(directory, release, provider_result):
+def terminal_trace(directory, release, provider_result, pool, enrollment_path):
     if not provider_result:
         return {"observed": False}
     entries = []
@@ -195,6 +195,12 @@ def terminal_trace(directory, release, provider_result):
     if usage is not None:
         require(row.get("gen_ai.usage.input_tokens") == usage["input_tokens"]
                 and row.get("gen_ai.usage.output_tokens") == usage["output_tokens"], "terminal usage trace differs")
+    # Correlate the gateway log with the authorizer's independently held grant.
+    # A hold survives lost responses and cannot by itself prove provider dispatch.
+    recorded = NATIVE["decode"](subprocess.check_output(
+        [release["authorizer"], "reserved-dispatch", "--state", str(pool), "--enrollment", str(enrollment_path)],
+        timeout=5))
+    require(recorded == {"dispatch_id": row["factory.dispatch_id"]}, "gateway dispatch differs from reserved callback")
     return {"observed": True, "dispatch_id": row["factory.dispatch_id"], "provider_request_id": provider_result["request_id"],
             "model": model, "usage": usage}
 
@@ -251,7 +257,7 @@ def activate(args):
         finally:
             builder("rm", "-f", RELAY)
             builder("rmdir", bridge)
-    print(json.dumps({"gateway_stopped": True, "trace": terminal_trace(directory, release, terminal)}), flush=True)
+    print(json.dumps({"gateway_stopped": True, "trace": terminal_trace(directory, release, terminal, pool, args.enrollment)}), flush=True)
 
 
 def main():

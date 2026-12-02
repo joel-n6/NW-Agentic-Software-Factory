@@ -30,7 +30,7 @@ func main() {
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
-		fmt.Fprintln(stdout, "Usage: factory <fixture|context|profile|candidate|operator|draft-preflight|draft-observe|validate|enroll|submit|status|cancel|reconcile|evidence|restore-check> [options]")
+		fmt.Fprintln(stdout, "Usage: factory <install|fixture|context|profile|candidate|operator|draft-preflight|draft-observe|validate|enroll|submit|status|cancel|reconcile|evidence|restore-check> [options]")
 		return 0
 	}
 	ctx, cancel := context.WithTimeout(ctx, commandTimeout)
@@ -61,6 +61,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 
 func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 	command := args[0]
+	installation, err := control.RunningInstallation(ctx, "factory")
+	if err != nil {
+		return nil, err
+	}
 	if command == "profile" {
 		return compileProfile(ctx, args[1:], help)
 	}
@@ -78,12 +82,16 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 	flags.Usage = func() {} // Report parse failures as JSON without usage text.
 
 	var opts fixture.Options
-	var enrollmentFile, receiptFile, manifestFile, checkpointFile string
+	var installRoot, installDaemon string
+	var enrollmentFile, receiptFile, manifestFile, checkpointFile, candidateRoot string
 	var contextConfigFile, contextRequestFile string
 	switch command {
 	case "context":
 		flags.StringVar(&contextConfigFile, "config", "", "Operator-reviewed role, Git pins, source paths, and read grants JSON")
 		flags.StringVar(&contextRequestFile, "request", "", "Context query and source selection JSON")
+	case "install":
+		flags.StringVar(&installRoot, "root", "", "Existing empty owner-only installation directory")
+		flags.StringVar(&installDaemon, "factoryd", "", "Absolute trusted factoryd executable from the same release")
 	case "fixture":
 		flags.StringVar(&opts.Directory, "dir", "", "Absolute path to a new or empty directory outside Git checkouts")
 		flags.StringVar(&opts.ObjectFormat, "object-format", "", "Git object format: sha1 or sha256 (default: current checkout or sha256)")
@@ -92,6 +100,7 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 	case "validate", "enroll", "submit", "status", "cancel", "reconcile", "evidence", "restore-check":
 		if command == "restore-check" {
 			flags.StringVar(&checkpointFile, "checkpoint", "", "Saved successful status from an independent recovery record")
+			flags.StringVar(&candidateRoot, "candidate-root", "", "Absolute managed snapshot root for delivery restores")
 		}
 		flags.StringVar(&enrollmentFile, "enrollment", "", "Path to the enrollment JSON")
 		if command != "validate" {
@@ -130,6 +139,12 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 		}
 		return factorycontext.Assemble(ctx, cfg, req)
 	}
+	if command == "install" {
+		if installation != nil {
+			return nil, contracts.Reject(contracts.CodeConflict, "use the standalone release binary to initialize a separate installation")
+		}
+		return control.Install(ctx, installRoot, installDaemon)
+	}
 	if command == "fixture" {
 		return fixture.Create(ctx, opts)
 	}
@@ -159,7 +174,7 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 			return nil, err
 		}
 	case "restore-check":
-		if err := control.ValidateRestoreRoute(enrollment, manifest); err != nil {
+		if err := control.ValidateRestoreRoute(enrollment, manifest, candidateRoot); err != nil {
 			return nil, err
 		}
 	case "status", "cancel", "reconcile", "evidence":
@@ -168,7 +183,7 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 		}
 	}
 	if command == "validate" {
-		if err := control.ValidateLocal(ctx, enrollment); err != nil {
+		if err := control.ValidateForInstallation(ctx, enrollment, installation); err != nil {
 			return nil, err
 		}
 		return struct {
@@ -186,7 +201,7 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 			return nil, err
 		}
 	}
-	controller, err := control.Open(ctx, enrollment)
+	controller, err := control.OpenInstalled(ctx, enrollment, installation, command == "enroll")
 	if err != nil {
 		return nil, err
 	}
@@ -200,7 +215,7 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 		if err := jsoninput.Load(checkpointFile, &saved); err != nil {
 			return nil, err
 		}
-		return controller.CheckRestore(ctx, receipt, manifest, saved)
+		return controller.CheckRestore(ctx, receipt, manifest, saved, candidateRoot)
 	case "submit":
 		return controller.Submit(ctx, receipt, manifest)
 	case "status":

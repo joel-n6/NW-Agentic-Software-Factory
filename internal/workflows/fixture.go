@@ -17,14 +17,26 @@ const (
 	FixtureWorkflow       = "factory.fixture.v1"
 	SubmitUpdate          = "submit"
 	StatusQuery           = "status"
+	AdmissionListQuery    = "admissions"
 	WriteEvidenceActivity = "factory.write-evidence.v1"
 )
 
 // EnrollmentInput is immutable bootstrap context, also checked against the
 // first history event during enrollment reconciliation.
 type EnrollmentInput struct {
-	Enrollment  contracts.Enrollment `json:"enrollment"`
-	NamespaceID string               `json:"namespace_id"`
+	Enrollment     contracts.Enrollment `json:"enrollment"`
+	NamespaceID    string               `json:"namespace_id"`
+	InstallationID string               `json:"installation_id,omitempty"`
+}
+
+type AdmissionListItem struct {
+	Manifest  contracts.Manifest  `json:"manifest"`
+	Admission contracts.Admission `json:"admission"`
+}
+
+type AdmissionListResult struct {
+	Items     []AdmissionListItem `json:"items"`
+	NextAfter string              `json:"next_after,omitempty"`
 }
 
 type StatusResult struct {
@@ -45,10 +57,14 @@ func rejected(err error) error {
 // and a lost client reply cannot dispatch another copy of the same submission.
 func Admission(ctx workflow.Context, in EnrollmentInput) error {
 	e := in.Enrollment
+	if !matchesInstalledQueue(ctx, e, in.InstallationID) {
+		return rejected(contracts.Reject(contracts.CodeConflict, "admission is outside its installed task queue"))
+	}
 	if err := e.Validate(workflow.Now(ctx)); err != nil {
 		return rejected(err)
 	}
 	records := make(map[string]*contracts.Admission)
+	manifests := make(map[string]contracts.Manifest)
 	inFlight := 0
 	lookup := func(m contracts.Manifest) (contracts.Admission, error) {
 		if err := m.Validate(e, m.IssuedAt); err != nil {
@@ -77,6 +93,22 @@ func Admission(ctx workflow.Context, in EnrollmentInput) error {
 			return StatusResult{}, err
 		}
 		return StatusResult{Admission: a}, nil
+	}); err != nil {
+		return err
+	}
+	if err := workflow.SetQueryHandler(ctx, AdmissionListQuery, func(after string) (AdmissionListResult, error) {
+		page := AdmissionListResult{Items: make([]AdmissionListItem, 0, contracts.OperatorPageSize)}
+		for _, id := range workflow.DeterministicKeys(records) {
+			if id <= after {
+				continue
+			}
+			if len(page.Items) == contracts.OperatorPageSize {
+				page.NextAfter = page.Items[len(page.Items)-1].Admission.SubmissionID
+				break
+			}
+			page.Items = append(page.Items, AdmissionListItem{Manifest: manifests[id], Admission: *records[id]})
+		}
+		return page, nil
 	}); err != nil {
 		return err
 	}
@@ -116,15 +148,16 @@ func Admission(ctx workflow.Context, in EnrollmentInput) error {
 			r.AttemptID = contracts.DeliveryAttemptID
 		}
 		records[m.SubmissionID] = r
+		manifests[m.SubmissionID] = m
 		inFlight++
 		options := workflow.ChildWorkflowOptions{
-			WorkflowID: r.Run.WorkflowID, TaskQueue: e.TaskQueue,
+			WorkflowID: r.Run.WorkflowID, TaskQueue: e.PollQueue(in.InstallationID),
 			WorkflowIDReusePolicy:    enums.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE,
 			ParentClosePolicy:        enums.PARENT_CLOSE_POLICY_TERMINATE,
 			WorkflowExecutionTimeout: 3 * time.Minute,
 		}
 		name := FixtureWorkflow
-		input := contracts.FixtureInput{Enrollment: e, Manifest: m, RequestDigest: digest}
+		input := contracts.FixtureInput{Enrollment: e, Manifest: m, RequestDigest: digest, InstallationID: in.InstallationID}
 		if m.ExecuteWorker || m.DeliverCandidate {
 			parent := workflow.GetInfo(ctx).WorkflowExecution
 			input.Admission = &contracts.RunRef{WorkflowID: parent.ID, RunID: parent.RunID}
@@ -192,6 +225,9 @@ func Admission(ctx workflow.Context, in EnrollmentInput) error {
 // Fixture models only a deterministic wait and idempotent local evidence write.
 // It does not launch a process, run Git hooks, call a model or modify a target.
 func Fixture(ctx workflow.Context, in contracts.FixtureInput) (contracts.Artifact, error) {
+	if !matchesInstalledQueue(ctx, in.Enrollment, in.InstallationID) {
+		return contracts.Artifact{}, rejected(contracts.Reject(contracts.CodeConflict, "fixture is outside its installed task queue"))
+	}
 	if err := in.Manifest.Validate(in.Enrollment, in.Manifest.IssuedAt); err != nil {
 		return contracts.Artifact{}, rejected(err)
 	}
@@ -217,4 +253,8 @@ func Fixture(ctx workflow.Context, in contracts.FixtureInput) (contracts.Artifac
 		EvidenceRoot: in.Enrollment.EvidenceRoot, Document: doc,
 	}).Get(ctx, &artifact)
 	return artifact, err
+}
+
+func matchesInstalledQueue(ctx workflow.Context, e contracts.Enrollment, id string) bool {
+	return id == "" || (contracts.IsDigest(id) && workflow.GetInfo(ctx).TaskQueueName == e.PollQueue(id))
 }

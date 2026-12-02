@@ -31,7 +31,7 @@ func main() {
 
 func run(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: factory-spend-authz <init|serve|serve-pending> --state DIRECTORY [options]")
+		return errors.New("usage: factory-spend-authz <init|serve|serve-pending|reserved-dispatch> --state DIRECTORY [options]")
 	}
 	action := args[0]
 	fs := flag.NewFlagSet(action, flag.ContinueOnError)
@@ -62,6 +62,22 @@ func run(ctx context.Context, args []string) error {
 			return err
 		}
 		return serve(ctx, *address, handler, "", nil)
+	case "reserved-dispatch":
+		config := fs.String("enrollment", "", "Private reviewed launch terms and host route digest")
+		if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 || *state == "" || *config == "" {
+			return errors.New("supply the private state and enrollment")
+		}
+		enrollment, err := spend.LoadPendingEnrollment(*config)
+		if err != nil {
+			return err
+		}
+		dispatch, err := spend.ReservedDispatch(ctx, *state, enrollment)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(struct {
+			DispatchID string `json:"dispatch_id"`
+		}{dispatch})
 	case "serve-pending":
 		config := fs.String("enrollment", "", "Private reviewed launch terms and host route digest")
 		address := fs.String("listen", "127.0.0.1:0", "IPv4 loopback listen address")

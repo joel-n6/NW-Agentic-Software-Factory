@@ -15,8 +15,12 @@ import (
 
 func operatorCommand(ctx context.Context, args []string, help io.Writer) (any, error) {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
-		fmt.Fprintln(help, "Usage: factory operator <status|cancel|reconcile|clarify|approve|request-changes> --socket ABS --manifest FILE --run-id CHILD_RUN_ID")
+		fmt.Fprintln(help, "Usage: factory operator list --socket ABS [--after SUBMISSION_ID]")
+		fmt.Fprintln(help, "       factory operator <status|cancel|reconcile|clarify|approve|request-changes> --socket ABS --manifest FILE --run-id CHILD_RUN_ID")
 		return nil, flag.ErrHelp
+	}
+	if args[0] == "list" {
+		return operatorList(ctx, args[1:], help)
 	}
 	request := operator.Request{SchemaVersion: contracts.Version, Operation: args[0]}
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
@@ -69,4 +73,25 @@ func operatorCommand(ctx context.Context, args []string, help io.Writer) (any, e
 		request.Clarification = &reply
 	}
 	return operator.Call(ctx, socket, request)
+}
+
+func operatorList(ctx context.Context, args []string, help io.Writer) (contracts.OperatorWorkPage, error) {
+	flags := flag.NewFlagSet("list", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	flags.Usage = func() {}
+	var socket, after string
+	flags.StringVar(&socket, "socket", "", "Absolute owner-only operator socket")
+	flags.StringVar(&after, "after", "", "Continue after a submission ID from the previous work page")
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			flags.SetOutput(help)
+			flags.PrintDefaults()
+			return contracts.OperatorWorkPage{}, err
+		}
+		return contracts.OperatorWorkPage{}, contracts.Reject(contracts.CodeInvalid, err.Error())
+	}
+	if flags.NArg() != 0 || socket == "" {
+		return contracts.OperatorWorkPage{}, contracts.Reject(contracts.CodeInvalid, "operator list requires an enrolled owner socket")
+	}
+	return operator.List(ctx, socket, after)
 }

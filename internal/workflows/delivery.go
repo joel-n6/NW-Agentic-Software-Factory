@@ -9,12 +9,13 @@ import (
 )
 
 const (
-	DeliveryWorkflow            = "factory.delivery.v1"
-	DeliveryActivity            = "factory.delivery-step.v1"
-	DeliveryStatusQuery         = "delivery-status"
-	DeliveryDecisionUpdate      = "delivery-decision"
-	DeliveryClarificationUpdate = "delivery-clarification"
-	DeliveryControlSignal       = "delivery-control"
+	DeliveryWorkflow              = "factory.delivery.v1"
+	DeliveryActivity              = "factory.delivery-step.v1"
+	DeliveryStatusQuery           = "delivery-status"
+	DeliveryDecisionUpdate        = "delivery-decision"
+	DeliveryControlSignal         = "delivery-control"
+	DeliveryDecisionDeadlineQuery = "delivery-decision-deadline"
+	DeliveryClarificationUpdate   = "delivery-clarification"
 )
 
 // Delivery drives a bounded attempt followed by at most one explicitly
@@ -29,7 +30,7 @@ func Delivery(ctx workflow.Context, in contracts.FixtureInput) (contracts.Delive
 	parent := info.ParentWorkflowExecution
 	if in.Admission == nil || parent == nil || parent.ID != in.Enrollment.WorkflowID() ||
 		parent.ID != in.Admission.WorkflowID || parent.RunID == "" || parent.RunID != in.Admission.RunID ||
-		info.TaskQueueName != in.Enrollment.TaskQueue || info.WorkflowExecution.ID != m.WorkflowID() ||
+		info.TaskQueueName != in.Enrollment.PollQueue(in.InstallationID) || info.WorkflowExecution.ID != m.WorkflowID() ||
 		(info.FirstRunID != "" && info.FirstRunID != info.WorkflowExecution.RunID) {
 		return contracts.DeliveryResult{}, rejected(contracts.Reject(contracts.CodeConflict, "delivery is outside its pinned initial admission"))
 	}
@@ -76,6 +77,15 @@ func Delivery(ctx workflow.Context, in contracts.FixtureInput) (contracts.Delive
 	})
 	if err := workflow.SetQueryHandler(ctx, DeliveryStatusQuery, func() (contracts.DeliveryProgress, error) {
 		return progress, nil
+	}); err != nil {
+		return contracts.DeliveryResult{}, err
+	}
+	if err := workflow.SetQueryHandler(ctx, DeliveryDecisionDeadlineQuery, func(callSHA256, evidenceSHA256 string) (time.Time, error) {
+		if progress.State != "WAITING_DECISION" || decision != nil || cancelled || progress.Receipt == nil ||
+			progress.Receipt.CallSHA256 != callSHA256 || progress.Receipt.EvidenceSHA256 != evidenceSHA256 {
+			return time.Time{}, nil
+		}
+		return deadline, nil
 	}); err != nil {
 		return contracts.DeliveryResult{}, err
 	}
