@@ -18,14 +18,17 @@ MCP revision `2025-06-18`. [Agentgateway 1.8.0 release](https://github.com/agent
 - A signed fixture JWT binds the expected audience, project, role, run and
   attempt. Native MCP policy filters discovery and authorizes each fixed tool
   call or resource read. A caller with other project, role, run or attempt
-  claims sees an empty tool list and cannot invoke the tool. The configured
-  upstream may still initialize for discovery. Wrong audience, expiry and a
-  different route are rejected at HTTP ingress.
+  claims receives empty tool and resource lists. Its calls and reads stop
+  before reaching the upstream. The configured upstream may still initialize
+  for discovery. Wrong audience, expiry and a different route are rejected
+  at HTTP ingress.
 - Native MCP expression guardrails reject a foreign resource argument,
   missing required field, wrong type and extra field with `isError: true`.
   Those calls add no upstream requests. HTTP credential denials and MCP
   denials are checked separately. A synthetic upstream 503 produces no
-  success or retry. The upstream sees only its own generated credential.
+  success or retry. The upstream's Authorization header carries its own
+  generated credential. The check searches the received request line, every
+  header and the body for all minted inbound bearers.
 - Replacing the configured grant and restarting the gateway refuses the old
   JWT's calls to a previously discovered tool. A newly enrolled fixture grant
   still reads the fixed resource. The fixture observes schema drift on fresh

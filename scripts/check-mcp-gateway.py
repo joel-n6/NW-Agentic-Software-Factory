@@ -46,9 +46,15 @@ def canonical(value):
 def issuer(root):
     key = root / "fixture-key.pem"
     issued = []
-    subprocess.run(["/usr/bin/openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048",
-                    "-pkeyopt", "rsa_keygen_pubexp:65537", "-out", key], check=True, capture_output=True, timeout=10)
-    modulus = subprocess.check_output(["/usr/bin/openssl", "rsa", "-in", key, "-noout", "-modulus"], timeout=5)
+    env = GATEWAY["local_environment"](root)
+
+    def openssl(*args, data=None):
+        return subprocess.run(["/usr/bin/openssl", *args], cwd=root, env=env, input=data,
+                              check=True, capture_output=True, timeout=10).stdout
+
+    openssl("genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048",
+            "-pkeyopt", "rsa_keygen_pubexp:65537", "-out", key)
+    modulus = openssl("rsa", "-in", key, "-noout", "-modulus")
     (root / "jwks.json").write_bytes(canonical({"keys": [{"kty": "RSA", "alg": "RS256", "use": "sig",
         "kid": "fixture", "n": encode(bytes.fromhex(modulus.decode().strip().split("=", 1)[1])), "e": "AQAB"}]}))
 
@@ -58,8 +64,7 @@ def issuer(root):
                   "iat": now - 5, "exp": now + 180, "project": "fixture-project", "role": "reader",
                   "run": "fixture-run", "attempt": "fixture-attempt", **overrides}
         body = ".".join(encode(canonical(value)) for value in ({"alg": "RS256", "kid": "fixture"}, claims))
-        signature = subprocess.check_output(["/usr/bin/openssl", "dgst", "-sha256", "-sign", key],
-                                            input=body.encode(), timeout=5)
+        signature = openssl("dgst", "-sha256", "-sign", key, data=body.encode())
         bearer = f"{body}.{encode(signature)}"
         issued.append(bearer)
         return bearer
@@ -68,16 +73,29 @@ def issuer(root):
 
 
 class Upstream(GATEWAY["FixtureHandler"]):
-    def do_GET(self):
-        self.reply(405)
-
-    def do_POST(self):
+    def accepted_transport(self, body):
+        fields = [self.raw_requestline, body]
+        fields.extend(f"{name}: {value}".encode("latin-1") for name, value in self.headers.raw_items())
+        if any(bearer.encode() in field for bearer in self.server.inbound for field in fields):
+            self.server.forwarded_bearer = True
+            self.reply(400)
+            return False
         if self.path != "/mcp" or self.headers.get("Origin") is not None or \
                 self.headers.get_all("Authorization") != [f"Bearer {self.server.key}"]:
             self.server.bad_credentials += 1
             self.reply(403)
+            return False
+        return True
+
+    def do_GET(self):
+        if self.accepted_transport(self.read_body()):
+            self.reply(405)
+
+    def do_POST(self):
+        body = self.read_body()
+        if not self.accepted_transport(body):
             return
-        request = json.loads(self.read_body())
+        request = json.loads(body)
         method, params = request["method"], request.get("params", {})
         self.server.methods.append(method)
         if self.server.outage and method == "tools/call":
@@ -106,9 +124,10 @@ class Upstream(GATEWAY["FixtureHandler"]):
 
 
 @contextmanager
-def upstream(key):
+def upstream(key, inbound):
     with HTTPServer(("127.0.0.1", 0), Upstream) as server:
         server.key, server.schema, server.methods, server.bad_credentials = key, TOOL_SCHEMA, [], 0
+        server.inbound, server.forwarded_bearer = inbound, False
         server.outage = False
         server.initializers = set()
         thread = Thread(target=server.serve_forever, daemon=True)
@@ -217,13 +236,17 @@ def exercise(port, server, mint, good_token):
     require(rejected(client.rpc("resources/read", {"uri": "fixture://peer"})), "foreign resource did not reject")
     require(prior == (server.methods.count("tools/call"), server.methods.count("resources/read")),
             "a denied invocation reached the upstream")
-    authorized_calls = server.methods.count("tools/call")
+    authorized_calls = server.methods.count("tools/call"), server.methods.count("resources/read")
     for claims in ({"project": "peer"}, {"role": "reviewer"}, {"run": "peer-run"}, {"attempt": "peer-attempt"}):
         other = Client(port, mint(**claims))
         other.initialize()
         expect_tools(other, [])
+        status, resources = other.rpc("resources/list")
+        require(status == 200 and resources["result"]["resources"] == [], "foreign claims saw resource discovery")
         require(rejected(invoke(other, {"resource": URI})), "foreign claim called the cached tool identity")
-    require(server.methods.count("tools/call") == authorized_calls, "foreign claims reached the fixed tool")
+        require(rejected(other.rpc("resources/read", {"uri": URI})), "foreign claim read the fixed resource")
+    require((server.methods.count("tools/call"), server.methods.count("resources/read")) == authorized_calls,
+            "foreign claims reached the fixed tool or resource")
     old_count = len(server.methods)
     for claims in ({"aud": "peer-mcp"}, {"exp": int(time.time()) - 300}):
         require(Client(port, mint(**claims)).rpc("tools/list")[0] in (401, 403), "invalid bearer was not rejected over HTTP")
@@ -267,7 +290,7 @@ def main():
         mint, tokens = issuer(root)
         key = secrets.token_urlsafe(32)
         good_token = mint()
-        with upstream(key) as server:
+        with upstream(key, tokens) as server:
             port = GATEWAY["free_port"]()
             route = root / "mcp.yaml"
             write_route(route, port, server.server_port, key, "current")
@@ -292,6 +315,7 @@ def main():
                 require(not rejected(invoke(new, {"resource": URI})), "current replacement grant could not read")
             verify_audit(root / "gateway.log", tokens, key)
             require(server.bad_credentials == 0, "upstream received anything other than its dedicated fixture credential")
+            require(not server.forwarded_bearer, "inbound bearer escaped into an upstream request")
             initialized = sorted(server.initializers)
             require(initialized == [VERSION], "gateway upstream initialize version changed")
         print(json.dumps({"engine": "Agentgateway 1.8.0", "mcp_protocol": VERSION, "upstream_initialize_versions": initialized,
@@ -299,6 +323,7 @@ def main():
                           "fixed_tool_and_resource": True, "arguments_denied_before_upstream": True,
                           "foreign_claims_wrong_audience_expiry_denied": True, "replaced_grant_denied_after_restart": True,
                           "schema_drift_visible_to_fixture": True, "outage_no_retry": True,
+                          "inbound_bearer_absent_from_upstream_requests": True,
                           "separate_upstream_auth_and_redacted_audit": True}, sort_keys=True))
 
 
