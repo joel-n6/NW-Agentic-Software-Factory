@@ -8,7 +8,10 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/lima"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/jsoninput"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/policy"
 )
 
 func TestMalformedCommandsCannotContactRunner(t *testing.T) {
@@ -43,7 +46,7 @@ func TestDoctorRejectsSharedStateBeforeRunnerProbe(t *testing.T) {
 		t.Fatal(err)
 	}
 	configFile := filepath.Join(dir, "config.json")
-	data, err := json.Marshal(config{SchemaVersion: 1, StateRoot: state, LimaPath: "/missing-lima", LimaHome: filepath.Join(dir, "lima"), Instance: "test"})
+	data, err := json.Marshal(lima.WorkerConfig{SchemaVersion: 1, StateRoot: state, LimaPath: "/missing-lima", LimaHome: filepath.Join(dir, "lima"), Instance: "test"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,11 +74,11 @@ func TestStateRootsMustBeDisjointIncludingAliases(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, pair := range [][2]string{{state, state}, {state, alias}, {dir, state}, {state, dir}} {
-		if separateStateRoots(pair[0], pair[1]) == nil {
+		if lima.SeparateStateRoots(pair[0], pair[1]) == nil {
 			t.Fatal("accepted overlapping worker and VM state")
 		}
 	}
-	if err := separateStateRoots(state, filepath.Join(dir, "lima")); err != nil {
+	if err := lima.SeparateStateRoots(state, filepath.Join(dir, "lima")); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -87,7 +90,7 @@ func TestCapacityEnrollmentDoesNotContactLima(t *testing.T) {
 		t.Fatal(err)
 	}
 	configPath, limitsPath := filepath.Join(dir, "config.json"), filepath.Join(dir, "limits.json")
-	data, err := json.Marshal(config{SchemaVersion: 1, StateRoot: state, LimaPath: "/missing-lima", LimaHome: filepath.Join(dir, "lima"), Instance: "test"})
+	data, err := json.Marshal(lima.WorkerConfig{SchemaVersion: 1, StateRoot: state, LimaPath: "/missing-lima", LimaHome: filepath.Join(dir, "lima"), Instance: "test"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,5 +135,27 @@ func TestCapacityEnrollmentDoesNotContactLima(t *testing.T) {
 	var failure contracts.Error
 	if err := json.Unmarshal(stderr.Bytes(), &failure); err != nil || failure.Code != contracts.CodeConflict {
 		t.Fatalf("expected capacity pin conflict: %s", stderr.String())
+	}
+}
+
+func TestNativeGrantCannotSelectDeterministicWorker(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "operator.json")
+	data, err := json.Marshal(config{ManagedGrant: &policy.Grant{GrantID: "reviewed"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	var native config
+	if err := jsoninput.Load(path, &native); err != nil || native.ManagedGrant == nil {
+		t.Fatalf("native grant was lost on read: %v", err)
+	}
+	if _, err := bindWorkerEnrollment(path, native, lima.Identity{}, ""); err == nil {
+		t.Fatal("doctor accepted a native grant for deterministic enrollment")
+	}
+	var deterministic lima.WorkerConfig
+	if err := jsoninput.Load(path, &deterministic); err == nil {
+		t.Fatal("deterministic poller accepted a native grant")
 	}
 }
