@@ -388,6 +388,8 @@ func (c *Controller) Status(ctx context.Context, r contracts.EnrollmentReceipt, 
 		name := workflows.FixtureWorkflow
 		if m.ExecuteWorker {
 			name = workflows.ProcessFixtureWorkflow
+		} else if m.DeliverCandidate {
+			name = workflows.DeliveryWorkflow
 		}
 		parent := contracts.RunRef{WorkflowID: r.WorkflowID, RunID: r.RunID}
 		if err := c.firstInput(ctx, a.Run.WorkflowID, a.Run.RunID, name, &input, parent); err != nil {
@@ -395,7 +397,7 @@ func (c *Controller) Status(ctx context.Context, r contracts.EnrollmentReceipt, 
 		}
 		actual, err := contracts.Digest(input)
 		expectedInput := contracts.FixtureInput{Enrollment: c.enrollment, Manifest: m, RequestDigest: digest}
-		if m.ExecuteWorker {
+		if m.ExecuteWorker || m.DeliverCandidate {
 			expectedInput.Admission = &parent
 		}
 		expected, _ := contracts.Digest(expectedInput)
@@ -404,6 +406,10 @@ func (c *Controller) Status(ctx context.Context, r contracts.EnrollmentReceipt, 
 		}
 		if m.ExecuteWorker {
 			if err := c.readProcess(ctx, input, &a); err != nil {
+				return a, err
+			}
+		} else if m.DeliverCandidate {
+			if err := c.readDelivery(ctx, input, &a); err != nil {
 				return a, err
 			}
 		}
@@ -524,7 +530,10 @@ func (c *Controller) readEvidence(ctx context.Context, m contracts.Manifest, a c
 	}
 	documentProcess, processErr := contracts.Digest(doc.Process)
 	expectedProcess, _ := contracts.Digest(a.Process)
-	if doc.BaseRevision != m.BaseRevision || doc.Message != m.Message || processErr != nil || documentProcess != expectedProcess {
+	documentDelivery, deliveryErr := contracts.Digest(doc.Delivery)
+	expectedDelivery, _ := contracts.Digest(a.Delivery)
+	if doc.BaseRevision != m.BaseRevision || doc.Message != m.Message || processErr != nil || documentProcess != expectedProcess ||
+		deliveryErr != nil || documentDelivery != expectedDelivery {
 		return doc, contracts.Reject(contracts.CodeConflict, "evidence contents differ from the admitted task")
 	}
 	return doc, nil

@@ -1,0 +1,127 @@
+package control
+
+import (
+	"context"
+	"time"
+
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/lima"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/worker"
+)
+
+// ClampDeliveryConfig enrolls one reviewed, public single-file fixture. The
+// native plan and exact OPA authorization remain per-launch approvals.
+type ClampDeliveryConfig struct {
+	SchemaVersion  int                    `json:"schema_version"`
+	CandidateRoot  string                 `json:"candidate_root"`
+	PlansRoot      string                 `json:"plans_root"`
+	Native         lima.WorkerConfig      `json:"native_worker"`
+	Verifier       lima.WorkerConfig      `json:"verifier_worker"`
+	NativeTarget   contracts.WorkerTarget `json:"native_target"`
+	VerifierTarget contracts.WorkerTarget `json:"verifier_target"`
+}
+
+func (v ClampDeliveryConfig) bind(e contracts.Enrollment) (contracts.Enrollment, error) {
+	wantScope := contracts.Scope{ProjectID: "project-test", RepositoryID: "project", SourceID: "fixture"}
+	if v.SchemaVersion != contracts.Version || e.Scope != wantScope || e.Worker != nil ||
+		!v.Native.ReviewedGateway || v.Native.SyntheticGateway ||
+		v.Native.NativeProfileSHA256 != lima.ReviewedNativeProfileSHA256() ||
+		v.Verifier.NativeProfileSHA256 != "" || v.Verifier.SyntheticGateway || v.Verifier.ReviewedGateway ||
+		v.Native.StateRoot != v.Verifier.StateRoot || v.Native.CapacitySHA256 != v.Verifier.CapacitySHA256 ||
+		!contracts.IsDigest(v.Native.CapacitySHA256) || v.NativeTarget.Validate() != nil || v.VerifierTarget.Validate() != nil ||
+		v.NativeTarget.CapacitySHA256 != v.Native.CapacitySHA256 || v.VerifierTarget.CapacitySHA256 != v.Verifier.CapacitySHA256 ||
+		v.NativeTarget.JournalID != v.VerifierTarget.JournalID || v.NativeTarget.RunnerID == v.VerifierTarget.RunnerID {
+		return e, contracts.Reject(contracts.CodeConflict, "delivery requires the fixed reviewed builder, keyless verifier, and shared capacity pin")
+	}
+	for _, c := range []lima.WorkerConfig{v.Native, v.Verifier} {
+		if err := c.Validate(); err != nil {
+			return e, err
+		}
+	}
+	roots := []string{v.Native.StateRoot, v.CandidateRoot, v.PlansRoot, e.RepositoryPath, e.EvidenceRoot}
+	for i, a := range roots {
+		if i < 3 {
+			if err := worker.ValidateRoot(a); err != nil {
+				return e, err
+			}
+		}
+		for _, b := range roots[i+1:] {
+			if err := lima.SeparateStateRoots(a, b); err != nil {
+				return e, err
+			}
+		}
+	}
+	if err := worker.ValidateCapacitySelection(v.Native.StateRoot, v.Native.CapacitySHA256); err != nil {
+		return e, err
+	}
+	id, err := worker.JournalID(v.Native.StateRoot)
+	if err != nil {
+		return e, err
+	}
+	if id != v.NativeTarget.JournalID {
+		return e, contracts.Reject(contracts.CodeConflict, "registered delivery journal identity changed")
+	}
+	digest, err := contracts.Digest(v)
+	if err != nil {
+		return e, err
+	}
+	target := contracts.DeliveryTarget{ConfigSHA256: digest}
+	if e.Delivery != nil && *e.Delivery != target {
+		return e, contracts.Reject(contracts.CodeConflict, "reviewed delivery config differs from enrollment")
+	}
+	e.Delivery = &target
+	e.TaskQueue = contracts.ExpectedDeliveryTaskQueue(e.EvidenceRoot, e.Scope, target)
+	return e, e.Validate(e.IssuedAt)
+}
+
+// BindClampDelivery validates the exact reviewed configuration and produces a
+// candidate enrollment. The operator still uses normal factory enrollment.
+func BindClampDelivery(e contracts.Enrollment, cfg ClampDeliveryConfig) (contracts.Enrollment, error) {
+	if e.Delivery != nil {
+		return e, contracts.Reject(contracts.CodeConflict, "delivery binding requires a fresh enrollment")
+	}
+	return cfg.bind(e)
+}
+
+func (c *Controller) ServeClampDelivery(ctx context.Context, cfg ClampDeliveryConfig) error {
+	bound, err := cfg.bind(c.enrollment)
+	if err != nil {
+		return err
+	}
+	if c.enrollment.Delivery == nil || c.enrollment.TaskQueue != bound.TaskQueue {
+		return contracts.Reject(contracts.CodeConflict, "delivery config cannot select an existing queue")
+	}
+	startup, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	journal, err := worker.JournalID(cfg.Native.StateRoot)
+	if err != nil {
+		return err
+	}
+	bindTarget := func(cfg lima.WorkerConfig) (contracts.WorkerTarget, error) {
+		identity, err := cfg.Runner().Identity(startup)
+		if err != nil {
+			return contracts.WorkerTarget{}, err
+		}
+		return contracts.WorkerTarget{RunnerID: identity.RunnerID, BootID: identity.BootID,
+			JournalID: journal, CapacitySHA256: cfg.CapacitySHA256}, nil
+	}
+	native, err := bindTarget(cfg.Native)
+	if err != nil {
+		return err
+	}
+	verify, err := bindTarget(cfg.Verifier)
+	if err != nil {
+		return err
+	}
+	cancel()
+	if native != cfg.NativeTarget || verify != cfg.VerifierTarget {
+		return contracts.Reject(contracts.CodeConflict, "current runner, boot or journal differs from delivery enrollment")
+	}
+	// Persisted requests still require the exact observed runner and boot.
+	// A different boot can report uncertainty but cannot replace a lease.
+	return c.ServeDelivery(ctx, bound.Delivery.ConfigSHA256, ClampDelivery{
+		Enrollment: c.enrollment, CandidateRoot: cfg.CandidateRoot,
+		Verifier: cfg.Verifier, VerificationTarget: verify,
+		Builder: clampNative{config: cfg.Native, target: native, plans: cfg.PlansRoot},
+	})
+}
