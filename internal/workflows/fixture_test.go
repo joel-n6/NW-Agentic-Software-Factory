@@ -145,6 +145,18 @@ func TestAdmissionRejectsNewIdentityAtCapacity(t *testing.T) {
 	}, time.Second)
 	executeAdmission(t, env, e)
 
+	var page workflows.AdmissionListResult
+	encoded, err := env.QueryWorkflow(workflows.AdmissionListQuery, "")
+	if err != nil || encoded.Get(&page) != nil || len(page.Items) != contracts.OperatorPageSize || page.NextAfter != page.Items[len(page.Items)-1].Manifest.SubmissionID {
+		t.Fatalf("expected a bounded admission page and cursor: %+v, %v", page, err)
+	}
+	firstPage := page
+	encoded, err = env.QueryWorkflow(workflows.AdmissionListQuery, firstPage.NextAfter)
+	page = workflows.AdmissionListResult{}
+	if err != nil || encoded.Get(&page) != nil || len(page.Items) != contracts.OperatorPageSize || page.Items[0].Manifest.SubmissionID <= firstPage.NextAfter {
+		t.Fatalf("expected a disjoint ordered second admission page: %+v, %v", page, err)
+	}
+
 	var accepted, rejected int
 	for _, result := range results {
 		if result.called && result.err == nil {

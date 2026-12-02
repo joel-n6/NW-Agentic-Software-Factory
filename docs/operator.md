@@ -1,6 +1,6 @@
 # Operate an admitted local task
 
-The local owner socket supports status, cancellation, and reconciliation of an already-admitted child. Each socket belongs to one enrollment and one existing receipt. Use the exact manifest and child run ID from that submission, even when multiple repositories use the same local task ID.
+The local owner socket lists work for one enrollment and supports status, cancellation, and reconciliation of an already-admitted child. Each socket belongs to one enrollment and one existing receipt. Use the exact manifest and child run ID from that submission, even when multiple repositories use the same local task ID.
 
 ## Start the socket
 
@@ -16,6 +16,32 @@ bin/factoryd --enrollment "$enrollment" \
 ```
 
 The socket parent must be mode 0700 and the socket is mode 0600. On macOS and Linux the daemon also checks the peer's effective UID using the Unix socket API. The CLI checks the server's UID. Choose a short absolute path because Unix socket paths have a 103-byte limit here. Keep the empty sibling lock file in place while using the path. A second daemon cannot take it over while it is active. Restart with the same flags after a clean stop or a verified stale socket.
+
+## List enrolled work
+
+```sh
+bin/factory operator list --socket "$operator_socket"
+bin/factory operator list --socket "$operator_socket" --after "$next_after"
+```
+
+The JSON page shows the enrollment scope and epoch, then up to eight work
+items ordered by submission ID. Use the returned `next_after` value for the
+next page. An empty `items` array means this page has no matching admissions.
+Query the other enrollment's own socket to see its work. Start from the first
+page again to pick up submissions that arrived earlier in sort order.
+
+Each item shows its admitted workflow identity, child run when confirmed,
+state, reason, task issuance time and any applicable stage or decision deadline.
+Candidate, evidence and artifact identities appear when verified. Use the
+scoped status and evidence commands for the underlying review material. Missing
+child lineage quarantines the known admission and withholds controls. Missing
+enrollment lineage makes the list unavailable.
+
+`permitted_next_actions` is a point-in-time hint for supported owner commands.
+For example, an isolated check can leave a candidate awaiting review or repair.
+A pending clarification displays its exact question digest and reply deadline.
+Use the original manifest and run ID when acting, and fetch fresh status.
+The authority and exact evidence checks remain part of each command.
 
 ## Inspect, cancel, or reconcile
 
@@ -34,9 +60,18 @@ Status returns a bounded JSON admission record for the exact child. Cancellation
 
 Stopping `factoryd` closes the socket and stops polling. The supervised worker remains responsible for the running process and its deadline. Restart the daemon with the unchanged enrollment and receipt, then inspect or reconcile the original child.
 
-This entry point assumes one trusted host operator and the fixture's trusted loopback Temporal development server. The socket's OS identity check applies to this ingress. Place raw development Temporal access inside the same trusted boundary. Broader operator views, redacted export and persistent installation qualification remain under [F11](implementation-plan.md#phase-4--standalone-alpha-and-factory-adoption).
+This entry point assumes one trusted host operator and the fixture's trusted loopback Temporal development server. The socket's OS identity check applies to this ingress. Place raw development Temporal access inside the same trusted boundary. Redacted export and remaining persistent installation qualification remain under [F11](implementation-plan.md#phase-4--standalone-alpha-and-factory-adoption).
 
 ## Reproduce the two-repository check
+
+Run the CLI list check with the pinned Temporal CLI and Go toolchain. It uses
+two disposable projects with colliding task and submission IDs, checks an
+enrolled peer with no admitted work and foreign receipt/run refusal, and verifies exact after-page
+and restart behavior.
+
+```sh
+go test -tags integration -run '^TestOperatorWorkView$' -count=1 -v ./test/integration
+```
 
 Use a started disposable guest from the [worker runbook](worker-fixture.md), pinned Temporal CLI, and the factory's Go toolchain:
 

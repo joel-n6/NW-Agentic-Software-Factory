@@ -51,6 +51,22 @@ func TestDeliveryRetriesAndRepairsOnlyWithExactReviewAuthority(t *testing.T) {
 			t.Errorf("first attempt did not wait after failed verification: %+v", p)
 			return
 		}
+		decisionDeadline := func(call string) time.Time {
+			t.Helper()
+			var expiry time.Time
+			value, err := env.QueryWorkflowByID(in.Manifest.WorkflowID(), workflows.DeliveryDecisionDeadlineQuery,
+				call, p.Receipt.EvidenceSHA256)
+			if err != nil || value.Get(&expiry) != nil {
+				t.Errorf("operator deadline readback failed: %v", err)
+			}
+			return expiry
+		}
+		if exact := decisionDeadline(p.Receipt.CallSHA256); !exact.Equal(calls[0].IssuedAt.Add(contracts.DeliveryWindow)) {
+			t.Errorf("expected the exact delivery decision window: %s", exact)
+		}
+		if foreign := decisionDeadline(contracts.SHA256([]byte("another stage"))); !foreign.IsZero() {
+			t.Errorf("a stale stage returned a decision window: %s", foreign)
+		}
 		repairValue = deliveryDecision("repair-one", contracts.DeliveryRepair, p)
 		invalid := repairValue
 		invalid.ID, invalid.Action = "approve-failed", contracts.DeliveryApprove
