@@ -200,6 +200,14 @@ func recovery(t *testing.T, repo, factory, factoryd, mode string) {
 		t.Fatal("completed duplicate did not return the same child and artifact")
 	}
 
+	// A restore checkpoint can be verified before starting any effectful poller.
+	checkpointA, checkpointB := filepath.Join(root, "checkpoint-a.json"), filepath.Join(root, "checkpoint-b.json")
+	write(t, checkpointA, finishedA)
+	write(t, checkpointB, finishedB)
+	restoreArgs := func(target fixture.Target, checkpoint string) []string {
+		return append(manifestArgs("restore-check", target, target.Manifest), "--checkpoint", checkpoint)
+	}
+
 	// Restart the controller and server with the same SQLite-backed state.
 	restartServer := func(forDeletion bool) {
 		controller.stop(t, syscall.SIGTERM)
@@ -207,6 +215,17 @@ func recovery(t *testing.T, repo, factory, factoryd, mode string) {
 		server.stop(t, syscall.SIGTERM)
 		server = startServer(forDeletion)
 		c = dial(t, ctx, address)
+		for _, item := range []struct {
+			target     fixture.Target
+			checkpoint string
+			want       contracts.Admission
+		}{{a, checkpointA, finishedA}, {b, checkpointB, finishedB}} {
+			restored := decode[contracts.Admission](t, command(t, root, factory, restoreArgs(item.target, item.checkpoint)...))
+			if restored.Run != item.want.Run || restored.Artifact == nil || *restored.Artifact != *item.want.Artifact {
+				t.Fatal("restore check returned a different run or artifact")
+			}
+		}
+		reject(t, root, contracts.CodeConflict, factory, restoreArgs(a, checkpointB)...)
 		controller = start(t, ctx, root, factoryd, "--enrollment", a.Enrollment)
 	}
 	restartServer(false)
@@ -253,6 +272,7 @@ func recovery(t *testing.T, repo, factory, factoryd, mode string) {
 	}
 	restartServer(true)
 	removeHistory(t, ctx, c, finishedA.Run)
+	reject(t, root, contracts.CodeMissingLineage, factory, restoreArgs(a, checkpointA)...)
 	reject(t, root, contracts.CodeMissingLineage, factory, manifestArgs("submit", a, a.Manifest)...)
 	if events := history(t, ctx, c, contracts.RunRef{WorkflowID: ra.WorkflowID, RunID: ra.RunID}); count(events, enumspb.EVENT_TYPE_START_CHILD_WORKFLOW_EXECUTION_INITIATED) != 1 {
 		t.Fatal("missing child history triggered a second dispatch")

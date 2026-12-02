@@ -30,7 +30,7 @@ func main() {
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
-		fmt.Fprintln(stdout, "Usage: factory <fixture|context|profile|candidate|operator|validate|enroll|submit|status|cancel|reconcile|evidence> [options]")
+		fmt.Fprintln(stdout, "Usage: factory <fixture|context|profile|candidate|operator|validate|enroll|submit|status|cancel|reconcile|evidence|restore-check> [options]")
 		return 0
 	}
 	ctx, cancel := context.WithTimeout(ctx, commandTimeout)
@@ -75,7 +75,7 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 	flags.Usage = func() {} // Report parse failures as JSON without usage text.
 
 	var opts fixture.Options
-	var enrollmentFile, receiptFile, manifestFile string
+	var enrollmentFile, receiptFile, manifestFile, checkpointFile string
 	var contextConfigFile, contextRequestFile string
 	switch command {
 	case "context":
@@ -86,7 +86,10 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 		flags.StringVar(&opts.ObjectFormat, "object-format", "", "Git object format: sha1 or sha256 (default: current checkout or sha256)")
 		flags.StringVar(&opts.ProjectMode, "project-mode", "shared", "Place repositories in a shared project or separate projects")
 		flags.IntVar(&opts.Port, "port", fixture.DefaultPort, "Loopback Temporal port")
-	case "validate", "enroll", "submit", "status", "cancel", "reconcile", "evidence":
+	case "validate", "enroll", "submit", "status", "cancel", "reconcile", "evidence", "restore-check":
+		if command == "restore-check" {
+			flags.StringVar(&checkpointFile, "checkpoint", "", "Saved successful status from an independent recovery record")
+		}
 		flags.StringVar(&enrollmentFile, "enrollment", "", "Path to the enrollment JSON")
 		if command != "validate" {
 			flags.StringVar(&receiptFile, "receipt", "", "Path to the enrollment receipt JSON")
@@ -152,7 +155,7 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 		if err := enrollment.Validate(now); err != nil {
 			return nil, err
 		}
-	case "status", "cancel", "reconcile", "evidence":
+	case "status", "cancel", "reconcile", "evidence", "restore-check":
 		if err := manifest.Validate(enrollment, manifest.IssuedAt); err != nil {
 			return nil, err
 		}
@@ -185,6 +188,12 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 		return controller.Init(ctx, receiptFile)
 	}
 	switch command {
+	case "restore-check":
+		var saved contracts.Admission
+		if err := jsoninput.Load(checkpointFile, &saved); err != nil {
+			return nil, err
+		}
+		return controller.CheckRestore(ctx, receipt, manifest, saved)
 	case "submit":
 		return controller.Submit(ctx, receipt, manifest)
 	case "status":
