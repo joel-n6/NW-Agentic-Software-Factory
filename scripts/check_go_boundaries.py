@@ -9,6 +9,7 @@ CONTRACTS = f"{MODULE}/internal/contracts"
 WORKFLOWS = f"{MODULE}/internal/workflows"
 CONTEXT = f"{MODULE}/internal/context"
 JSONINPUT = f"{MODULE}/internal/jsoninput"
+BEADS = f"{MODULE}/internal/adapters/beads"
 
 # Explicit allowlists prevent an accidental dependency on an SDK, process,
 # filesystem, or networking package. Time types and durations are allowed.
@@ -28,6 +29,10 @@ CONTEXT_IMPORTS = CONTRACT_IMPORTS | {
     "path/filepath", "strconv",
 }
 JSONINPUT_IMPORTS = CONTRACT_IMPORTS | {CONTRACTS, "io", "os"}
+BEADS_IMPORTS = CONTRACT_IMPORTS | {
+    CONTRACTS, JSONINPUT, "context", "encoding/json/jsontext", "encoding/json/v2",
+    "io", "os", "os/exec", "path/filepath", "reflect", "runtime", "strconv",
+}
 
 
 def allowed_imports(package):
@@ -39,6 +44,8 @@ def allowed_imports(package):
         return CONTEXT_IMPORTS
     if package == JSONINPUT or package.startswith(f"{JSONINPUT}/"):
         return JSONINPUT_IMPORTS
+    if package == BEADS or package.startswith(f"{BEADS}/"):
+        return BEADS_IMPORTS
     return None
 
 
@@ -62,7 +69,7 @@ def main():
         if allowed is not None:
             checked.add(package)
             failures.extend(f"{package} imports {path}" for path in imports if path not in allowed)
-    failures.extend(f"Required package was not checked: {package}" for package in {CONTRACTS, WORKFLOWS, CONTEXT, JSONINPUT} - checked)
+    failures.extend(f"Required package was not checked: {package}" for package in {CONTRACTS, WORKFLOWS, CONTEXT, JSONINPUT, BEADS} - checked)
     if failures:
         print("Go import boundary errors:", *sorted(failures), sep="\n", file=sys.stderr)
         return 1

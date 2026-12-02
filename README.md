@@ -2,9 +2,9 @@
 
 Open source research into an AI software factory that can pick up a task, build a change, and show the evidence needed to review or ship it. The design lets projects choose from multiple model providers while keeping task ownership, permissions, and publication under separate controls.
 
-**Status: the local fixture and pinned context resolver are implemented.** It admits synthetic tasks to Temporal, runs a deterministic worker, and records inspectable evidence across two disposable repositories. The read-only context command resolves reviewed roles, skills, and cited Git sources. Live model integrations and the standalone alpha remain planned.
+**Status: the local fixture, pinned context resolver and optional read-only Beads intake are implemented.** It admits synthetic tasks to Temporal, runs a deterministic worker, and records inspectable evidence across two disposable repositories. The read-only context command resolves reviewed roles, skills, and cited Git sources. Live model integrations and the standalone alpha remain planned.
 
-The planned alpha adds PostgreSQL-backed Temporal, isolated workers, and embedded OPA policy checks to the Go controller and CLI. The first host qualification target is macOS arm64 with Lima Linux guests. Beads with Dolt is the first external task-source candidate, GitHub Issues is the public planning surface and GitHub is the first publication target; Linear is an optional planning connector. Qualify Codex CLI first and Claude Code before beta, followed by Gemini and xAI. Every supported route needs its own recorded qualification. The alpha delivers a reviewed Git bundle or draft PR with human merge; unattended promotion, gateways and remote workers qualify independently.
+The planned alpha adds PostgreSQL-backed Temporal, isolated workers, and embedded OPA policy checks to the Go controller and CLI. The first host qualification target is macOS arm64 with Lima Linux guests. Beads with Dolt is the first optional external task source, with read-only intake qualified, GitHub Issues is the public planning surface and GitHub is the first publication target; Linear is an optional planning connector. Qualify Codex CLI first and Claude Code before beta, followed by Gemini and xAI. Every supported route needs its own recorded qualification. The alpha delivers a reviewed Git bundle or draft PR with human merge; unattended promotion, gateways and remote workers qualify independently.
 
 One installation must keep work for multiple enrolled repositories separate. After disposable isolation tests, the factory itself is the first real development target. The second application follows recorded factory qualification; its private configuration stays outside this project.
 
@@ -12,6 +12,7 @@ Start here:
 
 - [Run the local fixture](docs/fixture.md) to submit a task, restart the controller, and read the result.
 - [Assemble pinned roles and context](docs/context.md) without a model or external service.
+- [Inspect ready beads and exact issues](docs/beads-intake.md) on the qualified local Dolt profile.
 - [Architecture](docs/architecture.md) explains task ownership, recovery, permissions, and publishing.
 - [Repository isolation and proving order](docs/repository-isolation.md) defines separate work across codebases and factory-first qualification.
 - [Component decisions](docs/component-decisions.md) show what to reuse, what to build, and what stays optional.

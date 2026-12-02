@@ -13,6 +13,7 @@ AGENTS.md                 Instructions for agents working in this repository
 .github/                  Issue/PR templates and unprivileged CI
 cmd/factory/              Operator CLI for the local fixture
 cmd/factoryd/             Temporal poller for the local fixture
+cmd/factory-beads/        Operator CLI for qualified read-only Beads intake
 internal/
   activities/             Typed bridge to filesystem evidence
   context/                Pinned role/skill resolution and cited Git retrieval
@@ -48,7 +49,7 @@ cmd/factory-worker/       Worker supervisor entry point
 internal/
   worker/                 Launch journal, process supervision, cancellation
   policy/                 Policy inputs, evaluation, and verdict records
-  adapters/               Beads, GitHub, model/harness, gateway-config and artifact-store adapters
+  adapters/               Beads read intake and planned GitHub, harness, gateway and artifact adapters
   profiles/               Reviewed profile resolution and native configuration materialization
 profiles/                 Further model/tool capability manifests
 policies/                 Versioned Rego policies and policy tests
