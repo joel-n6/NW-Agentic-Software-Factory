@@ -26,11 +26,11 @@ type Server struct {
 }
 
 func Bind(ctx context.Context, path string, operation Handler) (*Server, error) {
-	return BindWithList(ctx, path, operation, nil)
+	return BindWithViews(ctx, path, operation, ViewHandlers{})
 }
 
-// BindWithList adds a read-only view with the same peer identity checks.
-func BindWithList(ctx context.Context, path string, operation Handler, list ListHandler) (*Server, error) {
+// BindWithViews adds read-only views subject to the same peer identity checks.
+func BindWithViews(ctx context.Context, path string, operation Handler, views ViewHandlers) (*Server, error) {
 	if (runtime.GOOS != "darwin" && runtime.GOOS != "linux") || operation == nil ||
 		!filepath.IsAbs(path) || filepath.Clean(path) != path || filepath.Dir(path) == path {
 		return nil, errors.New("operator socket requires an absolute path on macOS or Linux")
@@ -95,7 +95,7 @@ func BindWithList(ctx context.Context, path string, operation Handler, list List
 	if err != nil || !os.SameFile(s.file, body) || !private(body, owner, 0o600) {
 		return nil, errors.New("operator socket identity or permissions changed")
 	}
-	s.http = &http.Server{Handler: handle(owner, operation, list), ReadHeaderTimeout: 2 * time.Second,
+	s.http = &http.Server{Handler: handle(owner, operation, views), ReadHeaderTimeout: 2 * time.Second,
 		ReadTimeout: 4 * time.Second, WriteTimeout: 11 * time.Second, IdleTimeout: time.Second, MaxHeaderBytes: 4096,
 		BaseContext: func(net.Listener) context.Context { return ctx }, ConnContext: socketPeer}
 	s.http.SetKeepAlivesEnabled(false)

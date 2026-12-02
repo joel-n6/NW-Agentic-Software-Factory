@@ -21,7 +21,7 @@ func TestManagedLaunchUsesMeasuredIdentityAndIndependentGrant(t *testing.T) {
 		StepID: "build", AttemptID: "attempt", LaunchID: "launch",
 	}
 	profile := contracts.PreparedProfile{
-		ManifestSHA256: strings.Repeat("1", 64), ConfigSHA256: strings.Repeat("2", 64),
+		ManifestSHA256: strings.Repeat("1", 64), ConfigSHA256: "bb8a557585b2141402fcbd51b00b27644c2ed38c2224e19aa3141fbd69a86435",
 		SubjectRevision: strings.Repeat("a", 40),
 	}
 	req := contracts.LaunchRequest{
@@ -33,6 +33,7 @@ func TestManagedLaunchUsesMeasuredIdentityAndIndependentGrant(t *testing.T) {
 		Launch: ref, SubjectRevision: profile.SubjectRevision, Digest: profile.ManifestSHA256,
 		Role: "builder", WorktreeAccess: "candidate-write", PolicySHA256: policy.Digest(),
 		HarnessSHA256: profiles.CodexSHA256, ContextSHA256: strings.Repeat("3", 64), MCPRoute: profiles.MCPDisabled,
+		ModelRoute: profiles.ModelRoute{Model: contracts.CodexSmokeModel},
 	}
 	identity := lima.Identity{
 		RunnerID: req.RunnerID, BootID: req.BootID, NativeProfileSHA256: req.ProfileSHA256,
