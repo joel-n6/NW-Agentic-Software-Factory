@@ -48,7 +48,7 @@ func (c *Controller) CheckRestore(ctx context.Context, r contracts.EnrollmentRec
 		return saved, err
 	}
 	parent := contracts.RunRef{WorkflowID: r.WorkflowID, RunID: r.RunID}
-	want := contracts.FixtureInput{Enrollment: c.enrollment, Manifest: m, RequestDigest: digest}
+	want := contracts.FixtureInput{Enrollment: c.enrollment, Manifest: m, RequestDigest: digest, InstallationID: c.installationID()}
 	name := workflows.FixtureWorkflow
 	if m.ExecuteWorker {
 		want.Admission = &parent

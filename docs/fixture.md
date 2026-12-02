@@ -70,6 +70,62 @@ wait "$temporal_pid"
 
 Status includes the artifact's relative path, size, and SHA-256. Evidence lookup verifies those bytes against Temporal's recorded artifact and checks the requested scope, submission, run, and attempt. Use `--project-mode separate` with a fresh fixture directory to exercise the pair across projects.
 
+## Evaluate installed repository ownership
+
+Use a fresh disposable fixture and the same pinned Temporal server when
+testing [installed ownership](adr/0012-installation-writable-repository-ownership.md).
+Build both binaries from the same reviewed checkout. The installer checks
+the daemon package and its installed-worker protocol before copying it.
+Before starting a poller, create one empty private installation root outside
+every Git checkout.
+
+```sh
+install_root="$(cd "$run_dir" && pwd -P)/installation"
+mkdir -m 700 "$install_root"
+bin/factory install --root "$install_root" --factoryd "$PWD/bin/factoryd"
+"$install_root/bin/factory" enroll --enrollment "$fixture_dir/enrollment-a.json" \
+  --receipt "$fixture_dir/receipt-a.json"
+"$install_root/bin/factoryd" --enrollment "$fixture_dir/enrollment-a.json"
+```
+
+Use these same installed commands for enrollment and task operations across
+all projects. Each command locates the same registry through its installed
+executable. Environment variables and project files cannot select another
+root. Use the standalone binary for the evidence-only fixture or to
+initialize a deliberately separate installation. An installed receipt and
+its Temporal admission history carry the same installation ID. The
+installed poller checks the owning enrollment's original active receipt
+and uses a dedicated queue for that enrollment. A standalone poller
+cannot process that queue, even when it already serves the same fixture.
+
+The registry reserves the Git common directory's measured filesystem identity
+before writing a receipt or dispatching its first workflow. It holds up to
+64 repository owners on this host. A routine exact replay uses the same
+installed command, inputs and original enrollment lineage. A competing
+scope, a changed epoch or base, and a replaced target require operator
+reconciliation. This slice has no automatic owner retirement or rotation.
+Missing registry evidence, an unconfirmed bootstrap, or a mismatch between
+the registry and its persistent lock witness blocks a replacement.
+
+For installation recovery, first stop writers. Keep the installation ID,
+private bin directory, `writable-ownership.json`, and
+`writable-ownership.lock` with the Temporal backup, unchanged enrollment
+inputs, bootstrap intents, receipts, and scoped evidence. Restore these
+records together and compare them with an independently retained recovery
+checkpoint before restarting writers. Rolling back every local copy can
+look internally consistent. Initializing an empty registry creates a
+different installation and cannot recover old receipts. This check covers
+one host and one installation. Local ownership grants no permission to
+publish to GitHub or write to a task tracker.
+
+Run the installed ownership regression against disposable Git and Temporal
+state. It exercises a linked-worktree race, an independent same-commit clone,
+exact replay after restart, and a raw poller already serving its own task.
+
+```sh
+go test -tags integration -run '^TestInstalledOwnership$' -count=1 ./test/integration
+```
+
 ## Retry and recovery rules
 
 An enrollment admits up to 128 distinct submissions in its 24-hour epoch. A repeated submission uses the same manifest and the same receipt. Changes to the manifest under that submission ID fail with a conflict. After expiry, new submissions and retries are refused. Read-only inspection remains possible while the original history is retained.

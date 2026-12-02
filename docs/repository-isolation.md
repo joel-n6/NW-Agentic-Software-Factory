@@ -83,12 +83,34 @@ The harness enables no brokered tools in this profile. General writable native
 execution, publication, shared-service access and live provider qualification
 continue under their respective issues.
 
-The native fixture checks each reviewed enrollment independently. Two
-different scopes can currently enroll the same local Git common directory.
-The fixture writes private candidate workspaces and local evidence. Its CLI
-refuses external writer operations. The optional Beads/Dolt intake supports
-read-only inspection. The installation-wide writable owner gate remains
-open and is proposed in [ADR-0012](adr/0012-installation-writable-repository-ownership.md).
+### Installation-wide ownership
+
+The installed `factory` and `factoryd` share one private registry. Before the
+first workflow starts, the installed CLI claims the Git common directory for
+the enrolled scope and epoch. Two independent commands raced to enroll linked
+worktrees under different projects. One project received the original receipt.
+The other received a conflict before it created a receipt or workflow. An
+independent clone with the same commit enrolled successfully. Restarting the
+controller returned the winner’s original run. [Install and recovery procedure](fixture.md#evaluate-installed-repository-ownership)
+
+An already running standalone worker could process its own fixture while the
+installed task waited for its designated worker. Starting the installed worker
+completed the original submission. Removing the registry or restoring an older
+registry file alongside its current lock witness stopped further admissions.
+A coherent rollback of the installation and its recovery records requires an
+independently retained checkpoint. [Ownership decision](adr/0012-installation-writable-repository-ownership.md)
+
+Both installed delivery layouts also passed with the native Lima builder,
+a separate verifier and the local owner socket. In each layout the two
+legitimate owners handed off independently restored bundles. Foreign gateway
+approval, verifier enrollment and owner decision material were refused.
+Both original checkouts stayed unchanged, and each builder used one
+synthetic upstream response. [Installed delivery reproduction](delivery-fixture.md#reproduce-repository-isolation)
+
+The standalone development fixture can still produce private candidates and
+local evidence. Beads and Dolt intake remains read-only. GitHub publication
+and tracker writes each require a verified external resource identity and a
+separate grant.
 
 ## Required evidence
 

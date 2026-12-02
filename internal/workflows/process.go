@@ -35,7 +35,7 @@ func ProcessFixture(ctx workflow.Context, in contracts.FixtureInput) (contracts.
 	parent := info.ParentWorkflowExecution
 	if in.Admission == nil || parent == nil || parent.ID != in.Enrollment.WorkflowID() ||
 		parent.ID != in.Admission.WorkflowID || parent.RunID == "" || parent.RunID != in.Admission.RunID ||
-		info.TaskQueueName != in.Enrollment.TaskQueue || info.WorkflowExecution.ID != m.WorkflowID() ||
+		info.TaskQueueName != in.Enrollment.PollQueue(in.InstallationID) || info.WorkflowExecution.ID != m.WorkflowID() ||
 		(info.FirstRunID != "" && info.FirstRunID != info.WorkflowExecution.RunID) {
 		return contracts.ProcessResult{}, rejected(contracts.Reject(contracts.CodeConflict, "process fixture is outside its pinned initial admission"))
 	}

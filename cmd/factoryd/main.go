@@ -20,6 +20,10 @@ import (
 )
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--installation-protocol" {
+		fmt.Println(control.DaemonInstallationProtocol)
+		return
+	}
 	flags := flag.NewFlagSet("factoryd", flag.ContinueOnError)
 	path := flags.String("enrollment", "", "trusted fixture enrollment JSON")
 	workerConfig := flags.String("worker-config", "", "operator configuration for the enrolled deterministic worker")
@@ -52,6 +56,14 @@ func run(path, workerConfig, deliveryConfig string, bindDelivery bool, socket, r
 	if err != nil {
 		return err
 	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	startup, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	installation, err := control.RunningInstallation(startup, "factoryd")
+	if err != nil {
+		return err
+	}
 	var delivery control.ClampDeliveryConfig
 	if deliveryConfig != "" {
 		if err := jsoninput.Load(deliveryConfig, &delivery); err != nil {
@@ -65,15 +77,15 @@ func run(path, workerConfig, deliveryConfig string, bindDelivery bool, socket, r
 			return json.NewEncoder(os.Stdout).Encode(bound)
 		}
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	startup, cancel := context.WithTimeout(ctx, 15*time.Second)
-	c, err := control.Open(startup, e)
-	cancel()
+	c, err := control.OpenInstalled(startup, e, installation, false)
 	if err != nil {
 		return err
 	}
 	defer c.Close()
+	if err := c.VerifyServing(startup); err != nil {
+		return err
+	}
+	cancel()
 	serve := c.Serve
 	if deliveryConfig != "" {
 		serve = func(ctx context.Context) error { return c.ServeClampDelivery(ctx, delivery) }
