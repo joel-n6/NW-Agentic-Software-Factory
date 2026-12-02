@@ -31,6 +31,11 @@ native_fixture = runpy.run_path(str(REPO / "internal/adapters/lima/native.py"))
 profile_fixture = runpy.run_path(str(REPO / "scripts/check-native-profile-fixture.py"))
 
 
+def require(condition, detail=None):
+    if not condition:
+        raise AssertionError(detail if detail is not None else "supervised gateway fixture condition failed")
+
+
 def save(path, value):
     path.write_text(json.dumps(value))
     return path
@@ -47,7 +52,7 @@ def expect_code(code, *args):
     try:
         run(*args)
     except subprocess.CalledProcessError as error:
-        assert json.loads(error.stderr)["code"] == code, error.stderr
+        require(json.loads(error.stderr)["code"] == code, error.stderr)
     else:
         raise RuntimeError(f"expected worker command to fail with {code}")
 
@@ -97,9 +102,9 @@ def pending_authorizer(work, directory, pool_dir, enrollment, port):
         if not ready or json.loads(child.stdout.readline()) != {"address": address, "review_socket": str(review_socket)}:
             raise RuntimeError("pending authorizer did not announce its pinned listeners")
         info = review_socket.lstat()
-        assert stat.S_ISSOCK(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o600 and info.st_uid == os.getuid()
+        require(stat.S_ISSOCK(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o600 and info.st_uid == os.getuid())
         yield review_socket
-    assert not review_socket.exists()
+    require(not review_socket.exists())
 
 
 def canonical_body(value):
@@ -145,24 +150,24 @@ def review_pending(socket_path, launch, route_hash, state, finished):
             if status == 404:
                 finished.wait(0.025)
                 continue
-            assert status == 200
+            require(status == 200)
             snapshot = json.loads(data)
             request = snapshot["request"]
             body = base64.b64decode(snapshot["body_base64"], validate=True)
-            assert request["launch"] == launch["ref"] and request["host_route_sha256"] == route_hash
-            assert re.fullmatch(r"[0-9a-f]{64}", request["callback_id"])
+            require(request["launch"] == launch["ref"] and request["host_route_sha256"] == route_hash)
+            require(re.fullmatch(r"[0-9a-f]{64}", request["callback_id"]))
             expires = datetime.fromisoformat(request["expires_at"])
-            assert request["expires_at"].endswith("Z") and expires <= datetime.fromisoformat(launch["deadline"])
-            assert 0 < (expires - datetime.now(timezone.utc)).total_seconds() <= 1.25
-            assert request["request_bytes"] == len(body)
-            assert request["request_sha256"] == hashlib.sha256(body).hexdigest()
+            require(request["expires_at"].endswith("Z") and expires <= datetime.fromisoformat(launch["deadline"]))
+            require(0 < (expires - datetime.now(timezone.utc)).total_seconds() <= 1.25)
+            require(request["request_bytes"] == len(body))
+            require(request["request_sha256"] == hashlib.sha256(body).hexdigest())
             prompt = native_fixture["CLAMP_PROMPT"] if state["reviewed_provider"] else native_fixture["PROMPT"]
-            assert native_fixture["accepted"](body, state["revision"], prompt)
+            require(native_fixture["accepted"](body, state["revision"], prompt))
             if state["text_only"]:
                 state["projection"] = text_only_request(body, state["output_tokens"], prompt if state["reviewed_provider"] else None)
             state["reviewed"] = body
             state["review_request"] = request
-            assert owner_request(socket_path, "POST", "/approve", request)[0] == (403 if state["mode"] == "preview" else 204)
+            require(owner_request(socket_path, "POST", "/approve", request)[0] == (403 if state["mode"] == "preview" else 204))
             return
     except Exception as err:
         state["review_error"] = err
@@ -279,51 +284,51 @@ def check_partition(work, guest, port, state, receipt, request, ref, base, marke
     while receipt["state"] == "unknown" and time.monotonic() < end:
         time.sleep(0.05)
         receipt = json.loads(run(worker, "status", "--config", base, "--ref", ref))
-    assert receipt["state"] == "running" and receipt["lease_occupied"], (receipt["state"], receipt.get("reason"))
+    require(receipt["state"] == "running" and receipt["lease_occupied"], (receipt["state"], receipt.get("reason")))
     native = receipt["observation"]["native"]
     companion = native["companion_unit"]
-    assert state["arrival"].wait(5), "synthetic upstream did not receive the reviewed request"
+    require(state["arrival"].wait(5), "synthetic upstream did not receive the reviewed request")
     # Check the configured credential source without reading its bytes.
     service_object = "/org/freedesktop/systemd1/unit/" + unit.replace("-", "_2d").replace(".", "_2e")
     credential = guest("busctl", "get-property", "org.freedesktop.systemd1", service_object,
                        "org.freedesktop.systemd1.Service", "LoadCredential").strip()
-    assert b"gateway-token" in credential and (BRIDGE + "/" + unit + ".token").encode() in credential, credential
+    require(b"gateway-token" in credential and (BRIDGE + "/" + unit + ".token").encode() in credential, credential)
     marker.write_text(unit + "\n")
     try:
         uncertain = json.loads(run(worker, "status", "--config", base, "--ref", ref))
-        assert uncertain["state"] == "unknown" and uncertain["lease_occupied"]
+        require(uncertain["state"] == "unknown" and uncertain["lease_occupied"])
         canceled = json.loads(run(worker, "cancel", "--config", base, "--ref", ref))
-        assert canceled["state"] == "cancel_pending" and canceled["lease_occupied"] and canceled["cancel_requested_at"]
+        require(canceled["state"] == "cancel_pending" and canceled["lease_occupied"] and canceled["cancel_requested_at"])
         reattach = json.loads(run(worker, "start", "--config", base, "--request", request))
-        assert reattach["state"] == "cancel_pending" and reattach["request_digest"] == canceled["request_digest"]
-        assert reattach["observation"]["invocation_id"] == receipt["observation"]["invocation_id"]
-        assert reattach["observation"]["native"]["companion_invocation_id"] == native["companion_invocation_id"]
+        require(reattach["state"] == "cancel_pending" and reattach["request_digest"] == canceled["request_digest"])
+        require(reattach["observation"]["invocation_id"] == receipt["observation"]["invocation_id"])
+        require(reattach["observation"]["native"]["companion_invocation_id"] == native["companion_invocation_id"])
         plain, next_request, next_ref = retry
         expect_code("unknown", worker, "start", "--config", plain, "--request", next_request)
         expect_code("missing_lineage", worker, "status", "--config", plain, "--ref", next_ref)
-        assert not state["response_released"].is_set(), "control faults exceeded the synthetic response hold"
+        require(not state["response_released"].is_set(), "control faults exceeded the synthetic response hold")
     finally:
         marker.unlink(missing_ok=True)
     ended = json.loads(run(worker, "cancel", "--config", base, "--ref", ref))
-    assert ended["state"] == "stopped" and not ended["lease_occupied"]
-    assert ended["cancel_requested_at"] == canceled["cancel_requested_at"]
-    assert ended["observation"]["stop_proof"] == {"unit_absent": True, "cgroup_absent": True, "start_fenced": True}
-    assert ended["observation"]["invocation_id"] == receipt["observation"]["invocation_id"]
-    assert ended["observation"]["native"]["companion_invocation_id"] == native["companion_invocation_id"]
-    assert ended["observation"]["native"]["companion_absent"]
+    require(ended["state"] == "stopped" and not ended["lease_occupied"])
+    require(ended["cancel_requested_at"] == canceled["cancel_requested_at"])
+    require(ended["observation"]["stop_proof"] == {"unit_absent": True, "cgroup_absent": True, "start_fenced": True})
+    require(ended["observation"]["invocation_id"] == receipt["observation"]["invocation_id"])
+    require(ended["observation"]["native"]["companion_invocation_id"] == native["companion_invocation_id"])
+    require(ended["observation"]["native"]["companion_absent"])
     for name in (unit, companion):
-        assert guest("systemctl", "show", "--property=LoadState", "--value", name).strip() == b"not-found"
+        require(guest("systemctl", "show", "--property=LoadState", "--value", name).strip() == b"not-found")
         guest("test", "!", "-d", f"/sys/fs/cgroup/system.slice/{name}")
     guest("test", "!", "-e", f"/run/credentials/{unit}/gateway-token")
     state["release"].set()
-    assert gateway_fixture["request"](port, state["token"], body=state["reviewed"])[0] == 409
-    assert state["received"] == 1
+    require(gateway_fixture["request"](port, state["token"], body=state["reviewed"])[0] == 409)
+    require(state["received"] == 1)
     replacement = json.loads(run(worker, "start", "--config", plain, "--request", next_request))
     try:
-        assert replacement["state"] == "running" and replacement["unit_name"] not in (unit, companion)
+        require(replacement["state"] == "running" and replacement["unit_name"] not in (unit, companion))
     finally:
         retired = json.loads(run(worker, "cancel", "--config", plain, "--ref", next_ref))
-        assert not retired["lease_occupied"] and retired["state"] == "stopped"
+        require(not retired["lease_occupied"] and retired["state"] == "stopped")
     return ended
 
 
@@ -350,7 +355,7 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
     request = directory / "launch.json"
     ref = directory / "ref.json"
     launch = json.loads(request.read_text())
-    assert (launch["kind"] == "codex-reviewed-responses") == bool(projected_sha)
+    require((launch["kind"] == "codex-reviewed-responses") == bool(projected_sha))
     args = ("--request", request, "--profile-config", profile / "config.json",
             "--context-request", profile / "request.json", "--profile-root", profile / "out",
             "--subject-bundle", profile / "project.bundle")
@@ -359,7 +364,7 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
     expected_route = "synthetic-responses" if wrong_profile else "synthetic-host-gateway"
     if projected_sha:
         expected_route = "reviewed-provider-responses"
-    assert facts["effect"]["model_route"] == expected_route
+    require(facts["effect"]["model_route"] == expected_route)
     grant = {"schema_version": 1, "grant_id": "reviewed-gateway-fixture", "binding": facts["binding"],
              "effect": facts["effect"], "not_before": launch["issued_at"], "expires_at": launch["deadline"],
              "max_output_bytes": facts["output_limit"]}
@@ -373,7 +378,7 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
     token = secrets.token_urlsafe(32) if mode == "denied" else state["token"]
     unit = "factory-" + hashlib.sha256(json.dumps(launch["ref"], separators=(",", ":")).encode()).hexdigest() + ".service"
     token_path = f"{BRIDGE}/{unit}.token"
-    assert hashlib.sha256((work / "route.yaml").read_bytes()).hexdigest() == route_hash
+    require(hashlib.sha256((work / "route.yaml").read_bytes()).hexdigest() == route_hash)
     limits = {"gateway_sha256": gateway_fixture["SHA256"], "host_route_sha256": route_hash,
               "max_output_tokens": state["output_tokens"], "service_tier": "default", "store": False,
               "basis": "synthetic fixture units only"}
@@ -425,8 +430,8 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
                     status, *_ = gateway_fixture["request"](
                         port, state["token"], body=probe, extra_headers={header: "caller-supplied-id"},
                     )
-                    assert status == 403 and read_pool(pool_dir) == before
-                assert owner_request(owner_socket, "GET", "/pending")[0] == 404
+                    require(status == 403 and read_pool(pool_dir) == before)
+                require(owner_request(owner_socket, "GET", "/pending")[0] == 404)
             finished = Event()
             reviewer = None
             if mode not in ("denied", "cancel-before", "wrong-profile"):
@@ -440,11 +445,11 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
                     while receipt["state"] == "unknown" and time.monotonic() < end:
                         time.sleep(0.05)
                         receipt = json.loads(run(worker, "status", "--config", base, "--ref", ref))
-                    assert receipt["state"] == "running" and receipt["authorization"]["allowed"]
-                    assert receipt["request_digest"] == facts["binding"]["request_sha256"]
+                    require(receipt["state"] == "running" and receipt["authorization"]["allowed"])
+                    require(receipt["request_digest"] == facts["binding"]["request_sha256"])
                     body = json.dumps({"model": native_fixture["MODEL"], "input": "ordinary wrong profile fixture"}).encode()
-                    assert gateway_fixture["request"](port, token, body=body)[0] == 409
-                    assert owner_request(owner_socket, "GET", "/pending")[0] == 404 and read_pool(pool_dir) == before
+                    require(gateway_fixture["request"](port, token, body=body)[0] == 409)
+                    require(owner_request(owner_socket, "GET", "/pending")[0] == 404 and read_pool(pool_dir) == before)
                     receipt = json.loads(run(worker, "cancel", "--config", base, "--ref", ref))
                 if mode == "cancel-before":
                     expires = time.monotonic() + 5
@@ -452,16 +457,16 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
                         status, data = owner_request(owner_socket, "GET", "/pending")
                         if status == 200:
                             break
-                        assert status == 404 and time.monotonic() < expires
+                        require(status == 404 and time.monotonic() < expires)
                         time.sleep(0.025)
                     snapshot = json.loads(data)
                     state["review_request"] = snapshot["request"]
                     state["reviewed"] = base64.b64decode(snapshot["body_base64"], validate=True)
-                    assert state["review_request"]["launch"] == launch["ref"]
-                    assert native_fixture["accepted"](state["reviewed"], state["revision"])
+                    require(state["review_request"]["launch"] == launch["ref"])
+                    require(native_fixture["accepted"](state["reviewed"], state["revision"]))
                     receipt = json.loads(run(worker, "cancel", "--config", base, "--ref", ref))
-                    assert receipt["cancel_requested_at"]
-                    assert gateway_fixture["request"](port, state["token"], body=state["reviewed"])[0] == 409
+                    require(receipt["cancel_requested_at"])
+                    require(gateway_fixture["request"](port, state["token"], body=state["reviewed"])[0] == 409)
                 if recovery is not None:
                     marker, plain, plain_identity = recovery
                     plain_ref = {**launch["ref"], "step_id": "waiting", "launch_id": "next"}
@@ -482,83 +487,83 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
                 finished.set()
                 if reviewer is not None:
                     reviewer.join(timeout=3)
-                    assert not reviewer.is_alive()
+                    require(not reviewer.is_alive())
             if "review_error" in state:
                 raise state["review_error"]
             canceled = recovery is not None or mode in ("cancel-before", "wrong-profile")
-            assert receipt["state"] == ("stopped" if canceled else "exited") and receipt["unit_name"] == unit and not receipt["lease_occupied"]
-            assert receipt["observation"]["stop_proof"] == {"unit_absent": True, "cgroup_absent": True, "start_fenced": True}
+            require(receipt["state"] == ("stopped" if canceled else "exited") and receipt["unit_name"] == unit and not receipt["lease_occupied"])
+            require(receipt["observation"]["stop_proof"] == {"unit_absent": True, "cgroup_absent": True, "start_fenced": True})
             native = receipt["observation"]["native"]
-            assert native["companion_absent"] and native["files_verified"] and receipt["authorization"]
-            assert native["prepared_profile"] == launch["prepared_profile"]
-            assert owner_request(owner_socket, "GET", "/pending")[0] == 404
+            require(native["companion_absent"] and native["files_verified"] and receipt["authorization"])
+            require(native["prepared_profile"] == launch["prepared_profile"])
+            require(owner_request(owner_socket, "GET", "/pending")[0] == 404)
             reviewed = mode not in ("denied", "wrong-profile")
-            assert ("review_request" in state) == reviewed
+            require(("review_request" in state) == reviewed)
             charged = mode in ("success", "outage", "partition", "loss")
             if compartment is not None:
                 compartment.observe(state)
-            assert state["received"] == int(charged) and state["matched"] == charged
+            require(state["received"] == int(charged) and state["matched"] == charged)
             status = None
             if canceled:
-                assert "result" not in native
+                require("result" not in native)
             elif mode == "success":
-                assert receipt["observation"]["exit_code"] == 0
+                require(receipt["observation"]["exit_code"] == 0)
                 if projected_sha:
                     result = native["provider_result"]
-                    assert "result" not in native and result["request_id"] == state["provider_request_id"]
-                    assert result["model"] == FIXTURE_SNAPSHOT and result["response_id"] == native_fixture["RESPONSE_ID"]
+                    require("result" not in native and result["request_id"] == state["provider_request_id"])
+                    require(result["model"] == FIXTURE_SNAPSHOT and result["response_id"] == native_fixture["RESPONSE_ID"])
                     artifact = base64.b64decode(result["artifact"], validate=True)
-                    assert artifact == b"def clamp_percent(value):\n    return max(0, min(100, value))\n"
-                    assert hashlib.sha256(artifact).hexdigest() == result["artifact_sha256"]
-                    assert result["usage"] == {"input_tokens": 12, "output_tokens": 4, "cached_tokens": 1, "reasoning_tokens": 2}
+                    require(artifact == b"def clamp_percent(value):\n    return max(0, min(100, value))\n")
+                    require(hashlib.sha256(artifact).hexdigest() == result["artifact_sha256"])
+                    require(result["usage"] == {"input_tokens": 12, "output_tokens": 4, "cached_tokens": 1, "reasoning_tokens": 2})
                 else:
                     usage = native["result"]
-                    assert "provider_result" not in native and usage["usage_source"] == "synthetic"
-                    assert (usage["input_tokens"], usage["output_tokens"]) == (12, 4)
+                    require("provider_result" not in native and usage["usage_source"] == "synthetic")
+                    require((usage["input_tokens"], usage["output_tokens"]) == (12, 4))
             else:
-                assert receipt["observation"]["exit_code"] != 0 and "result" not in native and "provider_result" not in native
+                require(receipt["observation"]["exit_code"] != 0 and "result" not in native and "provider_result" not in native)
             if not canceled:
                 status = int(guest("cat", f"/var/lib/factory-worker/{unit.removesuffix('.service')}/gateway-status"))
-                assert status == {"success": 200, "denied": 403, "outage": 503, "loss": 503, "cap": 429, "preview": 403}[mode], (mode, status)
+                require(status == {"success": 200, "denied": 403, "outage": 503, "loss": 503, "cap": 429, "preview": 403}[mode], (mode, status))
         after = read_pool(pool_dir)
-        assert after["pool"] == before["pool"] == pool
-        assert after.get("pending", [])[:len(before.get("pending", []))] == before.get("pending", [])
-        assert len(after.get("pending", [])) == len(before.get("pending", [])) + int(reviewed and mode != "preview")
-        assert after["reservations"][:len(before["reservations"])] == before["reservations"]
-        assert len(after["reservations"]) == len(before["reservations"]) + int(charged)
+        require(after["pool"] == before["pool"] == pool)
+        require(after.get("pending", [])[:len(before.get("pending", []))] == before.get("pending", []))
+        require(len(after.get("pending", [])) == len(before.get("pending", [])) + int(reviewed and mode != "preview"))
+        require(after["reservations"][:len(before["reservations"])] == before["reservations"])
+        require(len(after["reservations"]) == len(before["reservations"]) + int(charged))
         if reviewed and mode != "preview":
             review = state["review_request"]
             fence = after["pending"][-1]
-            assert fence["launch_sha256"] == unit.removeprefix("factory-").removesuffix(".service")
-            assert fence["credential_sha256"] == hashlib.sha256(state["token"].encode()).hexdigest()
+            require(fence["launch_sha256"] == unit.removeprefix("factory-").removesuffix(".service"))
+            require(fence["credential_sha256"] == hashlib.sha256(state["token"].encode()).hexdigest())
             exact_review = json.dumps(review, separators=(",", ":")).encode()
-            assert fence["review_sha256"] == hashlib.sha256(exact_review).hexdigest()
-            assert fence["expires_at"] == review["expires_at"]
+            require(fence["review_sha256"] == hashlib.sha256(exact_review).hexdigest())
+            require(fence["expires_at"] == review["expires_at"])
         if charged:
             reservation = after["reservations"][-1]
-            assert reservation["launch_sha256"] == after["pending"][-1]["launch_sha256"]
-            assert reservation["amount_micro_usd"] == 1
+            require(reservation["launch_sha256"] == after["pending"][-1]["launch_sha256"])
+            require(reservation["amount_micro_usd"] == 1)
         if mode in ("success", "cancel-before", "loss"):
             if mode == "loss":
                 compartment.restart()
             # Restart the controller independently of the worker and replay
             # on the real gateway. Fresh callbacks cannot inherit approval.
             with pending_authorizer(work, directory, pool_dir, envelope, auth_port) as owner_socket:
-                assert owner_request(owner_socket, "POST", "/approve", state["review_request"])[0] == 409
+                require(owner_request(owner_socket, "POST", "/approve", state["review_request"])[0] == 409)
                 for body in (state["reviewed"], state["reviewed"] + b" "):
-                    assert gateway_fixture["request"](port, state["token"], body=body)[0] == 409
-                assert owner_request(owner_socket, "GET", "/pending")[0] == 404
-        assert json.loads(run(worker, "start", "--config", base, "--request", request)) == receipt
+                    require(gateway_fixture["request"](port, state["token"], body=body)[0] == 409)
+                require(owner_request(owner_socket, "GET", "/pending")[0] == 404)
+        require(json.loads(run(worker, "start", "--config", base, "--request", request)) == receipt)
         if compartment is not None:
             compartment.observe(state)
             (work / "gateway.log").write_bytes(compartment.logs())
-        assert read_pool(pool_dir) == after and state["received"] == int(charged)
+        require(read_pool(pool_dir) == after and state["received"] == int(charged))
         complete = True
         log = (work / "gateway.log").read_text()
-        assert token not in log and state["token"] not in log
-        assert "dummy-upstream-only" not in log and native_fixture["PROMPT"] not in log
+        require(token not in log and state["token"] not in log)
+        require("dummy-upstream-only" not in log and native_fixture["PROMPT"] not in log)
         if "reviewed" in state:
-            assert state["reviewed"].decode() not in log
+            require(state["reviewed"].decode() not in log)
         manifest = json.loads((Path(bundle) / "manifest.json").read_text())
         result = {"case": mode, "receipt": receipt, "gateway_status": status, "upstream_requests": state["received"],
                 "review": state.get("review_request"), "pool_reservations": len(after["reservations"]),
@@ -589,11 +594,11 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
 
 def correlate_gateway(work, results):
     text = (work / "gateway.log").read_text()
-    assert "caller-supplied-id" not in text and "correlation-spoof-fixture" not in text
+    require("caller-supplied-id" not in text and "correlation-spoof-fixture" not in text)
     rows = [json.loads(line) for line in text.splitlines() if line.startswith("{")]
     for row in rows:
-        assert not {"authorization", "http.request.headers.authorization", "request.body",
-                    "http.request.body"} & row.keys()
+        require(not {"authorization", "http.request.headers.authorization", "request.body",
+                    "http.request.body"} & row.keys())
     for result in results:
         review = result["review"]
         if review is None:
@@ -602,16 +607,16 @@ def correlate_gateway(work, results):
         observed = [row for row in rows if row.get("factory.dispatch_id") == dispatch]
         if result["case"] in ("partition", "loss"):
             # Accepted by the synthetic upstream, with no verified response or usage.
-            assert len(observed) <= 1
-            assert not any(key.startswith("gen_ai.usage.") for row in observed for key in row)
+            require(len(observed) <= 1)
+            require(not any(key.startswith("gen_ai.usage.") for row in observed for key in row))
             continue
         if result["case"] in ("cap", "cancel-before", "preview"):
-            assert not observed
+            require(not observed)
             continue
-        assert len(observed) == 1, (result["case"], len(observed))
+        require(len(observed) == 1, (result["case"], len(observed)))
         row = observed[0]
-        assert row["factory.provider_request_id"] == result["synthetic_provider_request_id"]
-        assert row["gen_ai.request.model"] == native_fixture["MODEL"]
+        require(row["factory.provider_request_id"] == result["synthetic_provider_request_id"])
+        require(row["gen_ai.request.model"] == native_fixture["MODEL"])
         evidence = {
             "factory.dispatch_id": dispatch,
             "factory.provider_request_id": row["factory.provider_request_id"],
@@ -622,24 +627,24 @@ def correlate_gateway(work, results):
             model = FIXTURE_SNAPSHOT if reviewed_provider else native_fixture["GATEWAY_RESPONSE_MODEL"]
             expected = {"gen_ai.response.model": model,
                         "gen_ai.usage.input_tokens": 12, "gen_ai.usage.output_tokens": 4}
-            assert all(row.get(key) == value for key, value in expected.items()), {key: row.get(key) for key in expected}
+            require(all(row.get(key) == value for key, value in expected.items()), {key: row.get(key) for key in expected})
             evidence.update(expected)
         else:
-            assert not any(key.startswith("gen_ai.usage.") for key in row)
+            require(not any(key.startswith("gen_ai.usage.") for key in row))
         result["gateway_observation"] = evidence
 
 
 def check(lima_home, gateway_binary, recovery_check=False, text_only=False, projected_sha=None, preview_export=None,
           linux_gateway=None, custodian_home=None):
-    assert os.uname().sysname == "Darwin" and os.uname().machine == "arm64"
+    require(os.uname().sysname == "Darwin" and os.uname().machine == "arm64")
     if (not lima_home.is_absolute() or not gateway_binary.is_absolute()
             or lima_home != lima_home.resolve() or lima_home == Path.home() / ".lima"
             or not re.match(r"^/private/(?:tmp|var/folders)/", str(lima_home))):
         raise SystemExit("Supply the canonical paths to a disposable Lima home under a temporary directory and the pinned gateway binary.")
     info = lima_home.stat()
-    assert info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o700
+    require(info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o700)
     with gateway_binary.open("rb") as stream:
-        assert hashlib.file_digest(stream, "sha256").hexdigest() == gateway_fixture["SHA256"]
+        require(hashlib.file_digest(stream, "sha256").hexdigest() == gateway_fixture["SHA256"])
     lima = shutil.which("limactl")
     if not lima:
         raise SystemExit("The reviewed check requires Lima 2.2.1.")
@@ -677,12 +682,12 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
         first = json.loads(run(worker, "doctor", "--config", base))
         local = save(work / "local-worker.json", {**config, "synthetic_gateway": False, "reviewed_gateway": False})
         offline = json.loads(run(worker, "doctor", "--config", local))
-        assert first["native_available_profile_sha256"] != offline["native_available_profile_sha256"]
+        require(first["native_available_profile_sha256"] != offline["native_available_profile_sha256"])
         config["native_profile_sha256"] = first["native_available_profile_sha256"]
         save(base, config)
         expect_code("setup_required", worker, "doctor", "--config", base)
         uid = guest("id", "-u", root=False).decode().strip()
-        assert uid.isdecimal() and int(uid) > 0
+        require(uid.isdecimal() and int(uid) > 0)
         guest("mkdir", "-m", "0700", BRIDGE)
         relay = BRIDGE + "/gateway.sock"
         try:
@@ -700,11 +705,11 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
                     linux = runpy.run_path(str(REPO / "scripts/check-supervised-linux-gateway.py"))
                     custodian = None
                     if custodian_home is not None:
-                        assert (custodian_home.is_absolute() and custodian_home == custodian_home.resolve()
+                        require((custodian_home.is_absolute() and custodian_home == custodian_home.resolve()
                                 and custodian_home != lima_home and custodian_home != Path.home() / ".lima"
-                                and re.match(r"^/private/(?:tmp|var/folders)/", str(custodian_home)))
+                                and re.match(r"^/private/(?:tmp|var/folders)/", str(custodian_home))))
                         info = custodian_home.stat()
-                        assert info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o700
+                        require(info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o700)
                         custodian_env = {**env, "LIMA_HOME": str(custodian_home)}
 
                         def custodian_guest(*args, root=True, data=None):
@@ -742,7 +747,7 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
                             "-R", f"{relay}:127.0.0.1:{port}", f"lima-{INSTANCE}"]
                     ssh = stack.enter_context(gateway_fixture["local_process"](argv, work, subprocess.DEVNULL, None))
                     for _ in range(30):
-                        assert ssh.poll() is None
+                        require(ssh.poll() is None)
                         try:
                             guest("test", "-S", relay)
                             break
@@ -751,16 +756,16 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
                     else:
                         raise TimeoutError("guest relay did not become ready")
                 route_hash = hashlib.sha256((work / "route.yaml").read_bytes()).hexdigest()
-                assert guest("stat", "-c", "%a", relay).strip() == b"600"
+                require(guest("stat", "-c", "%a", relay).strip() == b"600")
                 try:
                     guest("runuser", "-u", "factoryworker", "--", "test", "-x", BRIDGE)
                 except subprocess.CalledProcessError as error:
-                    assert error.returncode == 1
+                    require(error.returncode == 1)
                 else:
                     raise RuntimeError("worker can traverse the root companion bridge")
                 doctor = json.loads(run(worker, "doctor", "--config", base))
                 expected_mode = "reviewed_gateway" if projected_sha else "synthetic_gateway"
-                assert doctor["api_auth"] == "missing" and doctor["identity"][expected_mode]
+                require(doctor["api_auth"] == "missing" and doctor["identity"][expected_mode])
                 save(work / "doctor.json", doctor)
                 modes = (("wrong-profile", "cancel-before", "partition", "success") if recovery_check
                          else ("success", "denied", "loss" if compartment else "outage", "cap"))
@@ -770,19 +775,19 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
                                     mode, recovery if mode == "partition" else None, text_only=text_only,
                                     projected_sha=projected_sha, compartment=compartment)
                            for mode in modes]
-                assert len({item["review"]["callback_id"] for item in results if item["review"]}) == (1 if preview_export else 3)
-                assert len({item["receipt"]["request_digest"] for item in results}) == len(modes)
-                assert sum(row["amount_micro_usd"] for row in read_pool(pool_dir)["reservations"]) == (0 if preview_export else 2)
-                assert hashlib.sha256((work / "route.yaml").read_bytes()).hexdigest() == route_hash
+                require(len({item["review"]["callback_id"] for item in results if item["review"]}) == (1 if preview_export else 3))
+                require(len({item["receipt"]["request_digest"] for item in results}) == len(modes))
+                require(sum(row["amount_micro_usd"] for row in read_pool(pool_dir)["reservations"]) == (0 if preview_export else 2))
+                require(hashlib.sha256((work / "route.yaml").read_bytes()).hexdigest() == route_hash)
             correlate_gateway(work, results)
             if preview_export is not None:
                 payload = canonical_body(state["projection"])
-                assert state["projection"]["input"] == [{"type": "message", "role": "user", "content": [
-                    {"type": "input_text", "text": native_fixture["CLAMP_PROMPT"]}]}]
-                assert os.path.isabs(preview_export) and Path(preview_export).parent.stat().st_mode & 0o077 == 0
+                require(state["projection"]["input"] == [{"type": "message", "role": "user", "content": [
+                    {"type": "input_text", "text": native_fixture["CLAMP_PROMPT"]}]}])
+                require(os.path.isabs(preview_export) and Path(preview_export).parent.stat().st_mode & 0o077 == 0)
                 with open(preview_export, "xb") as exported:
                     exported.write(payload)
-                assert hashlib.sha256(payload).hexdigest() == results[0]["projected_request"]["reviewed_semantic_sha256"]
+                require(hashlib.sha256(payload).hexdigest() == results[0]["projected_request"]["reviewed_semantic_sha256"])
             return {"synthetic_only": True, "host_route_sha256": route_hash, "pool": pool, "results": results}
         finally:
             guest("rm", "-f", relay)

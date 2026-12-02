@@ -5,24 +5,46 @@ from io import BytesIO
 import json
 from pathlib import Path
 import tarfile
+import re
+import secrets
 import subprocess
 import time
 
-ROOT = "/var/lib/factory-linux-gateway-fixture"
+ROOT = "/run/factory-linux-gateway-fixture"
 LINUX_SHA256 = "a797d8d74f7536ba93b3622208e4e868f792f35999c9e1fa7ca4af09fab91e42"
 
 
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def boot_id(guest):
+    value = guest("cat", "/proc/sys/kernel/random/boot_id").decode().strip()
+    require(re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", value),
+            "guest did not report a valid boot identity")
+    return value
+
+
+def relay_uid(guest):
+    uid = guest("id", "-u", root=False).decode().strip()
+    require(re.fullmatch(r"[1-9][0-9]{0,9}", uid) and int(uid) < 2**32 - 1 and int(uid) != 65534,
+            "relay requires a distinct unprivileged guest account")
+    return uid
+
+
 class Compartment:
-    def __init__(self, guest, script, seals, routed):
+    def __init__(self, guest, command, seals, routed):
         self.guest = guest
-        self.script = script
+        self.command = command
         self.seals = seals
         self.routed = routed
 
     def verify(self):
+        self.command("verify")
         for name, digest in self.seals.items():
             actual = self.guest("sha256sum", f"{ROOT}/{name}").decode().split()[0]
-            assert actual == digest
+            require(actual == digest, "guest gateway seal changed")
 
     def case(self, mode):
         self.verify()
@@ -38,7 +60,7 @@ class Compartment:
         state["matched"] = bool(matches) and all(entry["matched"] for entry in matches)
         if len(matches) == 1:
             result = matches[0]
-            assert result["dispatch"] == state["review_request"]["callback_id"]
+            require(result["dispatch"] == state["review_request"]["callback_id"], "foreign gateway dispatch evidence")
             state.update(projected_bytes=result["bytes"], projected_sha256=result["sha256"],
                          provider_request_id=result["provider_request_id"], upstream_transport=result["transport"])
 
@@ -46,8 +68,8 @@ class Compartment:
         return self.guest("cat", f"{ROOT}/gateway.log")
 
     def restart(self):
-        self.guest("/bin/bash", "-s", "--", "stop-engine", data=self.script)
-        self.guest("/bin/bash", "-s", "--", "start", data=self.script)
+        self.command("stop-engine")
+        self.command("start")
         self.verify()
 
 
@@ -61,14 +83,24 @@ def supervised_linux(work, builder_guest, lima_home, binary, relay, auth_port, h
     instance = "gateway" if routed else "factory-f03"
     if routed:
         # Verify the recipient before any upstream credential is staged.
-        assert builder_guest("cat", "/proc/sys/kernel/random/boot_id") != guest("cat", "/proc/sys/kernel/random/boot_id")
-        guest("sh", "-c", "test ! -e /run/host-services/ssh-auth.sock && test ! -e /opt/factory/bin/codex && "
-              "test ! -e /home/factoryworker && ! findmnt -rn -t virtiofs,9p,fuse.sshfs")
-    with binary.open("rb") as stream:
-        if hashlib.file_digest(stream, "sha256").hexdigest() != LINUX_SHA256:
-            raise ValueError("use the pinned Linux arm64 Agentgateway binary")
+        require(boot_id(builder_guest) != boot_id(guest), "builder and custodian have the same boot identity")
+        for path in ("/run/host-services/ssh-auth.sock", "/opt/factory/bin/codex", "/home/factoryworker"):
+            guest("test", "!", "-e", path)
+            guest("test", "!", "-L", path)
+        mounts = guest("findmnt", "-rn", "-o", "FSTYPE").decode().split()
+        require(mounts and not set(mounts) & {"virtiofs", "9p", "fuse.sshfs"}, "custodian has a host mount")
+    require(guest("findmnt", "-rn", "-T", "/run", "-o", "TARGET,FSTYPE").strip() == b"/run tmpfs",
+            "guest runtime is not on the measured /run tmpfs")
+    uid = relay_uid(guest)
+    builder_uid = relay_uid(builder_guest)
     repo = Path(__file__).resolve().parents[1]
-    script = (repo / "scripts/checked-linux-gateway.sh").read_bytes()
+    script = (repo / "scripts/checked-linux-gateway.sh").read_text()
+    owner = secrets.token_hex(32)
+
+    def guest_command(operation, *args, data=b""):
+        # The fixed script and public setup parameters are argv. File bytes,
+        # including the bearer, travel only in the SSH stdin stream.
+        return guest("/bin/bash", "-c", script, "factory-gateway", operation, owner, *args, data=data)
     peer = work / "linux-peer"
     if not routed:
         peer.mkdir(mode=0o700)
@@ -95,9 +127,17 @@ def supervised_linux(work, builder_guest, lima_home, binary, relay, auth_port, h
         (work / "route.yaml").write_text(route)
         (work / "route.yaml").chmod(0o400)
         quote_certificate.chmod(0o400)
+    asset_state = guest_command("asset-state").strip()
+    require(asset_state in (b"missing", b"measured"), "unrecognized gateway executable state")
+    with binary.open("rb") as executable:
+        require(hashlib.file_digest(executable, "sha256").hexdigest() == LINUX_SHA256,
+                "use the pinned Linux arm64 Agentgateway binary")
+        if asset_state == b"missing":
+            executable.seek(0)
+            guest_command("provision-asset", data=executable.read())
+    require(guest_command("asset-state").strip() == b"measured", "gateway executable is not verified")
     data = BytesIO()
     with tarfile.open(fileobj=data, mode="w") as archive:
-        archive.add(binary, arcname="agentgateway")
         archive.add(quote_certificate, arcname="issuer.pem")
         if not routed:
             archive.add(repo / "scripts/checked-linux-origin.py", arcname="origin.py")
@@ -110,25 +150,18 @@ def supervised_linux(work, builder_guest, lima_home, binary, relay, auth_port, h
             file = tarfile.TarInfo(name)
             file.mode, file.size = 0o600, len(value)
             archive.addfile(file, BytesIO(value))
-    uid = guest("id", "-u", root=False).decode().strip()
-    assert uid.isdecimal()
-    guest("test", "!", "-e", ROOT)
-    guest("test", "!", "-e", "/run/netns/factory-f22-gateway")
-    guest("test", "!", "-e", "/run/netns/factory-f22-peer")
-    try:
-        guest("ip", "link", "show", "dev", "f22ingress")
-    except subprocess.CalledProcessError as error:
-        assert error.returncode == 1
+    if approved is not None:
+        setup = ("setup-external", uid, approved["peer"], "443")
     else:
-        raise RuntimeError("refuse an existing gateway network")
-    guest("sh", "-c", "set -C; umask 077; cat > /tmp/factory-f22-transfer.tar", data=data.getvalue())
+        setup = ("setup-routed", uid, "192.168.5.2", str(origin_port)) if routed else ("setup", uid)
+    seals = {"route.yaml": hashlib.sha256(route.encode()).hexdigest(),
+             "issuer.pem": hashlib.sha256(quote_certificate.read_bytes()).hexdigest(),
+             "upstream.token": hashlib.sha256(token).hexdigest()}
+    compartment = Compartment(guest, guest_command, seals, routed)
     try:
-        if approved is not None:
-            setup = ("setup-external", uid, approved["peer"], "443")
-        else:
-            setup = ("setup-routed", uid, "192.168.5.2", str(origin_port)) if routed else ("setup", uid)
-        guest("/bin/bash", "-c", 'exec /bin/bash -s -- "$@" 3< /tmp/factory-f22-transfer.tar', "fixture", *setup, data=script)
-        guest("rm", "-f", "/tmp/factory-f22-transfer.tar")
+        guest_command(*setup, data=data.getvalue())
+        data.close()
+        compartment.verify()
         gateway_port = approved["listen"] if approved is not None else helper["free_port"]()
         options = ["-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "ExitOnForwardFailure=yes", "-NT"]
         command = ["/usr/bin/ssh", "-F", str(gateway_home / instance / "ssh.config"), *options,
@@ -140,39 +173,36 @@ def supervised_linux(work, builder_guest, lima_home, binary, relay, auth_port, h
         command.append("lima-" + instance)
         with ExitStack() as stack:
             ssh = stack.enter_context(helper["local_process"](command, work, None, None))
+            builder_ssh = ssh
             if routed:
                 builder = ["/usr/bin/ssh", "-F", str(lima_home / "factory-f03" / "ssh.config"),
                            *options, *relay_forward, "lima-factory-f03"]
-                stack.enter_context(helper["local_process"](builder, work, None, None))
+                builder_ssh = stack.enter_context(helper["local_process"](builder, work, None, None))
             deadline = time.monotonic() + 5
             while time.monotonic() < deadline:
-                assert ssh.poll() is None
+                require(ssh.poll() is None and builder_ssh.poll() is None, "private SSH bridge exited before readiness")
                 try:
-                    builder_guest("test", "-S", relay)
-                    guest("test", "-S", authorizer_socket)
+                    worker_socket = builder_guest("stat", "-c", "%F:%u:%a", relay).decode().strip()
+                    custody_socket = guest("stat", "-c", "%F:%u:%a", authorizer_socket).decode().strip()
+                    require(worker_socket == f"socket:{builder_uid}:600" and custody_socket == f"socket:{uid}:600",
+                            "private SSH bridges have unexpected ownership or mode")
                     break
                 except subprocess.CalledProcessError:
                     time.sleep(.1)
             else:
                 raise RuntimeError("could not establish the fixed private SSH bridges")
-            guest("/bin/bash", "-s", "--", "start", data=script)
+            guest_command("start")
             for path in (authorizer_socket, f"{ROOT}/upstream.token"):
                 builder_guest("runuser", "-u", "factoryworker", "--", "test", "!", "-r", path)
             if routed:
                 builder_guest("test", "!", "-e", ROOT)
-            seals = {"route.yaml": hashlib.sha256(route.encode()).hexdigest(),
-                     "issuer.pem": hashlib.sha256(quote_certificate.read_bytes()).hexdigest(),
-                     "upstream.token": hashlib.sha256(token).hexdigest()}
-            compartment = Compartment(guest, script, seals, routed)
             compartment.verify()
             try:
                 yield gateway_port, compartment
             finally:
                 (work / "gateway.log").write_bytes(guest("cat", f"{ROOT}/gateway.log"))
     finally:
-        guest("/bin/bash", "-s", "--", "cleanup", data=script)
-        guest("rm", "-f", "/tmp/factory-f22-transfer.tar")
-        for path in (ROOT, "/run/netns/factory-f22-gateway", "/run/netns/factory-f22-peer"):
-            guest("test", "!", "-e", path)
-        if routed:
-            guest("sh", "-c", "! nft list table ip factory_f22_routed >/dev/null 2>&1")
+        data.close()
+        # The guest checks this activation's receipt before any mutation.
+        # Refused and overlapping attempts never clean up another owner.
+        guest_command("cleanup")

@@ -227,8 +227,7 @@ def activate(args):
         require(ready and json.loads(auth.stdout.readline()) == {"address": address, "review_socket": str(review / "review.sock")},
                 "authorizer did not accept the approved quote and journal")
         bridge = str(Path(RELAY).parent)
-        uid = builder("id", "-u", root=False).decode().strip()
-        require(uid.isdecimal(), "unexpected worker relay account")
+        uid = LINUX["relay_uid"](builder)
         builder("mkdir", "-m", "0700", bridge)
         try:
             builder("chown", uid, bridge)

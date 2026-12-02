@@ -1,44 +1,179 @@
 #!/bin/bash
 # Run inside the dedicated credential-free Lima fixture guest as its operator.
 set -euo pipefail
-root=/var/lib/factory-linux-gateway-fixture
+root=/run/factory-linux-gateway-fixture
 gateway=factory-f22-gateway
 peer=factory-f22-peer
 launch=factory-f22-origin.service
 engine=factory-f22-agentgateway.service
+asset=/opt/factory/bin/agentgateway
+asset_size=92426488
+asset_sha256=a797d8d74f7536ba93b3622208e4e868f792f35999c9e1fa7ca4af09fab91e42
 
+fail() { printf '%s\n' "$1" >&2; exit 1; }
+measure_runtime() {
+    local options
+    [[ $(findmnt -rn -T /run -o TARGET,FSTYPE) = '/run tmpfs' ]] ||
+        fail 'gateway runtime requires the /run tmpfs mount'
+    options=$(findmnt -rn -T /run -o OPTIONS)
+    [[ ,$options, = *,noexec,* ]] || fail 'gateway runtime requires the noexec /run mount'
+}
+require_swap_off() {
+    [[ $(wc -l < /proc/swaps) = 1 ]] || fail 'gateway runtime requires inactive guest swap'
+}
+owned() {
+    [[ -d $root && ! -L $root && -f $root/owner && ! -L $root/owner &&
+       $(cat "$root/owner") = "$owner" ]]
+}
+require_owner() { owned || fail 'gateway runtime belongs to another activation'; }
+absent_unit() {
+    [[ $(systemctl show --property=LoadState --value "$1") = not-found ]]
+}
+owned_link() {
+    if [[ -e /sys/class/net/$1 ]]; then ip link del "$1" || return 1; fi
+}
+owned_namespace() {
+    local names
+    names=$(ip netns list) || return 1
+    if awk '{print $1}' <<< "$names" | grep -Fxq "$1"; then ip netns del "$1" || return 1; fi
+}
+clean_owned() {
+    owned || return 0
+    local failed=0 tables initial
+    for unit in "$engine" "$launch"; do
+        if [[ -f $root/"$unit" ]] && ! absent_unit "$unit"; then
+            systemctl stop "$unit" || failed=1
+            if ! absent_unit "$unit"; then failed=1; fi
+        fi
+    done
+    if [[ -f $root/gateway-namespace ]]; then owned_namespace "$gateway" || failed=1; fi
+    if [[ -f $root/peer-namespace ]]; then owned_namespace "$peer" || failed=1; fi
+    if [[ -f $root/ingress-link ]]; then
+        owned_link f22ingress || failed=1
+        owned_link f22front || failed=1
+    fi
+    if [[ -f $root/peer-link ]]; then
+        owned_link f22uplink || failed=1
+        owned_link f22origin || failed=1
+    fi
+    if [[ -f $root/routed-table ]]; then
+        if tables=$(nft list tables); then
+            if grep -Fxq 'table ip factory_f22_routed' <<< "$tables"; then
+                nft delete table ip factory_f22_routed || failed=1
+            fi
+        else
+            failed=1
+        fi
+    fi
+    if [[ -f $root/prior-forwarding ]]; then
+        if read -r initial < "$root/prior-forwarding" && [[ $initial = 0 || $initial = 1 ]]; then
+            sysctl -q -w "net.ipv4.ip_forward=$initial" || failed=1
+        else
+            failed=1
+        fi
+    fi
+    # Retire the bearer even when network cleanup cannot be confirmed. Retain
+    # the ownership record and cleanup flags so a new owner cannot proceed.
+    rm -f -- "$root/upstream.token" || failed=1
+    ((failed == 0)) || return 1
+    rm -rf --one-file-system -- "$root"
+}
+owner=${2:-}
+[[ $owner =~ ^[a-f0-9]{64}$ ]] || fail 'invalid gateway activation identity'
+measure_runtime
+umask 077
+lock=$root.lock
+[[ ! -L $lock && ( ! -e $lock || $(stat -c '%u:%a:%F' "$lock") = '0:600:regular empty file' ) ]] ||
+    fail 'unexpected gateway setup lock'
+exec 9>>"$lock"
+flock -x 9
+
+verify_asset() {
+    for parent in /opt/factory /opt/factory/bin; do
+        [[ -d $parent && ! -L $parent && $(stat -c '%u:%a' "$parent") = '0:755' ]] || return 1
+    done
+    [[ -f $asset && ! -L $asset && $(stat -c '%u:%a:%s' "$asset") = "0:555:$asset_size" ]] || return 1
+    printf '%s  %s\n' "$asset_sha256" "$asset" | sha256sum --check --status
+}
 case "${1:-}" in
+asset-state)
+    if [[ -e $asset || -L $asset ]]; then
+        verify_asset || fail 'existing gateway binary differs from the pinned release'
+        printf '%s\n' measured
+    else
+        printf '%s\n' missing
+    fi
+    ;;
+provision-asset)
+    if [[ -e $asset || -L $asset ]]; then
+        verify_asset || fail 'existing gateway binary differs from the pinned release'
+        exit 0
+    fi
+    # These bytes are public. Only the gateway executable uses this filesystem.
+    for parent in /opt/factory /opt/factory/bin; do
+        if [[ ! -e $parent && ! -L $parent ]]; then mkdir -m 0755 "$parent"; fi
+        [[ -d $parent && ! -L $parent && $(stat -c '%u:%a' "$parent") = '0:755' ]] ||
+            fail 'gateway executable requires a root-owned installation directory'
+    done
+    incoming=$(mktemp --tmpdir=/opt/factory/bin .agentgateway.XXXXXXXX)
+    trap 'rm -f -- "$incoming"' EXIT
+    head -c "$((asset_size + 1))" > "$incoming"
+    [[ $(stat -c '%s' "$incoming") = "$asset_size" ]]
+    printf '%s  %s\n' "$asset_sha256" "$incoming" | sha256sum --check --status
+    chmod 0555 "$incoming"
+    ln -- "$incoming" "$asset"
+    verify_asset
+    ;;
 setup|setup-routed|setup-external)
+    require_swap_off
+    verify_asset || fail 'gateway binary requires verified provisioning'
     routed=false
     if [[ $1 != setup ]]; then
         routed=true
         if [[ $1 = setup-routed ]]; then
             # Only the dedicated VZ fixture's private host alias is eligible.
-            [[ $3 = 192.168.5.2 && $4 =~ ^[0-9]{4,5}$ && $4 -ge 1024 && $4 -le 65535 ]]
+            [[ $4 = 192.168.5.2 && $5 =~ ^[0-9]{4,5}$ && $5 -ge 1024 && $5 -le 65535 ]]
         else
-            [[ $4 = 443 ]]
-            /usr/bin/python3 -I -c 'import ipaddress, sys; a = ipaddress.IPv4Address(sys.argv[1]); sys.exit(not (a.is_global and not a.is_multicast and not a.is_reserved and str(a) == sys.argv[1]))' "$3"
+            [[ $5 = 443 ]]
+            /usr/bin/python3 -I -c 'import ipaddress, sys; a = ipaddress.IPv4Address(sys.argv[1]); sys.exit(not (a.is_global and not a.is_multicast and not a.is_reserved and str(a) == sys.argv[1]))' "$4"
         fi
         [[ ! -e /opt/factory/bin/codex && ! -e /home/factoryworker ]]
         [[ $(ip -4 route show default) = 'default via 192.168.5.2 dev eth0 '* ]]
-        ! nft list table ip factory_f22_routed >/dev/null 2>&1
     fi
-    [[ ! -e $root && ! -L $root ]]
-    ! ip netns list | awk '{print $1}' | grep -Fx -e "$gateway" -e "$peer"
-    ! ip link show dev f22ingress >/dev/null 2>&1
-    umask 077
-    mkdir -m 0711 "$root"
-    tar -xf - -C "$root" <&3
+    uid=${3:-}
+    [[ $uid =~ ^[1-9][0-9]{0,9}$ && $uid -le 4294967294 && $uid != 65534 ]] || fail 'invalid relay UID'
+    [[ ! -e $root && ! -L $root ]] || fail 'gateway runtime already exists'
+    for legacy in /tmp/factory-f22-transfer.tar /var/lib/factory-linux-gateway-fixture; do
+        [[ ! -e $legacy && ! -L $legacy ]] || fail 'legacy gateway state requires operator reconciliation'
+    done
+    names=$(ip netns list)
+    if awk '{print $1}' <<< "$names" | grep -Fx -e "$gateway" -e "$peer" >/dev/null; then
+        fail 'existing gateway namespace'
+    fi
+    for link in f22ingress f22front f22uplink f22origin; do
+        [[ ! -e /sys/class/net/$link ]] || fail 'existing gateway network link'
+    done
+    tables=$(nft list tables)
+    if grep -Fxq 'table ip factory_f22_routed' <<< "$tables"; then fail 'existing gateway routing table'; fi
+    absent_unit "$engine" && absent_unit "$launch" || fail 'existing gateway service unit'
+    mkdir -m 0711 -- "$root"
+    printf '%s\n' "$owner" > "$root/owner"
+    trap 'status=$?; if ((status != 0)); then clean_owned; fi' EXIT
+    [[ $(findmnt -rn -T "$root" -o TARGET,FSTYPE) = '/run tmpfs' ]]
+    tar --extract --no-same-owner --no-same-permissions -f - -C "$root"
     cd "$root"
-    printf '%s\n' 'a797d8d74f7536ba93b3622208e4e868f792f35999c9e1fa7ca4af09fab91e42  agentgateway' | sha256sum --check --status
-    chmod 0555 agentgateway
     chmod 0444 issuer.pem route.yaml
     chown nobody:nogroup upstream.token
     chmod 0400 upstream.token
     mkdir -m 0700 bridge
-    chown "$2" bridge
+    chown "$uid" bridge
+    touch gateway-namespace
     ip netns add "$gateway"
-    if ! "$routed"; then ip netns add "$peer"; fi
+    if ! "$routed"; then
+        touch peer-namespace
+        ip netns add "$peer"
+    fi
+    touch ingress-link
     ip link add f22ingress type veth peer name f22front
     ip link set f22front netns "$gateway"
     ip addr add 198.18.101.1/30 dev f22ingress
@@ -50,12 +185,13 @@ setup|setup-routed|setup-external)
     ip -n "$gateway" link set f22front up
     ip -n "$gateway" link set lo up
     if "$routed"; then
-        destination=$3
-        destination_port=$4
+        destination=$4
+        destination_port=$5
         destination_interface=f22front
         ip -n "$gateway" route add "$destination/32" via 198.18.101.1 dev f22front
         sysctl -n net.ipv4.ip_forward > prior-forwarding
         sysctl -q -w net.ipv4.ip_forward=1
+        touch routed-table
         nft -f - <<RULES
 table ip factory_f22_routed {
   chain forward {
@@ -72,6 +208,7 @@ table ip factory_f22_routed {
 }
 RULES
     else
+        touch peer-link
         ip link add f22uplink type veth peer name f22origin
         ip link set f22uplink netns "$gateway"
         ip link set f22origin netns "$peer"
@@ -96,23 +233,36 @@ table inet factory {
 }
 RULES
     if ! "$routed"; then
+        touch "$launch"
         systemd-run --quiet --unit "$launch" --property="StandardOutput=append:$root/peer.jsonl" \
             --property="WorkingDirectory=$root" /usr/sbin/ip netns exec "$peer" \
             /usr/bin/python3 -I "$root/origin.py"
     fi
+    touch ready
+    ;;
+verify)
+    require_swap_off
+    require_owner
+    verify_asset || fail 'gateway binary changed after provisioning'
+    [[ -f $root/ready && $(findmnt -rn -T "$root/upstream.token" -o TARGET,FSTYPE) = '/run tmpfs' ]]
     ;;
 start)
+    require_swap_off
+    require_owner
+    verify_asset || fail 'gateway binary changed after provisioning'
     cd "$root"
+    [[ -f ready ]] && absent_unit "$engine" || fail 'gateway setup is incomplete or already running'
     test -S bridge/authorize.sock
     chown root:nogroup bridge
     chmod 0710 bridge
     chown nobody:nogroup bridge/authorize.sock
     chmod 0600 bridge/authorize.sock
+    touch "$engine"
     systemd-run --quiet --unit "$engine" --property="StandardOutput=append:$root/gateway.log" \
-        --property="StandardError=append:$root/gateway.log" --property="WorkingDirectory=$root" \
+        --property="StandardError=append:$root/gateway.log" --property="WorkingDirectory=$root" --property=LimitCORE=0 \
         /usr/sbin/ip netns exec "$gateway" /usr/bin/setpriv --reuid nobody --regid nogroup \
         --clear-groups --no-new-privs --bounding-set=-all /usr/bin/env -i PATH=/usr/bin:/bin \
-        "$root/agentgateway" -f "$root/route.yaml"
+        "$asset" -f "$root/route.yaml"
     for _ in $(seq 1 40); do
         machine=$(ip netns exec "$gateway" ss -H -lnt)
         if [[ $machine == *'198.18.101.2:18191'* ]]; then
@@ -123,19 +273,11 @@ start)
     done
     exit 1
     ;;
-stop-engine) systemctl stop "$engine";;
-cleanup)
-    systemctl stop "$engine" "$launch" || true
-    ip netns del "$gateway" || true
-    ip netns del "$peer" || true
-    ip link del f22ingress 2>/dev/null || true
-    if [[ -f $root/prior-forwarding ]]; then
-        nft delete table ip factory_f22_routed 2>/dev/null || true
-        read -r initial < "$root/prior-forwarding"
-        [[ $initial = 0 || $initial = 1 ]]
-        sysctl -q -w "net.ipv4.ip_forward=$initial"
-    fi
-    [[ -d $root && ! -L $root ]] && rm -rf --one-file-system "$root"
+stop-engine)
+    require_owner
+    [[ -f $root/$engine ]]
+    systemctl stop "$engine"
     ;;
+cleanup) clean_owned;;
 *) exit 2;;
 esac

@@ -128,6 +128,15 @@ python3 -I scripts/check-supervised-gateway.py "$lab/lima" "$gateway_bin" \
 LIMA_HOME="$gateway_lima" limactl stop gateway
 ```
 
+Both Linux profiles provision only the pinned public Agentgateway executable
+at `/opt/factory/bin/agentgateway`. The installer verifies its size, SHA-256,
+root ownership and read-only executable mode and refuses to replace a
+different file. Each activation streams credential and configuration bytes
+over SSH directly into the measured guest `/run` tmpfs, which remains
+`noexec`. Activation requires inactive guest swap. The guest retains no
+transfer archive. An exclusive activation record prevents an overlapping
+attempt or its cleanup from altering an existing compartment.
+
 This compartment reaches an independently held host loopback TLS fixture through the gateway guest's private VZ network interface. The custodian uses one namespace `/32` route and scoped nftables rules for the exact destination and port. A narrow forward and NAT rule in the disposable gateway guest handles only that source and tuple. The builder cannot access the custodian's files. The one-use bearer, TLS trust, exact public projection and retained-reservation checks match the isolated drill. Cleanup removes the compartment and restores the custodian's initial forwarding setting. The check leaves host-wide network rules untouched. It supplies no real credential, public upstream socket or billing authority.
 
 ### Prepare a future external transport release
@@ -152,7 +161,7 @@ python3 -I scripts/reviewed-provider-release.py activate "$release_dir" \
   --enrollment-sha256 "$approved_enrollment_sha" --pool "$private_pool" --review-dir "$review_dir"
 ```
 
-`activate` rechecks the release, binaries, credential file, route and egress policy, both guest profiles and the exact approved enrollment. It creates the scoped relay, starts the Go authorizer on macOS, and stages the provider key inside the verified separate Linux custodian. The builder receives no upstream key. The authorizer verifies the quote and active worker journal. Start the one prepared worker with its reviewed grant. The trusted local reviewer inspects the one pending callback and only approves its exact identity. Once the worker returns complete stop proof, publish the matching terminal status as `terminal-receipt.json` in the release directory using a private temp file, mode `0400` and an atomic rename. The gateway and authorizer then exit and compare the gateway's dispatch ID, provider request ID, returned model and observed usage with the terminal result. They also exit on the approved deadline or operator interrupt. Stop the private relay, remove the guest launch credential and revoke the external key independently. Preserve the private ledger and reconcile the provider account record; missing trace or billing information keeps the reservation held. This procedure remains externally unqualified until the separately approved pilot passes.
+`activate` rechecks the release, binaries, credential file, route and egress policy, both guest profiles and the exact approved enrollment. It creates the scoped relay, starts the Go authorizer on macOS, and stages the provider key in the verified separate Linux custodian's `/run` tmpfs. The builder receives no upstream key. A disconnected host may leave the key in guest memory while that guest remains running. Stop the dedicated guest and retire the key after an interrupted activation. A guest reboot clears the runtime and leaves the independently stored authorization ledger available for reconciliation. The authorizer verifies the quote and active worker journal. Start the one prepared worker with its reviewed grant. The trusted local reviewer inspects the one pending callback and only approves its exact identity. Once the worker returns complete stop proof, publish the matching terminal status as `terminal-receipt.json` in the release directory using a private temp file, mode `0400` and an atomic rename. The gateway and authorizer then exit and compare the gateway's dispatch ID, provider request ID, returned model and observed usage with the terminal result. They also exit on the approved deadline or operator interrupt. Stop the private relay, remove the guest launch credential and revoke the external key independently. Preserve the private ledger and reconcile the provider account record; missing trace or billing information keeps the reservation held. This procedure remains externally unqualified until the separately approved pilot passes.
 
 ### Exercise cancellation during control loss
 
