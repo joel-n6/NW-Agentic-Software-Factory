@@ -61,7 +61,7 @@ LIMA_IMPORTS = CONTRACT_IMPORTS | {
 }
 SPEND_IMPORTS = CONTRACT_IMPORTS | {
     CONTRACTS, JSONINPUT, "context", "crypto/rand", "crypto/subtle", "encoding/base64",
-    "io", "io/fs", "mime", "net/http", "os", "path/filepath", "syscall", "golang.org/x/sys/unix",
+    "encoding/json/jsontext", "io", "io/fs", "mime", "net/http", "os", "path/filepath", "sync", "syscall", "golang.org/x/sys/unix",
 }
 
 

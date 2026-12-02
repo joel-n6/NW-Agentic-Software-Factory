@@ -5,22 +5,26 @@ default allow := false
 allow if {
 	input.facts.binding == input.grant.binding
 	input.facts.effect == input.grant.effect
-	input.facts.effect == {
-		"kind": "synthetic-read-only",
-		"worktree_access": "read-only",
-		"network": "loopback-only",
-		"model_route": "synthetic-responses",
-		"mcp_route": "disabled",
-		"credentials": "synthetic-only",
-		"repository_writes": "denied",
-		"publication": "denied",
-	}
+	approved_effect
 	reviewed_role
 	input.not_before <= input.observed_at
 	input.observed_at < input.deadline
 	input.deadline <= input.expires_at
 	input.facts.output_limit <= input.grant.max_output_bytes
 }
+
+approved_effect if {
+	effect := input.facts.effect
+	effect.kind == "synthetic-read-only"
+	effect.worktree_access == "read-only"
+	effect.mcp_route == "disabled"
+	effect.repository_writes == "denied"
+	effect.publication == "denied"
+	approved_route([effect.network, effect.model_route, effect.credentials])
+}
+
+approved_route(route) if route == ["loopback-only", "synthetic-responses", "synthetic-only"]
+approved_route(route) if route == ["loopback-and-private-relay", "synthetic-host-gateway", "dummy-launch-only"]
 
 reviewed_role if input.facts.binding.role == "builder"
 reviewed_role if input.facts.binding.role == "reviewer"

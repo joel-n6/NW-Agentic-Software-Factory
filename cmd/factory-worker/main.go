@@ -163,7 +163,7 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 		}{
 			SchemaVersion: contracts.Version, FixtureReady: true, JournalID: journalID,
 			CapacitySHA256: cfg.CapacitySHA256, Identity: identity, AvailablePolicySHA256: policy.Digest(),
-			NativeAvailableProfileSHA256: lima.NativeProfileSHA256(), APIAuth: apiAuthStatus(), LiveRoute: "unqualified",
+			NativeAvailableProfileSHA256: lima.NativeProfileFor(cfg.SyntheticGateway), APIAuth: apiAuthStatus(), LiveRoute: "unqualified",
 			WorkerEnrollment: enrollment,
 		}, nil
 	}
@@ -174,6 +174,9 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 			return nil, err
 		}
 		if err := request.Validate(); err != nil {
+			return nil, err
+		}
+		if err := runner.ValidateLaunchTransport(request); err != nil {
 			return nil, err
 		}
 		if command == "import-candidate" {
@@ -262,7 +265,7 @@ func bindWorkerEnrollment(path string, cfg config, identity lima.Identity, journ
 	if path == "" {
 		return nil, nil
 	}
-	if cfg.NativeProfileSHA256 != "" || cfg.ManagedGrant != nil {
+	if cfg.NativeProfileSHA256 != "" || cfg.SyntheticGateway || cfg.ManagedGrant != nil {
 		return nil, contracts.Reject(contracts.CodeConflict, "native profiles and grants cannot select the deterministic worker")
 	}
 	if err := worker.ValidateCapacitySelection(cfg.StateRoot, cfg.CapacitySHA256); err != nil {

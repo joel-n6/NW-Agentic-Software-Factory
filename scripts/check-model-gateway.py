@@ -22,9 +22,10 @@ ROUTE = "/v1/responses"
 MODEL = "fixture-model"
 TOOL = {"type": "function", "name": "get_fixture", "parameters": {"type": "object"}}
 REQUEST = {"model": MODEL, "input": "Synthetic request", "tools": [TOOL], "stream": True,
-           "max_output_tokens": 400}
+           "max_output_tokens": 400, "service_tier": "priority", "store": True}
 RAW_REQUEST = json.dumps(REQUEST, indent=2).encode() + b"\n"
-UPSTREAM_REQUEST = {**REQUEST, "max_output_tokens": 64}
+UPSTREAM_REQUEST = {**REQUEST, "max_output_tokens": 64, "service_tier": "default", "store": False}
+UPSTREAM_HEADERS = {"accept", "authorization", "content-length", "content-type", "host"}
 USAGE = {"input_tokens": 18, "output_tokens": 8, "total_tokens": 26,
          "input_tokens_details": {"cached_tokens": 3}, "output_tokens_details": {"reasoning_tokens": 2}}
 EVENTS = [
@@ -76,6 +77,7 @@ class Upstream(FixtureHandler):
             matched = (
                 self.path == ROUTE and json.loads(body) == UPSTREAM_REQUEST
                 and self.headers.get_all("Authorization") == ["Bearer dummy-upstream-only"]
+                and set(map(str.lower, self.headers)) == UPSTREAM_HEADERS
             )
         self.server.calls.append(matched)
         if not matched:
@@ -178,16 +180,45 @@ def authorizer(binary, directory, state, grant, port):
 
 
 @contextmanager
-def gateway(binary, directory, upstream, authorizer):
+def gateway(binary, directory, upstream, authorizer, *, model=MODEL, management=True, correlation=False):
     ports = {}
     reserved = {upstream, authorizer}
-    for name in ("ADMIN", "STATS", "READY", "GATEWAY"):
+    names = ("ADMIN", "STATS", "READY", "GATEWAY") if management else ("GATEWAY",)
+    for name in names:
         while (port := free_port()) in reserved:
             pass
         ports[f"{name}_PORT"] = port
         reserved.add(port)
     template = Path(__file__).resolve().parents[1] / "deploy/local/model-gateway-fixture.yaml"
-    config = template.read_text()
+    config = template.read_text().replace(MODEL, model)
+    if correlation:
+        config = config.replace("config:\n", """frontendPolicies:
+  accessLog:
+    add:
+      factory.dispatch_id: 'extauthz.factory_dispatch_id'
+      factory.provider_request_id: 'response.headers["x-request-id"]'
+config:
+""", 1)
+        model_rule = f'request.body).model == "{model}"'
+        config = config.replace(model_rule, model_rule +
+                                ' && has(extauthz.factory_dispatch_id) && extauthz.factory_dispatch_id != ""')
+        config = config.replace("    bindAddress: 127.0.0.1\n", """    bindAddress: 127.0.0.1
+    authorization:
+      rules:
+      - require: '!("x-client-request-id" in request.headers) && !("x-factory-dispatch-id" in request.headers)'
+""", 1)
+        config = config.replace("content-encoding]", "content-encoding, x-client-request-id, x-factory-dispatch-id]")
+        config = config.replace("        http:\n", """        http:
+          metadata:
+            factory_dispatch_id: 'response.headers["x-factory-dispatch-id"]'
+""", 1)
+        config = config.replace("    retry:\n", """        set:
+          x-client-request-id: 'extauthz.factory_dispatch_id'
+    retry:
+""", 1)
+    if not management:
+        for name in ("ADMIN", "STATS", "READY"):
+            config = config.replace(f'"127.0.0.1:{name}_PORT"', '"off"')
     for name, port in {**ports, "UPSTREAM_PORT": upstream, "AUTHORIZE_PORT": authorizer}.items():
         config = config.replace(name, str(port))
     path = directory / "route.yaml"
@@ -219,11 +250,13 @@ def gateway(binary, directory, upstream, authorizer):
         yield ports["GATEWAY_PORT"]
 
 
-def request(port, token, path=ROUTE, body=RAW_REQUEST, *, allow_truncated=False):
+def request(port, token, path=ROUTE, body=RAW_REQUEST, *, allow_truncated=False, extra_headers=None):
     client = http.client.HTTPConnection("127.0.0.1", port, timeout=4)
     try:
         client.request("POST", path, body=body,
-                       headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
+                       headers={"Authorization": "Bearer " + token, "Content-Type": "application/json",
+                                "OpenAI-Organization": "dummy-worker-organization", "X-API-Key": "dummy-worker-key",
+                                **(extra_headers or {})})
         response = client.getresponse()
         first = response.readline()
         first_at = time.monotonic()
@@ -302,6 +335,11 @@ def check(binary, spend):
                     assert request(port, token)[0] == 409, fault
                     assert ledger.read_bytes() == after_fault and upstream.calls == [True] * count, fault
                     retained = current
+        # Sparse SSE is forwarded successfully, but its reported usage does not establish a returned model.
+        rows = [json.loads(line) for line in (temp / "gateway.log").read_text().splitlines() if line.startswith("{")]
+        completed = [row for row in rows if row.get("gen_ai.usage.input_tokens") == USAGE["input_tokens"]]
+        assert len(completed) == 1 and completed[0].get("gen_ai.usage.output_tokens") == USAGE["output_tokens"]
+        assert "gen_ai.response.model" not in completed[0]
         # Each failure has unknown billed usage. Check that both processes
         # restart without making any accepted grant reusable.
         assert ledger.read_bytes() == after_fault

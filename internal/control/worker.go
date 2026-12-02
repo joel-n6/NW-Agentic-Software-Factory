@@ -30,7 +30,7 @@ func (c *Controller) ServeWithWorker(ctx context.Context, cfg lima.WorkerConfig)
 	if err := cfg.Validate(); err != nil {
 		return err
 	}
-	if e.Worker == nil || cfg.NativeProfileSHA256 != "" {
+	if e.Worker == nil || cfg.NativeProfileSHA256 != "" || cfg.SyntheticGateway {
 		return contracts.Reject(contracts.CodeConflict, "managed fixture requires an enrolled deterministic worker")
 	}
 	if err := lima.SeparateStateRoots(cfg.StateRoot, e.EvidenceRoot); err != nil {
