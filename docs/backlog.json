@@ -150,7 +150,7 @@
       ],
       "description": "Implement the native supervisor on macOS arm64 with a Lima Linux guest. Exercise a deterministic process and pinned non-interactive Codex CLI against a trusted local synthetic responder. This supplies the worker prerequisite for the independent managed and direct live qualifications.\n\nAcceptance criteria\n\n- Launch and supervise the deterministic process and a keyless Codex turn. Capture structured results, heartbeat, output bounds, exit status, deadlines, cancellation and verified process absence.\n- Pin the exact host, guest, toolchain and harness tuple. The supported fixture separates source and Git metadata, native configuration, homes and caches. It has no host checkout, controller installation or publication credentials.\n- Readiness distinguishes compatibility, setup and credential state. The deterministic and native synthetic paths run without provider credentials or paid inference.",
       "priority": "high",
-      "implementationStatus": "in_progress",
+      "implementationStatus": "implemented_keyless",
       "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/12",
       "evidence": "docs/worker-fixture.md"
     },
