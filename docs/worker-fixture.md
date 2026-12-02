@@ -217,4 +217,6 @@ The disposable guest additionally passed natural completion, a duplicate with th
 
 The supervised native smoke exercised completion and duplicate retry with the same two invocation IDs, 48-byte retained truncation, a lost observation that held its lease, exact recovery, cancellation, and deadline cleanup without a synthetic result. The published scope is the credential-free trusted fixture. This satisfies the credential-free F03 lifecycle criteria on the pinned tuple. Live provider supervision is tracked separately for the [gateway](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/28) and [direct](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/29) routes.
 
+The [fixed candidate edit](candidate-worktree.md#exercise-the-fixed-edit-in-a-disposable-worker) uses the same lifecycle journal to exercise a single writable file, independent result verification, and workspace cleanup with two concurrent synthetic launches.
+
 For a prepared synthetic launch that requires a release-pinned OPA decision, follow [the managed launch runbook](managed-launch.md).

@@ -12,6 +12,10 @@ const (
 	MaxLaunchOutput = 64 * 1024
 	MaxLaunchWindow = 10 * time.Minute
 
+	KindCandidateEdit      = "candidate-edit-fixture"
+	CandidateFixtureBase   = "# Disposable factory fixture\n"
+	CandidateFixtureResult = CandidateFixtureBase + "\nScoped worker edit.\n"
+
 	LaunchPending       = "pending"
 	LaunchRunning       = "running"
 	LaunchExited        = "exited"
@@ -60,6 +64,15 @@ type LaunchRequest struct {
 	ProfileSHA256  string           `json:"profile_sha256,omitempty"`
 	Prepared       *PreparedProfile `json:"prepared_profile,omitempty"`
 	PolicySHA256   string           `json:"policy_sha256,omitempty"`
+
+	Candidate *CandidateBinding `json:"candidate,omitempty"`
+}
+
+// CandidateBinding selects one prepared attempt at its exact enrolled base.
+type CandidateBinding struct {
+	EnrollmentSHA256 string `json:"enrollment_sha256"`
+	BaseRevision     string `json:"base_revision"`
+	WorkspaceSHA256  string `json:"workspace_sha256"`
 }
 
 // PreparedProfile binds a verified compiler artifact and exact subject base
@@ -98,8 +111,17 @@ func (r LaunchRequest) Validate() error {
 		if !IsDigest(r.ProfileSHA256) || (r.Prepared != nil && !r.Prepared.valid()) {
 			return Reject(CodeInvalid, "native smoke requires an exact profile digest")
 		}
+	case KindCandidateEdit:
+		if r.ProfileSHA256 != "" || r.Prepared != nil || r.Candidate == nil ||
+			!IsDigest(r.Candidate.EnrollmentSHA256) || !opaque(r.Candidate.BaseRevision, 128) ||
+			!IsDigest(r.Candidate.WorkspaceSHA256) || r.OutputLimit < len(CandidateFixtureResult) {
+			return Reject(CodeInvalid, "candidate edit requires a prepared enrollment and base")
+		}
 	default:
 		return Reject(CodeInvalid, "unsupported launch kind")
+	}
+	if r.Kind != KindCandidateEdit && r.Candidate != nil {
+		return Reject(CodeInvalid, "candidate binding requires the candidate edit fixture")
 	}
 	if r.PolicySHA256 != "" && (r.Kind != KindCodexSmoke || r.Prepared == nil || !IsDigest(r.PolicySHA256)) {
 		return Reject(CodeInvalid, "managed policy requires a prepared native smoke and an exact policy digest")
@@ -197,6 +219,15 @@ type RunnerObservation struct {
 	Output        OutputSummary      `json:"output"`
 	StopProof     *StopProof         `json:"stop_proof,omitempty"`
 	Native        *NativeObservation `json:"native,omitempty"`
+
+	Candidate *CandidateObservation `json:"candidate,omitempty"`
+}
+
+// CandidateObservation is independently checked by the guest root supervisor.
+type CandidateObservation struct {
+	WorkspaceAbsent bool   `json:"workspace_absent"`
+	ResultSHA256    string `json:"result_sha256,omitempty"`
+	Result          []byte `json:"result,omitempty"`
 }
 
 // NativeObservation identifies the keyless fixture's companion responder. The
@@ -257,6 +288,15 @@ func (o RunnerObservation) Validate(in LaunchInvocation) error {
 	}
 	if err := o.validateNative(in); err != nil {
 		return err
+	}
+	if c := o.Candidate; c != nil {
+		if r.Kind != KindCandidateEdit || !o.StopProof.Complete() || !c.WorkspaceAbsent ||
+			((c.ResultSHA256 != "" || len(c.Result) != 0) && (o.State != LaunchExited || o.ExitCode == nil || *o.ExitCode != 0 ||
+				string(c.Result) != CandidateFixtureResult || c.ResultSHA256 != SHA256(c.Result))) {
+			return Reject(CodeConflict, "candidate edit evidence does not match the exact stop proof and fixed result")
+		}
+	} else if r.Kind == KindCandidateEdit && (o.StopProof.Complete() || (o.ExitCode != nil && *o.ExitCode == 0)) {
+		return Reject(CodeUnknown, "candidate edit cleanup or result is unconfirmed")
 	}
 	return o.Output.validate(r.OutputLimit)
 }

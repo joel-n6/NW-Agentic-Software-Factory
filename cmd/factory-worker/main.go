@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/lima"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/candidate"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/control/launchpolicy"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/jsoninput"
@@ -34,7 +35,7 @@ func main() {
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
-		fmt.Fprintln(stdout, "Usage: factory-worker <doctor|enroll-capacity|inspect|start|status|cancel> --config FILE [--limits FILE | --request FILE | --ref FILE]")
+		fmt.Fprintln(stdout, "Usage: factory-worker <doctor|enroll-capacity|inspect|start|status|cancel|import-candidate> --config FILE [--limits FILE | --request FILE | --ref FILE]")
 		return 0
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -68,6 +69,7 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 	flags.SetOutput(io.Discard)
 	flags.Usage = func() {}
 	var configFile, requestFile, refFile, limitsFile, enrollmentFile string
+	var candidateRoot, candidateEnrollment string
 	var preparation preparationFlags
 	flags.StringVar(&configFile, "config", "", "Trusted worker configuration JSON")
 	switch command {
@@ -75,12 +77,18 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 		flags.StringVar(&enrollmentFile, "enrollment", "", "Optional fresh fixture enrollment to bind to this deterministic worker")
 	case "enroll-capacity":
 		flags.StringVar(&limitsFile, "limits", "", "Operator-approved host and project limits JSON")
-	case "start", "inspect":
+	case "start", "inspect", "import-candidate":
 		flags.StringVar(&requestFile, "request", "", "Reviewed launch request JSON")
-		flags.StringVar(&preparation.config, "profile-config", "", "Reviewed synthetic profile configuration")
-		flags.StringVar(&preparation.request, "context-request", "", "Synthetic context selection")
-		flags.StringVar(&preparation.root, "profile-root", "", "Private root of the verified prepared profile")
-		flags.StringVar(&preparation.subjectBundle, "subject-bundle", "", "Pinned synthetic subject Git bundle")
+		if command != "import-candidate" {
+			flags.StringVar(&preparation.config, "profile-config", "", "Reviewed synthetic profile configuration")
+			flags.StringVar(&preparation.request, "context-request", "", "Synthetic context selection")
+			flags.StringVar(&preparation.root, "profile-root", "", "Private root of the verified prepared profile")
+			flags.StringVar(&preparation.subjectBundle, "subject-bundle", "", "Pinned synthetic subject Git bundle")
+		}
+		if command != "inspect" {
+			flags.StringVar(&candidateRoot, "candidate-root", "", "Private root of the prepared synthetic candidate")
+			flags.StringVar(&candidateEnrollment, "candidate-enrollment", "", "Reviewed enrollment for the synthetic candidate")
+		}
 	case "status", "cancel":
 		flags.StringVar(&refFile, "ref", "", "Exact scope, run, step, attempt, and launch identity JSON")
 	default:
@@ -95,7 +103,7 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 		}
 		return nil, contracts.Reject(contracts.CodeInvalid, err.Error())
 	}
-	if flags.NArg() != 0 || configFile == "" || ((command == "start" || command == "inspect") && requestFile == "") ||
+	if flags.NArg() != 0 || configFile == "" || ((command == "start" || command == "inspect" || command == "import-candidate") && requestFile == "") ||
 		(command == "enroll-capacity" && limitsFile == "") ||
 		((command == "status" || command == "cancel") && refFile == "") {
 		return nil, contracts.Reject(contracts.CodeInvalid, "supply the required file paths; see command --help")
@@ -160,13 +168,27 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 		}, nil
 	}
 	service := worker.Service{Root: cfg.StateRoot, Runner: runner, CapacitySHA256: cfg.CapacitySHA256}
-	if command == "start" || command == "inspect" {
+	if command == "start" || command == "inspect" || command == "import-candidate" {
 		var request contracts.LaunchRequest
 		if err := jsoninput.Load(requestFile, &request); err != nil {
 			return nil, err
 		}
 		if err := request.Validate(); err != nil {
 			return nil, err
+		}
+		if command == "import-candidate" {
+			if request.Kind != contracts.KindCandidateEdit || candidateRoot == "" || candidateEnrollment == "" {
+				return nil, contracts.Reject(contracts.CodeInvalid, "candidate import requires the reviewed request, workspace and enrollment")
+			}
+			var enrollment contracts.Enrollment
+			if err := jsoninput.Load(candidateEnrollment, &enrollment); err != nil {
+				return nil, err
+			}
+			receipt, err := service.StoredReceipt(ctx, request)
+			if err != nil {
+				return nil, err
+			}
+			return candidate.ImportWorkerResult(ctx, candidateRoot, enrollment, request, receipt)
 		}
 		if command == "inspect" {
 			if request.Prepared == nil {
@@ -183,7 +205,25 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 			return launchpolicy.Inspect(request, launch.manifest, identity, time.Now().UTC())
 		}
 		var prepared *preparedLaunch
-		if request.Prepared != nil || preparation.present() {
+		if request.Kind == contracts.KindCandidateEdit {
+			if preparation.present() || cfg.NativeProfileSHA256 != "" || cfg.ManagedGrant != nil {
+				return nil, contracts.Reject(contracts.CodeConflict, "candidate fixture requires the credential-free worker without a native profile")
+			}
+			service.Prepare = func(ctx context.Context, launch contracts.LaunchRequest) error {
+				if candidateRoot == "" || candidateEnrollment == "" {
+					return contracts.Reject(contracts.CodeInvalid, "fresh candidate edit requires its prepared workspace and enrollment")
+				}
+				var enrollment contracts.Enrollment
+				if err := jsoninput.Load(candidateEnrollment, &enrollment); err != nil {
+					return err
+				}
+				input, err := candidate.WorkerInput(ctx, candidateRoot, enrollment, launch)
+				runner.CandidateInput = input
+				return err
+			}
+		} else if candidateRoot != "" || candidateEnrollment != "" {
+			return nil, contracts.Reject(contracts.CodeInvalid, "candidate input flags require a candidate edit request")
+		} else if request.Prepared != nil || preparation.present() {
 			service.Prepare = func(ctx context.Context, launch contracts.LaunchRequest) error {
 				var err error
 				prepared, err = preparation.prepare(ctx, launch)
