@@ -18,7 +18,8 @@ GitHub's auto-merge option is available for a maintainer to enable on a particul
 | --- | --- |
 | Secret scanning and push protection | Enabled for GitHub-supported provider patterns. These do not detect every secret or remove previously exposed material. |
 | Private vulnerability reporting | Enabled through the repository's Security tab; [SECURITY.md](../SECURITY.md) links the private intake. |
-| Dependency graph and Dependabot alerts | Enabled for Actions references and Go module manifests. |
+| Dependency graph and Dependabot alerts | Enabled for Actions references and Go module manifests. GitHub resolves the Go graph, but its managed snapshot submission returned HTTP 500 on two default-branch revisions. [Verification issue #9](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/9) tracks the managed gap. |
+| Go snapshot submission | The repository workflow submits on protected `main` after manifest or workflow changes. Maintainers can also run it on `main`. It is optional, and successful ingestion for an exact `main` revision still needs verification. |
 | Dependabot malware alerts | Enabled for supported package ecosystems. This is dependency metadata analysis, not arbitrary file malware scanning. |
 | Dependabot security updates | Enabled. Review public update PRs through the same checks as other contributions. |
 | Dependabot version updates | Weekly GitHub Actions and Go module updates, with up to three open PRs per ecosystem. Group minor/patch version updates; retain independent major updates. |
@@ -37,7 +38,7 @@ Codex Security Review is separately enabled for all new pull requests, independe
 
 Issues and PRs remain the actionable contribution surface; Discussions is enabled for questions and research. The issue chooser points security reports to private intake. README, Apache-2.0 license, contribution guide, conduct policy, security policy and PR/issue templates are maintained in Git. CODEOWNERS requests maintainer review without imposing an impossible self-approval gate. Projects and Wiki are available, while the versioned backlog and docs remain the canonical implementation plan and design.
 
-GitHub Pages needs a deliberate docs-site publication; the research blog already has its own site. Packages, build/SBOM attestations and release automation need actual artifacts and will be added with the release implementation. Automatic dependency submission needs a supported build/manifest profile and is deferred until runtime dependencies exist. Standard public-repository Actions are free; larger runners and Codespaces beyond personal quotas can incur charges. No Codespace, paid runner, prebuild or subscription is created by this setup.
+GitHub Pages needs a deliberate docs-site publication; the research blog already has its own site. Packages, build/SBOM attestations and release automation need actual artifacts and will be added with the release implementation. Standard public-repository Actions are free; larger runners and Codespaces beyond personal quotas can incur charges. No Codespace, paid runner, prebuild or subscription is created by this setup.
 
 GitHub's paid generic secret patterns and validity checks are not enabled. Metered AI Scan, agentic autofix and Code Quality remain off. Copilot account grants have their own eligibility; a public repository does not automatically grant a paid Copilot plan. Merge queues are not available for this personally owned repository. Enabling every paid or mutually alternative toggle is not a prerequisite for a public project.
 
