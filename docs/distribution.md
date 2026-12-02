@@ -1,8 +1,8 @@
 # Build the local Darwin arm64 distribution
 
-The archive contains the five macOS arm64 executables, both project
-notices, Go's runtime license and the license and notice texts for linked Go
-dependencies. Each executable carries the exact Git commit in its Go build
+The archive contains the five macOS arm64 executables, the project LICENSE
+and NOTICE, and license and notice texts for the Go runtime and its linked
+dependencies, including packages vendored into the standard library. Each executable carries the exact Git commit in its Go build
 metadata. The archive also carries `REVISION` and a `SHA256SUMS` for its files.
 The adjacent checksum covers the compressed archive.
 

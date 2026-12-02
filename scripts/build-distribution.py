@@ -94,6 +94,14 @@ def package_info(go, source, env, bin_root, revision):
     return modules
 
 
+def license_text(path):
+    require(stat.S_ISREG(path.lstat().st_mode), "use a regular license text file")
+    contents = path.read_bytes()
+    require(contents and b"\0" not in contents and contents.decode("utf-8").strip(),
+            "license input is not plain UTF-8 text")
+    return path
+
+
 def license_files(go, source, env, scratch, goroot, packages, modules):
     tool_source = scratch / "license-tool"
     tool_source.mkdir()
@@ -121,7 +129,7 @@ def license_files(go, source, env, scratch, goroot, packages, modules):
         require(stat.S_ISREG(mode) and LICENSE_NAME.fullmatch(path.name),
                 "license extractor produced an unexpected file")
         if not name.startswith(MODULE + "/"):
-            licenses[name] = path
+            licenses[name] = license_text(path)
     for module in modules:
         require(any(name.startswith(module + "/") and not Path(name).name.lower().startswith("notice")
                     for name in licenses), f"missing linked dependency license for {module}")
@@ -130,7 +138,18 @@ def license_files(go, source, env, scratch, goroot, packages, modules):
     if not go_license.is_file() and goroot.name == "libexec":
         go_license = goroot.parent / "LICENSE"
     require(go_license.is_file(), "use a complete Go toolchain with its distribution LICENSE")
-    licenses["go/LICENSE"] = go_license
+    licenses["go/LICENSE"] = license_text(go_license)
+    # The Go build metadata omits modules vendored into the standard library.
+    standard = command([go, "list", "-deps", "-f", "{{if .Standard}}{{.ImportPath}}{{end}}", *packages],
+                       source, env, capture=True).decode().splitlines()
+    for name in standard:
+        if name.startswith("vendor/"):
+            for parent in (Path(name), *Path(name).parents):
+                path = goroot / "src" / parent / "LICENSE"
+                if path.is_file():
+                    licenses[(Path("go") / parent / "LICENSE").as_posix()] = license_text(path)
+                    break
+                require(parent.name != "vendor", f"missing Go distribution license for {name}")
     return {f"licenses/{name}": path for name, path in licenses.items()}
 
 
@@ -199,7 +218,8 @@ def build(revision, out, modules):
         marker = scratch / "REVISION"
         marker.write_text(revision + "\n", encoding="ascii")
         files = {f"bin/{name}": bin_root / name for name in PROGRAMS}
-        files.update({"LICENSE": source / "LICENSE", "NOTICE": source / "NOTICE", "REVISION": marker, **licenses})
+        files.update({"LICENSE": license_text(source / "LICENSE"), "NOTICE": license_text(source / "NOTICE"),
+                      "REVISION": marker, **licenses})
         archive = scratch / ARCHIVE
         archive_payload(archive, files)
         checksum = scratch / f"{ARCHIVE}.sha256"
