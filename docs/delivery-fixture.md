@@ -29,6 +29,10 @@ the poller, confirms the original candidate is still current, and submits
 one exact repair decision. A corrected second proposal produces a distinct
 commit with fresh observed verification and custody checks. The original
 decision can replay without a third launch. A stale approval is refused.
+The fixture pauses on the passing candidate, restarts the poller and resumes
+the exact review through the [owner clarification command](operator.md#clarify-an-exact-candidate).
+Changed replies and foreign run or question identities are refused. It also
+checks that only the owners' private records contain the notes.
 The fixture restores the bundle in a fresh Git object database and submits
 a decision through the owner-authenticated Unix socket. The report includes one
 synthetic upstream request and one retained reservation per attempt, one
