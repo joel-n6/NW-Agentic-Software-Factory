@@ -34,7 +34,7 @@ Status returns a bounded JSON admission record for the exact child. Cancellation
 
 Stopping `factoryd` closes the socket and stops polling. The supervised worker remains responsible for the running process and its deadline. Restart the daemon with the unchanged enrollment and receipt, then inspect or reconcile the original child.
 
-This entry point assumes one trusted host operator and the fixture's trusted loopback Temporal development server. The socket's OS identity check applies to this ingress. Place raw development Temporal access inside the same trusted boundary. Broader operator views, clarification and continuation, redacted export, and PostgreSQL restore qualification remain under [F11](implementation-plan.md#phase-4--standalone-alpha-and-factory-adoption).
+This entry point assumes one trusted host operator and the fixture's trusted loopback Temporal development server. The socket's OS identity check applies to this ingress. Place raw development Temporal access inside the same trusted boundary. Broader operator views, redacted export and persistent installation qualification remain under [F11](implementation-plan.md#phase-4--standalone-alpha-and-factory-adoption).
 
 ## Reproduce the two-repository check
 
@@ -76,3 +76,45 @@ factory operator approve --socket "$operator_socket" --manifest "$manifest" \
 ```
 
 Use `request-changes` in the command and the decision to request the remaining repair attempt. A failed behavioral check also permits a repair request with its own evidence digest. Approval requires review notes. The CLI hashes the exact UTF-8 text. The daemon stores the submitted notes and the kernel-observed owner UID under the enrolled evidence scope before seeking an exact, durable decision from Temporal. Rejected proposals can leave a submission record. Temporal records acceptance and the findings digest. The fixture’s guest workers receive no review notes. The simulated owner demonstrates the local authority binding, while a reviewed live milestone still requires substantive independent findings.
+
+## Clarify an exact candidate
+
+A delivery manifest can set `"require_clarification": true` before admission.
+After each passing review-input stage the exact candidate enters
+`WAITING_CLARIFICATION`. Status shows the candidate, verified review digest,
+enrolled configuration, exact run, question digest and deadline. A failed
+verification still allows the existing repair decision. If the repaired
+candidate passes, it gets its own question.
+
+Save the owner reply to a private JSON file. Copy
+`clarification_question_sha256` from the current status into the reply.
+Choose an ID you can reuse when retrying the identical submission.
+
+```json
+{
+  "reply": {
+    "reply_id": "clarify-one",
+    "action": "continue-current-candidate",
+    "question_sha256": "<current-question-digest>"
+  },
+  "notes": "The public range includes both endpoints. Continue the reviewed candidate."
+}
+```
+
+```sh
+bin/factory operator clarify --socket "$operator_socket" \
+  --manifest "$manifest" --run-id "$child_run_id" --reply "$reply_file"
+```
+
+An accepted reply reopens the decision on the same candidate. Approval still
+requires a separate owner review. Submitting a reply after expiry, targeting
+another candidate or run, or reusing its ID with different content cannot
+advance the run. An exact replay returns the current state and the original
+receipt, including after handoff while the run and private evidence remain
+available.
+
+The notes are a local record. They do not change the approved prompt, source,
+scope or test. A changed task requires its own reviewed admission. The evidence
+store retains the notes with the UID obtained from the kernel. Temporal and
+the handoff record retain the typed receipt and digests. The worker receives
+neither the notes nor their digests.

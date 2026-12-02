@@ -16,14 +16,16 @@ func (r OperatorReview) Validate() error {
 	if err := r.Decision.Validate(); err != nil {
 		return err
 	}
-	if len(r.Findings) > 4096 || !utf8.ValidString(r.Findings) || strings.IndexFunc(r.Findings, func(c rune) bool { return c < 32 && c != '\t' && c != '\n' || c == 127 }) >= 0 {
-		return Reject(CodeInvalid, "review notes must be bounded UTF-8 text")
-	}
 	if r.Findings == "" && r.Decision.Action == DeliveryRepair && r.Decision.FindingsSHA256 == "" {
 		return nil
 	}
-	if strings.TrimSpace(r.Findings) == "" || r.Decision.FindingsSHA256 != SHA256([]byte(r.Findings)) {
+	if !validOperatorNotes(r.Findings) || r.Decision.FindingsSHA256 != SHA256([]byte(r.Findings)) {
 		return Reject(CodeInvalid, "review notes differ from the decision digest")
 	}
 	return nil
+}
+
+func validOperatorNotes(text string) bool {
+	return len(text) <= 4096 && utf8.ValidString(text) && strings.TrimSpace(text) != "" &&
+		strings.IndexFunc(text, func(c rune) bool { return c < 32 && c != '\t' && c != '\n' || c == 127 }) < 0
 }

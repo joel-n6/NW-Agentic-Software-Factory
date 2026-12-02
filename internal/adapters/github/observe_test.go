@@ -1,0 +1,239 @@
+package github
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+)
+
+const (
+	testRepo = "/repos/fixture/example"
+	baseSHA  = "1111111111111111111111111111111111111111"
+	headSHA  = "2222222222222222222222222222222222222222"
+	newSHA   = "3333333333333333333333333333333333333333"
+)
+
+var observedTime = time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+
+func inputs(t *testing.T) (contracts.Enrollment, Target) {
+	t.Helper()
+	e := contracts.Enrollment{SchemaVersion: contracts.Version,
+		Scope:   contracts.Scope{ProjectID: "project", RepositoryID: "example", SourceID: "fixture"},
+		EpochID: "epoch", IssuedAt: observedTime.Add(-time.Hour), ExpiresAt: observedTime.Add(time.Hour),
+		RepositoryPath: "/fixture/repo", BaseRevision: baseSHA, TemporalAddress: "127.0.0.1:7233",
+		Namespace: "default", EvidenceRoot: "/fixture/evidence", TaskQueue: contracts.ExpectedTaskQueue("/fixture/evidence")}
+	digest, err := contracts.Digest(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return e, Target{SchemaVersion: contracts.Version, Scope: e.Scope, EnrollmentSHA256: digest,
+		Owner: "fixture", Repository: "example", RepositoryID: 9007199254740993, DraftNumber: 3, DraftID: 48,
+		BaseBranch: "main", BaseSHA: baseSHA, HeadRepositoryID: 9007199254740993,
+		HeadBranch: "fixture/change", HeadSHA: headSHA, CheckName: "review / build", CheckAppID: 20,
+		Deadline: observedTime.Add(time.Minute)}
+}
+
+func wirePR() string {
+	return `{"id":48,"number":3,"draft":true,"merged":false,"state":"open",
+	  "base":{"ref":"main","sha":"` + baseSHA + `","repo":{"id":9007199254740993}},
+	  "head":{"ref":"fixture/change","sha":"` + headSHA + `","repo":{"id":9007199254740993}}}`
+}
+
+func wireCheck(id, app uint64, status, conclusion, completion, association string) string {
+	return fmt.Sprintf(`{"id":%d,"app":{"id":%d},"name":"review / build","head_sha":%q,
+      "status":%q,"conclusion":%q,"completed_at":%s,"pull_requests":[%s]}`,
+		id, app, headSHA, status, conclusion, completion, association)
+}
+
+type testReply struct {
+	body string
+	next bool
+	code int
+}
+
+type wireScenario struct {
+	firstPR, finalPR, repo, baseRef, headRef string
+	suiteCount                               int
+	pages                                    []testReply
+}
+
+func simulate(t *testing.T, e contracts.Enrollment, target Target, steps wireScenario, now time.Time) (Observation, error) {
+	t.Helper()
+	if steps.firstPR == "" {
+		steps.firstPR = wirePR()
+	}
+	if steps.finalPR == "" {
+		steps.finalPR = steps.firstPR
+	}
+	if steps.repo == "" {
+		steps.repo = `{"id":9007199254740993,"full_name":"fixture/example"}`
+	}
+	if steps.baseRef == "" {
+		steps.baseRef = baseSHA
+	}
+	if steps.headRef == "" {
+		steps.headRef = headSHA
+	}
+	var prs int
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" ||
+			r.Header.Get("X-GitHub-Api-Version") != "2026-03-10" {
+			t.Errorf("unexpected outbound method/headers: %s", r.Method)
+		}
+		p := r.URL.Path
+		switch p {
+		case testRepo:
+			fmt.Fprint(w, steps.repo)
+		case testRepo + "/pulls/3":
+			prs++
+			if prs == 1 {
+				fmt.Fprint(w, steps.firstPR)
+			} else {
+				fmt.Fprint(w, steps.finalPR)
+			}
+		case testRepo + "/commits/" + headSHA + "/check-suites":
+			fmt.Fprintf(w, `{"total_count":%d,"check_suites":[]}`, steps.suiteCount)
+		case testRepo + "/commits/" + headSHA + "/check-runs":
+			q := r.URL.Query()
+			index, _ := strconv.Atoi(q.Get("page"))
+			if q.Get("filter") != "all" || q.Get("app_id") != "20" || q.Get("check_name") != "review / build" ||
+				q.Get("per_page") != "50" || index < 1 || index > len(steps.pages) {
+				t.Errorf("unexpected check query: %s", r.URL.RawQuery)
+				http.Error(w, "unexpected", http.StatusBadRequest)
+				return
+			}
+			page := steps.pages[index-1]
+			if page.next {
+				// Treat links as pagination metadata, never as destinations.
+				w.Header().Set("Link", `<https://outside.invalid/untrusted>; rel="next"`)
+			}
+			if page.code != 0 {
+				w.Header().Set("Location", "https://outside.invalid/untrusted")
+				w.WriteHeader(page.code)
+			}
+			fmt.Fprint(w, page.body)
+		case testRepo + "/git/ref/heads/main", testRepo + "/git/ref/heads/fixture/change":
+			sha := steps.baseRef
+			if strings.HasSuffix(p, "fixture/change") {
+				sha = steps.headRef
+			}
+			fmt.Fprintf(w, `{"ref":%q,"object":{"sha":%q,"type":"commit"}}`, "refs/"+strings.TrimPrefix(p, testRepo+"/git/ref/"), sha)
+		default:
+			t.Errorf("unexpected request path %s", p)
+			http.NotFound(w, r)
+		}
+	}))
+	defer s.Close()
+	client := s.Client()
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return observe(t.Context(), e, target, client, s.URL, func() time.Time { return now })
+}
+
+func checks(total int, list ...string) string {
+	return fmt.Sprintf(`{"total_count":%d,"check_runs":[%s]}`, total, strings.Join(list, ","))
+}
+
+func TestObserveExactDraftWithPagedCheckRuns(t *testing.T) {
+	e, plan := inputs(t)
+	complete := `"2026-12-02T11:59:00Z"`
+	selected := wireCheck(9007199254740995, 20, "completed", "success", complete, wirePR())
+	foreign := wireCheck(9007199254740997, 21, "completed", "failure", complete, wirePR())
+	got, err := simulate(t, e, plan, wireScenario{suiteCount: 2, pages: []testReply{
+		{body: checks(2, foreign), next: true}, {body: checks(2, selected)},
+	}}, observedTime)
+	if err != nil || got.State != "check_succeeded" || got.Check == nil || got.Check.ID != 9007199254740995 ||
+		got.Target != plan || got.APIRequests != 8 || got.CheckPages != 2 {
+		t.Fatalf("unexpected readback %+v %v", got, err)
+	}
+}
+
+func TestObserveFailsClosedOnDriftAndIncompleteAttribution(t *testing.T) {
+	e, plan := inputs(t)
+	done := `"2026-12-02T11:59:00Z"`
+	good := wireCheck(100, 20, "completed", "success", done, wirePR())
+	tests := []struct {
+		name, state, reason string
+		scenario            wireScenario
+	}{
+		{"repository changed", "blocked", "repository_identity_changed", wireScenario{repo: `{"id":99,"full_name":"fixture/example"}`}},
+		{"open ready pull request", "blocked", "pull_request_open_not_draft", wireScenario{firstPR: strings.Replace(wirePR(), `"draft":true`, `"draft":false`, 1)}},
+		{"closed pull request", "blocked", "pull_request_closed", wireScenario{firstPR: strings.Replace(wirePR(), `"state":"open"`, `"state":"closed"`, 1)}},
+		{"merged pull request", "blocked", "pull_request_merged", wireScenario{firstPR: strings.NewReplacer(`"merged":false,"state":"open"`, `"merged":true,"state":"closed"`, baseSHA, newSHA).Replace(wirePR())}},
+		{"unknown merge disposition", "unconfirmed", "draft_state_unconfirmed", wireScenario{firstPR: strings.Replace(wirePR(), `"merged":false,`, "", 1)}},
+		{"head drifts after reads", "blocked", "draft_head_changed", wireScenario{finalPR: strings.Replace(wirePR(), headSHA, newSHA, 1), pages: []testReply{{body: checks(1, good)}}}},
+		{"base ref differs", "blocked", "draft_base_changed", wireScenario{baseRef: newSHA, pages: []testReply{{body: checks(1, good)}}}},
+		{"wrong app is not that check", "missing", "expected_check_not_observed_on_head", wireScenario{pages: []testReply{{body: checks(1, wireCheck(100, 21, "completed", "success", done, wirePR()))}}}},
+		{"no PR affiliation", "unconfirmed", "check_draft_attribution_unconfirmed", wireScenario{pages: []testReply{{body: checks(1, wireCheck(100, 20, "completed", "success", done, ""))}}}},
+		{"another PR with same number", "blocked", "check_draft_identity_changed", wireScenario{pages: []testReply{{body: checks(1, wireCheck(100, 20, "completed", "success", done, strings.Replace(wirePR(), `"id":48`, `"id":49`, 1)))}}}},
+		{"different check SHA despite exact PR association", "unconfirmed", "check_head_not_exact", wireScenario{pages: []testReply{{body: checks(1, strings.Replace(good, headSHA, newSHA, 1))}}}},
+		{"different base on association", "blocked", "check_draft_identity_changed", wireScenario{pages: []testReply{{body: checks(1, wireCheck(100, 20, "completed", "success", done, strings.Replace(wirePR(), baseSHA, newSHA, 1)))}}}},
+		{"older successful plus rerun", "ambiguous", "multiple_runs_for_expected_check", wireScenario{pages: []testReply{{body: checks(2, good, wireCheck(101, 20, "queued", "", "null", wirePR()))}}}},
+		{"partial listing", "unconfirmed", "inconsistent_check_pages", wireScenario{pages: []testReply{{body: checks(2, good)}}}},
+		{"duplicate id across pages", "unconfirmed", "inconsistent_check_pages", wireScenario{pages: []testReply{{body: checks(2, good), next: true}, {body: checks(2, good)}}}},
+		{"record bound", "unsupported", "check_pagination_limit", wireScenario{pages: []testReply{{body: checks(201, good)}}}},
+		{"suite bound", "unsupported", "suite_count_exceeds_bound", wireScenario{suiteCount: 1000}},
+		{"login or rate limit", "unconfirmed", "access_or_rate_limit", wireScenario{pages: []testReply{{code: 403}}}},
+		{"redirect", "unconfirmed", "resource_redirected", wireScenario{pages: []testReply{{code: 302}}}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := simulate(t, e, plan, test.scenario, observedTime)
+			if err != nil || got.State != test.state || got.Reason != test.reason || got.Check != nil {
+				t.Fatalf("unexpected readback %+v %v", got, err)
+			}
+		})
+	}
+}
+
+func TestObserveKeepsKnownCheckResultsDistinct(t *testing.T) {
+	e, plan := inputs(t)
+	done := `"2026-12-02T11:59:00Z"`
+	tests := []struct {
+		name, state, status, conclusion, completion string
+		expired                                     bool
+	}{
+		{"waiting does not prove approval", "pending", "waiting", "", "null", false},
+		{"GitHub requests action", "action_required", "completed", "action_required", done, false},
+		{"failure", "check_failed", "completed", "failure", done, false},
+		{"check timed out", "timed_out", "completed", "timed_out", done, false},
+		{"skipped", "inconclusive", "completed", "skipped", done, false},
+		{"neutral", "inconclusive", "completed", "neutral", done, false},
+		{"observation deadline", "timed_out", "in_progress", "", "null", true},
+		{"completed in time", "check_succeeded", "completed", "success", done, true},
+		{"completed after deadline", "timed_out", "completed", "success", `"2026-12-02T12:01:01Z"`, true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			now := observedTime
+			if test.expired {
+				now = plan.Deadline.Add(time.Minute)
+			}
+			wire := wireCheck(100, 20, test.status, test.conclusion, test.completion, wirePR())
+			got, err := simulate(t, e, plan, wireScenario{pages: []testReply{{body: checks(1, wire)}}}, now)
+			if err != nil || got.State != test.state || got.Check == nil ||
+				got.Check.Status != test.status || got.Check.Conclusion != test.conclusion {
+				t.Fatalf("unexpected readback %+v %v", got, err)
+			}
+		})
+	}
+}
+
+func TestObserveRefusesForeignEnrollmentAndUnsupportedForkBeforeRequests(t *testing.T) {
+	e, plan := inputs(t)
+	foreign := e
+	foreign.Scope.RepositoryID = "other"
+	if _, err := observe(t.Context(), foreign, plan, nil, apiOrigin, time.Now); err == nil {
+		t.Fatal("foreign enrollment was accepted")
+	}
+	plan.HeadRepositoryID++
+	got, err := observe(t.Context(), e, plan, nil, apiOrigin, time.Now)
+	if err != nil || got.State != "unsupported" || got.Reason != "fork_head" || got.APIRequests != 0 {
+		t.Fatalf("unexpected fork result %+v %v", got, err)
+	}
+}
