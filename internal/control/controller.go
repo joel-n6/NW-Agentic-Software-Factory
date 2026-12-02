@@ -177,7 +177,7 @@ func (c *Controller) verifyEnrollment(ctx context.Context, r contracts.Enrollmen
 	return runID, nil
 }
 
-func (c *Controller) firstInput(ctx context.Context, workflowID, runID, name string, out any) error {
+func (c *Controller) firstInput(ctx context.Context, workflowID, runID, name string, out any, parent ...contracts.RunRef) error {
 	history := c.client.GetWorkflowHistory(ctx, workflowID, runID, false, enums.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT)
 	if !history.HasNext() {
 		return contracts.Reject(contracts.CodeMissingLineage, "required workflow history is absent")
@@ -189,6 +189,12 @@ func (c *Controller) firstInput(ctx context.Context, workflowID, runID, name str
 	start := event.GetWorkflowExecutionStartedEventAttributes()
 	if start == nil || start.GetWorkflowType().GetName() != name || start.GetContinuedExecutionRunId() != "" {
 		return contracts.Reject(contracts.CodeMissingLineage, "workflow lineage is not the admitted initial run")
+	}
+	if len(parent) != 0 {
+		actual := start.GetParentWorkflowExecution()
+		if actual.GetWorkflowId() != parent[0].WorkflowID || actual.GetRunId() != parent[0].RunID {
+			return contracts.Reject(contracts.CodeConflict, "child is not bound to the verified admission generation")
+		}
 	}
 	if err := converter.GetDefaultDataConverter().FromPayloads(start.Input, out); err != nil {
 		return contracts.WithCause(contracts.CodeMissingLineage, "cannot decode pinned workflow input", err)
@@ -274,11 +280,17 @@ func (c *Controller) Init(ctx context.Context, path string) (contracts.Enrollmen
 		r.RunID, err = c.verifyEnrollment(ctx, r)
 	} else {
 		var run client.WorkflowRun
+		workflowTimeout := e.ExpiresAt.Sub(c.now().UTC()) + 5*time.Minute
+		if e.Worker != nil {
+			// The epoch closes to new submissions on schedule. Existing
+			// unconfirmed launches retain their admission and reconcile later.
+			workflowTimeout = 0
+		}
 		run, err = c.client.ExecuteWorkflow(ctx, client.StartWorkflowOptions{ID: r.WorkflowID, TaskQueue: e.TaskQueue,
 			WorkflowIDReusePolicy:                    enums.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE,
 			WorkflowIDConflictPolicy:                 enums.WORKFLOW_ID_CONFLICT_POLICY_FAIL,
 			WorkflowExecutionErrorWhenAlreadyStarted: true,
-			WorkflowExecutionTimeout:                 e.ExpiresAt.Sub(c.now().UTC()) + 5*time.Minute},
+			WorkflowExecutionTimeout:                 workflowTimeout},
 			workflows.AdmissionWorkflow, workflows.EnrollmentInput{Enrollment: e, NamespaceID: c.namespaceID})
 		if err == nil {
 			r.RunID = run.GetRunID()
@@ -373,18 +385,86 @@ func (c *Controller) Status(ctx context.Context, r contracts.EnrollmentReceipt, 
 	}
 	if a.Run.RunID != "" {
 		var input contracts.FixtureInput
-		if err := c.firstInput(ctx, a.Run.WorkflowID, a.Run.RunID, workflows.FixtureWorkflow, &input); err != nil {
+		name := workflows.FixtureWorkflow
+		if m.ExecuteWorker {
+			name = workflows.ProcessFixtureWorkflow
+		}
+		parent := contracts.RunRef{WorkflowID: r.WorkflowID, RunID: r.RunID}
+		if err := c.firstInput(ctx, a.Run.WorkflowID, a.Run.RunID, name, &input, parent); err != nil {
 			return a, err
 		}
 		actual, err := contracts.Digest(input)
-		expected, _ := contracts.Digest(contracts.FixtureInput{Enrollment: c.enrollment, Manifest: m, RequestDigest: digest})
+		expectedInput := contracts.FixtureInput{Enrollment: c.enrollment, Manifest: m, RequestDigest: digest}
+		if m.ExecuteWorker {
+			expectedInput.Admission = &parent
+		}
+		expected, _ := contracts.Digest(expectedInput)
 		if err != nil || actual != expected {
 			return a, contracts.Reject(contracts.CodeConflict, "child history has different admitted input")
+		}
+		if m.ExecuteWorker {
+			if err := c.readProcess(ctx, input, &a); err != nil {
+				return a, err
+			}
 		}
 	} else if a.State != "ADMITTED" && a.State != "UNKNOWN" {
 		return a, contracts.Reject(contracts.CodeMissingLineage, "confirmed state has no pinned child run")
 	}
 	return a, nil
+}
+
+func (c *Controller) readProcess(ctx context.Context, input contracts.FixtureInput, a *contracts.Admission) error {
+	if a.Process != nil {
+		return a.Process.Validate(input, a.Run)
+	}
+	if a.State == "UNKNOWN" {
+		return nil
+	}
+	value, err := c.client.QueryWorkflow(ctx, a.Run.WorkflowID, a.Run.RunID, workflows.ProcessStatusQuery)
+	if err != nil {
+		return lineageError(err)
+	}
+	var process contracts.ProcessProgress
+	if err := value.Get(&process); err != nil {
+		return contracts.WithCause(contracts.CodeUnknown, "invalid worker progress readback", err)
+	}
+	if err := process.Validate(input, a.Run); err != nil {
+		return err
+	}
+	a.Process = &process
+	a.State = process.State
+	if a.State == "SUCCEEDED" {
+		// The admission must accept the artifact before reporting success.
+		a.State = "RUNNING"
+	}
+	return nil
+}
+
+// SignalProcess targets only the verified child's first run. A signal confirms
+// a durable request, while the returned status may still await worker proof.
+func (c *Controller) SignalProcess(ctx context.Context, r contracts.EnrollmentReceipt, m contracts.Manifest, stop bool) (contracts.Admission, error) {
+	if !m.ExecuteWorker {
+		return contracts.Admission{}, contracts.Reject(contracts.CodeInvalid, "task has no admitted worker process")
+	}
+	a, err := c.Status(ctx, r, m)
+	if err != nil {
+		return a, err
+	}
+	if a.State == "SUCCEEDED" || a.State == "FAILED" || a.State == "STOPPED" ||
+		(a.Process != nil && a.Process.Receipt != nil && !a.Process.Receipt.LeaseOccupied) {
+		return a, nil
+	}
+	if a.Run.RunID == "" {
+		return a, contracts.Reject(contracts.CodeMissingLineage, "cannot signal a process without a pinned child run")
+	}
+	signal := workflows.ReconcileProcessSignal
+	if stop {
+		signal = workflows.CancelProcessSignal
+	}
+	if err := c.client.SignalWorkflow(ctx, a.Run.WorkflowID, a.Run.RunID, signal, a.RequestDigest); err != nil {
+		return a, lineageError(err)
+	}
+	return c.Status(ctx, r, m)
 }
 
 func (c *Controller) Evidence(ctx context.Context, r contracts.EnrollmentReceipt, m contracts.Manifest) (contracts.EvidenceDocument, error) {
@@ -399,7 +479,9 @@ func (c *Controller) Evidence(ctx context.Context, r contracts.EnrollmentReceipt
 	if err != nil {
 		return doc, err
 	}
-	if doc.BaseRevision != m.BaseRevision || doc.Message != m.Message {
+	documentProcess, processErr := contracts.Digest(doc.Process)
+	expectedProcess, _ := contracts.Digest(a.Process)
+	if doc.BaseRevision != m.BaseRevision || doc.Message != m.Message || processErr != nil || documentProcess != expectedProcess {
 		return doc, contracts.Reject(contracts.CodeConflict, "evidence contents differ from the admitted task")
 	}
 	return doc, nil

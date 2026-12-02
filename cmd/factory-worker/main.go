@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"syscall"
 	"time"
 
@@ -22,14 +21,8 @@ import (
 )
 
 type config struct {
-	SchemaVersion       int           `json:"schema_version"`
-	StateRoot           string        `json:"state_root"`
-	LimaPath            string        `json:"lima_path"`
-	LimaHome            string        `json:"lima_home"`
-	Instance            string        `json:"instance"`
-	NativeProfileSHA256 string        `json:"native_profile_sha256,omitempty"`
-	CapacitySHA256      string        `json:"capacity_sha256,omitempty"`
-	ManagedGrant        *policy.Grant `json:"managed_grant,omitempty"`
+	lima.WorkerConfig
+	ManagedGrant *policy.Grant `json:"managed_grant,omitempty"`
 }
 
 func main() {
@@ -74,11 +67,12 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	flags.Usage = func() {}
-	var configFile, requestFile, refFile, limitsFile string
+	var configFile, requestFile, refFile, limitsFile, enrollmentFile string
 	var preparation preparationFlags
 	flags.StringVar(&configFile, "config", "", "Trusted worker configuration JSON")
 	switch command {
 	case "doctor":
+		flags.StringVar(&enrollmentFile, "enrollment", "", "Optional fresh fixture enrollment to bind to this deterministic worker")
 	case "enroll-capacity":
 		flags.StringVar(&limitsFile, "limits", "", "Operator-approved host and project limits JSON")
 	case "start", "inspect":
@@ -110,11 +104,7 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 	if err := jsoninput.Load(configFile, &cfg); err != nil {
 		return nil, err
 	}
-	if cfg.SchemaVersion != contracts.Version || !filepath.IsAbs(cfg.StateRoot) ||
-		!filepath.IsAbs(cfg.LimaPath) || !filepath.IsAbs(cfg.LimaHome) || cfg.Instance == "" {
-		return nil, contracts.Reject(contracts.CodeInvalid, "worker config requires version 1, absolute paths, and an instance")
-	}
-	if err := separateStateRoots(cfg.StateRoot, cfg.LimaHome); err != nil {
+	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
 	if command == "enroll-capacity" {
@@ -137,24 +127,37 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 			Limits         worker.CapacityLimits `json:"limits"`
 		}{digest, limits}, nil
 	}
-	runner := &lima.Runner{LimaPath: cfg.LimaPath, LimaHome: cfg.LimaHome, Instance: cfg.Instance, NativeProfileSHA256: cfg.NativeProfileSHA256}
+	runner := cfg.Runner()
 	if command == "doctor" {
-		if err := worker.ValidateRoot(cfg.StateRoot); err != nil {
+		journalID, err := worker.JournalID(cfg.StateRoot)
+		if err != nil {
 			return nil, err
 		}
 		identity, err := runner.Identity(ctx)
 		if err != nil {
 			return nil, err
 		}
+		enrollment, err := bindWorkerEnrollment(enrollmentFile, cfg, identity, journalID)
+		if err != nil {
+			return nil, err
+		}
 		return struct {
-			SchemaVersion                int           `json:"schema_version"`
-			FixtureReady                 bool          `json:"fixture_ready"`
-			Identity                     lima.Identity `json:"identity"`
-			AvailablePolicySHA256        string        `json:"available_policy_sha256"`
-			NativeAvailableProfileSHA256 string        `json:"native_available_profile_sha256"`
-			APIAuth                      string        `json:"api_auth"`
-			LiveRoute                    string        `json:"live_route"`
-		}{contracts.Version, true, identity, policy.Digest(), lima.NativeProfileSHA256(), apiAuthStatus(), "unqualified"}, nil
+			SchemaVersion                int                   `json:"schema_version"`
+			FixtureReady                 bool                  `json:"fixture_ready"`
+			JournalID                    string                `json:"journal_id"`
+			CapacitySHA256               string                `json:"capacity_sha256,omitempty"`
+			Identity                     lima.Identity         `json:"identity"`
+			AvailablePolicySHA256        string                `json:"available_policy_sha256"`
+			NativeAvailableProfileSHA256 string                `json:"native_available_profile_sha256"`
+			APIAuth                      string                `json:"api_auth"`
+			LiveRoute                    string                `json:"live_route"`
+			WorkerEnrollment             *contracts.Enrollment `json:"worker_enrollment,omitempty"`
+		}{
+			SchemaVersion: contracts.Version, FixtureReady: true, JournalID: journalID,
+			CapacitySHA256: cfg.CapacitySHA256, Identity: identity, AvailablePolicySHA256: policy.Digest(),
+			NativeAvailableProfileSHA256: lima.NativeProfileSHA256(), APIAuth: apiAuthStatus(), LiveRoute: "unqualified",
+			WorkerEnrollment: enrollment,
+		}, nil
 	}
 	service := worker.Service{Root: cfg.StateRoot, Runner: runner, CapacitySHA256: cfg.CapacitySHA256}
 	if command == "start" || command == "inspect" {
@@ -215,19 +218,30 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 	return service.Observe(ctx, ref)
 }
 
-func separateStateRoots(state, limaHome string) error {
-	for _, path := range []*string{&state, &limaHome} {
-		if canonical, err := filepath.EvalSymlinks(*path); err == nil {
-			*path = canonical
-		}
+func bindWorkerEnrollment(path string, cfg config, identity lima.Identity, journalID string) (*contracts.Enrollment, error) {
+	if path == "" {
+		return nil, nil
 	}
-	for _, pair := range [][2]string{{state, limaHome}, {limaHome, state}} {
-		rel, err := filepath.Rel(pair[0], pair[1])
-		if err == nil && filepath.IsLocal(rel) {
-			return contracts.Reject(contracts.CodeInvalid, "host journal and Lima state must be separate directories, with neither containing the other")
-		}
+	if cfg.NativeProfileSHA256 != "" || cfg.ManagedGrant != nil {
+		return nil, contracts.Reject(contracts.CodeConflict, "native profiles and grants cannot select the deterministic worker")
 	}
-	return nil
+	if err := worker.ValidateCapacitySelection(cfg.StateRoot, cfg.CapacitySHA256); err != nil {
+		return nil, err
+	}
+	var e contracts.Enrollment
+	if err := jsoninput.Load(path, &e); err != nil {
+		return nil, err
+	}
+	if err := e.Validate(time.Now().UTC()); err != nil {
+		return nil, err
+	}
+	if e.Worker != nil {
+		return nil, contracts.Reject(contracts.CodeConflict, "worker binding requires a fresh legacy-shaped enrollment")
+	}
+	e.Worker = &contracts.WorkerTarget{RunnerID: identity.RunnerID, BootID: identity.BootID,
+		JournalID: journalID, CapacitySHA256: cfg.CapacitySHA256}
+	e.TaskQueue = contracts.ExpectedWorkerTaskQueue(e.EvidenceRoot, e.Scope, *e.Worker)
+	return &e, e.Validate(time.Now().UTC())
 }
 
 func apiAuthStatus() string {

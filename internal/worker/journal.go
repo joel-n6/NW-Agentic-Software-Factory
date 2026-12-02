@@ -41,6 +41,24 @@ func ValidateRoot(path string) error {
 	return err
 }
 
+// JournalID binds managed activities to the exact local directory verified
+// at enrollment. Renaming or replacing it requires operator reconciliation.
+func JournalID(path string) (string, error) {
+	canonical, info, err := validateRoot(path)
+	if err != nil {
+		return "", err
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return "", contracts.Reject(contracts.CodeInvalid, "cannot verify private worker journal identity")
+	}
+	return contracts.Digest(struct {
+		Path   string
+		Device uint64
+		Inode  uint64
+	}{canonical, uint64(stat.Dev), uint64(stat.Ino)})
+}
+
 func validateRoot(path string) (string, os.FileInfo, error) {
 	path = filepath.Clean(path)
 	if !filepath.IsAbs(path) || path == string(filepath.Separator) {

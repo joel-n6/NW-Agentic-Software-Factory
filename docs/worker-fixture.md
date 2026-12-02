@@ -1,6 +1,6 @@
 # Isolated worker fixture
 
-The F03 worker runs a deterministic process and an optional keyless Codex smoke inside a dedicated Lima guest. Its operator CLI records launch intent before dispatch, reports bounded evidence, and preserves uncertainty across retries. F03 live supervision, F05 capability enforcement, F08 integrated recovery, and F26 concurrent repository qualification remain open.
+The F03 worker runs a deterministic process and an optional keyless Codex smoke inside a dedicated Lima guest. Its operator CLI records launch intent before dispatch, reports bounded evidence, and preserves uncertainty across retries. Temporal can [supervise a deterministic launch](#run-through-native-admission) across controller restarts. Live provider supervision, broader writable-task isolation and full concurrent repository qualification remain open.
 
 The supported experiment uses one macOS arm64 host, Lima 2.2.1 with VZ, and the pinned Ubuntu 24.04 arm64 image in [the guest profile](../deploy/local/worker-lima.yaml). The observed host was macOS 27.2.1; the guest reported Linux 6.8.0-142-generic, systemd 255, and Git 2.43.0. Other host and guest combinations have not been qualified. The setup script does not modify personal Lima state or install tools globally.
 
@@ -134,6 +134,27 @@ Repeat status until the main unit and the responder have both stopped, or use `c
 
 ## Retry and stop guarantees
 
+### Run through native admission
+
+The Temporal fixture can supervise an enrolled deterministic runner. Prepare the same worker configuration used for `factory-worker doctor`, with no native profile selected. Use a fresh fixture enrollment and bind it to the measured worker before calling `factory enroll`.
+
+```bash
+.factory-local/bin/factory-worker doctor --config "$worker_config" --enrollment "$fixture_enrollment" |
+  python3 -c 'import json, sys; print(json.dumps(json.load(sys.stdin)["worker_enrollment"]))' > "$enrollment"
+```
+
+Each managed enrollment gets a queue bound to its evidence root, full repository scope, and worker target. Two repositories can share an evidence root without sharing worker Activities. Legacy enrollments keep their existing queue. For a capacity-managed journal, set the enrolled `capacity_sha256` in the worker configuration before binding. The daemon refuses to drop the pool pin.
+
+Run `factoryd --enrollment "$enrollment" --worker-config "$worker_config"`. The daemon verifies the configured guest and private journal against the enrollment before polling. Set `"execute_worker": true` in the reviewed fixture manifest. Submit and inspect it with the same `factory enroll`, `submit`, `status` and `evidence` commands from [the fixture runbook](fixture.md). The manifest can select this enrolled route and the bounded fixture duration. Worker identity and paths come from the operator enrollment and daemon configuration.
+
+Use `factory cancel --enrollment "$enrollment" --receipt "$receipt" --manifest "$manifest"` to record a stop request. `factory status` reads the same pinned run without dispatching work. If ordinary observation ends without proof, the workflow parks in `UNKNOWN`. After restoring the original poller, runner and journal, `factory reconcile` with the same three flags asks it to check that launch again. It schedules no replacement. A stale boot or replaced journal leaves the original work unresolved. Retain the journal and Temporal histories for reconciliation.
+
+Success requires a zero exit, proof of unit and cgroup absence, a start fence, and persisted evidence. Cancellation can precede stop proof. A late successful exit after accepted cancellation does not produce a success artifact. An unresolved fixture keeps its recorded launch rather than substituting a new one. This exercise does not qualify F08's detached-descendant and general workspace cleanup cases. See [issue #23](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/23).
+
+A local check used Temporal 1.32.2 and the pinned Lima fixture. Two managed repositories reused the same task and submission IDs on one evidence root while a legacy poller served that root's original queue. Swapped queues and a missing capacity pin were rejected. Both managed runs retained their original process invocation across poller restarts. One recorded success evidence and the other recorded a canceled stop. A run recorded by the preceding public version also completed with its original history and receipt after the poller upgrade.
+
+### Journal guarantees
+
 The host creates and syncs a private reservation and immutable intent before calling the runner. It serializes competing operations with a file lock. A repeated request observes the same launch; a changed digest or attempt conflicts. A contender that reaches a reservation before its intent is written receives a missing-lineage error and cannot dispatch. Separate workflow steps have separate reservations. This increment admits one immutable launch per scoped workflow step; a future reviewed continuation policy must authorize later attempts.
 
 The guest also persists its launch intent before asking PID 1 to start the unit. Lost replies, missing journal files, changed boot or executable identity, and conflicting observations retain an occupied lease. The guest records a durable start fence and observes both unit and cgroup absence before the host releases it. A late completion cannot undo a cancellation request. Stop and status can be retried with the same exact reference.
@@ -174,6 +195,15 @@ A confirmed full pool returns `capacity`. If unconfirmed launches account for th
 This pool enforces local launch concurrency. Capability policy, provider usage budgets, and the full F05 enforcement suite remain separate work.
 
 ## Validation and remaining qualification
+
+Run the optional child-cleanup check against the running disposable Lima guest. Use the same absolute state and executable paths used for `factory-worker doctor`.
+
+```bash
+FACTORY_TEST_LIMA_HOME="$lima_state" FACTORY_TEST_LIMA_PATH="$lima_path" \
+  go test -tags integration -count=1 -v ./test/integration -run '^TestLimaFixtureChildCleanup$'
+```
+
+The test starts two fixed workers and verifies each sleep helper and its parent in that worker's cgroup. A test shim returns observation and stop errors for one exact launch. Fresh CLI processes confirm the uncertain launch keeps its capacity slot, reattach a duplicate to the original invocation, and reconcile the original stop. The test checks that the selected unit, cgroup, and original helper are gone, the peer retains its invocation and helper, and the waiting request can now start. This covers ordinary descendants within a worker unit. Detached processes outside that unit and general workspace recovery remain separate F08 checks.
 
 The host race tests cover intent-before-dispatch, same-request races, changed identity, lost replies, a restarted service, missing receipt, deadline handling, stale observations, cancellation, and proof requirements. Adapter tests cover bounded output and control responses. `make check-go` runs these deterministic tests on ordinary hosted CI without a VM or credentials.
 

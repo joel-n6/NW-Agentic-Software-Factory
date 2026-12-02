@@ -99,3 +99,30 @@ func requestDigest(t *testing.T, m Manifest) string {
 	}
 	return digest
 }
+
+func TestManagedQueuesCannotBeSwappedAcrossSameEvidenceRoot(t *testing.T) {
+	a, _ := validRequest(time.Now().UTC(), "revision-a")
+	b := a
+	b.Scope.RepositoryID = "repo-b"
+	legacy := a.TaskQueue
+	target := WorkerTarget{RunnerID: "runner-a", BootID: "boot-a", JournalID: SHA256([]byte("private journal"))}
+	a.Worker, b.Worker = &target, &target
+	a.TaskQueue = ExpectedWorkerTaskQueue(a.EvidenceRoot, a.Scope, target)
+	b.TaskQueue = ExpectedWorkerTaskQueue(b.EvidenceRoot, b.Scope, target)
+	if a.TaskQueue == b.TaskQueue || a.TaskQueue == legacy || b.TaskQueue == legacy {
+		t.Fatal("managed queues collide with a sibling or the legacy queue")
+	}
+	for _, enrolled := range []Enrollment{a, b} {
+		if err := enrolled.Validate(enrolled.IssuedAt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b.TaskQueue = a.TaskQueue
+	if err := b.Validate(b.IssuedAt); err == nil {
+		t.Fatal("sibling accepted a swapped queue")
+	}
+	a.TaskQueue = legacy
+	if err := a.Validate(a.IssuedAt); err == nil {
+		t.Fatal("managed enrollment accepted the legacy queue")
+	}
+}

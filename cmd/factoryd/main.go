@@ -10,12 +10,15 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/lima"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/control"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/jsoninput"
 )
 
 func main() {
 	flags := flag.NewFlagSet("factoryd", flag.ContinueOnError)
 	path := flags.String("enrollment", "", "trusted fixture enrollment JSON")
+	workerConfig := flags.String("worker-config", "", "operator configuration for the enrolled deterministic worker")
 	if err := flags.Parse(os.Args[1:]); err != nil {
 		if err == flag.ErrHelp {
 			return
@@ -26,13 +29,13 @@ func main() {
 		fmt.Fprintln(os.Stderr, "factoryd requires --enrollment PATH and no positional arguments")
 		os.Exit(2)
 	}
-	if err := run(*path); err != nil {
+	if err := run(*path, *workerConfig); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func run(path string) error {
+func run(path, workerConfig string) error {
 	e, err := control.LoadEnrollment(path)
 	if err != nil {
 		return err
@@ -46,5 +49,12 @@ func run(path string) error {
 		return err
 	}
 	defer c.Close()
-	return c.Serve(ctx)
+	if workerConfig == "" {
+		return c.Serve(ctx)
+	}
+	var cfg lima.WorkerConfig
+	if err := jsoninput.Load(workerConfig, &cfg); err != nil {
+		return err
+	}
+	return c.ServeWithWorker(ctx, cfg)
 }
