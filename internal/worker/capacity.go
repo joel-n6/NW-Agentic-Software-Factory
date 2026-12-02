@@ -47,16 +47,34 @@ func (p CapacityLimits) validate() error {
 	return nil
 }
 
+// Digest is the stable operator pin for these limits, independent of the
+// ordering of projects in the reviewed input file.
+func (p CapacityLimits) Digest() (string, error) {
+	p, err := p.canonical()
+	if err != nil {
+		return "", err
+	}
+	return contracts.Digest(p)
+}
+
+func (p CapacityLimits) canonical() (CapacityLimits, error) {
+	if err := p.validate(); err != nil {
+		return CapacityLimits{}, err
+	}
+	p.Projects = slices.Clone(p.Projects)
+	slices.SortFunc(p.Projects, func(a, b ProjectCapacity) int { return strings.Compare(a.ProjectID, b.ProjectID) })
+	if raw, err := json.Marshal(p); err != nil || len(raw)+1 > jsoninput.MaxBytes {
+		return CapacityLimits{}, contracts.WithCause(contracts.CodeInvalid, "capacity enrollment exceeds the worker journal input limit", err)
+	}
+	return p, nil
+}
+
 // EnrollCapacity durably selects immutable limits for this journal. A partial
 // reservation remains visible so a Start cannot mistake it for a legacy root.
 func EnrollCapacity(ctx context.Context, path string, limits CapacityLimits) error {
-	if err := limits.validate(); err != nil {
+	limits, err := limits.canonical()
+	if err != nil {
 		return err
-	}
-	limits.Projects = slices.Clone(limits.Projects)
-	slices.SortFunc(limits.Projects, func(a, b ProjectCapacity) int { return strings.Compare(a.ProjectID, b.ProjectID) })
-	if raw, err := json.Marshal(limits); err != nil || len(raw)+1 > jsoninput.MaxBytes {
-		return contracts.WithCause(contracts.CodeInvalid, "capacity enrollment exceeds the worker journal input limit", err)
 	}
 	root, err := openJournalRoot(path)
 	if err != nil {
@@ -171,6 +189,9 @@ func (s Service) reserveStart(ctx context.Context, in contracts.LaunchInvocation
 	if err != nil {
 		return nil, err
 	}
+	if err := verifyCapacityPin(s.CapacitySHA256, limits); err != nil {
+		return nil, err
+	}
 	if limits != nil {
 		if err := checkCapacity(ctx, root, *limits, ref.Scope.ProjectID); err != nil {
 			return nil, err
@@ -193,6 +214,27 @@ func (s Service) reserveStart(ctx context.Context, in contracts.LaunchInvocation
 		}
 	}
 	return j, nil
+}
+
+func verifyCapacityPin(pin string, limits *CapacityLimits) error {
+	if pin == "" {
+		return nil
+	}
+	if !contracts.IsDigest(pin) {
+		return contracts.Reject(contracts.CodeInvalid, "managed capacity requires a valid SHA-256 pin")
+	}
+	if limits == nil {
+		return contracts.Reject(contracts.CodeUnknown, "managed capacity enrollment is missing; reconcile the journal before starting new work")
+	}
+	// readLimits already verified the stored limits and canonical ordering.
+	digest, err := contracts.Digest(limits)
+	if err != nil {
+		return journalError("cannot verify persisted capacity enrollment identity", err)
+	}
+	if digest != pin {
+		return contracts.Reject(contracts.CodeConflict, "managed capacity enrollment does not match the configured digest")
+	}
+	return nil
 }
 
 type capacityCount struct {

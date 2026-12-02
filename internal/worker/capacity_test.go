@@ -86,6 +86,67 @@ func TestCapacityHoldsMissingLineageAndFailsClosedOnIncompleteEnrollment(t *test
 	}
 }
 
+func TestManagedCapacityPinBlocksMissingAndChangedEnrollmentButAllowsRecovery(t *testing.T) {
+	root := privateRoot(t)
+	limits := CapacityLimits{SchemaVersion: contracts.Version, Host: 2, Projects: []ProjectCapacity{
+		{ProjectID: "project-a", Limit: 1}, {ProjectID: "project-b", Limit: 1},
+	}}
+	pin, err := limits.Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	limits.Projects[0], limits.Projects[1] = limits.Projects[1], limits.Projects[0]
+	if reordered, err := limits.Digest(); err != nil || reordered != pin {
+		t.Fatalf("reordering the input changed its capacity identity: %s %v", reordered, err)
+	}
+	if err := EnrollCapacity(t.Context(), root, limits); err != nil {
+		t.Fatal(err)
+	}
+	stop := func(_ context.Context, in contracts.LaunchInvocation) (contracts.RunnerObservation, error) {
+		o := observed(in, contracts.LaunchStopped)
+		o.StopProof = stopProof()
+		return o, nil
+	}
+	svc := Service{Root: root, CapacitySHA256: pin, Runner: testRunner{start: running, observe: running, stop: stop}}
+	first := capacityRequest("project-a", "first")
+	mustStart(t, svc, first)
+	if err := os.Rename(filepath.Join(root, capacityDir), filepath.Join(privateRoot(t), "backup")); err != nil {
+		t.Fatal(err)
+	}
+	demand := capacityRequest("project-b", "fresh")
+	_, err = svc.Start(t.Context(), demand)
+	assertWorkerCode(t, err, contracts.CodeUnknown)
+	if _, err := os.Stat(stepFile(t, root, demand.Ref, intentFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing enrollment caused a launch intent: %v", err)
+	}
+	if got := mustStart(t, svc, first); got.State != contracts.LaunchRunning {
+		t.Fatalf("missing policy blocked exact retry: %+v", got)
+	}
+	if got := mustObserve(t, svc, first.Ref); got.State != contracts.LaunchRunning {
+		t.Fatalf("missing policy blocked observation: %+v", got)
+	}
+	stopped, err := svc.Stop(t.Context(), first.Ref)
+	if err != nil || stopped.LeaseOccupied || stopped.State != contracts.LaunchStopped {
+		t.Fatalf("missing policy blocked cleanup: %+v %v", stopped, err)
+	}
+
+	limits.Host++
+	if err := EnrollCapacity(t.Context(), root, limits); err != nil {
+		t.Fatal(err)
+	}
+	_, err = svc.Start(t.Context(), demand)
+	assertWorkerCode(t, err, contracts.CodeConflict)
+	late := svc
+	late.now = func() time.Time { return first.Deadline.Add(time.Second) }
+	if got := mustStart(t, late, first); got.State != contracts.LaunchStopped || got.LeaseOccupied {
+		t.Fatalf("changed policy blocked late exact replay: %+v", got)
+	}
+	late.CapacitySHA256 = "malformed"
+	late.now = nil
+	_, err = late.Start(t.Context(), demand)
+	assertWorkerCode(t, err, contracts.CodeInvalid)
+}
+
 type capacityProcessRequest struct {
 	Root   string
 	Launch contracts.LaunchRequest

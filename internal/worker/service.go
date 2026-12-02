@@ -27,7 +27,10 @@ type Service struct {
 	// Prepare validates fresh operator inputs before reserving the step. It
 	// may capture transient inputs for Runner.Start. Reconciliation never calls it.
 	Prepare func(context.Context, contracts.LaunchRequest) error
-	now     func() time.Time
+	// CapacitySHA256 requires the exact enrolled policy for every fresh launch.
+	// Recovery of an existing launch uses its verified, immutable identity.
+	CapacitySHA256 string
+	now            func() time.Time
 }
 
 func (s Service) clock() time.Time {
