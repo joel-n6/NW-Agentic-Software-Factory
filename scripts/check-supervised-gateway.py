@@ -12,6 +12,7 @@ import re
 import runpy
 import secrets
 import select
+import shlex
 import shutil
 import socket
 import stat
@@ -141,6 +142,15 @@ class Upstream(gateway_fixture["FixtureHandler"]):
             return
         state["matched"] = True
         state["provider_request_id"] = "req_factory_" + secrets.token_hex(16)
+        if state["mode"] == "partition":
+            state["arrival"].set()
+            # The worker's normal relay deadline still applies. Hold the
+            # synthetic response until the scoped cancellation drill completes.
+            state["release"].wait(6)
+            state["response_released"].set()
+            with suppress(OSError):
+                self.reply(503, X_Request_Id=state["provider_request_id"])
+            return
         if state["mode"] == "outage":
             self.reply(503, Retry_After="7", X_Request_Id=state["provider_request_id"])
         else:
@@ -148,7 +158,82 @@ class Upstream(gateway_fixture["FixtureHandler"]):
                        X_Request_Id=state["provider_request_id"])
 
 
-def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, state, mode):
+def partition_transport(work, lima):
+    marker = work / "partition-unit"
+    intercept = work / "limactl-transport"
+    intercept.write_text(f"""#!/bin/sh
+if [ -f {shlex.quote(str(marker))} ]; then
+  IFS= read -r unit < {shlex.quote(str(marker))}
+  last=
+  for item do
+    case "$last:$item" in
+      "observe:$unit"|"stop:$unit") exit 75 ;;
+    esac
+    last=$item
+  done
+fi
+exec {shlex.quote(lima)} "$@"
+""")
+    intercept.chmod(0o700)
+    return intercept, marker
+
+
+def check_partition(work, guest, port, state, receipt, request, ref, base, marker, retry):
+    worker = work / "factory-worker"
+    unit = receipt["unit_name"]
+    end = time.monotonic() + 5
+    while receipt["state"] == "unknown" and time.monotonic() < end:
+        time.sleep(0.05)
+        receipt = json.loads(run(worker, "status", "--config", base, "--ref", ref))
+    assert receipt["state"] == "running" and receipt["lease_occupied"], (receipt["state"], receipt.get("reason"))
+    native = receipt["observation"]["native"]
+    companion = native["companion_unit"]
+    assert state["arrival"].wait(5), "synthetic upstream did not receive the reviewed request"
+    # Check the configured credential source without reading its bytes.
+    service_object = "/org/freedesktop/systemd1/unit/" + unit.replace("-", "_2d").replace(".", "_2e")
+    credential = guest("busctl", "get-property", "org.freedesktop.systemd1", service_object,
+                       "org.freedesktop.systemd1.Service", "LoadCredential").strip()
+    assert b"gateway-token" in credential and (BRIDGE + "/" + unit + ".token").encode() in credential, credential
+    marker.write_text(unit + "\n")
+    try:
+        uncertain = json.loads(run(worker, "status", "--config", base, "--ref", ref))
+        assert uncertain["state"] == "unknown" and uncertain["lease_occupied"]
+        canceled = json.loads(run(worker, "cancel", "--config", base, "--ref", ref))
+        assert canceled["state"] == "cancel_pending" and canceled["lease_occupied"] and canceled["cancel_requested_at"]
+        reattach = json.loads(run(worker, "start", "--config", base, "--request", request))
+        assert reattach["state"] == "cancel_pending" and reattach["request_digest"] == canceled["request_digest"]
+        assert reattach["observation"]["invocation_id"] == receipt["observation"]["invocation_id"]
+        assert reattach["observation"]["native"]["companion_invocation_id"] == native["companion_invocation_id"]
+        plain, next_request, next_ref = retry
+        expect_code("unknown", worker, "start", "--config", plain, "--request", next_request)
+        expect_code("missing_lineage", worker, "status", "--config", plain, "--ref", next_ref)
+        assert not state["response_released"].is_set(), "control faults exceeded the synthetic response hold"
+    finally:
+        marker.unlink(missing_ok=True)
+    ended = json.loads(run(worker, "cancel", "--config", base, "--ref", ref))
+    assert ended["state"] == "stopped" and not ended["lease_occupied"]
+    assert ended["cancel_requested_at"] == canceled["cancel_requested_at"]
+    assert ended["observation"]["stop_proof"] == {"unit_absent": True, "cgroup_absent": True, "start_fenced": True}
+    assert ended["observation"]["invocation_id"] == receipt["observation"]["invocation_id"]
+    assert ended["observation"]["native"]["companion_invocation_id"] == native["companion_invocation_id"]
+    assert ended["observation"]["native"]["companion_absent"]
+    for name in (unit, companion):
+        assert guest("systemctl", "show", "--property=LoadState", "--value", name).strip() == b"not-found"
+        guest("test", "!", "-d", f"/sys/fs/cgroup/system.slice/{name}")
+    guest("test", "!", "-e", f"/run/credentials/{unit}/gateway-token")
+    state["release"].set()
+    assert gateway_fixture["request"](port, state["token"], body=state["reviewed"])[0] == 409
+    assert state["received"] == 1
+    replacement = json.loads(run(worker, "start", "--config", plain, "--request", next_request))
+    try:
+        assert replacement["state"] == "running" and replacement["unit_name"] not in (unit, companion)
+    finally:
+        retired = json.loads(run(worker, "cancel", "--config", plain, "--ref", next_ref))
+        assert not retired["lease_occupied"] and retired["state"] == "stopped"
+    return ended
+
+
+def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, state, mode, recovery=None):
     directory = work / mode
     directory.mkdir(mode=0o700)
     profile = directory / "profile"
@@ -173,6 +258,8 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
     state.clear()
     state.update(token=secrets.token_urlsafe(32), revision=launch["prepared_profile"]["subject_revision"],
                  received=0, matched=False, mode=mode)
+    if recovery is not None:
+        state.update(arrival=Event(), release=Event(), response_released=Event())
     token = secrets.token_urlsafe(32) if mode == "denied" else state["token"]
     unit = "factory-" + hashlib.sha256(json.dumps(launch["ref"], separators=(",", ":")).encode()).hexdigest() + ".service"
     token_path = f"{BRIDGE}/{unit}.token"
@@ -213,6 +300,18 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
                 reviewer.start()
             try:
                 receipt = json.loads(run(worker, "start", "--config", approved, *args))
+                if recovery is not None:
+                    marker, plain, plain_identity = recovery
+                    plain_ref = {**launch["ref"], "step_id": "waiting", "launch_id": "next"}
+                    next_ref = save(directory / "next-ref.json", plain_ref)
+                    next_request = save(directory / "next-request.json", {
+                        "schema_version": 1, "ref": plain_ref, "kind": "deterministic-fixture",
+                        "runner_id": plain_identity["runner_id"], "boot_id": plain_identity["boot_id"],
+                        "issued_at": launch["issued_at"], "deadline": launch["deadline"],
+                        "output_limit": 4096, "fixture_seconds": 30,
+                    })
+                    receipt = check_partition(work, guest, port, state, receipt, request, ref, base,
+                                              marker, (plain, next_request, next_ref))
                 end = time.monotonic() + 50
                 while receipt["lease_occupied"] and time.monotonic() < end:
                     time.sleep(0.25)
@@ -224,23 +323,27 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
                     assert not reviewer.is_alive()
             if "review_error" in state:
                 raise state["review_error"]
-            assert receipt["state"] == "exited" and receipt["unit_name"] == unit and not receipt["lease_occupied"]
+            assert receipt["state"] == ("stopped" if recovery else "exited") and receipt["unit_name"] == unit and not receipt["lease_occupied"]
             assert receipt["observation"]["stop_proof"] == {"unit_absent": True, "cgroup_absent": True, "start_fenced": True}
             native = receipt["observation"]["native"]
             assert native["companion_absent"] and native["files_verified"] and receipt["authorization"]
             assert native["prepared_profile"] == launch["prepared_profile"]
             assert owner_request(owner_socket, "GET", "/pending")[0] == 404
             assert ("review_request" in state) == (mode != "denied")
-            charged = mode in ("success", "outage")
+            charged = mode in ("success", "outage", "partition")
             assert state["received"] == int(charged) and state["matched"] == charged
-            status = int(guest("cat", f"/var/lib/factory-worker/{unit.removesuffix('.service')}/gateway-status"))
-            assert status == {"success": 200, "denied": 403, "outage": 503, "cap": 429}[mode], (mode, status)
-            if mode == "success":
+            status = None
+            if recovery is not None:
+                assert "result" not in native
+            elif mode == "success":
                 assert receipt["observation"]["exit_code"] == 0
                 usage = native["result"]
                 assert usage["usage_source"] == "synthetic" and (usage["input_tokens"], usage["output_tokens"]) == (12, 4)
             else:
                 assert receipt["observation"]["exit_code"] != 0 and "result" not in native
+            if recovery is None:
+                status = int(guest("cat", f"/var/lib/factory-worker/{unit.removesuffix('.service')}/gateway-status"))
+                assert status == {"success": 200, "denied": 403, "outage": 503, "cap": 429}[mode], (mode, status)
         after = read_pool(pool_dir)
         assert after["pool"] == before["pool"] == pool
         assert after.get("pending", [])[:len(before.get("pending", []))] == before.get("pending", [])
@@ -281,10 +384,14 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
                 "compiled_model_route": manifest["model_route"], "selected_effect": facts["effect"],
                 "synthetic_provider_request_id": state.get("provider_request_id")}
     finally:
+        if recovery is not None:
+            state["release"].set()
         if not complete:
             with suppress(OSError, subprocess.SubprocessError):
                 run(worker, "cancel", "--config", base, "--ref", ref)
         guest("rm", "-f", token_path)
+        if recovery is not None:
+            guest("test", "!", "-e", token_path)
 
 
 def correlate_gateway(work, results):
@@ -300,6 +407,11 @@ def correlate_gateway(work, results):
             continue
         dispatch = review["callback_id"]
         observed = [row for row in rows if row.get("factory.dispatch_id") == dispatch]
+        if result["case"] == "partition":
+            # Accepted by the synthetic upstream, with no verified response or usage.
+            assert len(observed) <= 1
+            assert not any(key.startswith("gen_ai.usage.") for row in observed for key in row)
+            continue
         if result["case"] == "cap":
             assert not observed
             continue
@@ -322,7 +434,7 @@ def correlate_gateway(work, results):
         result["gateway_observation"] = evidence
 
 
-def check(lima_home, gateway_binary):
+def check(lima_home, gateway_binary, recovery_check=False):
     assert os.uname().sysname == "Darwin" and os.uname().machine == "arm64"
     if (not lima_home.is_absolute() or not gateway_binary.is_absolute()
             or lima_home != lima_home.resolve() or lima_home == Path.home() / ".lima"
@@ -352,6 +464,19 @@ def check(lima_home, gateway_binary):
                   "lima_home": str(lima_home), "instance": INSTANCE}
         base = save(work / "worker.json", config)
         worker = work / "factory-worker"
+        recovery = None
+        if recovery_check:
+            intercept, marker = partition_transport(work, lima)
+            config["lima_path"] = str(intercept)
+            save(base, config)
+            limits = save(work / "capacity.json", {"schema_version": 1, "host": 1,
+                          "projects": [{"project_id": "project-test", "limit": 1}]})
+            enrolled = json.loads(run(worker, "enroll-capacity", "--config", base, "--limits", limits))
+            config["capacity_sha256"] = enrolled["capacity_sha256"]
+            plain = save(work / "plain-worker.json", {**config, "synthetic_gateway": False})
+            plain_identity = json.loads(run(worker, "doctor", "--config", plain))["identity"]
+            recovery = (marker, plain, plain_identity)
+            save(base, config)
         first = json.loads(run(worker, "doctor", "--config", base))
         local = save(work / "local-worker.json", {**config, "synthetic_gateway": False})
         offline = json.loads(run(worker, "doctor", "--config", local))
@@ -399,10 +524,11 @@ def check(lima_home, gateway_binary):
                         doctor = json.loads(run(worker, "doctor", "--config", base))
                         assert doctor["api_auth"] == "missing" and doctor["identity"]["synthetic_gateway"]
                         save(work / "doctor.json", doctor)
-                        results = [exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, state, mode)
-                                   for mode in ("success", "denied", "outage", "cap")]
-                        assert len({item["review"]["callback_id"] for item in results if item["review"]}) == 3
-                        assert len({item["receipt"]["request_digest"] for item in results}) == 4
+                        modes = ("partition", "success") if recovery_check else ("success", "denied", "outage", "cap")
+                        results = [exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, state,
+                                            mode, recovery if mode == "partition" else None) for mode in modes]
+                        assert len({item["review"]["callback_id"] for item in results if item["review"]}) == (2 if recovery else 3)
+                        assert len({item["receipt"]["request_digest"] for item in results}) == len(modes)
                         assert sum(row["amount_micro_usd"] for row in read_pool(pool_dir)["reservations"]) == 2
                         assert hashlib.sha256((work / "route.yaml").read_bytes()).hexdigest() == route_hash
             correlate_gateway(work, results)
@@ -414,6 +540,6 @@ def check(lima_home, gateway_binary):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
-        raise SystemExit("Usage: python3 -I scripts/check-supervised-gateway.py ABS_LIMA_HOME ABS_AGENTGATEWAY")
-    check(*map(Path, sys.argv[1:]))
+    if len(sys.argv) not in (3, 4) or (len(sys.argv) == 4 and sys.argv[3] != "--recovery"):
+        raise SystemExit("Usage: python3 -I scripts/check-supervised-gateway.py ABS_LIMA_HOME ABS_AGENTGATEWAY [--recovery]")
+    check(*map(Path, sys.argv[1:3]), recovery_check=len(sys.argv) == 4)

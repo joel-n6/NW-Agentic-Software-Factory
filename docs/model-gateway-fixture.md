@@ -70,4 +70,10 @@ The receipt labels the compiled native model route separately from the selected 
 
 On a successful durable authorization, the Go authorizer emits the callback identity. Agentgateway projects that trusted identity to the synthetic upstream as `X-Client-Request-Id` and denies callers that supply their own correlation IDs. The receipt correlates the dispatch with the separately returned synthetic `X-Request-Id`. It records the model and usage observed on the completed stream and leaves usage absent on the upstream 503. The synthetic upstream returns a distinct fixed model label so the check can verify that the observed label came from the stream. The check verifies that its raw request and credentials stay out of gateway access logs. These observations carry no billing, settlement or administrative authority.
 
+### Exercise cancellation during control loss
+
+Run the same check with `--recovery`. The synthetic upstream holds an accepted request, and a test transport drops only observation and stop calls for that launch. Fresh worker CLI processes record an unconfirmed cancellation, reattach to the same worker and companion, and deny the waiting request in the one-slot journal. Restoring control verifies both units and cgroups are gone, the start fence is set, and the unit's scoped credential is absent. The waiting request can then start. The fixture deletes its own staged dummy token. Replaying the consumed credential and request through the gateway cannot forward again, and the reservation remains booked. A subsequent native launch with a fresh dummy credential can still complete.
+
+This drill covers control loss, a known accepted synthetic dispatch, and ordinary process cleanup in the selected runner. Provider credential revocation, cancellation before first dispatch, detached processes outside the verified cgroups, and persistent restore still require separate evidence.
+
 Provider access, live usage and production gateway deployment need separate qualification. Follow [F22](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/28).
