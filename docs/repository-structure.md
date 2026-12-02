@@ -14,7 +14,11 @@ AGENTS.md                 Instructions for agents working in this repository
 cmd/factory/              Operator CLI for the local fixture
 cmd/factoryd/             Temporal poller for the local fixture
 cmd/factory-beads/        Operator CLI for qualified read-only Beads intake
+cmd/factory-worker/       Offline worker doctor, launch, status, and cancellation
 internal/
+  worker/                 Private launch journal and identity-bound supervision
+  adapters/lima/          Pinned guest transport and systemd lifecycle evidence
+  adapters/beads/         Qualified read-only task-source inspection
   activities/             Typed bridge to filesystem evidence
   context/                Pinned role/skill resolution and cited Git retrieval
   jsoninput/              Bounded strict JSON input shared by commands and profiles
@@ -30,6 +34,7 @@ docs/
   architecture.md         Accepted design and failure semantics
   fixture.md              Local fixture installation and recovery
   context.md              Pinned role/context command and its qualification
+  worker-fixture.md       Isolated offline process experiment and limits
   component-decisions.md  Reuse choices, licenses, and primary sources
   implementation-plan.md  Phase outcomes and stable backlog keys
   backlog.json            Portable issue definitions and dependency graph
@@ -38,6 +43,7 @@ docs/
 scripts/check_docs.py     Local links, backlog, and ADR checks
 scripts/check_go_boundaries.py  Go package import checks
 scripts/start-temporal.sh  Pinned loopback development server
+scripts/worker-lab.sh      Explicit isolated Lima guest setup
 ```
 
 ## Planned directories
@@ -45,9 +51,7 @@ scripts/start-temporal.sh  Pinned loopback development server
 Add these paths when their capabilities land.
 
 ```text
-cmd/factory-worker/       Worker supervisor entry point
 internal/
-  worker/                 Launch journal, process supervision, cancellation
   policy/                 Policy inputs, evaluation, and verdict records
   adapters/               Beads read intake and planned GitHub, harness, gateway and artifact adapters
   profiles/               Reviewed profile resolution and native configuration materialization

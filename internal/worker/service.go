@@ -1,0 +1,210 @@
+// Package worker supervises one fixture launch per scoped workflow step using
+// a private durable host journal. It grants no capability to execute commands.
+package worker
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+)
+
+const operationTimeout = 30 * time.Second
+
+// Runner implements the trusted backend transport. It must validate its live
+// boot and invocation independently, enforce the launch deadline and capture
+// limit, and return uncertainty when a side effect cannot be reconciled.
+type Runner interface {
+	Start(context.Context, contracts.LaunchInvocation) (contracts.RunnerObservation, error)
+	Observe(context.Context, contracts.LaunchInvocation) (contracts.RunnerObservation, error)
+	Stop(context.Context, contracts.LaunchInvocation) (contracts.RunnerObservation, error)
+}
+
+type Service struct {
+	Root   string
+	Runner Runner
+	now    func() time.Time
+}
+
+func (s Service) clock() time.Time {
+	if s.now != nil {
+		return s.now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+// Start journals intent before its first backend call. Retries observe the
+// original immutable launch. A different attempt cannot claim the same step.
+func (s Service) Start(ctx context.Context, request contracts.LaunchRequest) (contracts.LaunchReceipt, error) {
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	in, err := request.Invocation()
+	if err != nil {
+		return contracts.LaunchReceipt{}, err
+	}
+	if s.Runner == nil {
+		return contracts.LaunchReceipt{}, contracts.Reject(contracts.CodeInvalid, "worker runner is required")
+	}
+	now := s.clock()
+	if now.Before(request.IssuedAt) {
+		return contracts.LaunchReceipt{}, contracts.Reject(contracts.CodeInvalid, "launch issuance is in the future")
+	}
+	if !now.Before(request.Deadline) {
+		// A duplicate may still recover evidence after expiry, but must never
+		// create a new reservation or dispatch a new start.
+		j, err := openJournal(ctx, s.Root, request.Ref, false)
+		if err != nil {
+			var failure *contracts.Error
+			if errors.As(err, &failure) && failure.Code == contracts.CodeMissingLineage {
+				return contracts.LaunchReceipt{}, contracts.Reject(contracts.CodeExpired, "launch deadline passed before admission")
+			}
+			return contracts.LaunchReceipt{}, err
+		}
+		defer j.close()
+		return s.retry(ctx, j, in)
+	}
+	j, err := openJournal(ctx, s.Root, request.Ref, true)
+	if err != nil {
+		return contracts.LaunchReceipt{}, err
+	}
+	defer j.close()
+	if !j.fresh {
+		return s.retry(ctx, j, in)
+	}
+	r := contracts.LaunchReceipt{
+		SchemaVersion: contracts.Version, Ref: request.Ref, RequestDigest: in.RequestDigest,
+		RunnerID: request.RunnerID, BootID: request.BootID, UnitName: in.UnitName,
+		State: contracts.LaunchPending, CheckedAt: now, Deadline: request.Deadline, LeaseOccupied: true,
+	}
+	if err := j.initialize(in, r); err != nil {
+		return contracts.LaunchReceipt{}, err
+	}
+	start, stop := context.WithDeadline(ctx, request.Deadline)
+	defer stop()
+	if start.Err() != nil || !s.clock().Before(request.Deadline) {
+		return s.record(j, in, r, contracts.RunnerObservation{}, true)
+	}
+	observation, err := s.Runner.Start(start, in)
+	return s.record(j, in, r, observation, err != nil)
+}
+
+func (s Service) retry(ctx context.Context, j *journal, wanted contracts.LaunchInvocation) (contracts.LaunchReceipt, error) {
+	in, r, err := j.read(wanted.Request.Ref)
+	if err != nil {
+		return contracts.LaunchReceipt{}, err
+	}
+	if in.RequestDigest != wanted.RequestDigest {
+		return contracts.LaunchReceipt{}, contracts.Reject(contracts.CodeConflict, "launch retry has a different request digest")
+	}
+	return s.observe(ctx, j, in, r)
+}
+
+func (s Service) Observe(ctx context.Context, ref contracts.LaunchRef) (contracts.LaunchReceipt, error) {
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	j, err := s.existing(ctx, ref)
+	if err != nil {
+		return contracts.LaunchReceipt{}, err
+	}
+	defer j.close()
+	in, r, err := j.read(ref)
+	if err != nil {
+		return contracts.LaunchReceipt{}, err
+	}
+	return s.observe(ctx, j, in, r)
+}
+
+func (s Service) Stop(ctx context.Context, ref contracts.LaunchRef) (contracts.LaunchReceipt, error) {
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	j, err := s.existing(ctx, ref)
+	if err != nil {
+		return contracts.LaunchReceipt{}, err
+	}
+	defer j.close()
+	in, r, err := j.read(ref)
+	if err != nil {
+		return contracts.LaunchReceipt{}, err
+	}
+	if !r.LeaseOccupied {
+		return r, nil
+	}
+	if r.CancelRequestedAt == nil {
+		now := s.advanceClock(&r)
+		r.CancelRequestedAt = &now
+		r.State = contracts.LaunchCancelPending
+		r.Reason = "stop requested; waiting for runner proof"
+		if err := j.save(r); err != nil {
+			return contracts.LaunchReceipt{}, err
+		}
+	}
+	observation, err := s.Runner.Stop(ctx, in)
+	return s.record(j, in, r, observation, err != nil)
+}
+
+func (s Service) existing(ctx context.Context, ref contracts.LaunchRef) (*journal, error) {
+	if err := ref.Validate(); err != nil {
+		return nil, err
+	}
+	if s.Runner == nil {
+		return nil, contracts.Reject(contracts.CodeInvalid, "worker runner is required")
+	}
+	return openJournal(ctx, s.Root, ref, false)
+}
+
+func (s Service) observe(ctx context.Context, j *journal, in contracts.LaunchInvocation, r contracts.LaunchReceipt) (contracts.LaunchReceipt, error) {
+	if !r.LeaseOccupied {
+		return r, nil
+	}
+	observation, err := s.Runner.Observe(ctx, in)
+	return s.record(j, in, r, observation, err != nil)
+}
+
+func (s Service) record(j *journal, in contracts.LaunchInvocation, r contracts.LaunchReceipt, o contracts.RunnerObservation, failed bool) (contracts.LaunchReceipt, error) {
+	now := s.advanceClock(&r)
+	if failed || o.Validate(in) != nil || o.ObservedAt.After(now) || staleObservation(r.Observation, o) {
+		r.State = contracts.LaunchUnknown
+		r.Reason = "launch or stop outcome is unconfirmed; lease remains occupied"
+	} else if o.State == contracts.LaunchUnknown {
+		r.State = contracts.LaunchUnknown
+		r.Reason = "runner could not confirm current launch state; lease remains occupied"
+	} else {
+		r.Observation = &o
+		r.State = o.State
+		r.Reason = ""
+		r.LeaseOccupied = !o.StopProof.Complete()
+		if r.State == contracts.LaunchExited && r.LeaseOccupied {
+			r.Reason = "main process exited; unit and cgroup stop are unconfirmed"
+		}
+	}
+	if r.CancelRequestedAt != nil {
+		if r.LeaseOccupied {
+			r.State = contracts.LaunchCancelPending
+			r.Reason = "stop requested; complete runner proof is still missing"
+		} else {
+			r.State = contracts.LaunchStopped
+			r.Reason = "unit and cgroup absence and start fence verified after stop request"
+		}
+	}
+	if err := j.save(r); err != nil {
+		return contracts.LaunchReceipt{}, err
+	}
+	return r, nil
+}
+
+func (s Service) advanceClock(r *contracts.LaunchReceipt) time.Time {
+	now := s.clock()
+	if now.Before(r.CheckedAt) {
+		now = r.CheckedAt
+	}
+	r.CheckedAt = now
+	r.DeadlineElapsed = r.DeadlineElapsed || !now.Before(r.Deadline)
+	return now
+}
+
+func staleObservation(previous *contracts.RunnerObservation, current contracts.RunnerObservation) bool {
+	return previous != nil && (current.ObservedAt.Before(previous.ObservedAt) ||
+		(previous.InvocationID != "" && current.State != contracts.LaunchUnknown && current.InvocationID != previous.InvocationID) ||
+		(previous.State == contracts.LaunchExited && current.State == contracts.LaunchRunning))
+}

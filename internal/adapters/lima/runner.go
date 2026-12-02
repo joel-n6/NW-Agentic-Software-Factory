@@ -1,0 +1,391 @@
+// Package lima runs the first, credential-free fixture in a dedicated Lima guest.
+package lima
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	_ "embed"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+)
+
+const limaVersion = "2.2.1"
+const guestImageDigest = "sha256:1d6bffe64b848468ac97f821d369a4846d983de1800ccf6b5ec8853e85cefc55"
+const maxLimaBinaryBytes = 128 * 1024 * 1024
+
+const (
+	codeIncompatibleRunner = "incompatible_runner"
+	codeSetupRequired      = "setup_required"
+)
+
+var (
+	instancePattern   = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,47}$`)
+	unitPattern       = regexp.MustCompile(`^factory-[a-f0-9]{64}\.service$`)
+	bootPattern       = regexp.MustCompile(`^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$`)
+	invocationPattern = regexp.MustCompile(`^[a-f0-9]{32}$`)
+	propertyPattern   = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
+)
+
+//go:embed guest.sh
+var guestRecipe string
+
+// Runner connects only to the named guest in the supplied private Lima state.
+// This backend accepts the deterministic fixture route only.
+type Runner struct {
+	LimaPath string
+	LimaHome string
+	Instance string
+}
+
+// Identity is the observed host/guest tuple, excluding local paths and auth data.
+type Identity struct {
+	RunnerID       string `json:"runner_id"`
+	BootID         string `json:"boot_id"`
+	LimaVersion    string `json:"lima_version"`
+	LimaSHA256     string `json:"lima_sha256"`
+	RecipeSHA256   string `json:"recipe_sha256"`
+	GuestVersion   string `json:"guest_version"`
+	GuestKernel    string `json:"guest_kernel"`
+	SystemdVersion string `json:"systemd_version"`
+	GitVersion     string `json:"git_version"`
+	CodexVersion   string `json:"codex_version,omitempty"`
+}
+
+type transport struct {
+	path, home, instance, id, binaryDigest string
+	env                                    []string
+}
+
+func (r Runner) transport() (transport, error) {
+	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
+		return transport{}, contracts.Reject(codeIncompatibleRunner, "Lima fixture requires a macOS arm64 host")
+	}
+	if !filepath.IsAbs(r.LimaPath) || !filepath.IsAbs(r.LimaHome) || !instancePattern.MatchString(r.Instance) {
+		return transport{}, contracts.Reject(contracts.CodeInvalid, "supply absolute Lima binary/state paths and a valid instance name")
+	}
+	path, err := filepath.EvalSymlinks(r.LimaPath)
+	if err != nil {
+		return transport{}, contracts.Reject(codeSetupRequired, "install and configure the pinned Lima binary")
+	}
+	binaryDigest, err := executableDigest(path)
+	if err != nil {
+		return transport{}, err
+	}
+	home, err := filepath.EvalSymlinks(r.LimaHome)
+	if err != nil {
+		return transport{}, contracts.Reject(codeSetupRequired, "initialize the disposable Lima state using scripts/worker-lab.sh")
+	}
+	if err := privateDirectory(home); err != nil {
+		return transport{}, err
+	}
+	hostHome, err := os.UserHomeDir()
+	if err != nil {
+		return transport{}, contracts.Reject(codeSetupRequired, "cannot resolve the operator home for Lima")
+	}
+	personal, err := filepath.EvalSymlinks(filepath.Join(hostHome, ".lima"))
+	if err != nil {
+		personal = filepath.Join(hostHome, ".lima")
+	}
+	if home == personal || strings.HasPrefix(home, personal+string(filepath.Separator)) {
+		return transport{}, contracts.Reject(contracts.CodeInvalid, "use dedicated Lima state outside the personal instance directory")
+	}
+	for _, file := range []string{"default.yaml", "override.yaml"} {
+		if _, err := os.Lstat(filepath.Join(home, "_config", file)); !os.IsNotExist(err) {
+			return transport{}, contracts.Reject(contracts.CodeInvalid, "dedicated Lima state must not inherit local template defaults or overrides")
+		}
+	}
+	id := "lima-" + contracts.SHA256([]byte(home + "\x00" + r.Instance + "\x00" + binaryDigest + "\x00" + contracts.SHA256([]byte(guestRecipe))))[:32]
+	return transport{path: path, home: home, instance: r.Instance, id: id, binaryDigest: binaryDigest,
+		env: []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "HOME=" + hostHome, "LIMA_HOME=" + home}}, nil
+}
+
+func executableDigest(path string) (string, error) {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 || info.Size() < 1 || info.Size() > maxLimaBinaryBytes {
+		return "", contracts.Reject(contracts.CodeInvalid, "Lima binary must be an executable regular file within the runner size limit")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return "", contracts.WithCause(contracts.CodeUnknown, "cannot read the Lima binary identity", err)
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil || !os.SameFile(info, opened) {
+		return "", contracts.Reject(contracts.CodeUnknown, "Lima executable changed while opening")
+	}
+	h := sha256.New()
+	if n, err := io.Copy(h, io.LimitReader(f, maxLimaBinaryBytes+1)); err != nil || n != info.Size() {
+		return "", contracts.WithCause(contracts.CodeUnknown, "cannot verify the Lima executable bytes", err)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func privateDirectory(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil || !info.IsDir() || info.Mode().Perm() != 0700 {
+		return contracts.Reject(contracts.CodeInvalid, "Lima state must be a private directory with mode 0700")
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || stat.Uid != uint32(os.Geteuid()) {
+		return contracts.Reject(contracts.CodeInvalid, "Lima state must be owned by the operator")
+	}
+	return nil
+}
+
+// Identity verifies the exact prepared environment and reports the live boot ID.
+func (r Runner) Identity(ctx context.Context) (Identity, error) {
+	t, err := r.transport()
+	if err != nil {
+		return Identity{}, err
+	}
+	return t.identity(ctx)
+}
+
+func (t transport) identity(ctx context.Context) (Identity, error) {
+	version, err := t.command(ctx, "", "--version")
+	if err != nil || strings.TrimSpace(version) != "limactl version "+limaVersion {
+		return Identity{}, contracts.Reject(codeIncompatibleRunner, "pinned Lima "+limaVersion+" is required")
+	}
+	listing, err := t.command(ctx, "", "list", "--json", t.instance)
+	if err != nil {
+		return Identity{}, contracts.WithCause(contracts.CodeUnknown, "cannot inspect the disposable Lima guest", err)
+	}
+	var instance struct {
+		Name, Status, VMType, Arch string
+		Config                     struct {
+			Plain, PropagateProxyEnv                   bool
+			Mounts, Networks, PortForwards, CopyToHost []json.RawMessage
+			Images                                     []struct{ Arch, Digest string }
+			Env                                        map[string]json.RawMessage
+			SSH                                        struct{ LoadDotSSHPubKeys, ForwardAgent, ForwardX11, ForwardX11Trusted bool }
+			Containerd                                 struct{ System, User bool }
+			HostResolver                               struct{ Enabled bool }
+		}
+	}
+	if strings.TrimSpace(listing) == "" {
+		return Identity{}, contracts.Reject(codeSetupRequired, "create the disposable Lima guest using scripts/worker-lab.sh")
+	}
+	if err := json.Unmarshal([]byte(listing), &instance); err != nil || instance.Name != t.instance {
+		return Identity{}, contracts.Reject(contracts.CodeUnknown, "Lima did not report the requested instance")
+	}
+	if instance.Status != "Running" {
+		return Identity{}, contracts.Reject(codeSetupRequired, "start the prepared disposable Lima guest")
+	}
+	if instance.VMType != "vz" || instance.Arch != "aarch64" {
+		return Identity{}, contracts.Reject(codeIncompatibleRunner, "the guest must use the VZ arm64 profile")
+	}
+	c := instance.Config
+	if len(c.Images) != 1 || c.Images[0].Arch != "aarch64" || c.Images[0].Digest != guestImageDigest {
+		return Identity{}, contracts.Reject(codeIncompatibleRunner, "guest image differs from the pinned arm64 F03 profile")
+	}
+	if !c.Plain || c.PropagateProxyEnv || c.HostResolver.Enabled || c.Containerd.System || c.Containerd.User ||
+		c.SSH.LoadDotSSHPubKeys || c.SSH.ForwardAgent || c.SSH.ForwardX11 || c.SSH.ForwardX11Trusted ||
+		len(c.Mounts)+len(c.Networks)+len(c.PortForwards)+len(c.CopyToHost)+len(c.Env) != 0 {
+		return Identity{}, contracts.Reject(contracts.CodeInvalid, "guest settings differ from the isolated F03 profile")
+	}
+	values, err := t.guest(ctx, "doctor")
+	if err != nil {
+		return Identity{}, contracts.WithCause(codeSetupRequired, "guest user, cgroup, mount, or SSH preflight failed; verify the disposable VM setup", err)
+	}
+	if !bootPattern.MatchString(values["boot_id"]) || values["guest"] != "ubuntu-24.04" || values["systemd"] != "255" ||
+		values["kernel"] == "" || values["git"] == "" {
+		return Identity{}, contracts.Reject(codeIncompatibleRunner, "guest did not report the prepared Ubuntu/systemd tuple")
+	}
+	return Identity{RunnerID: t.id, BootID: values["boot_id"], LimaVersion: limaVersion, LimaSHA256: t.binaryDigest, RecipeSHA256: contracts.SHA256([]byte(guestRecipe)), GuestVersion: values["guest"],
+		GuestKernel: values["kernel"], SystemdVersion: values["systemd"], GitVersion: values["git"], CodexVersion: values["codex"]}, nil
+}
+
+func (r Runner) Start(ctx context.Context, launch contracts.LaunchInvocation) (contracts.RunnerObservation, error) {
+	return r.operation(ctx, "start", launch)
+}
+
+func (r Runner) Observe(ctx context.Context, launch contracts.LaunchInvocation) (contracts.RunnerObservation, error) {
+	return r.operation(ctx, "observe", launch)
+}
+
+func (r Runner) Stop(ctx context.Context, launch contracts.LaunchInvocation) (contracts.RunnerObservation, error) {
+	return r.operation(ctx, "stop", launch)
+}
+
+func (r Runner) operation(ctx context.Context, operation string, launch contracts.LaunchInvocation) (contracts.RunnerObservation, error) {
+	t, err := r.transport()
+	if err != nil {
+		return contracts.RunnerObservation{}, err
+	}
+	return t.operation(ctx, operation, launch)
+}
+
+func (t transport) operation(ctx context.Context, operation string, launch contracts.LaunchInvocation) (contracts.RunnerObservation, error) {
+	request := launch.Request
+	// A bound launch may use only the measured transport, including its preflight probes.
+	if t.id != request.RunnerID {
+		return contracts.RunnerObservation{}, contracts.Reject(contracts.CodeConflict, "Lima runner identity differs from the launch")
+	}
+	if request.Kind != contracts.KindFixture || !unitPattern.MatchString(launch.UnitName) ||
+		!bootPattern.MatchString(request.BootID) || !contracts.IsDigest(launch.RequestDigest) ||
+		request.FixtureSeconds < 0 || request.FixtureSeconds > 60 || request.OutputLimit < 1 || request.OutputLimit > 65536 ||
+		request.Deadline.Unix() < 0 {
+		return contracts.RunnerObservation{}, errors.New("invalid or unsupported Lima fixture launch")
+	}
+	verified, err := request.Invocation()
+	if err != nil || verified.RequestDigest != launch.RequestDigest || verified.UnitName != launch.UnitName {
+		return contracts.RunnerObservation{}, errors.New("Lima invocation differs from the validated launch contract")
+	}
+	if operation == "start" {
+		id, err := t.identity(ctx)
+		if err != nil {
+			return contracts.RunnerObservation{}, err
+		}
+		if id.BootID != request.BootID {
+			return contracts.RunnerObservation{}, contracts.Reject(contracts.CodeConflict, "live runner boot differs from the launch")
+		}
+	}
+	values, err := t.guest(ctx, operation, launch.UnitName, request.BootID, launch.RequestDigest,
+		strconv.FormatInt(request.Deadline.Unix(), 10), strconv.Itoa(request.FixtureSeconds), strconv.Itoa(request.OutputLimit))
+	if err != nil {
+		return contracts.RunnerObservation{}, err
+	}
+	return observation(launch, values, time.Now().UTC())
+}
+
+func observation(launch contracts.LaunchInvocation, values map[string]string, now time.Time) (contracts.RunnerObservation, error) {
+	o := contracts.RunnerObservation{Ref: launch.Request.Ref, RequestDigest: launch.RequestDigest, RunnerID: launch.Request.RunnerID,
+		BootID: launch.Request.BootID, UnitName: launch.UnitName, State: contracts.LaunchUnknown, ObservedAt: now,
+		Output: contracts.OutputSummary{Status: contracts.OutputUnknown}}
+	if values["boot_id"] != o.BootID {
+		return o, errors.New("guest boot identity changed or is unavailable")
+	}
+	if values["unit_name"] != o.UnitName || values["request_digest"] != o.RequestDigest {
+		return o, errors.New("guest response belongs to a different unit or request")
+	}
+	invocation := values["invocation_id"]
+	if invocation != "" && !invocationPattern.MatchString(invocation) {
+		return o, errors.New("guest returned an invalid systemd invocation ID")
+	}
+	o.InvocationID = invocation
+	switch values["state"] {
+	case contracts.LaunchUnknown:
+		return o, nil
+	case contracts.LaunchRunning:
+		if invocation == "" {
+			return o, errors.New("running unit has no invocation identity")
+		}
+		o.HeartbeatAt = &now
+	case contracts.LaunchExited:
+		status, err := strconv.Atoi(values["exit_code"])
+		if err != nil || status < 0 || status > 255 || invocation == "" {
+			return o, errors.New("exit status or invocation identity unavailable")
+		}
+		o.ExitCode = &status
+		if values["unit_absent"] == "true" && values["cgroup_absent"] == "true" && values["start_fenced"] == "true" {
+			o.StopProof = &contracts.StopProof{UnitAbsent: true, CgroupAbsent: true, StartFenced: true}
+		}
+	case contracts.LaunchStopped:
+		if values["unit_absent"] != "true" || values["cgroup_absent"] != "true" || values["start_fenced"] != "true" {
+			return o, errors.New("guest stop proof is incomplete")
+		}
+		o.StopProof = &contracts.StopProof{UnitAbsent: true, CgroupAbsent: true, StartFenced: true}
+	default:
+		return o, errors.New("guest returned an invalid lifecycle state")
+	}
+	o.State = values["state"]
+	switch values["output"] {
+	case "captured":
+		out, e1 := strconv.Atoi(values["stdout_bytes"])
+		stderr, e2 := strconv.Atoi(values["stderr_bytes"])
+		truncated := values["truncated"]
+		if e1 != nil || e2 != nil || (truncated != "true" && truncated != "false") || out < 0 || stderr < 0 || out > launch.Request.OutputLimit ||
+			stderr > launch.Request.OutputLimit-out || !contracts.IsDigest(values["stdout_sha256"]) || !contracts.IsDigest(values["stderr_sha256"]) {
+			return o, errors.New("guest reported invalid output evidence")
+		}
+		o.Output = contracts.OutputSummary{Status: contracts.OutputCaptured, StdoutBytes: out, StderrBytes: stderr, Truncated: truncated == "true",
+			StdoutSHA256: values["stdout_sha256"], StderrSHA256: values["stderr_sha256"]}
+	case "error":
+		o.Output.Status = contracts.OutputError
+	case "unknown":
+	default:
+		return o, errors.New("guest returned invalid output state")
+	}
+	return o, nil
+}
+
+func (t transport) guest(ctx context.Context, args ...string) (map[string]string, error) {
+	// Only the fixed recipe and strictly validated ASCII argv reach remote sh.
+	prefix := []string{"shell", "--workdir", "/", t.instance, "sudo", "-n", "/bin/bash", "-s", "--"}
+	out, err := t.command(ctx, guestRecipe, append(prefix, args...)...)
+	if err != nil {
+		return nil, err
+	}
+	values, err := properties(out)
+	if err != nil {
+		return nil, err
+	}
+	return values, nil
+}
+
+func properties(out string) (map[string]string, error) {
+	fields := make(map[string]string)
+	for _, line := range strings.Split(strings.TrimSuffix(out, "\n"), "\n") {
+		key, value, ok := strings.Cut(line, "=")
+		if !ok || !propertyPattern.MatchString(key) || len(value) > 256 || strings.ContainsAny(value, "\x00\r") {
+			return nil, errors.New("guest returned malformed control output")
+		}
+		if _, exists := fields[key]; exists {
+			return nil, errors.New("guest returned conflicting control output")
+		}
+		fields[key] = value
+	}
+	return fields, nil
+}
+
+func (t transport) command(ctx context.Context, stdin string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, t.path, append([]string{"--tty=false"}, args...)...)
+	cmd.Env = t.env
+	cmd.Dir = t.home
+	cmd.Stdin = strings.NewReader(stdin)
+	stdout := &boundedBuffer{limit: 128 * 1024}
+	stderr := &boundedBuffer{limit: 16 * 1024}
+	cmd.Stdout, cmd.Stderr = stdout, stderr
+	cmd.WaitDelay = time.Second
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("Lima transport failed: %w", err)
+	}
+	if stdout.overflow {
+		return "", errors.New("Lima control response exceeded its size limit")
+	}
+	return stdout.data.String(), nil
+}
+
+type boundedBuffer struct {
+	limit    int
+	data     bytes.Buffer
+	overflow bool
+}
+
+func (b *boundedBuffer) Write(p []byte) (int, error) {
+	remaining := b.limit - b.data.Len()
+	if len(p) > remaining {
+		b.overflow = true
+	}
+	_, _ = b.data.Write(p[:min(remaining, len(p))])
+	return len(p), nil
+}
+
+var _ io.Writer = (*boundedBuffer)(nil)

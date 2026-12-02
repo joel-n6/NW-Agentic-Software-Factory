@@ -10,6 +10,8 @@ WORKFLOWS = f"{MODULE}/internal/workflows"
 CONTEXT = f"{MODULE}/internal/context"
 JSONINPUT = f"{MODULE}/internal/jsoninput"
 BEADS = f"{MODULE}/internal/adapters/beads"
+WORKER = f"{MODULE}/internal/worker"
+LIMA = f"{MODULE}/internal/adapters/lima"
 
 # Explicit allowlists prevent an accidental dependency on an SDK, process,
 # filesystem, or networking package. Time types and durations are allowed.
@@ -28,10 +30,18 @@ CONTEXT_IMPORTS = CONTRACT_IMPORTS | {
     CONTRACTS, JSONINPUT, "cmp", "context", "io/fs", "os", "os/exec",
     "path/filepath", "strconv",
 }
-JSONINPUT_IMPORTS = CONTRACT_IMPORTS | {CONTRACTS, "io", "os"}
+JSONINPUT_IMPORTS = CONTRACT_IMPORTS | {CONTRACTS, "io", "os", "golang.org/x/sys/unix"}
 BEADS_IMPORTS = CONTRACT_IMPORTS | {
     CONTRACTS, JSONINPUT, "context", "encoding/json/jsontext", "encoding/json/v2",
     "io", "os", "os/exec", "path/filepath", "reflect", "runtime", "strconv",
+}
+WORKER_IMPORTS = CONTRACT_IMPORTS | {
+    CONTRACTS, JSONINPUT, "context", "crypto/rand", "io", "os",
+    "path/filepath", "syscall", "golang.org/x/sys/unix",
+}
+LIMA_IMPORTS = CONTRACT_IMPORTS | {
+    CONTRACTS, "context", "embed", "io", "os", "os/exec",
+    "path/filepath", "runtime", "strconv", "syscall",
 }
 
 
@@ -46,6 +56,10 @@ def allowed_imports(package):
         return JSONINPUT_IMPORTS
     if package == BEADS or package.startswith(f"{BEADS}/"):
         return BEADS_IMPORTS
+    if package == WORKER or package.startswith(f"{WORKER}/"):
+        return WORKER_IMPORTS
+    if package == LIMA or package.startswith(f"{LIMA}/"):
+        return LIMA_IMPORTS
     return None
 
 
@@ -69,7 +83,7 @@ def main():
         if allowed is not None:
             checked.add(package)
             failures.extend(f"{package} imports {path}" for path in imports if path not in allowed)
-    failures.extend(f"Required package was not checked: {package}" for package in {CONTRACTS, WORKFLOWS, CONTEXT, JSONINPUT, BEADS} - checked)
+    failures.extend(f"Required package was not checked: {package}" for package in {CONTRACTS, WORKFLOWS, CONTEXT, JSONINPUT, BEADS, WORKER, LIMA} - checked)
     if failures:
         print("Go import boundary errors:", *sorted(failures), sep="\n", file=sys.stderr)
         return 1

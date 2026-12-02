@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+	"golang.org/x/sys/unix"
 )
 
 // MaxBytes bounds both file inputs and Git-sourced JSON contracts.
@@ -21,7 +22,9 @@ func Load(path string, out any) error {
 	if err != nil || !info.Mode().IsRegular() {
 		return contracts.WithCause(contracts.CodeInvalid, "input must be a regular file", err)
 	}
-	f, err := os.Open(path)
+	// A file may be replaced between Lstat and open. Refuse a substituted
+	// symlink, and do not block if it became a FIFO before the same-file check.
+	f, err := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return contracts.WithCause(contracts.CodeInvalid, "cannot open input file", err)
 	}

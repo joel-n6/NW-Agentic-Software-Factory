@@ -25,3 +25,7 @@ Adapters require conformance tests for the exact harness/model/OS tuple. Native 
 [ADR-0010](0010-lean-release-and-community-planning.md) records the finalization authority and release boundary. Acceptance selects the design; it does not claim implementation or qualification.
 
 See [OPA documentation](https://www.openpolicyagent.org/docs), [the architecture](../architecture.md), and F03/F05/F08/F18/F19/F09/F10/F14 in the [plan](../implementation-plan.md). Revisit isolation or adapters when escape, cancellation, protocol, or usage tests fail. Provider availability never justifies weaker authority boundaries.
+
+## First worker increment
+
+The [offline F03 fixture](../worker-fixture.md) implements a bounded supervisor beneath workflow orchestration. A private host journal reserves one immutable launch per scoped run step; the dedicated guest records intent and fences restart before confirming that its systemd unit and cgroup are absent. Unknown outcomes retain the reservation. This journal records local process evidence and does not replace Temporal's run authority. The standalone diagnostic uses synthetic run identities until the workflow adapter is qualified. Changing or restoring either journal requires separate recovery qualification. Live harness access, capability policy, publication, and concurrent candidate isolation remain their respective implementation gates.

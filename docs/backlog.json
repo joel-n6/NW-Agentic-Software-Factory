@@ -148,7 +148,10 @@
         "Readiness checks report runner and toolchain compatibility, setup failure and missing auth separately before spending inference budget. The deterministic smoke requires no provider credentials."
       ],
       "description": "Implement the supervisor on one macOS arm64 host with a Lima Linux guest as the first execution candidate. Start with a deterministic fake adapter, then integrate non-interactive Codex CLI (codex exec) using a direct OpenAI API-key route in a trusted disposable fixture. Pin the exact host, guest, toolchain, harness binary, provider/model and auth tuple. Apply F05 before using the live harness on untrusted candidate input.\n\nAcceptance criteria\n\n- Launch and supervise a deterministic process and an API-key Codex smoke run on the selected tuple. Capture structured results, heartbeat, output bounds, exit status, deadlines and a cancellation request. Record model identity and usage as unknown when the route cannot establish them.\n- The supported runner separates writable source and Git metadata, native configuration, homes and caches. Its fixture has no host checkout, controller installation or publication credentials.\n- Readiness checks report runner and toolchain compatibility, setup failure and missing auth separately before spending inference budget. The deterministic smoke requires no provider credentials.",
-      "priority": "high"
+      "priority": "high",
+      "implementationStatus": "in_progress",
+      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/12",
+      "evidence": "docs/worker-fixture.md"
     },
     {
       "key": "F04",
