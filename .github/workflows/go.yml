@@ -1,0 +1,46 @@
+name: Go
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  GOTOOLCHAIN: local
+  GOWORK: 'off'
+
+jobs:
+  go-checks:
+    name: Go checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Check format, packages, and tests
+        run: make check-go
+      - name: Check known vulnerabilities and dependency licenses
+        run: make check-go-deps
+      - name: Install pinned Temporal CLI for integration tests
+        shell: bash
+        run: |
+          # shellcheck source=/dev/null
+          source deploy/local/versions.env
+          tool_dir="$(mktemp -d "$RUNNER_TEMP/temporal.XXXXXX")"
+          asset="temporal_cli_${TEMPORAL_CLI_VERSION}_linux_amd64.tar.gz"
+          archive="$tool_dir/$asset"
+          curl --proto '=https' --fail --silent --show-error --location --retry 3 \
+            --output "$archive" "https://github.com/temporalio/cli/releases/download/v${TEMPORAL_CLI_VERSION}/${asset}"
+          printf '%s  %s\n' "$TEMPORAL_CLI_LINUX_AMD64_SHA256" "$archive" | sha256sum --check --strict
+          tar -xzf "$archive" -C "$tool_dir" temporal
+          printf '%s\n' "$tool_dir" >> "$GITHUB_PATH"
+      - name: Exercise recovery against Temporal
+        run: make check-integration

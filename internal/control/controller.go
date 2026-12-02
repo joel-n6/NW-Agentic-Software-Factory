@@ -1,0 +1,406 @@
+// Package control validates trusted enrollment and routes operator commands to
+// existing Temporal histories. It never replaces missing admission lineage.
+package control
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/evidence"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/workflows"
+	"go.temporal.io/api/enums/v1"
+	"go.temporal.io/api/serviceerror"
+	"go.temporal.io/api/workflowservice/v1"
+	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/converter"
+	"go.temporal.io/sdk/log"
+	"go.temporal.io/sdk/temporal"
+)
+
+type Controller struct {
+	client      client.Client
+	enrollment  contracts.Enrollment
+	namespaceID string
+	now         func() time.Time
+}
+
+// Open is limited to a trusted operator's loopback evaluation server. Remote
+// authentication, socket authorization and persistent deployments belong to F11.
+func Open(ctx context.Context, e contracts.Enrollment) (*Controller, error) {
+	if err := ValidateLocal(ctx, e); err != nil {
+		return nil, err
+	}
+	c, err := client.DialContext(ctx, client.Options{HostPort: e.TemporalAddress, Namespace: e.Namespace,
+		Logger: log.NewStructuredLogger(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn})))})
+	if err != nil {
+		return nil, contracts.WithCause(contracts.CodeUnknown, "cannot connect to the evaluation Temporal server", err)
+	}
+	ns, err := c.WorkflowService().DescribeNamespace(ctx, &workflowservice.DescribeNamespaceRequest{Namespace: e.Namespace})
+	if err != nil {
+		c.Close()
+		return nil, contracts.WithCause(contracts.CodeUnknown, "cannot verify Temporal namespace", err)
+	}
+	if ns.GetNamespaceInfo().GetId() == "" || ns.GetNamespaceInfo().GetState() != enums.NAMESPACE_STATE_REGISTERED ||
+		ns.GetConfig().GetWorkflowExecutionRetentionTtl().AsDuration() < contracts.MinRetention {
+		c.Close()
+		return nil, contracts.Reject(contracts.CodeInvalid, "registered namespace with at least 72 hours of retention is required")
+	}
+	return &Controller{client: c, enrollment: e, namespaceID: ns.NamespaceInfo.Id, now: time.Now}, nil
+}
+
+func (c *Controller) Close() { c.client.Close() }
+
+// ValidateLocal checks actual Git identity rather than trusting a path or ref alias.
+func ValidateLocal(ctx context.Context, e contracts.Enrollment) error {
+	if err := e.Validate(e.IssuedAt); err != nil {
+		return err
+	}
+	host, port, err := net.SplitHostPort(e.TemporalAddress)
+	if err != nil || port == "" || (host != "127.0.0.1" && host != "::1" && host != "localhost") {
+		return contracts.Reject(contracts.CodeInvalid, "fixture Temporal address must use loopback and an explicit port")
+	}
+	if !filepath.IsAbs(e.RepositoryPath) || !filepath.IsAbs(e.EvidenceRoot) || filepath.Clean(e.EvidenceRoot) == string(filepath.Separator) {
+		return contracts.Reject(contracts.CodeInvalid, "repository and evidence roots must be explicit absolute paths")
+	}
+	repo, err := filepath.EvalSymlinks(e.RepositoryPath)
+	if err != nil {
+		return contracts.WithCause(contracts.CodeInvalid, "repository path cannot be resolved", err)
+	}
+	root, err := git(ctx, repo, "rev-parse", "--show-toplevel")
+	if err != nil || root != repo {
+		return contracts.Reject(contracts.CodeInvalid, "repository path must resolve to the enrolled Git root")
+	}
+	base, err := git(ctx, repo, "rev-parse", "--verify", "--end-of-options", e.BaseRevision+"^{commit}")
+	if err != nil || base != e.BaseRevision {
+		return contracts.Reject(contracts.CodeConflict, "enrollment must pin a full existing commit object ID")
+	}
+	// Paths can be symlinked by the platform (for example /tmp on macOS). Resolve
+	// the existing evidence ancestor before checking for repository overlap.
+	ancestor, suffix := filepath.Clean(e.EvidenceRoot), ""
+	for {
+		resolved, err := filepath.EvalSymlinks(ancestor)
+		if err == nil {
+			if suffix == "" {
+				info, err := os.Lstat(e.EvidenceRoot)
+				if err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
+					return contracts.Reject(contracts.CodeInvalid, "existing evidence root must be a private directory")
+				}
+			}
+			if _, gitErr := git(ctx, resolved, "rev-parse", "--git-dir"); gitErr == nil {
+				return contracts.Reject(contracts.CodeInvalid, "evidence must be outside every Git worktree")
+			}
+			dest := filepath.Join(resolved, suffix)
+			if dest != e.EvidenceRoot {
+				return contracts.Reject(contracts.CodeInvalid, "evidence root must use its canonical absolute path")
+			}
+			if nested(repo, dest) || nested(dest, repo) {
+				return contracts.Reject(contracts.CodeInvalid, "evidence root must be outside and separate from the target repository")
+			}
+			break
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return contracts.WithCause(contracts.CodeInvalid, "evidence ancestor cannot be resolved", err)
+		}
+		parent := filepath.Dir(ancestor)
+		if parent == ancestor {
+			return contracts.Reject(contracts.CodeInvalid, "evidence ancestor is missing")
+		}
+		suffix, ancestor = filepath.Join(filepath.Base(ancestor), suffix), parent
+	}
+	return nil
+}
+
+func nested(parent, child string) bool {
+	rel, err := filepath.Rel(parent, child)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+func git(ctx context.Context, repo string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", repo}, args...)...)
+	for _, item := range os.Environ() {
+		if !strings.HasPrefix(item, "GIT_") {
+			cmd.Env = append(cmd.Env, item)
+		}
+	}
+	cmd.Env = append(cmd.Env, "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1")
+	out, err := cmd.Output()
+	return strings.TrimSpace(string(out)), err
+}
+
+func (c *Controller) checkReceipt(r contracts.EnrollmentReceipt, allowPending bool) error {
+	digest, err := contracts.Digest(c.enrollment)
+	if err != nil {
+		return err
+	}
+	if r.SchemaVersion != contracts.Version || r.EnrollmentDigest != digest || r.NamespaceID != c.namespaceID || r.WorkflowID != c.enrollment.WorkflowID() {
+		return contracts.Reject(contracts.CodeConflict, "receipt does not match enrolled scope, configuration, or namespace")
+	}
+	if r.State == "ACTIVE" && r.RunID != "" {
+		return nil
+	}
+	if allowPending && r.State == "PENDING" && r.RunID == "" {
+		return nil
+	}
+	return contracts.Reject(contracts.CodeMissingLineage, "enrollment start is not confirmed; reconcile enrollment before submitting")
+}
+
+func (c *Controller) verifyEnrollment(ctx context.Context, r contracts.EnrollmentReceipt) (string, error) {
+	if err := c.checkReceipt(r, true); err != nil {
+		return "", err
+	}
+	// Empty RunID is allowed ONLY to reconcile the already persisted bootstrap
+	// intent. Submission never uses an unpinned run or Update-With-Start.
+	desc, err := c.client.DescribeWorkflowExecution(ctx, r.WorkflowID, r.RunID)
+	if err != nil {
+		return "", lineageError(err)
+	}
+	runID := desc.GetWorkflowExecutionInfo().GetExecution().GetRunId()
+	if runID == "" || (r.RunID != "" && r.RunID != runID) {
+		return "", contracts.Reject(contracts.CodeMissingLineage, "enrollment run identity changed")
+	}
+	var in workflows.EnrollmentInput
+	if err := c.firstInput(ctx, r.WorkflowID, runID, workflows.AdmissionWorkflow, &in); err != nil {
+		return "", err
+	}
+	digest, err := contracts.Digest(in.Enrollment)
+	if err != nil || digest != r.EnrollmentDigest || in.NamespaceID != r.NamespaceID {
+		return "", contracts.Reject(contracts.CodeConflict, "existing enrollment history has different immutable input")
+	}
+	return runID, nil
+}
+
+func (c *Controller) firstInput(ctx context.Context, workflowID, runID, name string, out any) error {
+	history := c.client.GetWorkflowHistory(ctx, workflowID, runID, false, enums.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT)
+	if !history.HasNext() {
+		return contracts.Reject(contracts.CodeMissingLineage, "required workflow history is absent")
+	}
+	event, err := history.Next()
+	if err != nil {
+		return lineageError(err)
+	}
+	start := event.GetWorkflowExecutionStartedEventAttributes()
+	if start == nil || start.GetWorkflowType().GetName() != name || start.GetContinuedExecutionRunId() != "" {
+		return contracts.Reject(contracts.CodeMissingLineage, "workflow lineage is not the admitted initial run")
+	}
+	if err := converter.GetDefaultDataConverter().FromPayloads(start.Input, out); err != nil {
+		return contracts.WithCause(contracts.CodeMissingLineage, "cannot decode pinned workflow input", err)
+	}
+	return nil
+}
+
+func lineageError(err error) error {
+	var missing *serviceerror.NotFound
+	if errors.As(err, &missing) {
+		return contracts.WithCause(contracts.CodeMissingLineage, "pinned workflow history is missing; automatic replacement is forbidden", err)
+	}
+	return contracts.WithCause(contracts.CodeUnknown, "cannot verify workflow lineage; retry inspection without a new identity", err)
+}
+
+func (c *Controller) Init(ctx context.Context, path string) (contracts.EnrollmentReceipt, error) {
+	e := c.enrollment
+	if err := e.Validate(c.now().UTC()); err != nil {
+		return contracts.EnrollmentReceipt{}, err
+	}
+	digest, err := contracts.Digest(e)
+	if err != nil {
+		return contracts.EnrollmentReceipt{}, err
+	}
+	r := contracts.EnrollmentReceipt{SchemaVersion: contracts.Version, EnrollmentDigest: digest, NamespaceID: c.namespaceID, WorkflowID: e.WorkflowID(), State: "PENDING"}
+	// The caller's receipt is a copy. The immutable bootstrap intent has one
+	// canonical path per enrollment, so choosing another output path cannot
+	// turn missing Temporal history into permission to start again.
+	intentDir := filepath.Join(e.EvidenceRoot, "enrollments")
+	outputPath, err := filepath.Abs(path)
+	if err != nil {
+		return r, err
+	}
+	outputParent, err := filepath.EvalSymlinks(filepath.Dir(outputPath))
+	if err != nil {
+		return r, contracts.WithCause(contracts.CodeInvalid, "receipt parent must already exist", err)
+	}
+	path = filepath.Join(outputParent, filepath.Base(outputPath))
+	if nested(intentDir, path) {
+		return r, contracts.Reject(contracts.CodeInvalid, "receipt output cannot use the reserved enrollment state directory")
+	}
+	if _, err := git(ctx, outputParent, "rev-parse", "--git-dir"); err == nil {
+		return r, contracts.Reject(contracts.CodeInvalid, "receipt must be outside Git worktrees")
+	}
+	for _, dir := range []string{e.EvidenceRoot, intentDir} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			return r, err
+		}
+		info, err := os.Lstat(dir)
+		if err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
+			return r, contracts.Reject(contracts.CodeInvalid, "bootstrap state must be a private directory without symlinks")
+		}
+	}
+	canonical := filepath.Join(intentDir, e.WorkflowID()+".json")
+	// Reserve and validate the output path before any start or overwrite.
+	outputCreated, err := createIntent(path, r)
+	if err != nil {
+		return r, err
+	}
+	if !outputCreated {
+		prior, err := LoadReceipt(path)
+		if err != nil {
+			return r, err
+		}
+		if err := c.checkReceipt(prior, true); err != nil {
+			return r, err
+		}
+		if _, err := os.Stat(canonical); err != nil {
+			return r, contracts.Reject(contracts.CodeMissingLineage, "canonical bootstrap intent is missing")
+		}
+	}
+	created, err := createIntent(canonical, r)
+	if err != nil {
+		return r, contracts.WithCause(contracts.CodeUnknown, "cannot persist bootstrap intent; keep any receipt for reconciliation", err)
+	}
+	if !created {
+		r, err = LoadReceipt(canonical)
+		if err != nil {
+			return r, err
+		}
+		// An existing intent only permits readback, even if the first process died
+		// before its RPC. No history is not proof that nothing ever happened.
+		r.RunID, err = c.verifyEnrollment(ctx, r)
+	} else {
+		var run client.WorkflowRun
+		run, err = c.client.ExecuteWorkflow(ctx, client.StartWorkflowOptions{ID: r.WorkflowID, TaskQueue: e.TaskQueue,
+			WorkflowIDReusePolicy:                    enums.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE,
+			WorkflowIDConflictPolicy:                 enums.WORKFLOW_ID_CONFLICT_POLICY_FAIL,
+			WorkflowExecutionErrorWhenAlreadyStarted: true,
+			WorkflowExecutionTimeout:                 e.ExpiresAt.Sub(c.now().UTC()) + 5*time.Minute},
+			workflows.AdmissionWorkflow, workflows.EnrollmentInput{Enrollment: e, NamespaceID: c.namespaceID})
+		if err == nil {
+			r.RunID = run.GetRunID()
+		} else {
+			var duplicate *serviceerror.WorkflowExecutionAlreadyStarted
+			if errors.As(err, &duplicate) {
+				r.RunID, err = c.verifyEnrollment(ctx, r)
+			}
+		}
+	}
+	if err != nil {
+		return r, lineageErrorUnlessCoded(err)
+	}
+	r.State = "ACTIVE"
+	if err := saveReceipt(canonical, r); err != nil {
+		return r, contracts.WithCause(contracts.CodeUnknown, "cannot save canonical enrollment receipt; reconcile existing intent", err)
+	}
+	if err := saveReceipt(path, r); err != nil {
+		return r, contracts.WithCause(contracts.CodeUnknown, "enrollment started but its receipt could not be saved; reconcile the existing intent", err)
+	}
+	return r, nil
+}
+
+func lineageErrorUnlessCoded(err error) error {
+	var coded *contracts.Error
+	if errors.As(err, &coded) {
+		return err
+	}
+	return lineageError(err)
+}
+
+func (c *Controller) Submit(ctx context.Context, r contracts.EnrollmentReceipt, m contracts.Manifest) (contracts.Admission, error) {
+	if err := m.Validate(c.enrollment, c.now().UTC()); err != nil {
+		return contracts.Admission{}, err
+	}
+	if err := c.checkReceipt(r, false); err != nil {
+		return contracts.Admission{}, err
+	}
+	if _, err := c.verifyEnrollment(ctx, r); err != nil {
+		return contracts.Admission{}, err
+	}
+	// Bind UpdateID to the complete canonical request, not just submission ID.
+	// Exact retries need no new Update history; different input still reaches the
+	// ledger's conflict check. Status below verifies the live result and digest.
+	digest, err := contracts.Digest(m)
+	if err != nil {
+		return contracts.Admission{}, err
+	}
+	handle, err := c.client.UpdateWorkflow(ctx, client.UpdateWorkflowOptions{UpdateID: "fixture-submit-" + digest, WorkflowID: r.WorkflowID, RunID: r.RunID,
+		FirstExecutionRunID: r.RunID, UpdateName: workflows.SubmitUpdate, Args: []any{m}, WaitForStage: client.WorkflowUpdateStageCompleted})
+	var admission contracts.Admission
+	if err == nil {
+		err = handle.Get(ctx, &admission)
+	}
+	if err != nil {
+		var app *temporal.ApplicationError
+		if errors.As(err, &app) {
+			return admission, contracts.Reject(app.Type(), app.Message())
+		}
+		return admission, lineageError(err)
+	}
+	// Inspect current state and child lineage, including on completed replay.
+	return c.Status(ctx, r, m)
+}
+
+func (c *Controller) Status(ctx context.Context, r contracts.EnrollmentReceipt, m contracts.Manifest) (contracts.Admission, error) {
+	if err := m.Validate(c.enrollment, m.IssuedAt); err != nil {
+		return contracts.Admission{}, err
+	}
+	if err := c.checkReceipt(r, false); err != nil {
+		return contracts.Admission{}, err
+	}
+	if _, err := c.verifyEnrollment(ctx, r); err != nil {
+		return contracts.Admission{}, err
+	}
+	value, err := c.client.QueryWorkflow(ctx, r.WorkflowID, r.RunID, workflows.StatusQuery, m)
+	if err != nil {
+		return contracts.Admission{}, lineageError(err)
+	}
+	var result workflows.StatusResult
+	if err := value.Get(&result); err != nil {
+		return contracts.Admission{}, contracts.WithCause(contracts.CodeUnknown, "invalid status response", err)
+	}
+	if result.Error != nil {
+		return contracts.Admission{}, result.Error
+	}
+	a := result.Admission
+	digest, _ := contracts.Digest(m)
+	if a.SchemaVersion != contracts.Version || a.Scope != m.Scope || a.EpochID != m.EpochID || a.TaskID != m.TaskID ||
+		a.SubmissionID != m.SubmissionID || a.RequestDigest != digest || a.Run.WorkflowID != m.WorkflowID() {
+		return a, contracts.Reject(contracts.CodeConflict, "status does not match the requested task and scope")
+	}
+	if a.Run.RunID != "" {
+		var input contracts.FixtureInput
+		if err := c.firstInput(ctx, a.Run.WorkflowID, a.Run.RunID, workflows.FixtureWorkflow, &input); err != nil {
+			return a, err
+		}
+		actual, err := contracts.Digest(input)
+		expected, _ := contracts.Digest(contracts.FixtureInput{Enrollment: c.enrollment, Manifest: m, RequestDigest: digest})
+		if err != nil || actual != expected {
+			return a, contracts.Reject(contracts.CodeConflict, "child history has different admitted input")
+		}
+	} else if a.State != "ADMITTED" && a.State != "UNKNOWN" {
+		return a, contracts.Reject(contracts.CodeMissingLineage, "confirmed state has no pinned child run")
+	}
+	return a, nil
+}
+
+func (c *Controller) Evidence(ctx context.Context, r contracts.EnrollmentReceipt, m contracts.Manifest) (contracts.EvidenceDocument, error) {
+	a, err := c.Status(ctx, r, m)
+	if err != nil {
+		return contracts.EvidenceDocument{}, err
+	}
+	if a.State != "SUCCEEDED" {
+		return contracts.EvidenceDocument{}, contracts.Reject(contracts.CodeEvidenceLost, "task has no successful evidence outcome yet")
+	}
+	doc, err := (evidence.Store{Root: c.enrollment.EvidenceRoot}).Read(ctx, a)
+	if err != nil {
+		return doc, err
+	}
+	if doc.BaseRevision != m.BaseRevision || doc.Message != m.Message {
+		return doc, contracts.Reject(contracts.CodeConflict, "evidence contents differ from the admitted task")
+	}
+	return doc, nil
+}

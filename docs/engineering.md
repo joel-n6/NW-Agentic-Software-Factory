@@ -1,6 +1,6 @@
 # Engineering practices
 
-These rules guide contributions. They do not claim that planned runtime checks already exist. Current executable checks are `make check` (documentation validation and its regression tests) and `git diff --check`; runtime gates are implemented with the corresponding backlog issue.
+Run `make check` for documentation and its regression tests, and `git diff --check` for whitespace. Runtime changes use `make check-go`, `make check-go-deps`, and focused tests of the affected behavior. Add new runtime gates with the backlog issue they protect.
 
 ## Changes and decisions
 
@@ -30,7 +30,7 @@ Use deterministic fake workers by default. Add tests for behavior and invariants
 | Delivery | Changed SHA, independent verifier/reviewer, repair limit, permitted draft with reserved merge, stale/failed checks |
 | Release | Clean-clone fixture, persistence/recovery, supported platforms, exact published revision and artifacts |
 
-As Go code lands, its PR adds formatting, `go vet`, unit tests, and relevant race/fault checks to CI. Pin the Go toolchain, modules, Actions, images, and harness versions used for qualifications. Run meaningful integration checks separately when they need services. Public PR CI uses disposable hosted runners, read-only permissions, and no production or provider credentials. Live-provider evaluation is explicit, budgeted, and reports nondeterminism separately from core correctness.
+Go CI runs formatting, module checks, package boundary checks, `go vet`, and race tests. The dependency job checks known vulnerabilities and license compatibility. Pin the Go toolchain, modules, Actions, images, and harness versions used for qualifications. Run meaningful integration checks separately when they need services. Public PR CI uses disposable hosted runners, read-only permissions, and no production or provider credentials. Live-provider evaluation is explicit, budgeted, and reports nondeterminism separately from core correctness.
 
 ## Dependencies, compatibility, and releases
 
@@ -38,4 +38,4 @@ Before adding a dependency, check maintenance, license, transitive cost, securit
 
 Changes to durable histories, schemas, or stored records need an upgrade and recovery plan tested on disposable data. Do not reset a user's Beads/Dolt store or silently rewrite external state. Backups count as useful only after a restore test. Workflow changes must account for in-flight histories before deployment.
 
-Use pre-release versions until the applicable phase acceptance passes. A release records its source revision, supported tuples, checks, known limits, migration/recovery instructions, artifact checksums, and dependency inventory. Produce an SBOM and provenance for distributed runtime artifacts. Release binaries, adapters, and optional profiles only with the support claims their evidence establishes. No release automation or runtime support is claimed by this initial documentation repository.
+Use pre-release versions until the applicable phase acceptance passes. A release records its source revision, supported tuples, checks, known limits, migration/recovery instructions, artifact checksums, and dependency inventory. Produce an SBOM and provenance for distributed runtime artifacts. Release binaries, adapters, and optional profiles only with the support claims their evidence establishes. The local fixture is available for evaluation. Release and supported runtime claims require their corresponding qualification.

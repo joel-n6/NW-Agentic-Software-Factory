@@ -1,4 +1,21 @@
-.PHONY: check
+.PHONY: check check-go check-go-deps check-integration
 check:
 	python3 scripts/check_docs.py
 	python3 -m unittest discover -s tests -p 'test_*.py'
+
+check-go:
+	@unformatted="$$(gofmt -l cmd internal test)" && if [ -n "$$unformatted" ]; then \
+		printf 'Run gofmt on:\n%s\n' "$$unformatted" >&2; exit 1; \
+	fi
+	go mod tidy -diff
+	go mod verify
+	python3 scripts/check_go_boundaries.py
+	go vet ./...
+	go test -race ./...
+
+check-go-deps:
+	go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+	go run github.com/google/go-licenses/v2@v2.0.1 check --include_tests --allowed_licenses=Apache-2.0,BSD-2-Clause,BSD-3-Clause,ISC,MIT ./...
+
+check-integration:
+	go test -tags integration -count=1 -timeout 180s -v ./test/integration/...
