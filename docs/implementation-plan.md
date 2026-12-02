@@ -1,6 +1,6 @@
 # Implementation plan
 
-The first deliverable is a runnable fixture, followed by a local alpha that can take one approved task through a reviewed code change. Use the [architecture](architecture.md) for system contracts and the [backlog](backlog.json) for issue scope, dependencies and acceptance criteria. F01/F02 now have a credential-free implementation and an automated recovery fixture; [the runbook](fixture.md) defines its tested scope and limits. F04 adds [pinned roles and local context assembly](context.md). Remaining items are planned. This fixture does not qualify the standalone alpha or factory self-development.
+The first deliverable is a runnable fixture, followed by a local alpha that can take one approved task through a reviewed code change. Use the [architecture](architecture.md) for system contracts and the [backlog](backlog.json) for issue scope, dependencies and acceptance criteria. F01/F02 now have a credential-free implementation and an automated recovery fixture; [the runbook](fixture.md) defines its tested scope and limits. F04 adds [pinned roles and local context assembly](context.md). F03 has an [offline isolated process fixture](worker-fixture.md); its live native route remains unqualified. Remaining items are planned. This fixture does not qualify the standalone alpha or factory self-development.
 
 ## Release and adoption gates
 

@@ -1,0 +1,98 @@
+# Isolated worker fixture
+
+The F03 worker increment runs a fixed, credential-free process inside a dedicated Lima guest. Its operator CLI records launch intent before dispatch, reports bounded evidence, and preserves uncertainty across retries. It does not yet run a live coding model or qualify F03 in full. F05 capability enforcement, F08's integrated recovery suite, and F26's concurrent repository qualification remain separate gates.
+
+The supported experiment uses one macOS arm64 host, Lima 2.2.1 with VZ, and the pinned Ubuntu 24.04 arm64 image in [the guest profile](../deploy/local/worker-lima.yaml). The observed host was macOS 27.2.1; the guest reported Linux 6.8.0-142-generic, systemd 255, and Git 2.43.0. Other host and guest combinations have not been qualified. The setup script does not modify personal Lima state or install tools globally.
+
+## Prepare and inspect
+
+Install the pinned Lima release through its official distribution first. Choose a new absolute directory outside every Git worktree for its state. The script refuses an existing state directory; it does not reset one.
+
+```bash
+scripts/worker-lab.sh /private/tmp/factory-worker-lima
+mkdir -m 700 /private/tmp/factory-worker-state
+mkdir -p .factory-local/bin .factory-local/worker
+go build -o .factory-local/bin/factory-worker ./cmd/factory-worker
+python3 - <<'PY'
+import json
+import os
+from pathlib import Path
+import shutil
+
+os.umask(0o077)
+config = {
+    'schema_version': 1,
+    'state_root': '/private/tmp/factory-worker-state',
+    'lima_path': shutil.which('limactl'),
+    'lima_home': '/private/tmp/factory-worker-lima',
+    'instance': 'factory-f03'
+}
+Path('.factory-local/worker/config.json').write_text(json.dumps(config, indent=2) + '\n')
+PY
+.factory-local/bin/factory-worker doctor \
+  --config .factory-local/worker/config.json \
+  > .factory-local/worker/doctor.json
+```
+
+Doctor checks the host, exact Lima version, effective guest profile, boot identity, prepared account, mounts, and required guest tools. It records the installed Lima executable's digest and the embedded control recipe's digest in the runner identity. First contact trusts the operator's installation; that observed digest is not a vendor signature check. Subsequent launch operations must match the sealed identity before executing Lima. Doctor distinguishes invalid configuration, incompatible tuples, and missing setup. A successful result reports `fixture_ready: true`. Its `api_auth` field only reports whether the operator process has an OpenAI key; `present_unverified` does not verify the credential. `live_route: unqualified` remains explicit. The offline fixture never passes provider credentials into the guest.
+
+The profile disables host mounts, SSH agent and personal-key forwarding, automatic port forwarding, and containerd. Each launch uses a separate source/Git directory, home, and private temporary directory. PID 1 runs the fixed process as the unprivileged `factoryworker` account in a private network namespace. The process has loopback only. The guest's administrative network still uses Lima's default NAT; this fixture does not establish the network or credential boundary for a live or untrusted coding agent.
+
+## Launch, observe, and cancel
+
+Generate a synthetic launch request from the observed runner identity. Keep the same file for retries; changing an identity is not recovery.
+
+```bash
+python3 - <<'PY'
+from datetime import datetime, timedelta, timezone
+import json
+import os
+from pathlib import Path
+import uuid
+
+os.umask(0o077)
+directory = Path('.factory-local/worker')
+identity = json.loads((directory / 'doctor.json').read_text())['identity']
+now = datetime.now(timezone.utc).replace(microsecond=0)
+ref = {
+    'scope': {'project_id': 'fixture', 'repository_id': 'repo-a', 'source_id': 'native'},
+    'run': {'workflow_id': 'worker-fixture', 'run_id': uuid.uuid4().hex},
+    'step_id': 'smoke', 'attempt_id': 'attempt-1', 'launch_id': 'launch-1'
+}
+request = {
+    'schema_version': 1, 'ref': ref, 'kind': 'deterministic-fixture',
+    'runner_id': identity['runner_id'], 'boot_id': identity['boot_id'],
+    'issued_at': now.isoformat().replace('+00:00', 'Z'),
+    'deadline': (now + timedelta(seconds=45)).isoformat().replace('+00:00', 'Z'),
+    'output_limit': 4096, 'fixture_seconds': 10
+}
+for name, value in [('request.json', request), ('ref.json', ref)]:
+    (directory / name).write_text(json.dumps(value, indent=2) + '\n')
+PY
+.factory-local/bin/factory-worker start \
+  --config .factory-local/worker/config.json --request .factory-local/worker/request.json
+.factory-local/bin/factory-worker status \
+  --config .factory-local/worker/config.json --ref .factory-local/worker/ref.json
+.factory-local/bin/factory-worker cancel \
+  --config .factory-local/worker/config.json --ref .factory-local/worker/ref.json
+```
+
+The receipt binds the project/repository/source, workflow run, step, attempt, launch, request digest, runner, boot, systemd unit and observed invocation. The run IDs in this standalone diagnostic are synthetic; this CLI is not yet a Temporal dispatch adapter. A heartbeat reports observed process liveness, not task progress. Output summaries contain byte counts, truncation state and hashes; they do not include console content or credentials. A zero exit code describes the fixed process, not a completed software task.
+
+The request's output limit bounds combined retained stdout/stderr metadata. Guest disk capture uses a kernel limit on each stream and therefore occupies at most twice that limit; the receipt marks truncated output. That kernel limit also constrains files written by this fixed fixture. It is not a general coding-workspace quota. After unit setup, the fixed payload checks the guest's absolute wall clock and starts a timeout for the remaining time. Systemd also bounds setup and runtime. An expired payload exits before fixture work; termination has a bounded grace period and remains separate from the host's observation deadline. Neither a timeout nor a successful cancellation request proves that a process stopped.
+
+## Retry and stop guarantees
+
+The host creates and syncs a private reservation and immutable intent before calling the runner. It serializes competing operations with a file lock. A repeated request observes the same launch; a changed digest or attempt conflicts. A contender that reaches a reservation before its intent is written receives a missing-lineage error and cannot dispatch. Separate workflow steps have separate reservations. This increment admits one immutable launch per scoped workflow step; a future reviewed continuation policy must authorize later attempts.
+
+The guest also persists its launch intent before asking PID 1 to start the unit. Lost replies, missing journal files, changed boot or executable identity, and conflicting observations retain an occupied lease. The guest records a durable start fence and observes both unit and cgroup absence before the host releases it. A late completion cannot undo a cancellation request. Stop and status can be retried with the same exact reference.
+
+These guarantees apply within one configured, intact host journal and its matching guest journal. The host journal and Lima state must be disjoint directories. Do not change the state-root configuration, delete, recreate, or edit state to clear an unknown launch. Keep affected work quarantined until its process and effects have been reconciled. Restore gaps and explicit recovery procedures remain F08/F11 work. Stop the dedicated guest through its own Lima state only after inspecting its outstanding launches; stopping a VM is not permission to erase its journal.
+
+## Validation and remaining qualification
+
+The host race tests cover intent-before-dispatch, same-request races, changed identity, lost replies, a restarted service, missing receipt, deadline handling, stale observations, cancellation, and proof requirements. Adapter tests cover bounded output and control responses. `make check-go` runs these deterministic tests on ordinary hosted CI without a VM or credentials.
+
+The disposable guest additionally passed natural completion, a duplicate with the same invocation, cancellation with unit/cgroup/fence proof, deadline termination with exit 124, and output truncation. The exact embedded payload, invoked after its deadline, exited 124 with no output or fixture work. Substituted Lima executables were refused before preflight and during later observations; their side-effect markers were absent and the host retained the lease. An initial namespace setup failure was detected and corrected before the passing runs. Exact local evidence remains outside source control.
+
+The separately verified Linux Codex 0.173.0 binary can report its version offline, but no provider request has been made. The public setup script installs only the deterministic fixture prerequisites. F03 stays open until a pinned native API-key route passes its trusted smoke test and records model/usage uncertainty correctly. The project's live qualification budget is operator state, not a value embedded in this public repository.

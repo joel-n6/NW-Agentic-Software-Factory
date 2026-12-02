@@ -1,0 +1,319 @@
+package worker
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/jsoninput"
+	"golang.org/x/sys/unix"
+)
+
+const (
+	intentFile  = "intent.json"
+	receiptFile = "receipt.json"
+)
+
+type journal struct {
+	dir   *os.Root
+	lock  *os.File
+	fresh bool
+}
+
+type stepIdentity struct {
+	Scope  contracts.Scope  `json:"scope"`
+	Run    contracts.RunRef `json:"run"`
+	StepID string           `json:"step_id"`
+}
+
+// ValidateRoot checks the private, operator-owned journal path without creating
+// a lock, directory, or launch reservation.
+func ValidateRoot(path string) error {
+	_, _, err := validateRoot(path)
+	return err
+}
+
+func validateRoot(path string) (string, os.FileInfo, error) {
+	path = filepath.Clean(path)
+	if !filepath.IsAbs(path) || path == string(filepath.Separator) {
+		return "", nil, contracts.Reject(contracts.CodeInvalid, "worker journal requires an absolute private directory")
+	}
+	info, err := os.Lstat(path)
+	if err != nil || !privateDirectory(info) {
+		return "", nil, contracts.WithCause(contracts.CodeInvalid, "worker journal root must be an existing private directory owned by the operator", err)
+	}
+	canonical, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", nil, contracts.WithCause(contracts.CodeInvalid, "cannot resolve worker journal root", err)
+	}
+	for dir := canonical; ; dir = filepath.Dir(dir) {
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
+			return "", nil, contracts.Reject(contracts.CodeInvalid, "worker journal must be outside Git worktrees")
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", nil, contracts.WithCause(contracts.CodeInvalid, "cannot verify worker journal ancestry", err)
+		}
+		if dir == filepath.Dir(dir) {
+			break
+		}
+	}
+	return canonical, info, nil
+}
+
+func openJournal(ctx context.Context, path string, ref contracts.LaunchRef, create bool) (*journal, error) {
+	path, info, err := validateRoot(path)
+	if err != nil {
+		return nil, err
+	}
+	root, err := os.OpenRoot(path)
+	if err != nil {
+		return nil, journalError("cannot open worker journal root", err)
+	}
+	defer root.Close()
+	rootDir, err := root.Open(".")
+	if err != nil {
+		return nil, journalError("cannot pin worker journal root", err)
+	}
+	actual, err := rootDir.Stat()
+	rootDir.Close()
+	if err != nil || !os.SameFile(info, actual) {
+		return nil, journalError("worker journal root changed while opening", err)
+	}
+
+	key, err := contracts.Digest(stepIdentity{Scope: ref.Scope, Run: ref.Run, StepID: ref.StepID})
+	if err != nil {
+		return nil, err
+	}
+	fresh := false
+	if create {
+		err = root.Mkdir(key, 0o700)
+		if err == nil {
+			fresh = true
+			if err := syncDir(root); err != nil {
+				return nil, journalError("cannot durably record step reservation", err)
+			}
+		} else if !errors.Is(err, os.ErrExist) {
+			return nil, journalError("cannot reserve worker step", err)
+		}
+	}
+	info, err = root.Lstat(key)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, contracts.Reject(contracts.CodeMissingLineage, "worker step has no journal reservation")
+	}
+	if err != nil || !privateDirectory(info) {
+		return nil, journalError("worker step directory is inaccessible or unsafe", err)
+	}
+	dir, err := root.OpenRoot(key)
+	if err != nil {
+		return nil, journalError("cannot open worker step directory", err)
+	}
+	j := &journal{dir: dir, fresh: fresh}
+	if err := j.acquire(ctx, info); err != nil {
+		j.close()
+		return nil, err
+	}
+	return j, nil
+}
+
+func (j *journal) acquire(ctx context.Context, expected os.FileInfo) error {
+	d, err := j.dir.Open(".")
+	if err != nil {
+		return journalError("cannot pin worker step directory", err)
+	}
+	actual, err := d.Stat()
+	d.Close()
+	if err != nil || !os.SameFile(expected, actual) {
+		return journalError("worker step directory changed while opening", err)
+	}
+	f, err := j.dir.OpenFile("lock", os.O_RDWR|os.O_CREATE|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0o600)
+	if err != nil {
+		return journalError("cannot open worker step lock", err)
+	}
+	j.lock = f
+	info, err := f.Stat()
+	if err != nil || !privateFile(info) {
+		return journalError("worker step lock must be a private regular file", err)
+	}
+	ticker := time.NewTicker(20 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if err := ctx.Err(); err != nil {
+			return journalError("worker step lock wait ended before acquisition", err)
+		}
+		err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, unix.EWOULDBLOCK) && !errors.Is(err, unix.EINTR) {
+			return journalError("cannot lock worker step", err)
+		}
+		select {
+		case <-ctx.Done():
+			return journalError("worker step lock wait ended before acquisition", ctx.Err())
+		case <-ticker.C:
+		}
+	}
+}
+
+func (j *journal) close() {
+	if j.lock != nil {
+		j.lock.Close()
+	}
+	j.dir.Close()
+}
+
+func (j *journal) initialize(in contracts.LaunchInvocation, receipt contracts.LaunchReceipt) error {
+	if err := writeExclusive(j.dir, intentFile, in); err != nil {
+		return journalError("cannot durably record launch intent", err)
+	}
+	if err := writeExclusive(j.dir, receiptFile, receipt); err != nil {
+		return journalError("cannot durably record initial launch receipt", err)
+	}
+	return nil
+}
+
+func (j *journal) read(ref contracts.LaunchRef) (contracts.LaunchInvocation, contracts.LaunchReceipt, error) {
+	var in contracts.LaunchInvocation
+	var receipt contracts.LaunchReceipt
+	if err := readFile(j.dir, intentFile, &in); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return in, receipt, contracts.WithCause(contracts.CodeMissingLineage, "existing reservation has no launch intent; reconcile before retry", err)
+		}
+		return in, receipt, journalError("existing worker reservation has missing or invalid intent; reconcile before retry", err)
+	}
+	want, err := in.Request.Invocation()
+	if err != nil || want.RequestDigest != in.RequestDigest || want.UnitName != in.UnitName {
+		return in, receipt, journalError("launch intent identity or digest failed verification", err)
+	}
+	if in.Request.Ref != ref {
+		return in, receipt, contracts.Reject(contracts.CodeConflict, "worker step already has a different launch identity")
+	}
+	if err := readFile(j.dir, receiptFile, &receipt); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return in, receipt, contracts.WithCause(contracts.CodeMissingLineage, "existing launch receipt is absent; reconcile before retry", err)
+		}
+		return in, receipt, journalError("existing launch has missing or invalid receipt; reconcile before retry", err)
+	}
+	if err := verifyReceipt(in, receipt); err != nil {
+		return in, receipt, err
+	}
+	return in, receipt, nil
+}
+
+func verifyReceipt(in contracts.LaunchInvocation, r contracts.LaunchReceipt) error {
+	if r.SchemaVersion != contracts.Version || r.Ref != in.Request.Ref || r.RequestDigest != in.RequestDigest ||
+		r.RunnerID != in.Request.RunnerID || r.BootID != in.Request.BootID || r.UnitName != in.UnitName ||
+		r.Deadline != in.Request.Deadline || r.CheckedAt.Location() != time.UTC || r.CheckedAt.Before(in.Request.IssuedAt) ||
+		(r.CancelRequestedAt != nil && (r.CancelRequestedAt.Location() != time.UTC ||
+			r.CancelRequestedAt.Before(in.Request.IssuedAt) || r.CancelRequestedAt.After(r.CheckedAt))) {
+		return journalError("persisted launch receipt failed identity or clock verification", nil)
+	}
+	if r.State == contracts.LaunchCancelPending && r.CancelRequestedAt == nil ||
+		r.CancelRequestedAt != nil && r.State != contracts.LaunchCancelPending && r.State != contracts.LaunchStopped {
+		return journalError("persisted cancellation state is inconsistent", nil)
+	}
+	proof := false
+	if r.Observation != nil {
+		if err := r.Observation.Validate(in); err != nil || r.Observation.ObservedAt.After(r.CheckedAt) {
+			return journalError("persisted runner observation failed verification", err)
+		}
+		proof = r.Observation.StopProof.Complete()
+	}
+	switch r.State {
+	case contracts.LaunchPending, contracts.LaunchRunning, contracts.LaunchUnknown, contracts.LaunchCancelPending:
+		if !r.LeaseOccupied || proof {
+			return journalError("persisted active launch lacks its occupied lease", nil)
+		}
+	case contracts.LaunchExited:
+		if r.Observation == nil || r.Observation.State != contracts.LaunchExited || r.LeaseOccupied == proof {
+			return journalError("persisted exit does not match runner evidence", nil)
+		}
+	case contracts.LaunchStopped:
+		if r.LeaseOccupied || !proof {
+			return journalError("persisted stop lacks complete runner proof", nil)
+		}
+	default:
+		return journalError("unsupported persisted launch state", nil)
+	}
+	return nil
+}
+
+func (j *journal) save(r contracts.LaunchReceipt) error {
+	var random [16]byte
+	if _, err := rand.Read(random[:]); err != nil {
+		return journalError("cannot create worker receipt update name", err)
+	}
+	temp := ".receipt-" + hex.EncodeToString(random[:])
+	if err := writeExclusive(j.dir, temp, r); err != nil {
+		return journalError("cannot durably save worker receipt update", err)
+	}
+	defer j.dir.Remove(temp)
+	if err := j.dir.Rename(temp, receiptFile); err != nil {
+		return journalError("cannot atomically publish worker receipt", err)
+	}
+	if err := syncDir(j.dir); err != nil {
+		return journalError("cannot confirm worker receipt durability", err)
+	}
+	return nil
+}
+
+func readFile(dir *os.Root, name string, out any) error {
+	f, err := dir.OpenFile(name, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !privateFile(info) {
+		return errors.New("worker journal file must be private and regular")
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, jsoninput.MaxBytes+1))
+	if err != nil {
+		return err
+	}
+	return jsoninput.Decode(raw, out)
+}
+
+func writeExclusive(dir *os.Root, name string, value any) error {
+	f, err := dir.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL|unix.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return err
+	}
+	writeErr := json.NewEncoder(f).Encode(value)
+	return errors.Join(writeErr, f.Sync(), f.Close(), syncDir(dir))
+}
+
+func syncDir(root *os.Root) error {
+	f, err := root.Open(".")
+	if err != nil {
+		return err
+	}
+	return errors.Join(f.Sync(), f.Close())
+}
+
+func privateDirectory(info os.FileInfo) bool {
+	return info != nil && info.IsDir() && info.Mode().Perm() == 0o700 && privateOwner(info)
+}
+
+func privateFile(info os.FileInfo) bool {
+	return info != nil && info.Mode().IsRegular() && privateOwner(info)
+}
+
+func privateOwner(info os.FileInfo) bool {
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	return ok && stat.Uid == uint32(os.Geteuid()) && info.Mode().Perm()&0o077 == 0
+}
+
+func journalError(message string, err error) error {
+	return contracts.WithCause(contracts.CodeUnknown, message, err)
+}
