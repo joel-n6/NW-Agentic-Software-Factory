@@ -118,7 +118,7 @@ native_start_gate() {
     -p 'ProtectHome=yes' -p 'ProtectSystem=strict' -p 'ProtectControlGroups=yes' -p "ReadWritePaths=$record" \
     -p 'NoNewPrivileges=yes' -p 'LimitCORE=0' -p 'LimitFSIZE=1048576' -p 'TasksMax=4' \
     -p 'StandardOutput=null' -p 'StandardError=null' \
-    /usr/bin/python3 -I -B "$record/responder.py" serve "$record" "$deadline" "$span" "$prepared_revision" "$native_gateway" >&2 || unknown
+    /usr/bin/python3 -I -B "$record/responder.py" serve "$record" "$deadline" "$span" "$prepared_revision" "$native_gateway" "$native_reviewed_gateway" >&2 || unknown
   for ((i=0; i<40; i++)); do
     [[ -s $record/native-port ]] && break
     sleep 0.05
@@ -132,13 +132,17 @@ set -euo pipefail
 deadline=$1 port=$2
 [[ $(ls -1 /sys/class/net) = lo ]]
 provider=factory_fixture
+prompt="Reply with FACTORY_SMOKE_OK and nothing else."
 token=factory-synthetic-credential-only
 repo_check=(--skip-git-repo-check)
 if [[ $# = 6 || $# = 7 ]]; then
   transport=loopback
   if [[ $# = 7 ]]; then
-    [[ $7 = synthetic-gateway ]]
+    [[ $7 = synthetic-gateway || $7 = reviewed-gateway ]]
     transport=host-gateway
+    if [[ $7 = reviewed-gateway ]]; then
+      prompt=$(/usr/bin/python3 -I -B /run/factory-work/verify-profile.py reviewed-prompt)
+    fi
   fi
   /usr/bin/python3 -I -B /run/factory-work/verify-profile.py mounted "$3" "$4" "$5" "$6" "$port" "$transport"
   provider=factory_openai
@@ -159,6 +163,6 @@ exec /usr/bin/timeout --kill-after=1s "$clock" \
   /opt/factory/bin/codex exec --strict-config --ignore-rules --ephemeral --json \
   --sandbox read-only "${repo_check[@]}" --cd /run/factory-work/repo --model gpt-6.2-sol \
   -c "model_providers.$provider.base_url=\"http://127.0.0.1:$port/v1\"" \
-  'Reply with FACTORY_SMOKE_OK and nothing else.' </dev/null
+  "$prompt" </dev/null
 CLIENT
 )

@@ -153,6 +153,11 @@ subjectAltName = DNS:{TLS_HOSTNAME}
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.minimum_version = ssl.TLSVersion.TLSv1_3
     context.set_alpn_protocols(["http/1.1"])
+
+    def observe_server_name(connection, hostname, _context):
+        connection.factory_server_name = hostname
+
+    context.set_servername_callback(observe_server_name)
     context.load_cert_chain(directory / "server.pem", directory / "server.key")
     return context
 
@@ -218,17 +223,20 @@ def authorizer(binary, directory, state, grant, port):
         yield
 
 
-@contextmanager
-def gateway(binary, directory, upstream, authorizer, *, model=MODEL, management=True, correlation=False,
-            upstream_peer=None):
-    ports = {}
-    reserved = {upstream, authorizer}
-    names = ("ADMIN", "STATS", "READY", "GATEWAY") if management else ("GATEWAY",)
-    for name in names:
-        while (port := free_port()) in reserved:
-            pass
-        ports[f"{name}_PORT"] = port
-        reserved.add(port)
+def reviewed_sandbox(listen, callback, upstream_address):
+    return f'''(version 1)
+(allow default)
+(deny network-bind)
+(allow network-bind (local ip "localhost:{listen}"))
+(deny network-outbound)
+(allow network-outbound (remote ip "localhost:{callback}"))
+(allow network-outbound (remote ip "{upstream_address}"))
+'''
+
+
+def render_gateway(ports, upstream_address, authorizer, *, model=MODEL, management=True, correlation=False,
+                   upstream_peer=None, text_only=False, output_tokens=64, public_prompt=None,
+                   credential_file=None, host_header=None):
     template = Path(__file__).resolve().parents[1] / "deploy/local/model-gateway-fixture.yaml"
     config = template.read_text().replace(MODEL, model)
     if correlation:
@@ -256,6 +264,22 @@ config:
           x-client-request-id: 'extauthz.factory_dispatch_id'
     retry:
 """, 1)
+    if text_only:
+        if not correlation or upstream_peer is None:
+            raise ValueError("text-only synthetic projection requires bound TLS and correlation")
+        message_filter = 'item.type == "message"'
+        if public_prompt is not None:
+            message_filter += (' && item.role == "user" && size(item.content) == 1'
+                               f' && item.content[0].text == {json.dumps(public_prompt)}')
+        config = config.replace("max_output_tokens: 64", f"max_output_tokens: {output_tokens}")
+        config = config.replace("    retry:\n", f"""        body: >-
+          {{"model": {json.dumps(model)}, "stream": true, "store": false, "service_tier": "default",
+          "max_output_tokens": {output_tokens}, "tools": [], "tool_choice": "none", "parallel_tool_calls": false,
+          "input": json(request.body).input.filter(item, {message_filter}).map(item,
+          {{"type": "message", "role": item.role, "content": item.content.map(part,
+          {{"type": "input_text", "text": part.text}})}})}}
+    retry:
+""", 1)
     if upstream_peer is not None:
         root, hostname = upstream_peer
         config = config.replace("    backendAuth:\n", f"""    backendTLS:
@@ -264,18 +288,34 @@ config:
       alpn: [http/1.1]
     backendAuth:
 """, 1)
+    if credential_file is not None:
+        config = config.replace("      key: dummy-upstream-only", f"      key: {{file: {json.dumps(str(credential_file))}}}")
     if not management:
         for name in ("ADMIN", "STATS", "READY"):
             config = config.replace(f'"127.0.0.1:{name}_PORT"', '"off"')
-    for name, port in {**ports, "UPSTREAM_PORT": upstream, "AUTHORIZE_PORT": authorizer}.items():
+    config = config.replace("127.0.0.1:UPSTREAM_PORT", upstream_address)
+    if host_header is not None:
+        config = config.replace("    transformations:\n", f"""    urlRewrite:
+      authority:
+        full: {json.dumps(host_header)}
+    transformations:
+""", 1)
+        config = config.replace('"accept":"text/event-stream"',
+                                '"accept":"text/event-stream","host":' + json.dumps(host_header))
+    callback = f"127.0.0.1:{authorizer}" if isinstance(authorizer, int) else f"unix:{authorizer}"
+    config = config.replace("127.0.0.1:AUTHORIZE_PORT", callback)
+    for name, port in ports.items():
         config = config.replace(name, str(port))
-    path = directory / "route.yaml"
-    path.write_text(config)
-    argv = ["/usr/bin/sandbox-exec", "-p", LOOPBACK, str(binary), "-f", str(path)]
+    return config
+
+
+@contextmanager
+def gateway_process(binary, directory, path, listen_ports, sandbox):
+    argv = ["/usr/bin/sandbox-exec", "-p", sandbox, str(binary), "-f", str(path)]
     subprocess.run(argv + ["--validate-only"], cwd=directory, env=local_environment(directory),
                    check=True, timeout=10, stdout=subprocess.DEVNULL)
     with (directory / "gateway.log").open("wb") as logs, local_process(argv, directory, logs, logs) as child:
-        expected = {f"127.0.0.1:{port}" for port in ports.values()}
+        expected = {f"127.0.0.1:{port}" for port in listen_ports}
         deadline = time.monotonic() + 4
         while True:
             if child.poll() is not None:
@@ -295,6 +335,32 @@ config:
             if time.monotonic() >= deadline:
                 raise TimeoutError(f"missing gateway listeners: {sorted(expected - actual)}")
             time.sleep(0.025)
+        yield child
+
+
+@contextmanager
+def gateway(binary, directory, upstream, authorizer, *, model=MODEL, management=True, correlation=False,
+            upstream_peer=None, text_only=False, output_tokens=64, public_prompt=None, credential_file=None, host_header=None):
+    ports = {}
+    reserved = {upstream, authorizer}
+    names = ("ADMIN", "STATS", "READY", "GATEWAY") if management else ("GATEWAY",)
+    for name in names:
+        while (port := free_port()) in reserved:
+            pass
+        ports[f"{name}_PORT"] = port
+        reserved.add(port)
+    config = render_gateway(ports, f"127.0.0.1:{upstream}", authorizer, model=model, management=management,
+                            correlation=correlation, upstream_peer=upstream_peer, text_only=text_only,
+                            output_tokens=output_tokens, public_prompt=public_prompt, credential_file=credential_file,
+                            host_header=host_header)
+    path = directory / "route.yaml"
+    path.write_text(config)
+    sandbox = LOOPBACK
+    if host_header is not None:
+        if management or not credential_file:
+            raise ValueError("reviewed gateway requires one listener and a file-backed credential")
+        sandbox = reviewed_sandbox(ports["GATEWAY_PORT"], authorizer, f"localhost:{upstream}")
+    with gateway_process(binary, directory, path, ports.values(), sandbox):
         yield ports["GATEWAY_PORT"]
 
 

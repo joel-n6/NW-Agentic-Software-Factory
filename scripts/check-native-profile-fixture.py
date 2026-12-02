@@ -325,7 +325,8 @@ def write_worker_request(bundle, doctor_path, output_path, delay):
         return value.isoformat().replace("+00:00", "Z")
 
     request = {
-        "schema_version": 1, "ref": manifest["launch"], "kind": "codex-smoke-offline",
+        "schema_version": 1, "ref": manifest["launch"],
+        "kind": "codex-reviewed-responses" if identity.get("reviewed_gateway") else "codex-smoke-offline",
         "runner_id": identity["runner_id"], "boot_id": identity["boot_id"],
         "issued_at": stamp(now), "deadline": stamp(now + timedelta(seconds=300 if managed else 75)),
         "output_limit": 32768, "fixture_seconds": delay, "profile_sha256": identity["native_profile_sha256"],

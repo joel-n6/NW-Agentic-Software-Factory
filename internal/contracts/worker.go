@@ -5,16 +5,20 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
-	KindFixture       = "deterministic-fixture"
-	KindCodexSmoke    = "codex-smoke-offline"
-	CodexSmokeModel   = "gpt-6.2-sol"
-	CodexSmokeVersion = "0.173.0"
-	CodexSmokeSHA256  = "873b852e63cd9f3b0fb7da3f7429c74ab5fd8a5b0fb84f8d227f517da031415a"
-	MaxLaunchOutput   = 64 * 1024
-	MaxLaunchWindow   = 10 * time.Minute
+	KindFixture              = "deterministic-fixture"
+	KindCodexSmoke           = "codex-smoke-offline"
+	KindReviewedCodex        = "codex-reviewed-responses"
+	ReviewedOutputTokenLimit = 512
+	ReviewedArtifactLimit    = 8 * 1024
+	CodexSmokeModel          = "gpt-6.2-sol"
+	CodexSmokeVersion        = "0.173.0"
+	CodexSmokeSHA256         = "873b852e63cd9f3b0fb7da3f7429c74ab5fd8a5b0fb84f8d227f517da031415a"
+	MaxLaunchOutput          = 64 * 1024
+	MaxLaunchWindow          = 10 * time.Minute
 
 	KindCandidateEdit      = "candidate-edit-fixture"
 	CandidateFixtureBase   = "# Disposable factory fixture\n"
@@ -112,7 +116,7 @@ func (r LaunchRequest) Validate() error {
 		if r.ProfileSHA256 != "" || r.Prepared != nil {
 			return Reject(CodeInvalid, "deterministic fixture does not select a native profile")
 		}
-	case KindCodexSmoke:
+	case KindCodexSmoke, KindReviewedCodex:
 		if !IsDigest(r.ProfileSHA256) || (r.Prepared != nil && !r.Prepared.valid()) {
 			return Reject(CodeInvalid, "native smoke requires an exact profile digest")
 		}
@@ -128,15 +132,31 @@ func (r LaunchRequest) Validate() error {
 	if r.Kind != KindCandidateEdit && r.Candidate != nil {
 		return Reject(CodeInvalid, "candidate binding requires the candidate edit fixture")
 	}
+	if r.Kind == KindReviewedCodex && (r.PolicySHA256 == "" || r.FixtureSeconds != 0) {
+		return Reject(CodeInvalid, "reviewed Responses launch requires a managed policy")
+	}
 	if r.Verification != nil && (r.Kind != KindFixture || r.FixtureSeconds != 0 ||
 		!r.Verification.valid(r.Ref) || !IsDigest(r.PolicySHA256)) {
 		return Reject(CodeInvalid, "candidate verification requires a scoped check, exact policy and deterministic worker")
 	}
 	if r.PolicySHA256 != "" && (!IsDigest(r.PolicySHA256) || (r.Verification == nil &&
-		(r.Kind != KindCodexSmoke || r.Prepared == nil))) {
+		(!IsNativeKind(r.Kind) || r.Prepared == nil))) {
 		return Reject(CodeInvalid, "managed policy requires an exact prepared profile or candidate check")
 	}
 	return nil
+}
+
+// ReviewedClampPrompt is the only application text the first reviewed
+// Responses pilot may send. The worker's generated developer and environment
+// context are excluded from the priced projection.
+const ReviewedClampPrompt = "Propose one change to the public fixture percent.py. The complete base file is:\n" +
+	"def clamp_percent(value):\n    return value\n\n" +
+	"Preserve the clamp_percent(value) API. For integer input, return a value clamped to the inclusive " +
+	"range 0 to 100, leaving values in range unchanged. Return the complete replacement percent.py " +
+	"as raw UTF-8 Python with a trailing LF. No Markdown fences, commentary, other files, or tool calls."
+
+func IsNativeKind(kind string) bool {
+	return kind == KindCodexSmoke || kind == KindReviewedCodex
 }
 
 // LaunchAuthorization is the independently evaluated allow decision for one
@@ -252,6 +272,7 @@ type NativeObservation struct {
 	CompanionInvocationID string                 `json:"companion_invocation_id,omitempty"`
 	CompanionAbsent       bool                   `json:"companion_absent"`
 	Result                *NativeResult          `json:"result,omitempty"`
+	ProviderResult        *ProviderResult        `json:"provider_result,omitempty"`
 }
 
 // NativeProfileReadback records only allowlisted observations from the exact
@@ -302,6 +323,27 @@ type NativeResult struct {
 	InputTokens    int    `json:"input_tokens"`
 	OutputTokens   int    `json:"output_tokens"`
 }
+
+// ProviderResult describes the observed provider stream and the matching
+// native artifact. An absent Usage is unknown and conveys no refund authority.
+type ProviderResult struct {
+	Artifact       []byte         `json:"artifact"`
+	ArtifactSHA256 string         `json:"artifact_sha256"`
+	Model          string         `json:"model"`
+	RequestID      string         `json:"request_id"`
+	ResponseID     string         `json:"response_id"`
+	Usage          *ProviderUsage `json:"usage"`
+}
+
+type ProviderUsage struct {
+	InputTokens     int  `json:"input_tokens"`
+	OutputTokens    int  `json:"output_tokens"`
+	CachedTokens    *int `json:"cached_tokens,omitempty"`
+	ReasoningTokens *int `json:"reasoning_tokens,omitempty"`
+}
+
+var providerModel = regexp.MustCompile(`^` + regexp.QuoteMeta(CodexSmokeModel) + `(-[0-9]{4}-[0-9]{2}-[0-9]{2})?$`)
+var providerCorrelation = regexp.MustCompile(`^(req|resp)_[A-Za-z0-9_-]{1,120}$`)
 
 func (o RunnerObservation) Validate(in LaunchInvocation) error {
 	r := in.Request
@@ -357,7 +399,7 @@ func (o RunnerObservation) Validate(in LaunchInvocation) error {
 
 func (o RunnerObservation) validateNative(in LaunchInvocation) error {
 	n := o.Native
-	if in.Request.Kind != KindCodexSmoke {
+	if !IsNativeKind(in.Request.Kind) {
 		if n != nil {
 			return Reject(CodeConflict, "deterministic fixture returned native evidence")
 		}
@@ -382,7 +424,19 @@ func (o RunnerObservation) validateNative(in LaunchInvocation) error {
 		e.ConfigSHA256 != n.Prepared.ConfigSHA256 || !e.valid()) {
 		return Reject(CodeConflict, "effective native profile does not match the verified fixture")
 	}
-	if r := n.Result; r != nil && (o.State != LaunchExited || o.ExitCode == nil || *o.ExitCode != 0 ||
+	if p := n.ProviderResult; p != nil {
+		if in.Request.Kind != KindReviewedCodex || n.Result != nil || n.EffectiveProfile == nil || n.EffectiveProfile.Route.Authority != "host-gateway" ||
+			o.State != LaunchExited || o.ExitCode == nil || *o.ExitCode != 0 || !n.CompanionAbsent || n.CompanionInvocationID == "" ||
+			len(p.Artifact) < 1 || len(p.Artifact) > ReviewedArtifactLimit || !utf8.Valid(p.Artifact) || p.ArtifactSHA256 != SHA256(p.Artifact) || !providerModel.MatchString(p.Model) ||
+			!strings.HasPrefix(p.RequestID, "req_") || !providerCorrelation.MatchString(p.RequestID) ||
+			!strings.HasPrefix(p.ResponseID, "resp_") || !providerCorrelation.MatchString(p.ResponseID) ||
+			(p.Usage != nil && (p.Usage.InputTokens < 0 || p.Usage.InputTokens > 2_000_000 || p.Usage.OutputTokens < 0 || p.Usage.OutputTokens > ReviewedOutputTokenLimit ||
+				(p.Usage.CachedTokens != nil && (*p.Usage.CachedTokens < 0 || *p.Usage.CachedTokens > p.Usage.InputTokens)) ||
+				(p.Usage.ReasoningTokens != nil && (*p.Usage.ReasoningTokens < 0 || *p.Usage.ReasoningTokens > p.Usage.OutputTokens)))) {
+			return Reject(CodeConflict, "unverified provider completion or usage")
+		}
+	}
+	if r := n.Result; r != nil && (in.Request.Kind != KindCodexSmoke || o.State != LaunchExited || o.ExitCode == nil || *o.ExitCode != 0 ||
 		!n.CompanionAbsent || n.CompanionInvocationID == "" || !IsDigest(r.ArtifactSHA256) || r.Model != CodexSmokeModel ||
 		r.UsageSource != "synthetic" || r.InputTokens < 1 || r.InputTokens > 65536 || r.OutputTokens < 1 || r.OutputTokens > 256) {
 		return Reject(CodeInvalid, "native result requires completed synthetic evidence")

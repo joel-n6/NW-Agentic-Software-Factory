@@ -1,6 +1,6 @@
 """Run the opt-in, synthetic native worker to host gateway integration check."""
 
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 import base64
 from datetime import datetime, timezone
 import hashlib
@@ -15,6 +15,7 @@ import select
 import shlex
 import shutil
 import socket
+import ssl
 import stat
 import subprocess
 import sys
@@ -86,6 +87,11 @@ def pending_authorizer(work, directory, pool_dir, enrollment, port):
     review_socket = owner / "review.sock"
     argv = [str(work / "factory-spend-authz"), "serve-pending", "--state", str(pool_dir),
             "--enrollment", str(enrollment), "--review-dir", str(owner), "--listen", address]
+    authority = json.loads(enrollment.read_text())
+    if authority.get("preview_only"):
+        argv.append("--preview-reviewed-gateway")
+    elif "reviewed_quote" in authority:
+        argv.append("--reviewed-gateway")
     with gateway_fixture["local_process"](argv, work, subprocess.PIPE, None) as child:
         ready, _, _ = select.select([child.stdout], [], [], 5)
         if not ready or json.loads(child.stdout.readline()) != {"address": address, "review_socket": str(review_socket)}:
@@ -94,6 +100,42 @@ def pending_authorizer(work, directory, pool_dir, enrollment, port):
         assert stat.S_ISSOCK(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o600 and info.st_uid == os.getuid()
         yield review_socket
     assert not review_socket.exists()
+
+
+def canonical_body(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def text_only_request(body, output_tokens=64, public_prompt=None):
+    """Independently check the closed upstream projection, without writing the text."""
+    request = native_fixture["decode"](body)
+    fields = {"model", "stream", "input", "tool_choice", "parallel_tool_calls", "reasoning", "store",
+              "include", "prompt_cache_key", "text", "client_metadata"}
+    if set(request) != fields or not 1 <= len(request["input"]) <= 8:
+        raise ValueError("unmeasured native envelope")
+    messages, text_bytes, declarations = [], 0, 0
+    for item in request["input"]:
+        if item["type"] == "additional_tools" and item["role"] == "developer":
+            if (set(item) != {"id", "role", "tools", "type"} or not 1 <= len(item["tools"]) <= 8
+                    or any(tool["type"] != "namespace" for tool in item["tools"])):
+                raise ValueError("unmeasured native declaration")
+            declarations += 1
+            continue
+        if (set(item) != {"id", "type", "role", "content"} or item["type"] != "message"
+                or item["role"] not in ("developer", "user") or not 1 <= len(item["content"]) <= 4):
+            raise ValueError("unmeasured native input item")
+        for part in item["content"]:
+            if set(part) != {"type", "text"} or part["type"] != "input_text" or not isinstance(part["text"], str):
+                raise ValueError("unsupported non-text input")
+            text_bytes += len(part["text"].encode("utf-8"))
+        if public_prompt is None or (item["role"] == "user" and len(item["content"]) == 1
+                                     and item["content"][0]["text"] == public_prompt):
+            messages.append({"type": "message", "role": item["role"], "content": item["content"]})
+    if declarations != 1 or (public_prompt is not None and len(messages) != 1) or not 0 < text_bytes <= 16384:
+        raise ValueError("native input outside the reviewed fixture bounds")
+    return {"model": native_fixture["MODEL"], "stream": True, "input": messages, "tools": [],
+            "tool_choice": "none", "parallel_tool_calls": False, "max_output_tokens": output_tokens,
+            "service_tier": "default", "store": False}
 
 
 def review_pending(socket_path, launch, route_hash, state, finished):
@@ -114,10 +156,13 @@ def review_pending(socket_path, launch, route_hash, state, finished):
             assert 0 < (expires - datetime.now(timezone.utc)).total_seconds() <= 1.25
             assert request["request_bytes"] == len(body)
             assert request["request_sha256"] == hashlib.sha256(body).hexdigest()
-            assert native_fixture["accepted"](body, state["revision"])
+            prompt = native_fixture["CLAMP_PROMPT"] if state["reviewed_provider"] else native_fixture["PROMPT"]
+            assert native_fixture["accepted"](body, state["revision"], prompt)
+            if state["text_only"]:
+                state["projection"] = text_only_request(body, state["output_tokens"], prompt if state["reviewed_provider"] else None)
             state["reviewed"] = body
             state["review_request"] = request
-            assert owner_request(socket_path, "POST", "/approve", request)[0] == 204
+            assert owner_request(socket_path, "POST", "/approve", request)[0] == (403 if state["mode"] == "preview" else 204)
             return
     except Exception as err:
         state["review_error"] = err
@@ -127,20 +172,65 @@ def read_pool(directory):
     return json.loads((directory / "reservations.json").read_text())
 
 
+FIXTURE_SNAPSHOT = "gpt-6.2-sol-2026-11-20"
+FIXTURE_PROPOSAL = "def clamp_percent(value):\n    return max(0, min(100, value))\n"
+
+
+def reviewed_fixture_sse():
+    raw = native_fixture["response"](gateway=True, observed_model=FIXTURE_SNAPSHOT, reply=FIXTURE_PROPOSAL)
+    created, message_done, completed = [json.loads(line[6:]) for line in raw.splitlines() if line.startswith(b"data: ")]
+    message = message_done["item"]
+    part = message["content"][0]
+    reasoning = {"type": "reasoning", "id": "rs_factory_fixture", "summary": []}
+    message_done["output_index"] = 1
+    common = {"item_id": message["id"], "output_index": 1, "content_index": 0}
+    completed["response"]["output"].insert(0, reasoning)
+    completed["response"]["usage"]["input_tokens_details"]["cached_tokens"] = 1
+    completed["response"]["usage"]["output_tokens_details"]["reasoning_tokens"] = 2
+    events = [
+        created, {"type": "response.in_progress", "response": created["response"]},
+        {"type": "response.output_item.added", "output_index": 0, "item": reasoning},
+        {"type": "response.output_item.done", "output_index": 0, "item": reasoning},
+        {"type": "response.output_item.added", "output_index": 1,
+         "item": {**message, "status": "in_progress", "content": []}},
+        {"type": "response.content_part.added", **common, "part": {**part, "text": ""}},
+        {"type": "response.output_text.delta", **common, "delta": FIXTURE_PROPOSAL},
+        {"type": "response.output_text.done", **common, "text": FIXTURE_PROPOSAL},
+        {"type": "response.content_part.done", **common, "part": part},
+        message_done, completed,
+    ]
+    return b"".join(f"event: {event['type']}\ndata: ".encode() +
+                    json.dumps({**event, "sequence_number": n}, separators=(",", ":")).encode() + b"\n\n"
+                    for n, event in enumerate(events))
+
+
 class Upstream(gateway_fixture["FixtureHandler"]):
     def do_POST(self):
         data = self.read_body()
         state = self.server.state
         state["received"] += 1
-        expected = native_fixture["decode"](state["reviewed"])
-        expected.update(max_output_tokens=64, service_tier="default", store=False)
-        if (self.path != "/v1/responses" or native_fixture["decode"](data) != expected
+        if state["text_only"]:
+            expected = state["projection"]
+        else:
+            expected = native_fixture["decode"](state["reviewed"])
+            expected.update(max_output_tokens=64, service_tier="default", store=False)
+        actual = native_fixture["decode"](data)
+        if (self.path != "/v1/responses" or canonical_body(actual) != canonical_body(expected)
+                or (state["text_only"] and (not isinstance(self.connection, ssl.SSLSocket) or self.connection.version() != "TLSv1.3"))
+                or (state["reviewed_provider"] and (self.headers.get_all("Host") != [gateway_fixture["TLS_HOSTNAME"]]
+                    or self.connection.factory_server_name != gateway_fixture["TLS_HOSTNAME"]))
                 or self.headers.get_all("Authorization") != ["Bearer dummy-upstream-only"]
                 or self.headers.get_all("X-Client-Request-Id") != [state["review_request"]["callback_id"]]
                 or set(map(str.lower, self.headers)) != gateway_fixture["UPSTREAM_HEADERS"] | {"x-client-request-id"}):
             self.reply(400)
             return
         state["matched"] = True
+        if state["reviewed_provider"]:
+            state["upstream_transport"] = {"tls_version": self.connection.version(),
+                                           "sni": self.connection.factory_server_name, "host": self.headers["Host"]}
+        if state["text_only"]:
+            state["projected_bytes"] = len(data)
+            state["projected_sha256"] = hashlib.sha256(data).hexdigest()
         state["provider_request_id"] = "req_factory_" + secrets.token_hex(16)
         if state["mode"] == "partition":
             state["arrival"].set()
@@ -154,7 +244,8 @@ class Upstream(gateway_fixture["FixtureHandler"]):
         if state["mode"] == "outage":
             self.reply(503, Retry_After="7", X_Request_Id=state["provider_request_id"])
         else:
-            self.reply(200, native_fixture["response"](gateway=True), Content_Type="text/event-stream",
+            stream = reviewed_fixture_sse() if state["reviewed_provider"] else native_fixture["response"](gateway=True)
+            self.reply(200, stream, Content_Type="text/event-stream",
                        X_Request_Id=state["provider_request_id"])
 
 
@@ -233,7 +324,8 @@ def check_partition(work, guest, port, state, receipt, request, ref, base, marke
     return ended
 
 
-def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, state, mode, recovery=None):
+def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, state, mode, recovery=None,
+             text_only=False, projected_sha=None, compartment=None):
     directory = work / mode
     directory.mkdir(mode=0o700)
     worker = work / "factory-worker"
@@ -255,19 +347,24 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
     request = directory / "launch.json"
     ref = directory / "ref.json"
     launch = json.loads(request.read_text())
+    assert (launch["kind"] == "codex-reviewed-responses") == bool(projected_sha)
     args = ("--request", request, "--profile-config", profile / "config.json",
             "--context-request", profile / "request.json", "--profile-root", profile / "out",
             "--subject-bundle", profile / "project.bundle")
     base = save(work / "worker.json", config)
     facts = json.loads(run(worker, "inspect", "--config", base, *args))
-    assert facts["effect"]["model_route"] == ("synthetic-responses" if wrong_profile else "synthetic-host-gateway")
+    expected_route = "synthetic-responses" if wrong_profile else "synthetic-host-gateway"
+    if projected_sha:
+        expected_route = "reviewed-provider-responses"
+    assert facts["effect"]["model_route"] == expected_route
     grant = {"schema_version": 1, "grant_id": "reviewed-gateway-fixture", "binding": facts["binding"],
              "effect": facts["effect"], "not_before": launch["issued_at"], "expires_at": launch["deadline"],
              "max_output_bytes": facts["output_limit"]}
     approved = save(directory / "approved.json", {**config, "managed_grant": grant})
     state.clear()
     state.update(token=secrets.token_urlsafe(32), revision=launch["prepared_profile"]["subject_revision"],
-                 received=0, matched=False, mode=mode)
+                 received=0, matched=False, mode=mode, text_only=text_only, reviewed_provider=bool(projected_sha),
+                 output_tokens=native_fixture["PROVIDER_OUTPUT_LIMIT"] if projected_sha else 64)
     if recovery is not None:
         state.update(arrival=Event(), release=Event(), response_released=Event())
     token = secrets.token_urlsafe(32) if mode == "denied" else state["token"]
@@ -275,9 +372,13 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
     token_path = f"{BRIDGE}/{unit}.token"
     assert hashlib.sha256((work / "route.yaml").read_bytes()).hexdigest() == route_hash
     limits = {"gateway_sha256": gateway_fixture["SHA256"], "host_route_sha256": route_hash,
-              "max_output_tokens": 64, "service_tier": "default", "store": False,
+              "max_output_tokens": state["output_tokens"], "service_tier": "default", "store": False,
               "basis": "synthetic fixture units only"}
-    envelope = save(directory / "enrollment.json", {
+    if text_only:
+        limits.update(profile="text-only-offline-v1",
+                      synthetic_ca_sha256=hashlib.sha256((work / "issuer.pem").read_bytes()).hexdigest(),
+                      upstream_hostname=gateway_fixture["TLS_HOSTNAME"], billable_input_token_limit=None)
+    enrollment = {
         "host_route_sha256": route_hash,
         "worker": {"state_root": config["state_root"],
                    "journal_sha256": json.loads(doctor.read_text())["journal_id"],
@@ -288,8 +389,26 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
             "pricing_basis_sha256": hashlib.sha256(json.dumps(limits, sort_keys=True).encode()).hexdigest(),
             "worst_case_micro_usd": 1, "not_before": launch["issued_at"], "expires_at": launch["deadline"],
         },
-    })
+    }
+    if mode == "preview":
+        enrollment["preview_only"] = True
+    elif projected_sha:
+        quote = {
+            "schema_version": 1, "host_route_sha256": route_hash,
+            "tls_peer_policy_sha256": limits["synthetic_ca_sha256"], "projected_request_sha256": projected_sha,
+            "pricing_evidence_sha256": hashlib.sha256(b"independent synthetic one-call price fixture").hexdigest(),
+            "model": native_fixture["MODEL"], "max_input_tokens": 32768, "max_output_tokens": state["output_tokens"], "dispatches": 1,
+            "input_micro_usd_per_million": 1, "cache_write_micro_usd_per_million": 2, "output_micro_usd_per_million": 1,
+            "expires_at": launch["deadline"],
+        }
+        enrollment["reviewed_files"] = {"route": str((work / "route.yaml").resolve()),
+                                        "tls_peer_policy": str((work / "issuer.pem").resolve())}
+        enrollment["reviewed_quote"] = quote
+        enrollment["terms"]["pricing_basis_sha256"] = hashlib.sha256(json.dumps(quote,separators=(",", ":")).encode()).hexdigest()
+    envelope = save(directory / "enrollment.json", enrollment)
     before = read_pool(pool_dir)
+    if compartment is not None:
+        compartment.case(mode)
     guest("sh", "-c", 'set -C; umask 077; cat > "$1"; chmod 0400 "$1"', "fixture", token_path,
           data=token.encode() + b"\n")
     complete = False
@@ -372,27 +491,39 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
             assert owner_request(owner_socket, "GET", "/pending")[0] == 404
             reviewed = mode not in ("denied", "wrong-profile")
             assert ("review_request" in state) == reviewed
-            charged = mode in ("success", "outage", "partition")
+            charged = mode in ("success", "outage", "partition", "loss")
+            if compartment is not None:
+                compartment.observe(state)
             assert state["received"] == int(charged) and state["matched"] == charged
             status = None
             if canceled:
                 assert "result" not in native
             elif mode == "success":
                 assert receipt["observation"]["exit_code"] == 0
-                usage = native["result"]
-                assert usage["usage_source"] == "synthetic" and (usage["input_tokens"], usage["output_tokens"]) == (12, 4)
+                if projected_sha:
+                    result = native["provider_result"]
+                    assert "result" not in native and result["request_id"] == state["provider_request_id"]
+                    assert result["model"] == FIXTURE_SNAPSHOT and result["response_id"] == native_fixture["RESPONSE_ID"]
+                    artifact = base64.b64decode(result["artifact"], validate=True)
+                    assert artifact == b"def clamp_percent(value):\n    return max(0, min(100, value))\n"
+                    assert hashlib.sha256(artifact).hexdigest() == result["artifact_sha256"]
+                    assert result["usage"] == {"input_tokens": 12, "output_tokens": 4, "cached_tokens": 1, "reasoning_tokens": 2}
+                else:
+                    usage = native["result"]
+                    assert "provider_result" not in native and usage["usage_source"] == "synthetic"
+                    assert (usage["input_tokens"], usage["output_tokens"]) == (12, 4)
             else:
-                assert receipt["observation"]["exit_code"] != 0 and "result" not in native
+                assert receipt["observation"]["exit_code"] != 0 and "result" not in native and "provider_result" not in native
             if not canceled:
                 status = int(guest("cat", f"/var/lib/factory-worker/{unit.removesuffix('.service')}/gateway-status"))
-                assert status == {"success": 200, "denied": 403, "outage": 503, "cap": 429}[mode], (mode, status)
+                assert status == {"success": 200, "denied": 403, "outage": 503, "loss": 503, "cap": 429, "preview": 403}[mode], (mode, status)
         after = read_pool(pool_dir)
         assert after["pool"] == before["pool"] == pool
         assert after.get("pending", [])[:len(before.get("pending", []))] == before.get("pending", [])
-        assert len(after.get("pending", [])) == len(before.get("pending", [])) + int(reviewed)
+        assert len(after.get("pending", [])) == len(before.get("pending", [])) + int(reviewed and mode != "preview")
         assert after["reservations"][:len(before["reservations"])] == before["reservations"]
         assert len(after["reservations"]) == len(before["reservations"]) + int(charged)
-        if reviewed:
+        if reviewed and mode != "preview":
             review = state["review_request"]
             fence = after["pending"][-1]
             assert fence["launch_sha256"] == unit.removeprefix("factory-").removesuffix(".service")
@@ -404,7 +535,9 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
             reservation = after["reservations"][-1]
             assert reservation["launch_sha256"] == after["pending"][-1]["launch_sha256"]
             assert reservation["amount_micro_usd"] == 1
-        if mode in ("success", "cancel-before"):
+        if mode in ("success", "cancel-before", "loss"):
+            if mode == "loss":
+                compartment.restart()
             # Restart the controller independently of the worker and replay
             # on the real gateway. Fresh callbacks cannot inherit approval.
             with pending_authorizer(work, directory, pool_dir, envelope, auth_port) as owner_socket:
@@ -413,6 +546,9 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
                     assert gateway_fixture["request"](port, state["token"], body=body)[0] == 409
                 assert owner_request(owner_socket, "GET", "/pending")[0] == 404
         assert json.loads(run(worker, "start", "--config", base, "--request", request)) == receipt
+        if compartment is not None:
+            compartment.observe(state)
+            (work / "gateway.log").write_bytes(compartment.logs())
         assert read_pool(pool_dir) == after and state["received"] == int(charged)
         complete = True
         log = (work / "gateway.log").read_text()
@@ -421,10 +557,22 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
         if "reviewed" in state:
             assert state["reviewed"].decode() not in log
         manifest = json.loads((Path(bundle) / "manifest.json").read_text())
-        return {"case": mode, "receipt": receipt, "gateway_status": status, "upstream_requests": state["received"],
+        result = {"case": mode, "receipt": receipt, "gateway_status": status, "upstream_requests": state["received"],
                 "review": state.get("review_request"), "pool_reservations": len(after["reservations"]),
                 "compiled_model_route": manifest["model_route"], "selected_effect": facts["effect"],
                 "synthetic_provider_request_id": state.get("provider_request_id")}
+        if compartment is not None and mode == "loss":
+            result["gateway_and_authorizer_restart_replay_denied"] = True
+        if projected_sha:
+            result["upstream_transport"] = state.get("upstream_transport")
+        if text_only:
+            projection = state.get("projection")
+            result["projected_request"] = {
+                "reviewed_semantic_sha256": hashlib.sha256(canonical_body(projection)).hexdigest() if projection else None,
+                "forwarded_sha256": state.get("projected_sha256"), "bytes": state.get("projected_bytes"),
+                "pricing_basis": limits,
+            }
+        return result
     finally:
         if recovery is not None:
             state["release"].set()
@@ -449,12 +597,12 @@ def correlate_gateway(work, results):
             continue
         dispatch = review["callback_id"]
         observed = [row for row in rows if row.get("factory.dispatch_id") == dispatch]
-        if result["case"] == "partition":
+        if result["case"] in ("partition", "loss"):
             # Accepted by the synthetic upstream, with no verified response or usage.
             assert len(observed) <= 1
             assert not any(key.startswith("gen_ai.usage.") for row in observed for key in row)
             continue
-        if result["case"] in ("cap", "cancel-before"):
+        if result["case"] in ("cap", "cancel-before", "preview"):
             assert not observed
             continue
         assert len(observed) == 1, (result["case"], len(observed))
@@ -467,7 +615,9 @@ def correlate_gateway(work, results):
             "gen_ai.request.model": row["gen_ai.request.model"],
         }
         if result["case"] == "success":
-            expected = {"gen_ai.response.model": native_fixture["GATEWAY_RESPONSE_MODEL"],
+            reviewed_provider = result["selected_effect"]["model_route"] == "reviewed-provider-responses"
+            model = FIXTURE_SNAPSHOT if reviewed_provider else native_fixture["GATEWAY_RESPONSE_MODEL"]
+            expected = {"gen_ai.response.model": model,
                         "gen_ai.usage.input_tokens": 12, "gen_ai.usage.output_tokens": 4}
             assert all(row.get(key) == value for key, value in expected.items()), {key: row.get(key) for key in expected}
             evidence.update(expected)
@@ -476,7 +626,8 @@ def correlate_gateway(work, results):
         result["gateway_observation"] = evidence
 
 
-def check(lima_home, gateway_binary, recovery_check=False):
+def check(lima_home, gateway_binary, recovery_check=False, text_only=False, projected_sha=None, preview_export=None,
+          linux_gateway=None):
     assert os.uname().sysname == "Darwin" and os.uname().machine == "arm64"
     if (not lima_home.is_absolute() or not gateway_binary.is_absolute()
             or lima_home != lima_home.resolve() or lima_home == Path.home() / ".lima"
@@ -502,7 +653,8 @@ def check(lima_home, gateway_binary, recovery_check=False):
         build_worker(work)
         journal = work / "journal"
         journal.mkdir(mode=0o700)
-        config = {"schema_version": 1, "state_root": str(journal), "lima_path": lima, "synthetic_gateway": True,
+        config = {"schema_version": 1, "state_root": str(journal), "lima_path": lima,
+                  "synthetic_gateway": not projected_sha, "reviewed_gateway": bool(projected_sha),
                   "lima_home": str(lima_home), "instance": INSTANCE}
         base = save(work / "worker.json", config)
         worker = work / "factory-worker"
@@ -520,7 +672,7 @@ def check(lima_home, gateway_binary, recovery_check=False):
             recovery = (marker, plain, plain_identity)
             save(base, config)
         first = json.loads(run(worker, "doctor", "--config", base))
-        local = save(work / "local-worker.json", {**config, "synthetic_gateway": False})
+        local = save(work / "local-worker.json", {**config, "synthetic_gateway": False, "reviewed_gateway": False})
         offline = json.loads(run(worker, "doctor", "--config", local))
         assert first["native_available_profile_sha256"] != offline["native_available_profile_sha256"]
         config["native_profile_sha256"] = first["native_available_profile_sha256"]
@@ -537,52 +689,104 @@ def check(lima_home, gateway_binary, recovery_check=False):
             pool_dir.mkdir(mode=0o700)
             pool = json.loads(run(work / "factory-spend-authz", "init", "--state", pool_dir,
                                   "--limit-micro-usd", "2"))
-            with gateway_fixture["serve"](Upstream, state=state) as upstream:
-                auth_port = gateway_fixture["free_port"]()
-                with gateway_fixture["gateway"](gateway_binary, work, upstream.server_port, auth_port,
-                                                model=native_fixture["MODEL"], management=False, correlation=True) as port:
-                    route_hash = hashlib.sha256((work / "route.yaml").read_bytes()).hexdigest()
+            auth_port = gateway_fixture["free_port"]()
+            with ExitStack() as stack:
+                compartment = None
+                if linux_gateway is not None:
+                    release = runpy.run_path(str(REPO / "scripts/reviewed-provider-release.py"))
+                    linux = runpy.run_path(str(REPO / "scripts/check-supervised-linux-gateway.py"))
+                    port, compartment = stack.enter_context(linux["supervised_linux"](work, guest, lima_home,
+                        linux_gateway, relay, auth_port, gateway_fixture, native_fixture, reviewed_fixture_sse(),
+                        canonical_body(release["public_projection"]())))
+                else:
+                    credential = None
+                    if projected_sha:
+                        credential = work / "provider-token"
+                        credential.write_text("dummy-upstream-only\n")
+                        credential.chmod(0o400)
+                    tls = gateway_fixture["upstream_tls"](work) if text_only else None
+                    peer = (work / "issuer.pem", gateway_fixture["TLS_HOSTNAME"]) if text_only else None
+                    upstream = stack.enter_context(gateway_fixture["serve"](Upstream, tls=tls, state=state))
+                    port = stack.enter_context(gateway_fixture["gateway"](gateway_binary, work, upstream.server_port, auth_port,
+                                                        model=native_fixture["MODEL"], management=False, correlation=True,
+                                                        upstream_peer=peer, text_only=text_only, credential_file=credential,
+                                                        output_tokens=native_fixture["PROVIDER_OUTPUT_LIMIT"] if projected_sha else 64,
+                                                        public_prompt=native_fixture["CLAMP_PROMPT"] if projected_sha else None,
+                                                        host_header=gateway_fixture["TLS_HOSTNAME"] if projected_sha else None))
+                    if projected_sha:
+                        (work / "route.yaml").chmod(0o400)
+                        (work / "issuer.pem").chmod(0o400)
                     ssh_config = lima_home / INSTANCE / "ssh.config"
                     argv = ["/usr/bin/ssh", "-F", str(ssh_config), "-o", "ControlMaster=no",
                             "-o", "ControlPath=none", "-o", "ExitOnForwardFailure=yes", "-NT",
                             "-R", f"{relay}:127.0.0.1:{port}", f"lima-{INSTANCE}"]
-                    with gateway_fixture["local_process"](argv, work, subprocess.DEVNULL, None) as ssh:
-                        for _ in range(30):
-                            assert ssh.poll() is None
-                            try:
-                                guest("test", "-S", relay)
-                                break
-                            except subprocess.CalledProcessError:
-                                time.sleep(0.1)
-                        else:
-                            raise TimeoutError("guest relay did not become ready")
-                        assert guest("stat", "-c", "%a", relay).strip() == b"600"
+                    ssh = stack.enter_context(gateway_fixture["local_process"](argv, work, subprocess.DEVNULL, None))
+                    for _ in range(30):
+                        assert ssh.poll() is None
                         try:
-                            guest("runuser", "-u", "factoryworker", "--", "test", "-x", BRIDGE)
-                        except subprocess.CalledProcessError as error:
-                            assert error.returncode == 1
-                        else:
-                            raise RuntimeError("worker can traverse the root companion bridge")
-                        doctor = json.loads(run(worker, "doctor", "--config", base))
-                        assert doctor["api_auth"] == "missing" and doctor["identity"]["synthetic_gateway"]
-                        save(work / "doctor.json", doctor)
-                        modes = (("wrong-profile", "cancel-before", "partition", "success") if recovery_check
-                                 else ("success", "denied", "outage", "cap"))
-                        results = [exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, state,
-                                            mode, recovery if mode == "partition" else None) for mode in modes]
-                        assert len({item["review"]["callback_id"] for item in results if item["review"]}) == 3
-                        assert len({item["receipt"]["request_digest"] for item in results}) == len(modes)
-                        assert sum(row["amount_micro_usd"] for row in read_pool(pool_dir)["reservations"]) == 2
-                        assert hashlib.sha256((work / "route.yaml").read_bytes()).hexdigest() == route_hash
+                            guest("test", "-S", relay)
+                            break
+                        except subprocess.CalledProcessError:
+                            time.sleep(0.1)
+                    else:
+                        raise TimeoutError("guest relay did not become ready")
+                route_hash = hashlib.sha256((work / "route.yaml").read_bytes()).hexdigest()
+                assert guest("stat", "-c", "%a", relay).strip() == b"600"
+                try:
+                    guest("runuser", "-u", "factoryworker", "--", "test", "-x", BRIDGE)
+                except subprocess.CalledProcessError as error:
+                    assert error.returncode == 1
+                else:
+                    raise RuntimeError("worker can traverse the root companion bridge")
+                doctor = json.loads(run(worker, "doctor", "--config", base))
+                expected_mode = "reviewed_gateway" if projected_sha else "synthetic_gateway"
+                assert doctor["api_auth"] == "missing" and doctor["identity"][expected_mode]
+                save(work / "doctor.json", doctor)
+                modes = (("wrong-profile", "cancel-before", "partition", "success") if recovery_check
+                         else ("success", "denied", "loss" if compartment else "outage", "cap"))
+                if preview_export is not None:
+                    modes = ("preview",)
+                results = [exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, state,
+                                    mode, recovery if mode == "partition" else None, text_only=text_only,
+                                    projected_sha=projected_sha, compartment=compartment)
+                           for mode in modes]
+                assert len({item["review"]["callback_id"] for item in results if item["review"]}) == (1 if preview_export else 3)
+                assert len({item["receipt"]["request_digest"] for item in results}) == len(modes)
+                assert sum(row["amount_micro_usd"] for row in read_pool(pool_dir)["reservations"]) == (0 if preview_export else 2)
+                assert hashlib.sha256((work / "route.yaml").read_bytes()).hexdigest() == route_hash
             correlate_gateway(work, results)
-            print(json.dumps({"synthetic_only": True, "host_route_sha256": route_hash,
-                              "pool": pool, "results": results}, sort_keys=True))
+            if preview_export is not None:
+                payload = canonical_body(state["projection"])
+                assert state["projection"]["input"] == [{"type": "message", "role": "user", "content": [
+                    {"type": "input_text", "text": native_fixture["CLAMP_PROMPT"]}]}]
+                assert os.path.isabs(preview_export) and Path(preview_export).parent.stat().st_mode & 0o077 == 0
+                with open(preview_export, "xb") as exported:
+                    exported.write(payload)
+                assert hashlib.sha256(payload).hexdigest() == results[0]["projected_request"]["reviewed_semantic_sha256"]
+            return {"synthetic_only": True, "host_route_sha256": route_hash, "pool": pool, "results": results}
         finally:
             guest("rm", "-f", relay)
             guest("rmdir", BRIDGE)
 
 
 if __name__ == "__main__":
-    if len(sys.argv) not in (3, 4) or (len(sys.argv) == 4 and sys.argv[3] != "--recovery"):
-        raise SystemExit("Usage: python3 -I scripts/check-supervised-gateway.py ABS_LIMA_HOME ABS_AGENTGATEWAY [--recovery]")
-    check(*map(Path, sys.argv[1:3]), recovery_check=len(sys.argv) == 4)
+    option = sys.argv[3:] or [""]
+    if (len(sys.argv) not in (3, 4, 5) or
+            (len(option) == 2 and option[0] not in ("--preview-public-clamp", "--reviewed-linux-gateway")) or
+            (len(option) == 1 and option[0] not in ("", "--recovery", "--text-only", "--reviewed-provider"))):
+        raise SystemExit("Usage: python3 -I scripts/check-supervised-gateway.py ABS_LIMA_HOME ABS_AGENTGATEWAY [--recovery|--text-only|--reviewed-provider|--preview-public-clamp ABS_EXPORT|--reviewed-linux-gateway ABS_LINUX_BIN]")
+    fixture_args = tuple(map(Path, sys.argv[1:3]))
+    if option[0] == "--preview-public-clamp":
+        receipt = check(*fixture_args, text_only=True, projected_sha="preview", preview_export=option[1])
+    elif option[0] in ("--reviewed-provider", "--reviewed-linux-gateway"):
+        with TemporaryDirectory(prefix="factory-price-preview-") as directory:
+            export = str(Path(directory).resolve() / "preview.json")
+            preflight = check(*fixture_args, text_only=True, projected_sha="preview", preview_export=export)
+            projected_sha = preflight["results"][0]["projected_request"]["reviewed_semantic_sha256"]
+            linux = Path(option[1]) if option[0] == "--reviewed-linux-gateway" else None
+            if linux is not None and (not linux.is_absolute() or linux != linux.resolve()):
+                raise SystemExit("use the canonical Linux binary path")
+            receipt = check(*fixture_args, text_only=True, projected_sha=projected_sha, linux_gateway=linux)
+    else:
+        receipt = check(*fixture_args, recovery_check=option[0] == "--recovery", text_only=option[0] == "--text-only")
+    print(json.dumps(receipt, sort_keys=True))

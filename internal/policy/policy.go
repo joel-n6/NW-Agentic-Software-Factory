@@ -86,6 +86,16 @@ func CandidateCheckEffect() Effect {
 	}
 }
 
+// ReviewedGatewayEffect describes the one read-only Responses pilot. Its
+// worker bearer authorizes only the measured host gateway and active launch.
+func ReviewedGatewayEffect() Effect {
+	effect := SyntheticGatewayEffect()
+	effect.Kind = "reviewed-provider-read-only"
+	effect.ModelRoute = "reviewed-provider-responses"
+	effect.Credentials = "launch-only"
+	return effect
+}
+
 // Grant is reviewed separately from the launch request and its measured facts.
 type Grant struct {
 	SchemaVersion  int       `json:"schema_version"`

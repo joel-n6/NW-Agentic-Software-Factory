@@ -16,6 +16,7 @@ type WorkerConfig struct {
 	Instance            string `json:"instance"`
 	NativeProfileSHA256 string `json:"native_profile_sha256,omitempty"`
 	SyntheticGateway    bool   `json:"synthetic_gateway,omitempty"`
+	ReviewedGateway     bool   `json:"reviewed_gateway,omitempty"`
 	CapacitySHA256      string `json:"capacity_sha256,omitempty"`
 }
 
@@ -23,6 +24,9 @@ func (c WorkerConfig) Validate() error {
 	if c.SchemaVersion != contracts.Version || !filepath.IsAbs(c.StateRoot) ||
 		!filepath.IsAbs(c.LimaPath) || !filepath.IsAbs(c.LimaHome) || c.Instance == "" {
 		return contracts.Reject(contracts.CodeInvalid, "worker config requires version 1, absolute paths, and an instance")
+	}
+	if c.SyntheticGateway && c.ReviewedGateway {
+		return contracts.Reject(contracts.CodeInvalid, "select exactly one native gateway mode")
 	}
 	if c.CapacitySHA256 != "" && !contracts.IsDigest(c.CapacitySHA256) {
 		return contracts.Reject(contracts.CodeInvalid, "worker capacity requires an exact SHA-256 pin")
@@ -32,7 +36,7 @@ func (c WorkerConfig) Validate() error {
 
 func (c WorkerConfig) Runner() *Runner {
 	return &Runner{LimaPath: c.LimaPath, LimaHome: c.LimaHome, Instance: c.Instance,
-		NativeProfileSHA256: c.NativeProfileSHA256, SyntheticGateway: c.SyntheticGateway}
+		NativeProfileSHA256: c.NativeProfileSHA256, SyntheticGateway: c.SyntheticGateway, ReviewedGateway: c.ReviewedGateway}
 }
 
 func SeparateStateRoots(state, limaHome string) error {

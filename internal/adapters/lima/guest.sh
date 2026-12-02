@@ -39,7 +39,11 @@ if [[ ${1:-} = doctor ]]; then
     # shellcheck disable=SC2154
     if "$native_gateway"; then
       native_gateway_ready
-      printf 'synthetic_gateway=true\n'
+      if "$native_reviewed_gateway"; then
+        printf 'reviewed_gateway=true\n'
+      else
+        printf 'synthetic_gateway=true\n'
+      fi
     fi
     printf 'native_profile_sha256=%s\n' "$2"
   fi
@@ -220,6 +224,9 @@ report_fenced() {
   printf 'invocation_id=%s\nunit_absent=true\ncgroup_absent=true\nstart_fenced=true\n' "$invocation"
   if [[ -n $profile ]]; then
     report_gate true
+    if [[ -f $record/native_provider_result && -f $record/exit && $(cat "$record/exit") = 0 ]]; then
+      cat "$record/native_provider_result"
+    fi
     if [[ -f $record/native_artifact && -f $record/exit && $(cat "$record/exit") = 0 ]]; then
       printf 'native_artifact_sha256=%s\n' "$(cat "$record/native_artifact")"
     fi
@@ -353,7 +360,11 @@ if [[ $operation = start && $new = true ]]; then
         "$prepared_manifest" "$prepared_revision" "$prepared_config" "$record/work")
       writable="/run/factory-work/home /run/factory-work/codex-home"
       if "$native_gateway"; then
-        workload+=(synthetic-gateway)
+        if "$native_reviewed_gateway"; then
+          workload+=(reviewed-gateway)
+        else
+          workload+=(synthetic-gateway)
+        fi
         native_options+=(
           -p "LoadCredential=gateway-token:/run/factory-gateway-fixture/$unit.token"
           -p 'InaccessiblePaths=/run/factory-gateway-fixture')
@@ -465,10 +476,15 @@ if [[ $load = loaded && -n $invocation ]]; then
       *) unknown ;;
     esac
     (( status <= 255 )) || unknown
-    if [[ -n $profile && $status = 0 && -n $gate_invocation ]] &&
-      native_artifact=$(/usr/bin/python3 -I -B "$record/responder.py" verify "$record"); then
-      [[ $native_artifact =~ ^[0-9a-f]{64}$ ]] || unknown
-      persist "$record/native_artifact" "$native_artifact"
+    if [[ -n $profile && $status = 0 && -n $gate_invocation ]]; then
+      if "$native_reviewed_gateway"; then
+        if provider_result=$(/usr/bin/python3 -I -B "$record/responder.py" verify-provider "$record"); then
+          persist "$record/native_provider_result" "$provider_result"
+        fi
+      elif native_artifact=$(/usr/bin/python3 -I -B "$record/responder.py" verify "$record"); then
+        [[ $native_artifact =~ ^[0-9a-f]{64}$ ]] || unknown
+        persist "$record/native_artifact" "$native_artifact"
+      fi
     fi
     if [[ $candidate = true && $status = 0 ]]; then
       readme=$record/work/repo/README.md

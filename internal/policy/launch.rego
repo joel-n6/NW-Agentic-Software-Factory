@@ -15,16 +15,16 @@ allow if {
 
 approved_effect if {
 	effect := input.facts.effect
-	effect.kind == "synthetic-read-only"
 	effect.worktree_access == "read-only"
 	effect.mcp_route == "disabled"
 	effect.repository_writes == "denied"
 	effect.publication == "denied"
-	approved_route([effect.network, effect.model_route, effect.credentials])
+	approved_route([effect.kind, effect.network, effect.model_route, effect.credentials])
 }
 
-approved_route(route) if route == ["loopback-only", "synthetic-responses", "synthetic-only"]
-approved_route(route) if route == ["loopback-and-private-relay", "synthetic-host-gateway", "dummy-launch-only"]
+approved_route(route) if route == ["synthetic-read-only", "loopback-only", "synthetic-responses", "synthetic-only"]
+approved_route(route) if route == ["synthetic-read-only", "loopback-and-private-relay", "synthetic-host-gateway", "dummy-launch-only"]
+approved_route(route) if route == ["reviewed-provider-read-only", "loopback-and-private-relay", "reviewed-provider-responses", "launch-only"]
 
 approved_effect if {
 	input.facts.binding.role == "verifier"

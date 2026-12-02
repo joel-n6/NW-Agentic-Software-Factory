@@ -72,19 +72,22 @@ func Inspect(request contracts.LaunchRequest, manifest profiles.Manifest, identi
 	if err != nil {
 		return policy.Facts{}, err
 	}
-	if request.Kind != contracts.KindCodexSmoke || request.Prepared == nil ||
+	if !contracts.IsNativeKind(request.Kind) || (request.Kind == contracts.KindReviewedCodex) != identity.ReviewedGateway ||
+		request.Prepared == nil ||
 		request.PolicySHA256 != policy.Digest() || manifest.PolicySHA256 != request.PolicySHA256 ||
 		manifest.Launch != request.Ref || manifest.Digest != request.Prepared.ManifestSHA256 ||
 		manifest.SubjectRevision != request.Prepared.SubjectRevision || manifest.MCPRoute != profiles.MCPDisabled ||
 		identity.RunnerID != request.RunnerID || identity.BootID != request.BootID ||
-		identity.NativeProfileSHA256 != lima.NativeProfileFor(identity.SyntheticGateway) || request.ProfileSHA256 != identity.NativeProfileSHA256 {
+		identity.NativeProfileSHA256 != identity.ExpectedNativeProfileSHA256() || request.ProfileSHA256 != identity.NativeProfileSHA256 {
 		return policy.Facts{}, contracts.Reject(contracts.CodeConflict, "managed request differs from the verified profile, policy or runner")
 	}
 
 	// This is the effective fixed recipe selected above. The native profile's
 	// declared HTTPS provider and the role's write intent confer no authority.
 	effect := policy.FixtureEffect()
-	if identity.SyntheticGateway {
+	if identity.ReviewedGateway {
+		effect = policy.ReviewedGatewayEffect()
+	} else if identity.SyntheticGateway {
 		effect = policy.SyntheticGatewayEffect()
 	}
 	return policy.Facts{
