@@ -23,7 +23,7 @@ GitHub's auto-merge option is available for a maintainer to enable on a particul
 | Dependabot security updates | Enabled. Review public update PRs through the same checks as other contributions. |
 | Dependabot version updates | Weekly GitHub Actions and Go module updates, with up to three open PRs per ecosystem. Group minor/patch version updates; retain independent major updates. |
 | Dependency review | PR workflow rejects newly introduced vulnerabilities of moderate or higher severity. Read-only token, no PR comment permissions. Existing dependency alerts remain separate from the PR-delta check. |
-| CodeQL | Managed default setup, extended query suite, detected Python and GitHub Actions, standard hosted runners. Recheck detection when Go code arrives. Default setup does not scan fork PRs, so it is advisory rather than a universal required merge check. Revisit advanced setup when fork scanning is needed. |
+| CodeQL | Managed default setup, extended query suite, detected Go, Python and GitHub Actions, standard hosted runners. Default setup does not scan fork PRs, so it is advisory rather than a universal required merge check. Revisit advanced setup when fork scanning is needed. |
 | Copilot Autofix | Free CodeQL fix suggestions are available. Suggestions still need review and checks; agentic autofix is a separate, credit-consuming product. |
 | GitHub Actions | Read-only token by default, Actions cannot create or approve PRs, full commit-SHA action references required, first-time contributor workflow approval, and standard hosted runners. Avoid privileged execution of fork code. |
 | Documentation checks | Local links, ADR and backlog consistency, regression tests and Git whitespace checks. |

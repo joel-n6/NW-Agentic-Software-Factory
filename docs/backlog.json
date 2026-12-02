@@ -165,7 +165,10 @@
         "The context path works without a catalog, graph database or external skill package manager."
       ],
       "description": "Ship builder and reviewer role definitions and resolve factory and enrolled repository SKILL.md packs by trusted Git revision and digest. Assemble bounded context from local Git data and lexical retrieval. Keep the initial task plan operator reviewed. Add optional planning decomposition only when an adoption case needs it.\n\nAcceptance criteria\n\n- Builder and reviewer resolve distinct roles from the trusted profile. Assemble context with cited revisions and stable digests and explicitly return missing, stale and denied sources.\n- Resolve both skill scopes reproducibly. Identity collisions, candidate instruction changes and denied cross-repository reads cannot expand scope. An allowed cross-repository read never grants writes.\n- The context path works without a catalog, graph database or external skill package manager.",
-      "priority": "high"
+      "priority": "high",
+      "implementationStatus": "implemented",
+      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/11",
+      "evidence": "docs/context.md"
     },
     {
       "key": "F21",
