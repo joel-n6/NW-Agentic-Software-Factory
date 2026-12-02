@@ -4,6 +4,7 @@ package integration
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"os"
@@ -77,13 +78,15 @@ func TestLimaFixtureChildCleanup(t *testing.T) {
 	configPath := filepath.Join(dir, "worker.json")
 	write(t, configPath, cfg)
 
+	// The guest retains old launch fences between repeated test invocations.
+	runID := rand.Text()
 	newRequest := func(label string) contracts.LaunchRequest {
 		now := time.Now().UTC().Truncate(time.Second)
 		return contracts.LaunchRequest{
 			SchemaVersion: contracts.Version, Kind: contracts.KindFixture,
 			Ref: contracts.LaunchRef{
 				Scope:  contracts.Scope{ProjectID: "cleanup-fixture", RepositoryID: label, SourceID: "synthetic"},
-				Run:    contracts.RunRef{WorkflowID: "cleanup-" + label, RunID: filepath.Base(dir)},
+				Run:    contracts.RunRef{WorkflowID: "cleanup-" + label, RunID: runID},
 				StepID: "fixed-sleep", AttemptID: "attempt-1", LaunchID: "launch-1",
 			},
 			RunnerID: identity.RunnerID, BootID: identity.BootID, IssuedAt: now, Deadline: now.Add(90 * time.Second),
