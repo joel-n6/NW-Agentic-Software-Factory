@@ -98,7 +98,7 @@ func run(path, workerConfig, deliveryConfig string, bindDelivery bool, socket, r
 	if err != nil {
 		return err
 	}
-	server, err := operator.Bind(ctx, socket, func(call context.Context, uid uint32, request operator.Request) (contracts.Admission, error) {
+	server, err := operator.BindWithList(ctx, socket, func(call context.Context, uid uint32, request operator.Request) (contracts.Admission, error) {
 		if request.Operation == operator.Status {
 			return c.OperatorStatus(call, receipt, request.Manifest, request.RunID)
 		}
@@ -112,6 +112,8 @@ func run(path, workerConfig, deliveryConfig string, bindDelivery bool, socket, r
 			return c.SignalOperatorDelivery(call, receipt, request.Manifest, request.RunID, request.Operation)
 		}
 		return c.SignalOperatorProcess(call, receipt, request.Manifest, request.RunID, request.Operation == operator.Cancel)
+	}, func(call context.Context, after string) (contracts.OperatorWorkPage, error) {
+		return c.OperatorWork(call, receipt, after)
 	})
 	if err != nil {
 		return err
