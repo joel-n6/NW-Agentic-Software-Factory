@@ -38,9 +38,14 @@ if [[ ${1:-} = doctor ]]; then
   fi
   exit 0
 fi
-if [[ $# != 7 && $# != 8 ]]; then exit 2; fi
+if [[ $# != 7 && $# != 8 && $# != 11 ]]; then exit 2; fi
 operation=$1 unit=$2 expected_boot=$3 digest=$4 deadline=$5 span=$6 limit=$7
 profile=${8:-}
+prepared_manifest=${9:-} prepared_revision=${10:-} prepared_config=${11:-}
+if [[ $# = 11 ]]; then
+  [[ -n $profile && $prepared_manifest =~ ^[0-9a-f]{64}$ && $prepared_config =~ ^[0-9a-f]{64}$ ]]
+  [[ $prepared_revision = 1bce7fdb35185a5454b6f4a83fd168768298213c7bec66e0773ffa957268e37d ]]
+fi
 [[ $operation =~ ^(start|observe|stop)$ && $unit =~ ^factory-[a-f0-9]{64}\.service$ ]]
 [[ $expected_boot =~ ^[a-f0-9-]{36}$ && $digest =~ ^[a-f0-9]{64}$ ]]
 [[ $deadline =~ ^[1-9][0-9]{0,10}$ && $span =~ ^(0|[1-9][0-9]?)$ && $limit =~ ^[1-9][0-9]{0,4}$ ]]
@@ -134,6 +139,15 @@ read_gate() {
 report_gate() {
   printf 'profile_sha256=%s\ncompanion_unit=%s\ncompanion_invocation_id=%s\ncompanion_absent=%s\n' \
     "$profile" "$gate_unit" "$gate_invocation" "$1"
+  if [[ -n $prepared_manifest ]]; then
+    local verified=false
+    if [[ -f $record/stderr ]] &&
+       grep -Fxqm1 "FACTORY_PREPARED_VERIFIED $prepared_manifest:$prepared_revision:$prepared_config" "$record/stderr"; then
+      verified=true
+    fi
+    printf 'prepared_manifest=%s\nprepared_revision=%s\nprepared_config=%s\nprepared_verified=%s\n' \
+      "$prepared_manifest" "$prepared_revision" "$prepared_config" "$verified"
+  fi
 }
 
 output() {
@@ -199,17 +213,26 @@ if [[ $operation = start && $new = true ]]; then
   if [[ ! -e /run/factory-work ]]; then install -d -m 0700 -o root -g root /run/factory-work; fi
   [[ -d /run/factory-work && ! -L /run/factory-work && $(stat -c '%u:%g:%a' /run/factory-work) = 0:0:700 ]] || unknown
   mkdir -p -- "$record/work/repo" "$record/work/home"
+  git_dir=()
+  if [[ -n $prepared_manifest ]]; then
+    git_dir=(--separate-git-dir "$record/work/git")
+  fi
   env -i PATH=/usr/bin:/bin GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
-    git -C "$record/work/repo" -c init.defaultBranch=main init --quiet --template= --object-format=sha256
+    git -C "$record/work/repo" -c init.defaultBranch=main init --quiet --template= --object-format=sha256 "${git_dir[@]}"
   chown -R factoryworker:factoryworker -- "$record/work"
   install -m 0600 /dev/null "$record/stdout"
   install -m 0600 /dev/null "$record/stderr"
   remaining=$(( deadline - $(date +%s) ))
   (( remaining > 0 && remaining <= 600 )) || unknown
   workload=() native_options=() internal_limit=$limit task_limit=16
+  writable=/run/factory-work
   if [[ -n $profile ]]; then
     native_prepared || unknown
-    native_prepare
+    if [[ -n $prepared_manifest ]]; then
+      native_prepare_compiled || unknown
+    else
+      native_prepare
+    fi
     native_start_gate
     remaining=$(( deadline - $(date +%s) ))
     (( remaining > 0 && remaining <= 600 )) || unknown
@@ -218,9 +241,31 @@ if [[ $operation = start && $new = true ]]; then
     workload=(/bin/bash -c "$native_client" fixture "$deadline" "$port")
     native_options=(-p "JoinsNamespaceOf=$gate_unit" -p "BindsTo=$gate_unit" -p "After=$gate_unit"
       -p "BindReadOnlyPaths=$record/native.toml:/run/factory-work/codex-home/config.toml"
-      -p 'ReadOnlyPaths=/run/factory-work/repo /run/factory-work/instructions.md')
-    if [[ -d /etc/codex ]]; then
-      native_options+=(-p "BindReadOnlyPaths=$record/empty-system-config:/etc/codex")
+      -p 'ReadOnlyPaths=/run/factory-work/repo')
+    if [[ -n $prepared_manifest ]]; then
+      # The supported compiled layout is fixed. The mounts are verified inside
+      # the unit before the credential-free fixture binary starts.
+      # shellcheck disable=SC2154
+      workload=(/bin/bash -c "$native_client" fixture "$deadline" "$port" \
+        "$prepared_manifest" "$prepared_revision" "$prepared_config" "$record/work")
+      writable="/run/factory-work/home /run/factory-work/codex-home"
+      native_options+=(
+        -p "ReadOnlyPaths=/run/factory-work/git $record/work/repo $record/work/git"
+        -p "BindReadOnlyPaths=$record/work/git:/run/factory-work/git"
+        -p "BindReadOnlyPaths=$record/approved/instructions.md:/run/factory-work/instructions.md"
+        -p "BindReadOnlyPaths=$record/approved/skills:/run/factory-work/home/.agents/skills"
+        -p "BindReadOnlyPaths=$record/responder.py:/run/factory-work/verify-profile.py"
+        -p "BindReadOnlyPaths=$record/empty-system-config:/etc/codex"
+        -p "BindReadOnlyPaths=$record/empty-system-config:/.agents/skills"
+        -p "BindReadOnlyPaths=$record/empty-system-config:/run/.agents/skills"
+        -p "BindReadOnlyPaths=$record/empty-system-config:/run/factory-work/.agents/skills"
+        -p "BindReadOnlyPaths=$record/empty-system-config:/run/factory-work/repo/.agents/skills"
+        -p "BindReadOnlyPaths=$record/empty-system-config:/run/factory-work/repo/.codex")
+    else
+      native_options+=(-p 'ReadOnlyPaths=/run/factory-work/instructions.md')
+      if [[ -d /etc/codex ]]; then
+        native_options+=(-p "BindReadOnlyPaths=$record/empty-system-config:/etc/codex")
+      fi
     fi
     internal_limit=1048576
     task_limit=32
@@ -260,7 +305,7 @@ FIXTURE
     -p 'NoNewPrivileges=yes' -p 'PrivateNetwork=yes' -p 'PrivateTmp=yes' -p 'PrivateDevices=yes' \
     -p 'ProtectHome=yes' -p 'ProtectSystem=strict' -p 'ProtectControlGroups=yes' \
     -p 'InaccessiblePaths=-/run/dbus -/run/user' \
-    -p "BindPaths=$record/work:/run/factory-work" -p 'ReadWritePaths=/run/factory-work' \
+    -p "BindPaths=$record/work:/run/factory-work" -p "ReadWritePaths=$writable" \
     -p 'WorkingDirectory=/run/factory-work/repo' -p "LimitFSIZE=$internal_limit" -p 'LimitCORE=0' -p "TasksMax=$task_limit" \
     -p "StandardOutput=file:$record/stdout" -p "StandardError=file:$record/stderr" \
     "${native_options[@]}" \

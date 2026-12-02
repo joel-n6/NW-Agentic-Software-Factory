@@ -40,6 +40,7 @@ wire_api = "responses"
 supports_websockets = false
 request_max_retries = 0
 stream_max_retries = 0
+unbounded_connection_retries = false
 
 [features]
 unbounded_connection_retries = false
@@ -75,6 +76,28 @@ SKILL
   chmod -R a+rX "$record/work/repo/.agents" "$record/work/repo/AGENTS.md" "$record/work/instructions.md"
 }
 
+native_prepare_compiled() {
+  [[ -n ${prepared_payload:-} && ${#prepared_payload} -le 40000 ]] || return 1
+  printf '%s\n' "$native_responder" > "$record/responder.py"
+  chmod 0444 "$record/responder.py"
+  install -m 0755 -d "$record/empty-system-config"
+  install -d -m 0700 -o factoryworker -g factoryworker "$record/work/codex-home"
+  printf '%s' "$prepared_payload" | base64 --decode |
+    /usr/bin/python3 -I -B "$record/responder.py" stage "$record" "$prepared_manifest" "$prepared_revision" "$prepared_config" || return 1
+  unset prepared_payload
+  local repo=$record/work/repo
+  local git=(env -i PATH=/usr/bin:/bin GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_NO_REPLACE_OBJECTS=1
+    git -c "safe.directory=$repo" -c maintenance.auto=false -c core.hooksPath=/dev/null -C "$repo")
+  "${git[@]}" fetch --quiet --no-tags "$record/subject.bundle" HEAD || return 1
+  "${git[@]}" checkout --quiet --detach "$prepared_revision" || return 1
+  [[ $("${git[@]}" rev-parse --verify 'HEAD^{commit}') = "$prepared_revision" ]] || return 1
+  # Keep Git metadata in the separate directory and make the pointer valid
+  # inside the fixed guest namespace as well as at the administrative path.
+  printf 'gitdir: ../git\n' > "$repo/.git" || return 1
+  chown -R factoryworker:factoryworker "$repo" "$record/work/git" || return 1
+  ln "$record/approved/config.toml" "$record/native.toml" || return 1
+}
+
 native_start_gate() {
   systemd-run --quiet --unit "$gate_unit" --expand-environment=no \
     -p 'Type=exec' -p 'ExitType=cgroup' -p 'RemainAfterExit=yes' -p 'Restart=no' -p 'KillMode=control-group' \
@@ -96,10 +119,23 @@ native_client=$(cat <<'CLIENT'
 set -euo pipefail
 deadline=$1 port=$2
 [[ $(ls -1 /sys/class/net) = lo ]]
+provider=factory_fixture
+repo_check=(--skip-git-repo-check)
+if [[ $# = 6 ]]; then
+  /usr/bin/python3 -I -B /run/factory-work/verify-profile.py mounted "$3" "$4" "$5" "$6"
+  provider=factory_openai
+  repo_check=()
+fi
 now_us=${EPOCHREALTIME/./}
 remaining_us=$((deadline * 1000000 - now_us))
 (( remaining_us > 0 )) || exit 124
 printf -v clock '%d.%06ds' "$((remaining_us / 1000000))" "$((remaining_us % 1000000))"
-exec /usr/bin/timeout --kill-after=1s "$clock"     /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/run/factory-work/home     CODEX_HOME=/run/factory-work/codex-home CODEX_API_KEY=factory-synthetic-credential-only     /opt/factory/bin/codex exec --strict-config --ignore-rules --ephemeral --json     --sandbox read-only --skip-git-repo-check --cd /run/factory-work/repo     --model gpt-6.2-sol -c "model_providers.factory_fixture.base_url=\"http://127.0.0.1:$port/v1\""     'Reply with FACTORY_SMOKE_OK and nothing else.' </dev/null
+exec /usr/bin/timeout --kill-after=1s "$clock" \
+  /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/run/factory-work/home \
+  CODEX_HOME=/run/factory-work/codex-home CODEX_API_KEY=factory-synthetic-credential-only \
+  /opt/factory/bin/codex exec --strict-config --ignore-rules --ephemeral --json \
+  --sandbox read-only "${repo_check[@]}" --cd /run/factory-work/repo --model gpt-6.2-sol \
+  -c "model_providers.$provider.base_url=\"http://127.0.0.1:$port/v1\"" \
+  'Reply with FACTORY_SMOKE_OK and nothing else.' </dev/null
 CLIENT
 )

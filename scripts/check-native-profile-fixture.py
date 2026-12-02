@@ -1,10 +1,12 @@
 """Build two synthetic Git pins and compile a profile for one test launch."""
 
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+from uuid import uuid4
 
 CODEX_SHA256 = "873b852e63cd9f3b0fb7da3f7429c74ab5fd8a5b0fb84f8d227f517da031415a"
 HOOK = {"hooks": {"SessionStart": [{"hooks": [{
@@ -24,6 +26,7 @@ def make_fixture(directory, binary):
     environment = {
         "PATH": "/usr/bin:/bin", "HOME": str(directory), "GIT_CONFIG_GLOBAL": "/dev/null",
         "GIT_CONFIG_NOSYSTEM": "1", "GIT_NO_REPLACE_OBJECTS": "1",
+        "GIT_AUTHOR_DATE": "2026-01-01T00:00:00Z", "GIT_COMMITTER_DATE": "2026-01-01T00:00:00Z",
     }
 
     def run(*command):
@@ -62,7 +65,7 @@ def make_fixture(directory, binary):
     factory = make_repo("factory", "skills/factory")
     project = make_repo("project", ".factory/skills")
     launch = {
-        "scope": project["scope"], "run": {"workflow_id": "fixture", "run_id": "fixture"},
+        "scope": project["scope"], "run": {"workflow_id": "fixture", "run_id": uuid4().hex},
         "step_id": "build", "attempt_id": "one", "launch_id": "native-profile",
     }
     config = {
@@ -113,8 +116,34 @@ def check_receipt(bundle, receipt_path, control):
     print(json.dumps(receipt, sort_keys=True))
 
 
+def write_worker_request(bundle, doctor_path, output_path, delay):
+    manifest = json.loads((bundle / "manifest.json").read_text())
+    identity = json.loads(doctor_path.read_text())["identity"]
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    config = next(entry for entry in manifest["inputs"] if entry["path"] == "config.toml")
+
+    def stamp(value):
+        return value.isoformat().replace("+00:00", "Z")
+
+    request = {
+        "schema_version": 1, "ref": manifest["launch"], "kind": "codex-smoke-offline",
+        "runner_id": identity["runner_id"], "boot_id": identity["boot_id"],
+        "issued_at": stamp(now), "deadline": stamp(now + timedelta(seconds=75)),
+        "output_limit": 32768, "fixture_seconds": delay, "profile_sha256": identity["native_profile_sha256"],
+        "prepared_profile": {
+            "manifest_sha256": manifest["digest"], "subject_revision": manifest["subject_revision"],
+            "config_sha256": config["sha256"],
+        },
+    }
+    os.umask(0o077)
+    write(output_path, "launch.json", json.dumps(request))
+    write(output_path, "ref.json", json.dumps(manifest["launch"]))
+
+
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--check-receipt"]:
         check_receipt(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4] == "1")
+    elif sys.argv[1:2] == ["--worker-request"]:
+        write_worker_request(Path(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4]), int(sys.argv[5]))
     else:
         make_fixture(Path(sys.argv[1]).resolve(), sys.argv[2])
