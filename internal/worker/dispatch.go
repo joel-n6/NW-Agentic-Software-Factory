@@ -28,6 +28,12 @@ func (b DispatchBinding) Validate() error {
 // The caller may lock its own spend ledger inside admit. No worker operation
 // takes that ledger lock. A durable reservation won in admit remains booked.
 func (b DispatchBinding) WithDispatch(ctx context.Context, ref contracts.LaunchRef, profileSHA256 string, expires time.Time, admit func() error) error {
+	return b.WithProjectedDispatch(ctx, ref, profileSHA256, expires, nil, admit)
+}
+
+// WithProjectedDispatch independently checks an explicitly enrolled synthetic
+// public-task projection against the persisted worker intent.
+func (b DispatchBinding) WithProjectedDispatch(ctx context.Context, ref contracts.LaunchRef, profileSHA256 string, expires time.Time, task *contracts.PublicTaskBinding, admit func() error) error {
 	if err := b.Validate(); err != nil {
 		return err
 	}
@@ -61,6 +67,15 @@ func (b DispatchBinding) WithDispatch(ctx context.Context, ref contracts.LaunchR
 		(receipt.State != contracts.LaunchRunning && receipt.State != contracts.LaunchUnknown) ||
 		expires.After(in.Request.Deadline) || !time.Now().Before(expires) {
 		return contracts.Reject(contracts.CodeConflict, "worker launch no longer permits a model dispatch")
+	}
+	if (in.Request.PublicTask == nil) != (task == nil) {
+		return contracts.Reject(contracts.CodeConflict, "model dispatch requires its enrolled public task")
+	}
+	if task != nil {
+		actual, err := in.Request.PublicTask.Binding()
+		if err != nil || actual != *task {
+			return contracts.Reject(contracts.CodeConflict, "model dispatch public task differs from authorized worker intent")
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return err

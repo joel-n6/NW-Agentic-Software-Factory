@@ -158,3 +158,49 @@ The worker stages the reviewed `percent.py` blob in a separate read-only root. T
 The base and an off-by-one implementation fail. A different implementation passes. All three processes exit normally, and the synthetic repository's own passing check has no authority. Each receipt binds the observed output digest and verdict to the approved check, exact commit, managed decision and stop proof. A setup or uncertain outcome supplies no verification verdict. An exact retry returns the stored result. This check covers one Python function and one reviewed policy effect. The delivery loop and support for other runtimes, check definitions and writable workloads require their own qualification.
 
 The [scoped delivery fixture](delivery-fixture.md) connects this verifier to normal Temporal admission, a supervised proposal, bounded repair and local bundle handoff.
+
+## Verify a standalone Python CLI
+
+Set `python_check` in the separate credential-free verifier's private worker
+configuration. Pin the chosen file and cases before collecting a proposal.
+For example, a CLI that rounds up minutes can have these two cases.
+
+```json
+{
+  "python_check": {
+    "schema_version": 1,
+    "file": "tools/minutes.py",
+    "cases": [
+      {"args": ["--rounded"], "stdin": "61\n", "expected_stdout": "2\n", "expected_exit": 0},
+      {"args": ["--rounded"], "stdin": "invalid\n", "expected_stdout": "", "expected_exit": 2}
+    ]
+  }
+}
+```
+
+`factory-worker doctor` reports the check digest and measured runner identity.
+Use that digest and the same file in the exact verification request. The
+verifier reads the applied proposal and verifies the parent, candidate tree,
+one-file change and source hash. Changing the approved file or definition
+requires a fresh configuration and launch. Keep the original configuration to
+read or reconcile an existing launch.
+
+Each case starts a fresh Python 3.12 process in the existing isolated worker.
+Only the candidate file, its reviewed arguments and its input are staged.
+The wrapper captures up to 256 stdout bytes per case and the process exit
+status. Stderr is discarded. The host compares the captured observations with
+up to eight cases and supplies the verdict. The receipt contains a digest
+of the observed frames and verified stop evidence. A completed mismatch
+reports failed. Missing, malformed, timed-out or clipped observations
+supply no successful verification.
+
+Reproduce the credential-free check with the same disposable guest and local
+binaries as above:
+
+```sh
+python3 -I scripts/check-candidate-verifier.py "$lab" --python-cli
+```
+
+This profile supports one standalone standard-library script. Commands such as
+the factory's `scripts/check_docs.py` require other repository files, so they
+need a separate checked repository execution profile.

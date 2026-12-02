@@ -20,7 +20,7 @@ func Materialize(path string, bundle Bundle) (Manifest, error) {
 	if bundle.manifest.Digest == "" || len(bundle.files) < 2 {
 		return Manifest{}, contracts.Reject(contracts.CodeInvalid, "profile bundle must come from the compiler")
 	}
-	root, err := openOutputRoot(path)
+	root, err := OpenOutputRoot(path)
 	if err != nil {
 		return Manifest{}, err
 	}
@@ -109,7 +109,9 @@ func manifestBytes(manifest Manifest) ([]byte, error) {
 	return append(data, '\n'), nil
 }
 
-func openOutputRoot(path string) (*os.Root, error) {
+// OpenOutputRoot pins an existing private output directory outside repositories
+// and harness settings before the caller writes any profile or plan files.
+func OpenOutputRoot(path string) (*os.Root, error) {
 	path = filepath.Clean(path)
 	if !filepath.IsAbs(path) || path == string(filepath.Separator) {
 		return nil, contracts.Reject(contracts.CodeInvalid, "profile output requires an absolute private operator directory")

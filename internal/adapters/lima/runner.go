@@ -85,7 +85,10 @@ func ReviewedNativeProfileSHA256() string {
 	return contracts.SHA256([]byte(nativeRecipe + "\x00" + nativeResponder + "\x00reviewed-host-gateway-v1"))
 }
 
-func nativeProfileFor(synthetic, reviewed bool) string {
+func nativeProfileFor(synthetic, reviewed, publicTask bool, taskModel string) string {
+	if publicTask {
+		return PublicTaskNativeProfileFor(taskModel)
+	}
 	if reviewed {
 		return ReviewedNativeProfileSHA256()
 	}
@@ -101,9 +104,12 @@ type Runner struct {
 	NativeProfileSHA256 string
 	SyntheticGateway    bool
 	ReviewedGateway     bool
+	PublicTaskGateway   bool
+	PublicTaskModel     string
 	Prepared            *PreparedPayload
 	CandidateInput      string
 	VerificationSource  string
+	PythonCheck         *contracts.PythonCLICheck
 }
 
 // Identity is the observed host/guest tuple, excluding local paths and auth data.
@@ -121,21 +127,27 @@ type Identity struct {
 	NativeProfileSHA256 string `json:"native_profile_sha256,omitempty"`
 	SyntheticGateway    bool   `json:"synthetic_gateway,omitempty"`
 	ReviewedGateway     bool   `json:"reviewed_gateway,omitempty"`
+	PublicTaskGateway   bool   `json:"public_task_gateway,omitempty"`
+	PublicTaskModel     string `json:"public_task_model,omitempty"`
 }
 
 type transport struct {
 	path, home, instance, id, binaryDigest string
 	nativeProfile, recipe, startInput      string
 	syntheticGateway, reviewedGateway      bool
+	pythonCheck                            *contracts.PythonCLICheck
+	checkSHA256                            string
+	publicTaskGateway                      bool
+	publicTaskModel                        string
 	env                                    []string
 }
 
 func (i Identity) ExpectedNativeProfileSHA256() string {
-	return nativeProfileFor(i.SyntheticGateway, i.ReviewedGateway)
+	return nativeProfileFor(i.SyntheticGateway, i.ReviewedGateway, i.PublicTaskGateway, i.PublicTaskModel)
 }
 
 func (r Runner) ExpectedNativeProfileSHA256() string {
-	return nativeProfileFor(r.SyntheticGateway, r.ReviewedGateway)
+	return nativeProfileFor(r.SyntheticGateway, r.ReviewedGateway, r.PublicTaskGateway, r.PublicTaskModel)
 }
 
 func (r Runner) transport() (transport, error) {
@@ -177,18 +189,35 @@ func (r Runner) transport() (transport, error) {
 		}
 	}
 	recipe := guestRecipe
-	if r.SyntheticGateway && r.ReviewedGateway {
+	if r.PythonCheck != nil && (r.NativeProfileSHA256 != "" || r.SyntheticGateway || r.ReviewedGateway || r.PublicTaskGateway) {
+		return transport{}, contracts.Reject(contracts.CodeInvalid, "Python CLI check requires a dedicated credential-free runner")
+	}
+	if !gatewayModesValid(r.SyntheticGateway, r.ReviewedGateway, r.PublicTaskGateway) {
 		return transport{}, contracts.Reject(contracts.CodeInvalid, "select exactly one native gateway mode")
+	}
+	if !publicTaskModelValid(r.PublicTaskGateway, r.PublicTaskModel) {
+		return transport{}, contracts.Reject(contracts.CodeInvalid, "public task model requires its explicit synthetic gateway")
 	}
 	syntheticGateway := r.SyntheticGateway && r.NativeProfileSHA256 != ""
 	reviewedGateway := r.ReviewedGateway && r.NativeProfileSHA256 != ""
+	publicTaskGateway := r.PublicTaskGateway && r.NativeProfileSHA256 != ""
 	if r.NativeProfileSHA256 != "" {
-		if r.NativeProfileSHA256 != nativeProfileFor(syntheticGateway, reviewedGateway) {
+		if r.NativeProfileSHA256 != nativeProfileFor(syntheticGateway, reviewedGateway, publicTaskGateway, r.PublicTaskModel) {
 			return transport{}, contracts.Reject(contracts.CodeInvalid, "native smoke profile digest does not match this worker")
 		}
-		recipe = "native_gateway=" + strconv.FormatBool(syntheticGateway || reviewedGateway) + "\n" +
-			"native_reviewed_gateway=" + strconv.FormatBool(reviewedGateway) + "\n" +
-			"native_responder=$(cat <<'FACTORY_OFFLINE_PY'\n" + nativeResponder + "FACTORY_OFFLINE_PY\n)\n" + nativeRecipe + "\n" + recipe
+		script, responder := nativeRecipe, nativeResponder
+		if publicTaskGateway {
+			script, responder = publicTaskNativeRecipes(r.PublicTaskModel)
+		}
+		recipe = "native_gateway=" + strconv.FormatBool(syntheticGateway || reviewedGateway || publicTaskGateway) + "\n" +
+			"native_reviewed_gateway=" + strconv.FormatBool(reviewedGateway || publicTaskGateway) + "\n" +
+			"native_responder=$(cat <<'FACTORY_OFFLINE_PY'\n" + responder + "FACTORY_OFFLINE_PY\n)\n" + script + "\n" + recipe
+	} else if r.PythonCheck != nil {
+		var err error
+		recipe, err = renderPythonCheck(r.PythonCheck, recipe)
+		if err != nil {
+			return transport{}, err
+		}
 	} else {
 		inputs, _ := json.Marshal(candidateCheckDefinition.Inputs)
 		recipe = "candidate_check_inputs_b64=" + base64.StdEncoding.EncodeToString(inputs) + "\n" +
@@ -196,7 +225,8 @@ func (r Runner) transport() (transport, error) {
 	}
 	id := "lima-" + contracts.SHA256([]byte(home + "\x00" + r.Instance + "\x00" + binaryDigest + "\x00" + contracts.SHA256([]byte(recipe))))[:32]
 	return transport{path: path, home: home, instance: r.Instance, id: id, binaryDigest: binaryDigest,
-		nativeProfile: r.NativeProfileSHA256, recipe: recipe, syntheticGateway: syntheticGateway, reviewedGateway: reviewedGateway,
+		nativeProfile: r.NativeProfileSHA256, recipe: recipe, syntheticGateway: syntheticGateway, reviewedGateway: reviewedGateway, publicTaskGateway: publicTaskGateway, publicTaskModel: r.PublicTaskModel,
+		pythonCheck: r.PythonCheck, checkSHA256: r.ExpectedCandidateCheckSHA256(),
 		env: []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "HOME=" + hostHome, "LIMA_HOME=" + home}}, nil
 }
 
@@ -299,28 +329,41 @@ func (t transport) identity(ctx context.Context) (Identity, error) {
 	if !bootPattern.MatchString(values["boot_id"]) || values["guest"] != "ubuntu-24.04" || values["systemd"] != "255" ||
 		values["kernel"] == "" || values["git"] == "" || values["native_profile_sha256"] != t.nativeProfile ||
 		(values["synthetic_gateway"] == "true") != t.syntheticGateway ||
-		(values["reviewed_gateway"] == "true") != t.reviewedGateway {
+		(values["reviewed_gateway"] == "true") != (t.reviewedGateway || t.publicTaskGateway) {
 		return Identity{}, contracts.Reject(codeIncompatibleRunner, "guest did not report the prepared Ubuntu/systemd tuple")
 	}
 	return Identity{RunnerID: t.id, BootID: values["boot_id"], LimaVersion: limaVersion, LimaSHA256: t.binaryDigest, RecipeSHA256: contracts.SHA256([]byte(t.recipe)), GuestVersion: values["guest"],
 		GuestKernel: values["kernel"], SystemdVersion: values["systemd"], GitVersion: values["git"], CodexVersion: values["codex"],
-		NativeProfileSHA256: t.nativeProfile, SyntheticGateway: t.syntheticGateway, ReviewedGateway: t.reviewedGateway}, nil
+		NativeProfileSHA256: t.nativeProfile, SyntheticGateway: t.syntheticGateway, ReviewedGateway: t.reviewedGateway, PublicTaskGateway: t.publicTaskGateway, PublicTaskModel: t.publicTaskModel}, nil
 }
 
 // ValidateLaunchTransport requires a prepared profile and policy pin for the
 // relay. The supervisor checks the evaluated grant before dispatch.
 func (r Runner) ValidateLaunchTransport(request contracts.LaunchRequest) error {
-	if r.SyntheticGateway && r.ReviewedGateway {
+	check := request.Verification
+	if r.PythonCheck != nil && (check == nil || check.File != r.PythonCheck.File) ||
+		check != nil && (check.CheckSHA256 != r.ExpectedCandidateCheckSHA256() ||
+			(r.PythonCheck == nil && check.File != "")) {
+		return contracts.Reject(contracts.CodeConflict, "launch differs from the independently configured verifier")
+	}
+	if !gatewayModesValid(r.SyntheticGateway, r.ReviewedGateway, r.PublicTaskGateway) {
 		return contracts.Reject(contracts.CodeConflict, "native gateway modes are mutually exclusive")
 	}
+	if !publicTaskModelValid(r.PublicTaskGateway, r.PublicTaskModel) ||
+		(request.PublicTask != nil && r.PublicTaskModel != request.PublicTask.Model) {
+		return contracts.Reject(contracts.CodeConflict, "model differs from the installed public task gateway")
+	}
 	if (!r.SyntheticGateway && request.ProfileSHA256 == NativeProfileFor(true)) ||
-		(!r.ReviewedGateway && request.ProfileSHA256 == ReviewedNativeProfileSHA256()) {
+		(!r.ReviewedGateway && request.ProfileSHA256 == ReviewedNativeProfileSHA256()) ||
+		(!r.PublicTaskGateway && (request.ProfileSHA256 == PublicTaskNativeProfileSHA256() ||
+			request.ProfileSHA256 == PublicTaskNativeProfileFor(contracts.PublicTaskLunaModel))) {
 		return contracts.Reject(contracts.CodeConflict, "gateway profile requires the explicit operator transport selection")
 	}
-	if (request.Kind == contracts.KindReviewedCodex) != r.ReviewedGateway {
+	if (request.Kind == contracts.KindReviewedCodex) != r.ReviewedGateway ||
+		(request.Kind == contracts.KindPublicTaskCodex) != r.PublicTaskGateway {
 		return contracts.Reject(contracts.CodeConflict, "reviewed Responses launch requires the corresponding measured transport")
 	}
-	if (r.SyntheticGateway || r.ReviewedGateway) && (!contracts.IsNativeKind(request.Kind) || request.Prepared == nil ||
+	if (r.SyntheticGateway || r.ReviewedGateway || r.PublicTaskGateway) && (!contracts.IsNativeKind(request.Kind) || request.Prepared == nil ||
 		request.PolicySHA256 == "" || request.ProfileSHA256 != r.ExpectedNativeProfileSHA256() ||
 		r.NativeProfileSHA256 != request.ProfileSHA256) {
 		return contracts.Reject(contracts.CodeConflict, "gateway requires its pinned prepared profile and managed launch policy")
@@ -349,11 +392,17 @@ func (r Runner) operation(ctx context.Context, operation string, launch contract
 		return contracts.RunnerObservation{}, err
 	}
 	if operation == "start" && launch.Request.Prepared != nil {
+		if !PreparedModelMatches(launch.Request.Prepared.ConfigSHA256, launch.Request.NativeModel()) {
+			return contracts.RunnerObservation{}, contracts.Reject(contracts.CodeConflict, "prepared config differs from the authorized native model")
+		}
 		input, err := preparedInput(launch.Request.Prepared, r.Prepared)
 		if err != nil {
 			return contracts.RunnerObservation{}, err
 		}
 		t.startInput = input
+		if task := launch.Request.PublicTask; task != nil {
+			t.startInput += "public_task_prompt=" + base64.StdEncoding.EncodeToString([]byte(task.Prompt())) + "\n"
+		}
 	}
 	if operation == "start" && launch.Request.Kind == contracts.KindCandidateEdit {
 		if r.CandidateInput != contracts.CandidateFixtureBase {
@@ -415,14 +464,18 @@ func (t transport) operation(ctx context.Context, operation string, launch contr
 		args = append(args, "candidate-edit")
 	}
 	if check := request.Verification; check != nil {
-		if t.nativeProfile != "" || check.CheckSHA256 != CandidateCheckSHA256() {
+		if t.nativeProfile != "" || check.CheckSHA256 != t.checkSHA256 {
 			return contracts.RunnerObservation{}, contracts.Reject(contracts.CodeConflict, "verification requires the exact credential-free check recipe")
 		}
 		digest, err := contracts.Digest(check)
 		if err != nil {
 			return contracts.RunnerObservation{}, err
 		}
-		args = append(args, "candidate-check", digest, check.SourceSHA256, contracts.SHA256([]byte(candidateCheckSource)))
+		source := candidateCheckSource
+		if t.pythonCheck != nil {
+			source = pythonCheckSource
+		}
+		args = append(args, "candidate-check", digest, check.SourceSHA256, contracts.SHA256([]byte(source)))
 	}
 	if p := request.Prepared; p != nil {
 		if _, ok := preparedFixtures[p.SubjectRevision]; !ok {
@@ -435,10 +488,14 @@ func (t transport) operation(ctx context.Context, operation string, launch contr
 	if err != nil {
 		return contracts.RunnerObservation{}, err
 	}
-	return observation(launch, values, time.Now().UTC())
+	return observationForCheck(launch, values, time.Now().UTC(), t.pythonCheck)
 }
 
 func observation(launch contracts.LaunchInvocation, values map[string]string, now time.Time) (contracts.RunnerObservation, error) {
+	return observationForCheck(launch, values, now, nil)
+}
+
+func observationForCheck(launch contracts.LaunchInvocation, values map[string]string, now time.Time, definition *contracts.PythonCLICheck) (contracts.RunnerObservation, error) {
 	o := contracts.RunnerObservation{Ref: launch.Request.Ref, RequestDigest: launch.RequestDigest, RunnerID: launch.Request.RunnerID,
 		BootID: launch.Request.BootID, UnitName: launch.UnitName, State: contracts.LaunchUnknown, ObservedAt: now,
 		Output: contracts.OutputSummary{Status: contracts.OutputUnknown}}
@@ -488,13 +545,38 @@ func observation(launch contracts.LaunchInvocation, values map[string]string, no
 	} else if values["candidate_workspace_absent"] != "" || values["candidate_result_sha256"] != "" || values["candidate_result_base64"] != "" {
 		return o, errors.New("guest returned incomplete candidate workspace evidence")
 	}
-	if encoded, present := values["candidate_check_output"]; present {
-		data, err := base64.StdEncoding.Strict().DecodeString(encoded)
-		if err != nil || len(data) > 128 {
+	encoded, present := values["candidate_check_output"]
+	if definition != nil {
+		if present {
+			return o, errors.New("guest returned legacy observations for a configured Python CLI check")
+		}
+		present = values["candidate_check_binding"] != ""
+	}
+	if present {
+		var data []byte
+		var err error
+		limit := 128
+		if definition == nil {
+			data, err = base64.StdEncoding.Strict().DecodeString(encoded)
+		} else {
+			limit = contracts.MaxPythonObservation
+			chunks := (base64.StdEncoding.EncodedLen(limit) + 199) / 200
+			data, err = decodeWireChunks(values, "candidate_cli_output_", chunks)
+		}
+		if err != nil || len(data) > limit {
 			return o, errors.New("guest returned malformed candidate observations")
 		}
+		matches := false
+		if definition == nil {
+			matches = matchesCandidateCheck(data)
+		} else {
+			matches, err = matchesPythonCheck(data, definition)
+			if err != nil {
+				return o, err
+			}
+		}
 		verdict := "failed"
-		if matchesCandidateCheck(data) {
+		if matches {
 			verdict = "passed"
 		}
 		o.Verification = &contracts.CandidateCheckResult{BindingSHA256: values["candidate_check_binding"],
@@ -508,6 +590,7 @@ func observation(launch contracts.LaunchInvocation, values map[string]string, no
 		}
 		o.Native = &contracts.NativeObservation{ProfileSHA256: values["profile_sha256"], CompanionUnit: values["companion_unit"],
 			CompanionInvocationID: companion, CompanionAbsent: absent == "true"}
+		proposal := contracts.IsProposalKind(launch.Request.Kind)
 		if launch.Request.Prepared != nil {
 			verified := values["prepared_verified"]
 			if verified != "true" && verified != "false" {
@@ -518,15 +601,14 @@ func observation(launch contracts.LaunchInvocation, values map[string]string, no
 				ConfigSHA256: values["prepared_config"],
 			}
 			o.Native.FilesVerified = verified == "true"
-			readback, err := nativeReadback(values, launch.Request.ProfileSHA256 == NativeProfileFor(true) || launch.Request.ProfileSHA256 == ReviewedNativeProfileSHA256())
+			readback, err := nativeReadback(values, launch.Request.ProfileSHA256 == NativeProfileFor(true) || proposal)
 			if err != nil {
 				return o, err
 			}
 			o.Native.EffectiveProfile = readback
 		}
-		reviewed := launch.Request.ProfileSHA256 == ReviewedNativeProfileSHA256()
 		if id := values["native_provider_request_id"]; id != "" {
-			if !reviewed || o.Native.EffectiveProfile == nil {
+			if !proposal || o.Native.EffectiveProfile == nil {
 				return o, errors.New("unexpected reviewed provider result")
 			}
 			artifact, err := decodeWireChunks(values, "native_artifact_", 55)
@@ -557,7 +639,7 @@ func observation(launch contracts.LaunchInvocation, values map[string]string, no
 			o.Native.ProviderResult = result
 		}
 		if artifact := values["native_artifact_sha256"]; artifact != "" {
-			if reviewed || artifact != contracts.SHA256([]byte("FACTORY_SMOKE_OK")) ||
+			if proposal || artifact != contracts.SHA256([]byte("FACTORY_SMOKE_OK")) ||
 				(o.Native.Prepared != nil && o.Native.EffectiveProfile == nil) {
 				return o, errors.New("guest returned an unexpected synthetic artifact or missing effective profile")
 			}

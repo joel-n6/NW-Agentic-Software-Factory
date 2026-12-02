@@ -27,7 +27,7 @@ func Compile(req Request, packet resolved.Packet) (Bundle, error) {
 		!contracts.IsDigest(req.PolicySHA256) || !opaque(req.SubjectRevision) {
 		return Bundle{}, contracts.Reject(contracts.CodeInvalid, "unsupported profile version, harness pin, policy digest, or subject revision")
 	}
-	if req.Model != CodexModel || req.ModelRoute != ModelResponsesHTTP || req.MCPRoute != MCPDisabled {
+	if (req.Model != CodexModel && req.Model != contracts.PublicTaskLunaModel) || req.ModelRoute != ModelResponsesHTTP || req.MCPRoute != MCPDisabled {
 		return Bundle{}, contracts.Reject(contracts.CodeInvalid, "unsupported model, model route, or MCP route")
 	}
 	capabilities, err := compileCapabilities(req.RequiredCapabilities, req.OptionalCapabilities)
@@ -47,7 +47,7 @@ func Compile(req Request, packet resolved.Packet) (Bundle, error) {
 		return Bundle{}, err
 	}
 	files = append(files,
-		file{path: "config.toml", content: codexConfig},
+		file{path: "config.toml", content: codexConfig(req.Model)},
 		file{path: "instructions.md", content: packet.Role.Instructions},
 	)
 	slices.SortFunc(files, func(a, b file) int { return cmp.Compare(a.path, b.path) })
@@ -63,9 +63,9 @@ func Compile(req Request, packet resolved.Packet) (Bundle, error) {
 		WorktreeAccess: packet.Role.WorktreeAccess, Capabilities: capabilities, Skills: skills, Inputs: inputs,
 		ModelRoute: ModelRoute{
 			ID: ModelResponsesHTTP, Protocol: "openai-responses", Transport: "https",
-			AuthMode: "api-key", Upstream: upstream, Model: CodexModel,
+			AuthMode: "api-key", Upstream: upstream, Model: req.Model,
 		},
-		MCPRoute: MCPDisabled, Layout: nativeLayout(),
+		MCPRoute: MCPDisabled, Layout: nativeLayout(req.Model),
 		NativeQualification: "unverified",
 	}
 	manifest.Digest, err = contracts.Digest(manifest)
@@ -205,7 +205,8 @@ func validCitation(c resolved.Citation) bool {
 
 const upstream = "https://api.openai.com/v1"
 
-var codexConfig = fmt.Sprintf(`forced_login_method = "api"
+func codexConfig(model string) string {
+	return fmt.Sprintf(`forced_login_method = "api"
 cli_auth_credentials_store = "ephemeral"
 model = "%s"
 model_provider = "factory_openai"
@@ -255,9 +256,10 @@ ignore_default_excludes = false
 PATH = "/usr/bin:/bin"
 HOME = "%s"
 LC_ALL = "C"
-`, CodexModel, workspace, repo, upstream, userHome)
+`, model, workspace, repo, upstream, userHome)
+}
 
-func nativeLayout() Layout {
+func nativeLayout(model string) Layout {
 	return Layout{
 		Home: userHome, CodexHome: codexHome, WorkingDirectory: repo,
 		ReadOnlyMounts: []Mount{
@@ -268,6 +270,6 @@ func nativeLayout() Layout {
 		MaskPaths: []string{"/etc/codex", "/.agents/skills", "/run/.agents/skills",
 			workspace + "/.agents/skills", repo + "/.agents/skills", repo + "/.codex"},
 		RequiredExecOptions: []string{"--strict-config", "--ignore-rules", "--ephemeral", "--json",
-			"--cd", repo, "--model", CodexModel},
+			"--cd", repo, "--model", model},
 	}
 }

@@ -50,7 +50,18 @@ func (f PreparedInputs) Open(ctx context.Context, request contracts.LaunchReques
 	if manifest.Launch != request.Ref || expected != *request.Prepared {
 		return nil, contracts.Reject(contracts.CodeConflict, "reviewed profile does not match the requested launch and base")
 	}
-	layoutSHA, err := contracts.Digest(manifest.Layout)
+	model := request.NativeModel()
+	layout := manifest.Layout
+	options := layout.RequiredExecOptions
+	if manifest.ModelRoute.Model != model || len(options) == 0 || options[len(options)-1] != model ||
+		!lima.PreparedModelMatches(expected.ConfigSHA256, model) {
+		return nil, contracts.Reject(contracts.CodeConflict, "compiled model differs from the authorized native model")
+	}
+	if model != contracts.CodexSmokeModel {
+		layout.RequiredExecOptions = append([]string(nil), options...)
+		layout.RequiredExecOptions[len(options)-1] = contracts.CodexSmokeModel
+	}
+	layoutSHA, err := contracts.Digest(layout)
 	if err != nil {
 		return nil, err
 	}

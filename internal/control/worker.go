@@ -45,7 +45,7 @@ func (c *Controller) ServeWithWorker(ctx context.Context, cfg lima.WorkerConfig)
 	if err := cfg.Validate(); err != nil {
 		return err
 	}
-	if e.Worker == nil || cfg.NativeProfileSHA256 != "" || (cfg.SyntheticGateway || cfg.ReviewedGateway) {
+	if e.Worker == nil || cfg.NativeProfileSHA256 != "" || (cfg.SyntheticGateway || cfg.ReviewedGateway || cfg.PublicTaskGateway) {
 		return contracts.Reject(contracts.CodeConflict, "managed fixture requires an enrolled deterministic worker")
 	}
 	if err := lima.SeparateStateRoots(cfg.StateRoot, e.EvidenceRoot); err != nil {
@@ -87,6 +87,7 @@ func (c *Controller) ServeDelivery(ctx context.Context, configSHA256 string, run
 	}
 	return c.serve(ctx, activities.ProcessFixture{}, activities.Delivery{
 		Runner: runner, Scope: e.Scope, BaseRevision: e.BaseRevision, ConfigSHA256: configSHA256,
+		File: e.Delivery.File, TaskSHA256: e.Delivery.TaskSHA256,
 	})
 }
 
