@@ -286,6 +286,14 @@ func (t transport) operation(ctx context.Context, operation string, launch contr
 		return contracts.RunnerObservation{}, errors.New("Lima invocation differs from the validated launch contract")
 	}
 	if operation == "start" {
+		if request.PolicySHA256 != "" {
+			if launch.Authorization == nil {
+				return contracts.RunnerObservation{}, contracts.Reject(contracts.CodeInvalid, "managed Lima launch requires its persisted authorization")
+			}
+			if err := launch.Authorization.Validate(launch.RequestDigest, request.PolicySHA256); err != nil {
+				return contracts.RunnerObservation{}, err
+			}
+		}
 		id, err := t.identity(ctx)
 		if err != nil {
 			return contracts.RunnerObservation{}, err

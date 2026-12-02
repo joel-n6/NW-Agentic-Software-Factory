@@ -9,6 +9,8 @@ CONTRACTS = f"{MODULE}/internal/contracts"
 WORKFLOWS = f"{MODULE}/internal/workflows"
 CONTEXT = f"{MODULE}/internal/context"
 PROFILES = f"{MODULE}/internal/profiles"
+POLICY = f"{MODULE}/internal/policy"
+LAUNCH_POLICY = f"{MODULE}/internal/control/launchpolicy"
 JSONINPUT = f"{MODULE}/internal/jsoninput"
 BEADS = f"{MODULE}/internal/adapters/beads"
 WORKER = f"{MODULE}/internal/worker"
@@ -34,6 +36,10 @@ CONTEXT_IMPORTS = CONTRACT_IMPORTS | {
 PROFILES_IMPORTS = CONTRACT_IMPORTS | {
     CONTEXT, CONTRACTS, JSONINPUT, "cmp", "context", "io", "io/fs", "os", "path/filepath", "syscall",
 }
+POLICY_IMPORTS = CONTRACT_IMPORTS | {
+    CONTRACTS, "context", "embed", "github.com/open-policy-agent/opa/v1/ast",
+    "github.com/open-policy-agent/opa/v1/rego",
+}
 JSONINPUT_IMPORTS = CONTRACT_IMPORTS | {CONTRACTS, "io", "os", "golang.org/x/sys/unix"}
 BEADS_IMPORTS = CONTRACT_IMPORTS | {
     CONTRACTS, JSONINPUT, "context", "encoding/json/jsontext", "encoding/json/v2",
@@ -50,6 +56,8 @@ LIMA_IMPORTS = CONTRACT_IMPORTS | {
 
 
 def allowed_imports(package):
+    if package == LAUNCH_POLICY:
+        return {CONTRACTS, LIMA, POLICY, PROFILES, "context", "time"}
     if package == CONTRACTS or package.startswith(f"{CONTRACTS}/"):
         return CONTRACT_IMPORTS
     if package == WORKFLOWS or package.startswith(f"{WORKFLOWS}/"):
@@ -58,6 +66,8 @@ def allowed_imports(package):
         return CONTEXT_IMPORTS
     if package == PROFILES or package.startswith(f"{PROFILES}/"):
         return PROFILES_IMPORTS
+    if package == POLICY or package.startswith(f"{POLICY}/"):
+        return POLICY_IMPORTS
     if package == JSONINPUT or package.startswith(f"{JSONINPUT}/"):
         return JSONINPUT_IMPORTS
     if package == BEADS or package.startswith(f"{BEADS}/"):
@@ -89,7 +99,7 @@ def main():
         if allowed is not None:
             checked.add(package)
             failures.extend(f"{package} imports {path}" for path in imports if path not in allowed)
-    failures.extend(f"Required package was not checked: {package}" for package in {CONTRACTS, WORKFLOWS, CONTEXT, JSONINPUT, BEADS, WORKER, LIMA, PROFILES} - checked)
+    failures.extend(f"Required package was not checked: {package}" for package in {CONTRACTS, WORKFLOWS, CONTEXT, JSONINPUT, BEADS, WORKER, LIMA, PROFILES, POLICY, LAUNCH_POLICY} - checked)
     if failures:
         print("Go import boundary errors:", *sorted(failures), sep="\n", file=sys.stderr)
         return 1

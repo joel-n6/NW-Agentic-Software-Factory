@@ -20,7 +20,7 @@ def write(base, name, text):
     path.write_text(text)
 
 
-def make_fixture(directory, binary):
+def make_fixture(directory, binary, policy_sha256='a' * 64):
     os.umask(0o077)
     directory.mkdir(mode=0o700)
     environment = {
@@ -74,7 +74,7 @@ def make_fixture(directory, binary):
                     "factory": factory, "repositories": [project]},
         "profile": {
             "schema_version": 1, "profile_revision": 1, "launch": launch, "harness_version": "0.173.0",
-            "harness_sha256": CODEX_SHA256, "policy_sha256": "a" * 64, "model": "gpt-6.2-sol",
+            "harness_sha256": CODEX_SHA256, "policy_sha256": policy_sha256, "model": "gpt-6.2-sol",
             "model_route": "openai-responses-http", "mcp_route": "disabled",
             "required_capabilities": ["model-http", "scoped-skills", "role-instructions", "ambient-masks", "mcp-disabled"],
         },
@@ -118,7 +118,9 @@ def check_receipt(bundle, receipt_path, control):
 
 def write_worker_request(bundle, doctor_path, output_path, delay):
     manifest = json.loads((bundle / "manifest.json").read_text())
-    identity = json.loads(doctor_path.read_text())["identity"]
+    doctor = json.loads(doctor_path.read_text())
+    identity = doctor["identity"]
+    managed = manifest["policy_sha256"] == doctor.get("available_policy_sha256")
     now = datetime.now(timezone.utc).replace(microsecond=0)
     config = next(entry for entry in manifest["inputs"] if entry["path"] == "config.toml")
 
@@ -128,7 +130,7 @@ def write_worker_request(bundle, doctor_path, output_path, delay):
     request = {
         "schema_version": 1, "ref": manifest["launch"], "kind": "codex-smoke-offline",
         "runner_id": identity["runner_id"], "boot_id": identity["boot_id"],
-        "issued_at": stamp(now), "deadline": stamp(now + timedelta(seconds=75)),
+        "issued_at": stamp(now), "deadline": stamp(now + timedelta(seconds=300 if managed else 75)),
         "output_limit": 32768, "fixture_seconds": delay, "profile_sha256": identity["native_profile_sha256"],
         "prepared_profile": {
             "manifest_sha256": manifest["digest"], "subject_revision": manifest["subject_revision"],
@@ -136,6 +138,8 @@ def write_worker_request(bundle, doctor_path, output_path, delay):
         },
     }
     os.umask(0o077)
+    if managed:
+        request["policy_sha256"] = manifest["policy_sha256"]
     write(output_path, "launch.json", json.dumps(request))
     write(output_path, "ref.json", json.dumps(manifest["launch"]))
 
@@ -145,5 +149,8 @@ if __name__ == "__main__":
         check_receipt(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4] == "1")
     elif sys.argv[1:2] == ["--worker-request"]:
         write_worker_request(Path(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4]), int(sys.argv[5]))
+    elif sys.argv[1:2] == ["--managed"]:
+        digest = json.loads(Path(sys.argv[4]).read_text())["available_policy_sha256"]
+        make_fixture(Path(sys.argv[2]).resolve(), sys.argv[3], digest)
     else:
         make_fixture(Path(sys.argv[1]).resolve(), sys.argv[2])

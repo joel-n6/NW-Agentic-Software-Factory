@@ -30,7 +30,10 @@ type Service struct {
 	// CapacitySHA256 requires the exact enrolled policy for every fresh launch.
 	// Recovery of an existing launch uses its verified, immutable identity.
 	CapacitySHA256 string
-	now            func() time.Time
+	// Authorize decides a fresh managed launch after Prepare. Reconciliation
+	// uses the durable authorization for the original request.
+	Authorize func(context.Context, contracts.LaunchRequest) (*contracts.LaunchAuthorization, error)
+	now       func() time.Time
 }
 
 func (s Service) clock() time.Time {
@@ -56,7 +59,7 @@ func (s Service) Start(ctx context.Context, request contracts.LaunchRequest) (co
 	if now.Before(request.IssuedAt) {
 		return contracts.LaunchReceipt{}, contracts.Reject(contracts.CodeInvalid, "launch issuance is in the future")
 	}
-	if s.Prepare != nil || !now.Before(request.Deadline) {
+	if s.Prepare != nil || s.Authorize != nil || request.PolicySHA256 != "" || !now.Before(request.Deadline) {
 		// The scoped journal, when present, is the launch authority even if
 		// local preparation inputs are unavailable or the deadline has passed.
 		j, err := openJournal(ctx, s.Root, request.Ref)
@@ -72,23 +75,28 @@ func (s Service) Start(ctx context.Context, request contracts.LaunchRequest) (co
 			return contracts.LaunchReceipt{}, contracts.Reject(contracts.CodeExpired, "launch deadline passed before admission")
 		}
 		preparing, stop := context.WithDeadline(ctx, request.Deadline)
-		err = s.Prepare(preparing, request)
-		stop()
-		if err != nil {
+		if err := s.prepareFresh(preparing, &in); err != nil {
+			stop()
 			return contracts.LaunchReceipt{}, err
 		}
+		interrupted := preparing.Err()
+		stop()
 		now = s.clock()
 		if !now.Before(request.Deadline) {
-			return contracts.LaunchReceipt{}, contracts.Reject(contracts.CodeExpired, "launch deadline passed during preparation")
+			return contracts.LaunchReceipt{}, contracts.Reject(contracts.CodeExpired, "launch deadline passed during preparation or authorization")
 		}
-		if err := ctx.Err(); err != nil {
-			return contracts.LaunchReceipt{}, contracts.WithCause(contracts.CodeUnknown, "launch preparation was interrupted", err)
+		if interrupted != nil {
+			return contracts.LaunchReceipt{}, contracts.WithCause(contracts.CodeUnknown, "launch preparation or authorization was interrupted", interrupted)
 		}
 	}
 	r := contracts.LaunchReceipt{
 		SchemaVersion: contracts.Version, Ref: request.Ref, RequestDigest: in.RequestDigest,
 		RunnerID: request.RunnerID, BootID: request.BootID, UnitName: in.UnitName,
 		State: contracts.LaunchPending, CheckedAt: now, Deadline: request.Deadline, LeaseOccupied: true,
+	}
+	if in.Authorization != nil {
+		authorization := *in.Authorization
+		r.Authorization = &authorization
 	}
 	j, err := s.reserveStart(ctx, in, r)
 	if err != nil {
@@ -105,6 +113,37 @@ func (s Service) Start(ctx context.Context, request contracts.LaunchRequest) (co
 	}
 	observation, err := s.Runner.Start(start, in)
 	return s.record(j, in, r, observation, err != nil)
+}
+
+func (s Service) prepareFresh(ctx context.Context, in *contracts.LaunchInvocation) error {
+	request := in.Request
+	if (s.Authorize != nil) != (request.PolicySHA256 != "") {
+		return contracts.Reject(contracts.CodeInvalid, "fresh managed launches require both a policy digest and an authorizer")
+	}
+	if s.Prepare != nil {
+		if err := s.Prepare(ctx, request); err != nil {
+			return err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return contracts.WithCause(contracts.CodeUnknown, "launch preparation was interrupted", err)
+	}
+	if s.Authorize == nil {
+		return nil
+	}
+	authorization, err := s.Authorize(ctx, request)
+	if err != nil {
+		return err
+	}
+	if authorization == nil {
+		return contracts.Reject(contracts.CodeInvalid, "managed launch authorizer returned no allow decision")
+	}
+	if err := authorization.Validate(in.RequestDigest, request.PolicySHA256); err != nil {
+		return err
+	}
+	decision := *authorization
+	in.Authorization = &decision
+	return nil
 }
 
 func (s Service) retry(ctx context.Context, j *journal, wanted contracts.LaunchInvocation) (contracts.LaunchReceipt, error) {
