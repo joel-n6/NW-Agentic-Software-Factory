@@ -74,8 +74,10 @@ Status includes the artifact's relative path, size, and SHA-256. Evidence lookup
 
 Use a fresh disposable fixture and the same pinned Temporal server when
 testing [installed ownership](adr/0012-installation-writable-repository-ownership.md).
-Build both binaries from the same reviewed checkout. Before starting a
-poller, create one empty private installation root outside every Git checkout.
+Build both binaries from the same reviewed checkout. The installer checks
+the daemon package and its installed-worker protocol before copying it.
+Before starting a poller, create one empty private installation root outside
+every Git checkout.
 
 ```sh
 install_root="$(cd "$run_dir" && pwd -P)/installation"

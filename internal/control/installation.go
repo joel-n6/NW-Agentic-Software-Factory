@@ -1,9 +1,11 @@
 package control
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"debug/buildinfo"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -20,12 +22,15 @@ import (
 )
 
 const (
-	registryName = "writable-ownership.json"
-	registryLock = "writable-ownership.lock"
-	maxClaims    = 64
-	maxBinary    = 512 << 20
-	installedGit = "/usr/bin/git"
+	registryName         = "writable-ownership.json"
+	registryLock         = "writable-ownership.lock"
+	maxClaims            = 64
+	maxBinary            = 512 << 20
+	installedGit         = "/usr/bin/git"
+	factoryDaemonPackage = "github.com/joel-n6/NW-Agentic-Software-Factory/cmd/factoryd"
 )
+
+const DaemonInstallationProtocol = "nw-agentic-software-factory/installation-daemon/v1"
 
 type Installation struct {
 	ID       string `json:"installation_id"`
@@ -83,6 +88,15 @@ func Install(ctx context.Context, root, daemon string) (Installation, error) {
 	if !filepath.IsAbs(daemon) {
 		return result, contracts.Reject(contracts.CodeInvalid, "factoryd binary must have an absolute path")
 	}
+	binary, info, err := openReleaseBinary(daemon)
+	if err != nil {
+		return result, err
+	}
+	err = verifyDaemon(binary, info.Size())
+	binary.Close()
+	if err != nil {
+		return result, err
+	}
 	if _, err := gitWith(ctx, installedGit, root, "rev-parse", "--git-dir"); err == nil {
 		return result, contracts.Reject(contracts.CodeInvalid, "install outside Git repositories")
 	}
@@ -116,16 +130,48 @@ func Install(ctx context.Context, root, daemon string) (Installation, error) {
 	return result, saveRegistry(dir, lock, ownershipRegistry{contracts.Version, result.ID, []repositoryOwner{}})
 }
 
+func openReleaseBinary(path string) (*os.File, os.FileInfo, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o100 == 0 || info.Size() <= 0 || info.Size() > maxBinary {
+		f.Close()
+		return nil, nil, contracts.Reject(contracts.CodeInvalid, "release binary must be a bounded regular executable")
+	}
+	return f, info, nil
+}
+
+// Verify the local daemon build without running a caller-selected executable.
+// The package and protocol distinguish an older raw factoryd from this release.
+func verifyDaemon(binary *os.File, size int64) error {
+	incompatible := contracts.Reject(contracts.CodeInvalid, "factoryd must be a compatible installation-aware release binary")
+	info, err := buildinfo.Read(binary)
+	if err != nil || info.Path != factoryDaemonPackage {
+		return incompatible
+	}
+	marker := []byte(DaemonInstallationProtocol)
+	const block = 64 << 10
+	chunk := make([]byte, block+len(marker)-1)
+	for off := int64(0); off < size; off += block {
+		n, err := binary.ReadAt(chunk, off)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return incompatible
+		}
+		if bytes.Contains(chunk[:n], marker) {
+			return nil
+		}
+	}
+	return incompatible
+}
+
 func (i Installation) installBinary(root *os.Root, name, source string) error {
-	f, err := os.OpenFile(source, os.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW, 0)
+	f, info, err := openReleaseBinary(source)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o100 == 0 || info.Size() <= 0 || info.Size() > maxBinary {
-		return contracts.Reject(contracts.CodeInvalid, "release binary must be a bounded regular executable")
-	}
 	temp := "bin/.copy-" + rand.Text()
 	out, err := root.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_EXCL|unix.O_NOFOLLOW, 0o500)
 	if err != nil {
@@ -139,6 +185,17 @@ func (i Installation) installBinary(root *os.Root, name, source string) error {
 	}
 	if n != info.Size() {
 		return contracts.Reject(contracts.CodeInvalid, "release binary size changed while copying")
+	}
+	if name == "factoryd" {
+		binary, err := root.Open(temp)
+		if err != nil {
+			return err
+		}
+		err = verifyDaemon(binary, n)
+		binary.Close()
+		if err != nil {
+			return err
+		}
 	}
 	path := name + "-" + i.ID + "-" + hex.EncodeToString(hash.Sum(nil))
 	if err := root.Rename(temp, "bin/"+path); err != nil {

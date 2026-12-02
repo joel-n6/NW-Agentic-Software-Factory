@@ -116,3 +116,23 @@ func TestLegacyReceiptAndHistoryCannotUseInstalledEnrollment(t *testing.T) {
 	_, err = c.verifyEnrollment(t.Context(), receipt)
 	expectCode(t, err, contracts.CodeConflict)
 }
+
+func TestInstallRejectsUnrelatedExecutableBeforeWritingState(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = Install(t.Context(), root, executable)
+	expectCode(t, err, contracts.CodeInvalid)
+	files, err := os.ReadDir(root)
+	if err != nil || len(files) != 0 {
+		t.Fatalf("incompatible daemon initialized private state: %v, %v", files, err)
+	}
+}

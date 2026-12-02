@@ -20,6 +20,10 @@ import (
 )
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--installation-protocol" {
+		fmt.Println(control.DaemonInstallationProtocol)
+		return
+	}
 	flags := flag.NewFlagSet("factoryd", flag.ContinueOnError)
 	path := flags.String("enrollment", "", "trusted fixture enrollment JSON")
 	workerConfig := flags.String("worker-config", "", "operator configuration for the enrolled deterministic worker")
