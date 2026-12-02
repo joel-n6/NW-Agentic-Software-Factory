@@ -1,10 +1,10 @@
 # Gateways and portable factory capabilities
 
-**Status: Accepted optional-profile direction; researched 2026-12-01.** No gateway or harness route has been implemented or qualified by this project. This evaluation informs [ADR-0007](adr/0007-independent-gateways.md), [ADR-0008](adr/0008-versioned-harness-profiles.md), and the [implementation plan](implementation-plan.md).
+**Status: Accepted direction for the first live route and independent gateway profiles.** The credential-free Codex fixture is implemented. Live routes remain unqualified. [ADR-0011](adr/0011-gateway-first-live-qualification.md) This evaluation informs [ADR-0007](adr/0007-independent-gateways.md), [ADR-0008](adr/0008-versioned-harness-profiles.md), and the [implementation plan](implementation-plan.md).
 
 ## Recommendation
 
-Adopt one logical model gateway and one logical MCP gateway in an optional managed deployment profile. Bring their contracts and small qualification pilots into Phase 2, after the first working fixture. Keep Temporal responsible for durable work. A gateway routes and governs requests; it does not replace task admission, worker supervision, review, or reconciliation.
+Qualify one model gateway route as the first live path in F22. Keep the MCP pilot, optional direct access and shared gateway rollout separate. The local synthetic fixture runs without a gateway. Keep Temporal responsible for durable work. A gateway routes and governs requests; it does not replace task admission, worker supervision, review, or reconciliation.
 
 Evaluate **Agentgateway** first for both profiles. Reusing its standalone engine could avoid maintaining two gateway products. Run model and tool traffic in separate processes or containers with separate credentials, policies, network access, administration, and failure handling. No Kubernetes installation is required for this evaluation. Agentgateway is Apache-2.0 and documents native model routes and MCP authorization. These are reasons to test it, not evidence that the factory's required behavior already works. [Repository and license](https://github.com/agentgateway/agentgateway) · [Standalone documentation](https://agentgateway.dev/docs/standalone/latest/documentation/)
 
@@ -36,7 +36,19 @@ For every route, pin the harness and gateway versions, protocol, authentication 
 
 Explicitly reject unapproved HTTP methods and paths, upstreams, model IDs, and endpoint overrides. Agentgateway's simplified `llm` routing can forward unmatched paths through passthrough. Use explicit route matches and prove default denial instead of copying a permissive integration example. Opaque passthrough does not apply request-body LLM guardrails; use it only when the required route/model policy is independently enforceable. No arbitrary catch-all proxy is part of this design. [Routing](https://agentgateway.dev/docs/standalone/latest/documentation/llm/about/) · [Passthrough](https://agentgateway.dev/docs/standalone/latest/llm/api-types/passthrough/)
 
-The pilot compares direct and gateway requests with the same synthetic conversation: required headers, tool-call/result IDs, tool errors, streaming termination, partial output, timeouts, rate limits, cancellation and usage/cache fields. Retry ownership must be explicit so gateway, harness, and workflow retries do not multiply. No silent model/provider failover inside an attempt. Model changes become attributable new attempts. Observed provider cost may still be estimated or unknown; gateway counters do not replace core local limits or F20's later shared reservations, and do not prove a hard billing cap.
+Replay the same synthetic conversation at the gateway and reference upstream to check headers, tool-call/result IDs, error shape, streaming, partial output, timeouts, rate limits, cancellation and usage/cache fields. Pin one retry owner. Retrying a worker or Activity cannot implicitly send another billable request. A model change starts a new, attributable attempt. An unavailable route fails closed.
+
+### Pre-dispatch spend admission
+
+Use the smallest enforceable reservation mechanism at the gateway or an independently enforced boundary in front of its upstream dispatch. Pin the effective route, priced dimensions, pricing basis and conservative maximum charge for the exact request. Enforce bounds on billable input and output, including enabled ancillary costs. Deny request classes without a provable maximum.
+
+Use a dedicated spend pool or prove every charge-capable path in the authorized pool shares one reservation ledger. Persist the reservation atomically before sending upstream. Confirmed spend plus open and unresolved reserves plus the proposed maximum must fit under the authorized cap across all concurrent requests, launches and attempts in the pool. An exact replay reconciles the original dispatch and reservation. Each retry that could incur another charge needs fresh coverage. Deny dispatch when budget state is unknown or the ledger has an unresolved restore gap. Expiry, cancellation, lost responses and missing usage retain the conservative amount pending independent reconciliation.
+
+Agentgateway documents response-time charging for per-key budgets. The request that crosses the threshold can finish, and a response without the required usage unit incurs no budget charge. That behavior makes those counters insufficient for F22's admission policy. [Agentgateway budget behavior](https://agentgateway.dev/docs/standalone/latest/documentation/llm/cost-controls/budget-limits/#how-per-key-budgets-work)
+
+Prove races at the cap, retry, restart, denial, cancellation, unknown usage and ambiguous completion with a synthetic upstream before the approved paid trial. Record an independently verified native result and correlate supervisor, gateway and upstream request evidence. Reconcile the charge or retain its conservative reservation. F20 covers broader cross-host quotas.
+
+F30 separately qualifies a direct transport if it can enforce the same bounds and scoped worker authority. A mediated result supplies evidence for its mediated route.
 
 ## MCP gateway: an approved tool boundary
 
@@ -74,8 +86,9 @@ F29 can add Backstage's existing catalog relation API. F25 evaluates bounded mul
 | --- | --- | --- |
 | First prerequisite | F01/F02: prove one durable fixture | Phase 1 remains unchanged |
 | High | F04/F21: two skill scopes and versioned route/configuration contracts | Phase 2, required core boundaries |
-| High, opt-in pilots | F22: model gateway; F23: read-only MCP gateway | Phase 2 after isolated workers and policy; independent pilots |
+| High, first live route | F22: spend-enforcing model gateway | After the credential-free supervisor, isolated policy and recovery |
+| Independent pilots | F23: read-only MCP gateway; F30: direct access | Each earns an explicit opt-in qualification |
 | Normal | F12: second native harness on one host; F24: shared profiles across qualified harnesses/hosts, canary/revocation/recovery | Phase 5; gate shared-profile claims |
 | Low, evidence-driven | F25: bounded context relation experiment | Phase 6; no graph-database commitment |
 
-Phase 2 gateway entries are evaluation and profile work that can run alongside the core. They do not become prerequisites of F11's gateway-free core release. F24 is required before claiming a shared managed gateway deployment; it does not block ordinary provider qualification or unrelated optional profiles. The public plan distinguishes implementation completion from passing a supported-route qualification. No paid gateway license, hosted gateway subscription, or Kubernetes dependency is required. The deterministic fixture needs no provider credentials; the F22 live API route can incur provider charges, and GitHub publication qualification uses scoped GitHub credentials.
+F11 requires one qualified live route. F22 is the first planned qualification. F30 can satisfy the same live-route gate on independent evidence. F23 and F24 gate their own support claims. The deterministic fixture needs no provider credentials. The F22 live trial may incur approved provider charges. GitHub draft qualification uses separate scoped credentials. No paid gateway license, hosted subscription or Kubernetes deployment is a first-route requirement.

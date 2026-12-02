@@ -23,7 +23,7 @@
       "dependsOn": [
         "M1"
       ],
-      "acceptance": "One pinned native route passes supervised execution and policy checks. Two disposable repositories make progress within and across projects, including cancellation and recovery. The local capability gate is independent of optional model and MCP pilots.",
+      "acceptance": "A pinned credential-free native supervisor passes lifecycle and policy checks. Two disposable repositories make progress within and across projects, including cancellation and recovery.",
       "issueKeys": [
         "F03",
         "F04",
@@ -32,7 +32,8 @@
         "F08",
         "F26",
         "F22",
-        "F23"
+        "F23",
+        "F30"
       ]
     },
     {
@@ -53,7 +54,7 @@
       "dependsOn": [
         "M2"
       ],
-      "acceptance": "F11 qualifies native intake, real local delivery, Git bundle handoff, optional draft publication and recovery. F27 separately proves a live code change in the factory, a protected human merge, and activation of a compatible artifact built from that revision before a second application can enroll.",
+      "acceptance": "F11 qualifies native intake, a reviewed live task through one qualified route, Git bundle handoff, optional draft publication and recovery. F27 separately proves a live code change in the factory, a protected human merge, and activation of a compatible artifact built from that revision before a second application can enroll.",
       "issueKeys": [
         "F18",
         "F09",
@@ -136,18 +137,18 @@
     },
     {
       "key": "F03",
-      "title": "Implement the worker lifecycle and one native CLI",
+      "title": "Implement the credential-free worker lifecycle and one native CLI",
       "milestone": "M2",
       "dependsOn": [
         "F02"
       ],
-      "scope": "Implement the supervisor on one macOS arm64 host with a Lima Linux guest as the first execution candidate. Start with a deterministic fake adapter, then integrate non-interactive Codex CLI (codex exec) using a direct OpenAI API-key route in a trusted disposable fixture. Pin the exact host, guest, toolchain, harness binary, provider/model and auth tuple. Apply F05 before using the live harness on untrusted candidate input.",
+      "scope": "Implement the native supervisor on macOS arm64 with a Lima Linux guest. Exercise a deterministic process and pinned non-interactive Codex CLI against a trusted local synthetic responder. This supplies the worker prerequisite for the independent managed and direct live qualifications.",
       "acceptance": [
-        "Launch and supervise a deterministic process and an API-key Codex smoke run on the selected tuple. Capture structured results, heartbeat, output bounds, exit status, deadlines and a cancellation request. Record model identity and usage as unknown when the route cannot establish them.",
-        "The supported runner separates writable source and Git metadata, native configuration, homes and caches. Its fixture has no host checkout, controller installation or publication credentials.",
-        "Readiness checks report runner and toolchain compatibility, setup failure and missing auth separately before spending inference budget. The deterministic smoke requires no provider credentials."
+        "Launch and supervise the deterministic process and a keyless Codex turn. Capture structured results, heartbeat, output bounds, exit status, deadlines, cancellation and verified process absence.",
+        "Pin the exact host, guest, toolchain and harness tuple. The supported fixture separates source and Git metadata, native configuration, homes and caches. It has no host checkout, controller installation or publication credentials.",
+        "Readiness distinguishes compatibility, setup and credential state. The deterministic and native synthetic paths run without provider credentials or paid inference."
       ],
-      "description": "Implement the supervisor on one macOS arm64 host with a Lima Linux guest as the first execution candidate. Start with a deterministic fake adapter, then integrate non-interactive Codex CLI (codex exec) using a direct OpenAI API-key route in a trusted disposable fixture. Pin the exact host, guest, toolchain, harness binary, provider/model and auth tuple. Apply F05 before using the live harness on untrusted candidate input.\n\nAcceptance criteria\n\n- Launch and supervise a deterministic process and an API-key Codex smoke run on the selected tuple. Capture structured results, heartbeat, output bounds, exit status, deadlines and a cancellation request. Record model identity and usage as unknown when the route cannot establish them.\n- The supported runner separates writable source and Git metadata, native configuration, homes and caches. Its fixture has no host checkout, controller installation or publication credentials.\n- Readiness checks report runner and toolchain compatibility, setup failure and missing auth separately before spending inference budget. The deterministic smoke requires no provider credentials.",
+      "description": "Implement the native supervisor on macOS arm64 with a Lima Linux guest. Exercise a deterministic process and pinned non-interactive Codex CLI against a trusted local synthetic responder. This supplies the worker prerequisite for the independent managed and direct live qualifications.\n\nAcceptance criteria\n\n- Launch and supervise the deterministic process and a keyless Codex turn. Capture structured results, heartbeat, output bounds, exit status, deadlines, cancellation and verified process absence.\n- Pin the exact host, guest, toolchain and harness tuple. The supported fixture separates source and Git metadata, native configuration, homes and caches. It has no host checkout, controller installation or publication credentials.\n- Readiness distinguishes compatibility, setup and credential state. The deterministic and native synthetic paths run without provider credentials or paid inference.",
       "priority": "high",
       "implementationStatus": "in_progress",
       "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/12",
@@ -202,13 +203,13 @@
         "F04",
         "F21"
       ],
-      "scope": "Embed OPA in the Go controller. Bind policy decisions to trusted project, repository, role, execution, tool, route and write facts, and enforce the result outside the model. Persist single-host capacity reservations across restarts without an extra service. A selected gateway profile requires its exact routes and refuses fallback.",
+      "scope": "Embed OPA in the Go controller. Bind policy decisions to trusted project, repository, role, execution, tool, route and write facts, and enforce the result outside the model. Persist single-host capacity reservations across restarts without an extra service. A selected gateway profile requires its exact routes and refuses fallback. Qualify the core controls with a credential-free fixture. F22 and F30 qualify their actual paid-route credentials and egress boundaries.",
       "acceptance": [
         "Deny out-of-scope files, tools, egress, credentials, evidence and effect targets through the actual runner and controller. Legitimate work can finish. Workers lack publisher, task mutation and Temporal/storage administration access.",
         "Enforce configured local project and host concurrency under racing submissions, bounded execution and retry counts. Hold capacity conservatively for unconfirmed launches. Mark unknown usage honestly and apply the selected budget policy.",
-        "Test inherited settings, native plugins and local tool discovery, startup hooks, shell egress and candidate writes against the actual enforced profile. Reject disallowed settings before process start or credential exposure. An unavailable selected route fails closed."
+        "Test inherited settings, native plugins and local tool discovery, startup hooks, shell egress and candidate writes against the actual enforced profile. Reject disallowed settings before process start or credential exposure. Test selected-route refusal and lack of bypass with a synthetic route; live enforcement requires evidence from the selected route qualification."
       ],
-      "description": "Embed OPA in the Go controller. Bind policy decisions to trusted project, repository, role, execution, tool, route and write facts, and enforce the result outside the model. Persist single-host capacity reservations across restarts without an extra service. A selected gateway profile requires its exact routes and refuses fallback.\n\nAcceptance criteria\n\n- Deny out-of-scope files, tools, egress, credentials, evidence and effect targets through the actual runner and controller. Legitimate work can finish. Workers lack publisher, task mutation and Temporal/storage administration access.\n- Enforce configured local project and host concurrency under racing submissions, bounded execution and retry counts. Hold capacity conservatively for unconfirmed launches. Mark unknown usage honestly and apply the selected budget policy.\n- Test inherited settings, native plugins and local tool discovery, startup hooks, shell egress and candidate writes against the actual enforced profile. Reject disallowed settings before process start or credential exposure. An unavailable selected route fails closed.",
+      "description": "Embed OPA in the Go controller. Bind policy decisions to trusted project, repository, role, execution, tool, route and write facts, and enforce the result outside the model. Persist single-host capacity reservations across restarts without an extra service. A selected gateway profile requires its exact routes and refuses fallback. Qualify the core controls with a credential-free fixture. F22 and F30 qualify their actual paid-route credentials and egress boundaries.\n\nAcceptance criteria\n\n- Deny out-of-scope files, tools, egress, credentials, evidence and effect targets through the actual runner and controller. Legitimate work can finish. Workers lack publisher, task mutation and Temporal/storage administration access.\n- Enforce configured local project and host concurrency under racing submissions, bounded execution and retry counts. Hold capacity conservatively for unconfirmed launches. Mark unknown usage honestly and apply the selected budget policy.\n- Test inherited settings, native plugins and local tool discovery, startup hooks, shell egress and candidate writes against the actual enforced profile. Reject disallowed settings before process start or credential exposure. Test selected-route refusal and lack of bypass with a synthetic route; live enforcement requires evidence from the selected route qualification.",
       "priority": "high",
       "implementationStatus": "in_progress",
       "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/20",
@@ -254,21 +255,25 @@
     },
     {
       "key": "F22",
-      "title": "Pilot the optional native-protocol model gateway",
+      "title": "Qualify the first live route through a spend-enforcing model gateway",
       "milestone": "M2",
       "priority": "high",
       "dependsOn": [
+        "F03",
         "F05",
+        "F08",
         "F21"
       ],
-      "scope": "Evaluate a pinned open-source Agentgateway release as a separately scoped model proxy. Compare its required routes with direct synthetic requests and qualify one real API-key harness route. Keep LiteLLM core as fallback if essential native semantics fail. Do not add a mandatory gateway dependency to the core.",
+      "scope": "Qualify one live Codex Responses HTTP API-key route on the supervised worker through a pinned, separately scoped open-source model gateway. Start with Agentgateway; assess LiteLLM core if an essential requirement fails. This is the first planned live-route qualification for F11. The credential-free fixture remains standalone.",
       "acceptance": [
-        "Record the exact engine/license/distribution and harness/model/protocol/auth tuple. Preserve native request and stream semantics, required headers, tool-call/result/error identity, termination, cache and usage fields; mark unknown usage and mutable model aliases honestly.",
-        "Explicitly deny unapproved HTTP methods and unmatched paths, arbitrary upstreams, unapproved models and worker endpoint overrides. Prove verified run/project/attempt attribution and separate upstream credentials; opaque forwarding is allowed only with independently proven required route/model enforcement.",
-        "Cover timeout, partial stream, 429, cancellation and route outage. Document retry ownership; no silent provider/model failover or direct bypass. Codex Responses HTTP and WebSocket, required auxiliary endpoints, and subscription forwarding have separate qualification outcomes.",
-        "A deterministic no-key fixture remains usable with no proxy installed. The pilot supports only the tested tuple; F24 gates a shared managed deployment claim."
+        "Record exact engine, license, harness, model, protocol and auth pins. Preserve native request and stream semantics and independently verify requested and observed model identity, result and route correlation. Separately qualify additional transports, endpoints or subscription modes.",
+        "Enforce verified project, run, attempt and launch attribution, an exact endpoint and model allowlist, tightly scoped worker auth, separate upstream credentials and deny-by-default egress. Prove that unauthorized methods, paths, models, upstreams and worker overrides fail closed. No direct bypass or silent failover.",
+        "Durably and atomically reserve a provable worst-case charge against a shared hard cap before each paid dispatch. Pin the approved prices, enabled billable dimensions, request bounds and retry owner. Count confirmed spend and open or unknown reservations across concurrent requests and attempts. Retry only against new proven coverage when another charge is possible. Reconcile ambiguous outcomes without releasing unresolved reserves or reporting zero usage.",
+        "Fault-test races at the cap, retry and duplicate dispatch, restart, timeout, partial stream, 429, cancellation, outage and unknown usage with a synthetic upstream. Then record an independently verified native result and correlated gateway and upstream evidence for one approved paid experiment, including observed charges or the conservative retained reservation. A passing pilot covers only the exact tuple; F24 separately gates shared operation."
       ],
-      "description": "Evaluate a pinned open-source Agentgateway release as a separately scoped model proxy. Compare its required routes with direct synthetic requests and qualify one real API-key harness route. Keep LiteLLM core as fallback if essential native semantics fail. Do not add a mandatory gateway dependency to the core.\n\nAcceptance criteria\n\n- Record the exact engine/license/distribution and harness/model/protocol/auth tuple. Preserve native request and stream semantics, required headers, tool-call/result/error identity, termination, cache and usage fields; mark unknown usage and mutable model aliases honestly.\n- Explicitly deny unapproved HTTP methods and unmatched paths, arbitrary upstreams, unapproved models and worker endpoint overrides. Prove verified run/project/attempt attribution and separate upstream credentials; opaque forwarding is allowed only with independently proven required route/model enforcement.\n- Cover timeout, partial stream, 429, cancellation and route outage. Document retry ownership; no silent provider/model failover or direct bypass. Codex Responses HTTP and WebSocket, required auxiliary endpoints, and subscription forwarding have separate qualification outcomes.\n- A deterministic no-key fixture remains usable with no proxy installed. The pilot supports only the tested tuple; F24 gates a shared managed deployment claim."
+      "description": "Qualify one live Codex Responses HTTP API-key route on the supervised worker through a pinned, separately scoped open-source model gateway. Start with Agentgateway; assess LiteLLM core if an essential requirement fails. This is the first planned live-route qualification for F11. The credential-free fixture remains standalone.\n\nAcceptance criteria\n\n- Record exact engine, license, harness, model, protocol and auth pins. Preserve native request and stream semantics and independently verify requested and observed model identity, result and route correlation. Separately qualify additional transports, endpoints or subscription modes.\n- Enforce verified project, run, attempt and launch attribution, an exact endpoint and model allowlist, tightly scoped worker auth, separate upstream credentials and deny-by-default egress. Prove that unauthorized methods, paths, models, upstreams and worker overrides fail closed. No direct bypass or silent failover.\n- Durably and atomically reserve a provable worst-case charge against a shared hard cap before each paid dispatch. Pin the approved prices, enabled billable dimensions, request bounds and retry owner. Count confirmed spend and open or unknown reservations across concurrent requests and attempts. Retry only against new proven coverage when another charge is possible. Reconcile ambiguous outcomes without releasing unresolved reserves or reporting zero usage.\n- Fault-test races at the cap, retry and duplicate dispatch, restart, timeout, partial stream, 429, cancellation, outage and unknown usage with a synthetic upstream. Then record an independently verified native result and correlated gateway and upstream evidence for one approved paid experiment, including observed charges or the conservative retained reservation. A passing pilot covers only the exact tuple; F24 separately gates shared operation.",
+      "evidence": "docs/gateway-evaluation.md",
+      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/28"
     },
     {
       "key": "F23",
@@ -287,6 +292,27 @@
         "Outage or denial fails closed. Local stdio/native tools remain separately controlled. Gateway-mediated tools cannot publish, merge or close Beads; mutating SaaS capabilities require later dedicated authority and reconciliation qualification. The core fixture needs no gateway."
       ],
       "description": "Evaluate the same pinned Agentgateway engine in a separate tool-proxy process with one synthetic read-only Streamable HTTP upstream and a fixed enrolled resource. Use reviewed tool manifests, scoped identities and explicit activation. Consider ContextForge if essential registry or enforcement needs cannot be met.\n\nAcceptance criteria\n\n- Discovery filters and every invocation enforce reviewed server/tool identity, authenticated caller and current role/project policy, including cached discovery. Pin and test client/gateway/upstream protocol versions and schema drift.\n- Reject wrong-audience, expired or revoked credentials and unapproved upstreams. Use separate upstream auth or a supported audience-bound exchange; never generic inbound-token passthrough. Redacted audit binds requests to trusted run/attempt identity; raw tool arguments/results are omitted by default.\n- Try another repository/resource, missing argument and malformed argument. The upstream has a fixed enrolled resource or an independently tested argument-aware boundary. Evaluate native route-level authorization or MCP expression guardrails before building one; recognize HTTP denial and MCP isError results. Tool-name allowlists and private-repo token scope alone cannot authorize a general resource selector.\n- Outage or denial fails closed. Local stdio/native tools remain separately controlled. Gateway-mediated tools cannot publish, merge or close Beads; mutating SaaS capabilities require later dedicated authority and reconciliation qualification. The core fixture needs no gateway."
+    },
+    {
+      "key": "F30",
+      "title": "Qualify optional direct native provider access",
+      "milestone": "M2",
+      "priority": "normal",
+      "dependsOn": [
+        "F03",
+        "F05",
+        "F08",
+        "F21"
+      ],
+      "scope": "Evaluate one pinned direct Codex Responses HTTP API-key tuple independently of F22. Qualify only that direct route on its own reproducible evidence.",
+      "acceptance": [
+        "Prove exact harness, transport, model, credential scope, per-launch attribution and direct provider egress enforcement under the supervisor. Verify a native result independently and reconcile cancellation, retry and unknown outcomes.",
+        "Before paid dispatch, demonstrate enforceable maximum billable request and retry bounds plus hard aggregate admission for the explicitly authorized spend. Unknown usage remains reserved. Separate provider counters, alerts or mediated test results cannot satisfy the direct qualification.",
+        "Publish the exact tested tuple and limitations. If the direct path cannot enforce the bounds or keep scope, leave it unqualified. A passing F30 qualification can supply the F11 live route."
+      ],
+      "evidence": "docs/gateway-evaluation.md",
+      "description": "Evaluate one pinned direct Codex Responses HTTP API-key tuple independently of F22. Qualify only that direct route on its own reproducible evidence.\n\nAcceptance criteria\n\n- Prove exact harness, transport, model, credential scope, per-launch attribution and direct provider egress enforcement under the supervisor. Verify a native result independently and reconcile cancellation, retry and unknown outcomes.\n- Before paid dispatch, demonstrate enforceable maximum billable request and retry bounds plus hard aggregate admission for the explicitly authorized spend. Unknown usage remains reserved. Separate provider counters, alerts or mediated test results cannot satisfy the direct qualification.\n- Publish the exact tested tuple and limitations. If the direct path cannot enforce the bounds or keep scope, leave it unqualified. A passing F30 qualification can supply the F11 live route.",
+      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/29"
     },
     {
       "key": "F06",
@@ -366,15 +392,19 @@
         "F18",
         "F26"
       ],
-      "scope": "Qualify one persistent local installation with a clean install and readiness check, native task intake, CLI operations, Git bundle handoff, optional draft publishing, and recovery. Publish a pinned support matrix, restore instructions and baseline measurements, with no external task source required.",
+      "requiresOneOf": [
+        "F22",
+        "F30"
+      ],
+      "scope": "Qualify one persistent local installation and document its pinned support matrix, readiness, native task intake, CLI operations, Git bundle handoff, optional draft publishing and recovery. The alpha requires one qualified live route. F22 is the first planned path and F30 can independently meet the same release criterion. No external task source is required.",
       "acceptance": [
-        "A new operator installs the pinned artifact, enrolls a disposable public fixture using a trusted execution profile, runs doctor, and completes a bounded live builder/reviewer task with independent verification and exact-candidate handoff. A separate public fake-worker quickstart needs no provider, tracker or GitHub credentials.",
+        "A new operator installs the pinned artifact, enrolls a disposable public fixture and uses one qualified live route to complete a bounded builder/reviewer task. Verify the exact candidate independently and hand off a verifiable Git bundle. The launch uses scoped credentials and fails closed when its selected route is unavailable. The separate public fake-worker quickstart needs no provider, tracker or GitHub credentials.",
         "List queued, running, waiting for input/checks, failed, quarantined and handed-off runs with reason, age or deadline, candidate identity, scoped evidence and permitted next action. Exercise authenticated local clarification, continuation, cancellation, reconciliation and redacted export through an owner-only Unix socket with OS-resolved identity. Verify another local account cannot control the installation.",
         "Validate Temporal/PostgreSQL backup, restart, recovery and restore on two disposable repositories. A restore gap or missing admission lineage quarantines affected automated work. Record install steps, resource use and operating effort to test the Temporal choice.",
         "Record a small public task comparison against manual single-agent work. Include failed and abandoned runs, rework, elapsed time, operator minutes and cost per accepted outcome where observable. Mark missing usage and costs as unknown.",
         "Document evidence retention/deletion, enrollment and release support. The standalone alpha has no automatic merge or external task closure. F27 independently gates application adoption."
       ],
-      "description": "Qualify one persistent local installation with a clean install and readiness check, native task intake, CLI operations, Git bundle handoff, optional draft publishing, and recovery. Publish a pinned support matrix, restore instructions and baseline measurements, with no external task source required.\n\nAcceptance criteria\n\n- A new operator installs the pinned artifact, enrolls a disposable public fixture using a trusted execution profile, runs doctor, and completes a bounded live builder/reviewer task with independent verification and exact-candidate handoff. A separate public fake-worker quickstart needs no provider, tracker or GitHub credentials.\n- List queued, running, waiting for input/checks, failed, quarantined and handed-off runs with reason, age or deadline, candidate identity, scoped evidence and permitted next action. Exercise authenticated local clarification, continuation, cancellation, reconciliation and redacted export through an owner-only Unix socket with OS-resolved identity. Verify another local account cannot control the installation.\n- Validate Temporal/PostgreSQL backup, restart, recovery and restore on two disposable repositories. A restore gap or missing admission lineage quarantines affected automated work. Record install steps, resource use and operating effort to test the Temporal choice.\n- Record a small public task comparison against manual single-agent work. Include failed and abandoned runs, rework, elapsed time, operator minutes and cost per accepted outcome where observable. Mark missing usage and costs as unknown.\n- Document evidence retention/deletion, enrollment and release support. The standalone alpha has no automatic merge or external task closure. F27 independently gates application adoption."
+      "description": "Qualify one persistent local installation and document its pinned support matrix, readiness, native task intake, CLI operations, Git bundle handoff, optional draft publishing and recovery. The alpha requires one qualified live route. F22 is the first planned path and F30 can independently meet the same release criterion. No external task source is required.\n\nAcceptance criteria\n\n- A new operator installs the pinned artifact, enrolls a disposable public fixture and uses one qualified live route to complete a bounded builder/reviewer task. Verify the exact candidate independently and hand off a verifiable Git bundle. The launch uses scoped credentials and fails closed when its selected route is unavailable. The separate public fake-worker quickstart needs no provider, tracker or GitHub credentials.\n- List queued, running, waiting for input/checks, failed, quarantined and handed-off runs with reason, age or deadline, candidate identity, scoped evidence and permitted next action. Exercise authenticated local clarification, continuation, cancellation, reconciliation and redacted export through an owner-only Unix socket with OS-resolved identity. Verify another local account cannot control the installation.\n- Validate Temporal/PostgreSQL backup, restart, recovery and restore on two disposable repositories. A restore gap or missing admission lineage quarantines affected automated work. Record install steps, resource use and operating effort to test the Temporal choice.\n- Record a small public task comparison against manual single-agent work. Include failed and abandoned runs, rework, elapsed time, operator minutes and cost per accepted outcome where observable. Mark missing usage and costs as unknown.\n- Document evidence retention/deletion, enrollment and release support. The standalone alpha has no automatic merge or external task closure. F27 independently gates application adoption."
     },
     {
       "key": "F27",
@@ -468,13 +498,13 @@
         "F08",
         "F11"
       ],
-      "scope": "Reconcile acquisition, release and usage across worker hosts and retries. Prove racing requests cannot exceed configured concurrency and that missing provider billing data does not look like zero.",
+      "scope": "Reconcile acquisition, release and usage across worker hosts and retries. Prove racing requests cannot exceed configured concurrency and that missing provider billing data does not look like zero. F22 owns the single-route hard spend reservation evidence for the first live qualification.",
       "acceptance": [
         "Durable reservation starts, renewals, releases and reconciliations are idempotent by launch and cap project and provider concurrency across hosts and Activity retries.",
         "Inject conflicting acquisition, lost completion, retries and unknown usage. Count unresolved launches conservatively and distinguish hard time/concurrency bounds from estimated or unknowable provider cost.",
         "Exercise distinct project reservations and the shared provider cap with colliding source-local task IDs. A project at its own cap cannot block another while shared capacity remains; cancellation or release cannot modify another project reservation."
       ],
-      "description": "Reconcile acquisition, release and usage across worker hosts and retries. Prove racing requests cannot exceed configured concurrency and that missing provider billing data does not look like zero.\n\nAcceptance criteria\n\n- Durable reservation starts, renewals, releases and reconciliations are idempotent by launch and cap project and provider concurrency across hosts and Activity retries.\n- Inject conflicting acquisition, lost completion, retries and unknown usage. Count unresolved launches conservatively and distinguish hard time/concurrency bounds from estimated or unknowable provider cost.\n- Exercise distinct project reservations and the shared provider cap with colliding source-local task IDs. A project at its own cap cannot block another while shared capacity remains; cancellation or release cannot modify another project reservation."
+      "description": "Reconcile acquisition, release and usage across worker hosts and retries. Prove racing requests cannot exceed configured concurrency and that missing provider billing data does not look like zero. F22 owns the single-route hard spend reservation evidence for the first live qualification.\n\nAcceptance criteria\n\n- Durable reservation starts, renewals, releases and reconciliations are idempotent by launch and cap project and provider concurrency across hosts and Activity retries.\n- Inject conflicting acquisition, lost completion, retries and unknown usage. Count unresolved launches conservatively and distinguish hard time/concurrency bounds from estimated or unknowable provider cost.\n- Exercise distinct project reservations and the shared provider cap with colliding source-local task IDs. A project at its own cap cannot block another while shared capacity remains; cancellation or release cannot modify another project reservation."
     },
     {
       "key": "F13",

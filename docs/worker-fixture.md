@@ -1,6 +1,6 @@
 # Isolated worker fixture
 
-The F03 worker runs a deterministic process and an optional keyless Codex smoke inside a dedicated Lima guest. Its operator CLI records launch intent before dispatch, reports bounded evidence, and preserves uncertainty across retries. Temporal can [supervise a deterministic launch](#run-through-native-admission) across controller restarts. Live provider supervision, broader writable-task isolation and full concurrent repository qualification remain open.
+The F03 worker runs a deterministic process and an optional keyless Codex smoke inside a dedicated Lima guest. Its operator CLI records launch intent before dispatch, reports bounded evidence, and preserves uncertainty across retries. Temporal can [supervise a deterministic launch](#run-through-native-admission) across controller restarts. Live provider access, broader writable-task isolation and full concurrent repository qualification remain open. F22 tracks gateway-mediated live access and F30 tracks direct access. [Live route decision](adr/0011-gateway-first-live-qualification.md)
 
 The supported experiment uses one macOS arm64 host, Lima 2.2.1 with VZ, and the pinned Ubuntu 24.04 arm64 image in [the guest profile](../deploy/local/worker-lima.yaml). The observed host was macOS 27.2.1; the guest reported Linux 6.8.0-142-generic, systemd 255, and Git 2.43.0. Other host and guest combinations have not been qualified. The setup script does not modify personal Lima state or install tools globally.
 
