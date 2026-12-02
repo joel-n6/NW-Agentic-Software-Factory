@@ -1,0 +1,246 @@
+package contracts
+
+import (
+	"strings"
+	"time"
+)
+
+const (
+	DeliveryAttemptID = "delivery-1"
+	DeliveryBuild     = "build"
+	DeliveryCommit    = "commit"
+	DeliveryVerify    = "verify"
+	DeliveryReview    = "review-input"
+	DeliveryHandoff   = "handoff"
+
+	DeliveryStart     = "start"
+	DeliveryObserve   = "observe"
+	DeliveryCancel    = "cancel"
+	DeliveryReconcile = "reconcile"
+
+	DeliveryAccepted = "accepted"
+	DeliveryRejected = "rejected"
+	DeliveryPending  = "pending"
+	DeliveryStopped  = "stopped"
+
+	DeliveryApprove = "approve"
+	DeliveryRepair  = "request-changes"
+
+	DeliveryWindow      = 30 * time.Minute
+	DeliveryStageWindow = 3 * time.Minute
+)
+
+type DeliveryTarget struct {
+	ConfigSHA256 string `json:"config_sha256"`
+}
+
+// DeliveryCall records one immutable stage before it can have effects.
+// Activities read private artifacts by scoped identity and verify their digests.
+type DeliveryCall struct {
+	Scope         Scope             `json:"scope"`
+	Run           RunRef            `json:"run"`
+	RequestSHA256 string            `json:"request_sha256"`
+	ConfigSHA256  string            `json:"config_sha256"`
+	BaseRevision  string            `json:"base_revision"`
+	Stage         string            `json:"stage"`
+	Attempt       int               `json:"attempt"`
+	IssuedAt      time.Time         `json:"issued_at"`
+	Deadline      time.Time         `json:"deadline"`
+	Predecessor   string            `json:"predecessor_sha256,omitempty"`
+	Candidate     string            `json:"candidate_revision,omitempty"`
+	Decision      *DeliveryDecision `json:"decision,omitempty"`
+}
+
+type DeliveryControl struct {
+	RequestSHA256 string `json:"request_sha256"`
+	Action        string `json:"action"`
+}
+
+type DeliveryStep struct {
+	Call   DeliveryCall `json:"call"`
+	Action string       `json:"action"`
+}
+
+type DeliveryStageResult struct {
+	CallSHA256     string               `json:"call_sha256"`
+	Outcome        string               `json:"outcome"`
+	EvidenceSHA256 string               `json:"evidence_sha256,omitempty"`
+	Candidate      string               `json:"candidate_revision,omitempty"`
+	Review         *DeliveryReviewInput `json:"review_input,omitempty"`
+	Artifact       *Artifact            `json:"artifact,omitempty"`
+}
+
+// DeliveryReviewInput is the exact source and behavior evidence a reviewer
+// receives. It carries no substantive code-review verdict.
+type DeliveryReviewInput struct {
+	BaseRevision       string   `json:"base_revision"`
+	CandidateRevision  string   `json:"candidate_revision"`
+	Tree               string   `json:"tree_object_id"`
+	File               string   `json:"file"`
+	BlobSHA256         string   `json:"blob_sha256"`
+	ProposalSHA256     string   `json:"proposal_sha256"`
+	VerificationSHA256 string   `json:"verification_sha256"`
+	ObservedSHA256     string   `json:"observed_sha256"`
+	Bundle             Artifact `json:"bundle"`
+}
+
+// DeliveryDecision enters through operator authority, outside candidate execution.
+type DeliveryDecision struct {
+	ID             string `json:"decision_id"`
+	Action         string `json:"action"`
+	Run            RunRef `json:"run"`
+	RequestSHA256  string `json:"request_sha256"`
+	Candidate      string `json:"candidate_revision"`
+	EvidenceSHA256 string `json:"evidence_sha256"`
+	FindingsSHA256 string `json:"findings_sha256,omitempty"`
+}
+
+type DeliveryResult struct {
+	Progress DeliveryProgress `json:"progress"`
+	Evidence *Artifact        `json:"evidence,omitempty"`
+}
+
+type DeliveryProgress struct {
+	CancellationRequested bool                 `json:"cancellation_requested,omitempty"`
+	Call                  DeliveryCall         `json:"call"`
+	State                 string               `json:"state"`
+	Receipt               *DeliveryStageResult `json:"receipt,omitempty"`
+}
+
+func ExpectedDeliveryTaskQueue(evidenceRoot string, scope Scope, target DeliveryTarget) string {
+	digest, _ := Digest(struct {
+		Root   string
+		Scope  Scope
+		Target DeliveryTarget
+	}{evidenceRoot, scope, target})
+	return "factory-delivery-v1-" + digest
+}
+
+func (d DeliveryDecision) Validate() error {
+	if !slug.MatchString(d.ID) || (d.Action != DeliveryApprove && d.Action != DeliveryRepair) ||
+		!opaque(d.Run.WorkflowID, 256) || !opaque(d.Run.RunID, 256) || !IsDigest(d.RequestSHA256) ||
+		!opaque(d.Candidate, 256) || !IsDigest(d.EvidenceSHA256) ||
+		(d.Action == DeliveryApprove || d.FindingsSHA256 != "") && !IsDigest(d.FindingsSHA256) {
+		return Reject(CodeInvalid, "invalid delivery decision")
+	}
+	return nil
+}
+
+func (c DeliveryCall) Validate() error {
+	if c.Scope.Validate() != nil || !opaque(c.Run.WorkflowID, 256) || !opaque(c.Run.RunID, 256) ||
+		!IsDigest(c.RequestSHA256) || !IsDigest(c.ConfigSHA256) || !opaque(c.BaseRevision, 256) ||
+		c.Attempt < 1 || c.Attempt > 2 || !canonicalTime(c.IssuedAt) || !canonicalTime(c.Deadline) ||
+		!c.IssuedAt.Before(c.Deadline) || c.Deadline.Sub(c.IssuedAt) > DeliveryStageWindow ||
+		(c.Predecessor != "" && !IsDigest(c.Predecessor)) {
+		return Reject(CodeInvalid, "invalid scoped delivery stage")
+	}
+	if c.Decision != nil && (c.Decision.Validate() != nil || c.Decision.Run != c.Run ||
+		c.Decision.RequestSHA256 != c.RequestSHA256 || c.Decision.Candidate != c.Candidate ||
+		c.Decision.EvidenceSHA256 != c.Predecessor) {
+		return Reject(CodeConflict, "delivery decision differs from the scheduled stage")
+	}
+	switch c.Stage {
+	case DeliveryBuild:
+		if c.Attempt == 1 && c.Candidate == "" && c.Predecessor == "" && c.Decision == nil ||
+			c.Attempt == 2 && c.Decision != nil && c.Decision.Action == DeliveryRepair {
+			return nil
+		}
+	case DeliveryCommit:
+		if c.Candidate == "" && c.Decision == nil && IsDigest(c.Predecessor) {
+			return nil
+		}
+	case DeliveryVerify, DeliveryReview:
+		if opaque(c.Candidate, 256) && c.Decision == nil && IsDigest(c.Predecessor) {
+			return nil
+		}
+	case DeliveryHandoff:
+		if c.Decision != nil && c.Decision.Action == DeliveryApprove {
+			return nil
+		}
+	}
+	return Reject(CodeConflict, "delivery stage lacks the required predecessor or authority")
+}
+
+func (c DeliveryCall) CheckResult(r DeliveryStageResult) error {
+	digest, _ := Digest(c)
+	if r.CallSHA256 != digest {
+		return Reject(CodeConflict, "delivery result differs from the scheduled stage")
+	}
+	if r.Outcome == DeliveryPending {
+		if r.Candidate == "" && r.Artifact == nil && r.Review == nil && r.EvidenceSHA256 == "" {
+			return nil
+		}
+	}
+	if (r.Outcome == DeliveryAccepted || r.Outcome == DeliveryRejected || r.Outcome == DeliveryStopped) && IsDigest(r.EvidenceSHA256) {
+		validCandidate := r.Candidate == c.Candidate
+		if c.Stage == DeliveryBuild {
+			validCandidate = r.Candidate == ""
+		} else if c.Stage == DeliveryCommit && r.Outcome == DeliveryAccepted {
+			validCandidate = opaque(r.Candidate, 256) && r.Candidate != c.BaseRevision
+		}
+		if !validCandidate {
+			return Reject(CodeConflict, "delivery result differs from its candidate")
+		}
+		if (c.Stage == DeliveryReview || c.Stage == DeliveryHandoff) && r.Outcome == DeliveryAccepted {
+			view := r.Review
+			if view != nil && view.BaseRevision == c.BaseRevision && view.CandidateRevision == c.Candidate &&
+				opaque(view.Tree, 256) && view.File == CheckFixturePath && IsDigest(view.BlobSHA256) &&
+				IsDigest(view.ProposalSHA256) && IsDigest(view.VerificationSHA256) && IsDigest(view.ObservedSHA256) &&
+				validDeliveryArtifact(view.Bundle) {
+				viewDigest, _ := Digest(view)
+				if viewDigest == r.EvidenceSHA256 && (c.Stage == DeliveryReview && r.Artifact == nil && view.VerificationSHA256 == c.Predecessor ||
+					c.Stage == DeliveryHandoff && r.Artifact != nil && *r.Artifact == view.Bundle &&
+						viewDigest == c.Predecessor) {
+					return nil
+				}
+			}
+		} else if r.Artifact == nil && r.Review == nil {
+			return nil
+		}
+	}
+	return Reject(CodeConflict, "delivery stage result lacks exact terminal evidence")
+}
+
+func validDeliveryArtifact(a Artifact) bool {
+	if a.Size <= 0 || !IsDigest(a.SHA256) {
+		return false
+	}
+	for _, part := range strings.Split(a.RelativePath, "/") {
+		if !opaque(part, 256) || part == "." || part == ".." || strings.Contains(part, "\\") {
+			return false
+		}
+	}
+	return len(a.RelativePath) <= 4096
+}
+
+func (p DeliveryProgress) Validate(in FixtureInput, run RunRef) error {
+	c := p.Call
+	if in.Enrollment.Delivery == nil || c.Validate() != nil ||
+		c.Scope != in.Manifest.Scope || c.Run != run || c.RequestSHA256 != in.RequestDigest ||
+		c.ConfigSHA256 != in.Enrollment.Delivery.ConfigSHA256 || c.BaseRevision != in.Manifest.BaseRevision {
+		return Reject(CodeConflict, "delivery progress does not match the admitted run")
+	}
+	if p.Receipt != nil {
+		if err := c.CheckResult(*p.Receipt); err != nil {
+			return err
+		}
+	}
+	switch p.State {
+	case "RUNNING", "UNKNOWN", "CANCEL_REQUESTED":
+		return nil
+	case "WAITING_DECISION":
+		if p.Receipt != nil && (c.Stage == DeliveryReview && p.Receipt.Outcome == DeliveryAccepted ||
+			(c.Stage == DeliveryReview || c.Stage == DeliveryVerify) && p.Receipt.Outcome == DeliveryRejected) {
+			return nil
+		}
+	case "SUCCEEDED":
+		if c.Stage == DeliveryHandoff && p.Receipt != nil && p.Receipt.Outcome == DeliveryAccepted {
+			return nil
+		}
+	case "FAILED", "STOPPED":
+		if p.Receipt != nil && p.Receipt.Outcome != DeliveryPending {
+			return nil
+		}
+	}
+	return Reject(CodeConflict, "delivery progress lacks the required stage evidence")
+}

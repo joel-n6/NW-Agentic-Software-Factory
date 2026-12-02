@@ -155,7 +155,11 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 		if err := enrollment.Validate(now); err != nil {
 			return nil, err
 		}
-	case "status", "cancel", "reconcile", "evidence", "restore-check":
+	case "restore-check":
+		if err := control.ValidateRestoreRoute(enrollment, manifest); err != nil {
+			return nil, err
+		}
+	case "status", "cancel", "reconcile", "evidence":
 		if err := manifest.Validate(enrollment, manifest.IssuedAt); err != nil {
 			return nil, err
 		}
@@ -199,6 +203,9 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 	case "status":
 		return controller.Status(ctx, receipt, manifest)
 	case "cancel", "reconcile":
+		if manifest.DeliverCandidate {
+			return controller.SignalDelivery(ctx, receipt, manifest, command)
+		}
 		return controller.SignalProcess(ctx, receipt, manifest, command == "cancel")
 	case "evidence":
 		return controller.Evidence(ctx, receipt, manifest)

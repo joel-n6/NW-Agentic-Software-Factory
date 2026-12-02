@@ -44,6 +44,7 @@ docs/
   context.md              Pinned role/context command and its qualification
   worker-fixture.md       Isolated offline process experiment and limits
   candidate-worktree.md   Operator-owned local candidate checkout exercise
+  delivery-fixture.md     Scoped Temporal delivery, repair, review input and handoff
   model-gateway-fixture.md  Reproduce native Responses routing and spend admission offline
   managed-launch.md       Operator grant, inspection and authorization evidence
   component-decisions.md  Reuse choices, licenses, and primary sources

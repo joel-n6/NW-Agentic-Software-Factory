@@ -15,7 +15,7 @@ check-go:
 	done
 	python3 -m py_compile internal/adapters/lima/native.py internal/adapters/lima/check.py scripts/check-native-profile-fixture.py \
 		scripts/check-native-profile-guest.py scripts/check-worker-candidate-fixture.py \
-		scripts/check-model-gateway.py scripts/check-supervised-gateway.py scripts/check-candidate-verifier.py
+		scripts/check-model-gateway.py scripts/check-supervised-gateway.py scripts/check-candidate-verifier.py scripts/check-delivery-fixture.py
 	go vet ./...
 	go test -race ./...
 

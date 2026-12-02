@@ -1,0 +1,267 @@
+package workflows
+
+import (
+	"time"
+
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+	"go.temporal.io/sdk/temporal"
+	"go.temporal.io/sdk/workflow"
+)
+
+const (
+	DeliveryWorkflow       = "factory.delivery.v1"
+	DeliveryActivity       = "factory.delivery-step.v1"
+	DeliveryStatusQuery    = "delivery-status"
+	DeliveryDecisionUpdate = "delivery-decision"
+	DeliveryControlSignal  = "delivery-control"
+)
+
+// Delivery drives a bounded attempt followed by at most one explicitly
+// authorized repair. Activities own all effects and must reconcile exact calls.
+func Delivery(ctx workflow.Context, in contracts.FixtureInput) (contracts.DeliveryResult, error) {
+	m := in.Manifest
+	digest, err := contracts.Digest(m)
+	if err != nil || digest != in.RequestDigest || !m.DeliverCandidate || m.Validate(in.Enrollment, m.IssuedAt) != nil {
+		return contracts.DeliveryResult{}, rejected(contracts.Reject(contracts.CodeConflict, "invalid admitted delivery"))
+	}
+	info := workflow.GetInfo(ctx)
+	parent := info.ParentWorkflowExecution
+	if in.Admission == nil || parent == nil || parent.ID != in.Enrollment.WorkflowID() ||
+		parent.ID != in.Admission.WorkflowID || parent.RunID == "" || parent.RunID != in.Admission.RunID ||
+		info.TaskQueueName != in.Enrollment.TaskQueue || info.WorkflowExecution.ID != m.WorkflowID() ||
+		(info.FirstRunID != "" && info.FirstRunID != info.WorkflowExecution.RunID) {
+		return contracts.DeliveryResult{}, rejected(contracts.Reject(contracts.CodeConflict, "delivery is outside its pinned initial admission"))
+	}
+	run := contracts.RunRef{WorkflowID: info.WorkflowExecution.ID, RunID: info.WorkflowExecution.RunID}
+	deadline := minTime(workflow.Now(ctx).Add(contracts.DeliveryWindow), in.Enrollment.ExpiresAt)
+	if !workflow.Now(ctx).Before(deadline) {
+		return contracts.DeliveryResult{}, rejected(contracts.Reject(contracts.CodeExpired, "delivery admission expired before dispatch"))
+	}
+	progress := contracts.DeliveryProgress{}
+	var decision *contracts.DeliveryDecision
+	decisions := make(map[string]contracts.DeliveryDecision, 2)
+	signal := workflow.GetSignalChannel(ctx, DeliveryControlSignal)
+	cancelled, reconcile := false, false
+	receive := func(value contracts.DeliveryControl) {
+		if value.RequestSHA256 != in.RequestDigest {
+			return
+		}
+		switch value.Action {
+		case contracts.DeliveryCancel:
+			cancelled, reconcile = true, true
+			progress.State = "CANCEL_REQUESTED"
+			progress.CancellationRequested = true
+		case contracts.DeliveryReconcile:
+			reconcile = true
+		}
+	}
+	drain := func() {
+		var value contracts.DeliveryControl
+		for signal.ReceiveAsync(&value) {
+			receive(value)
+		}
+	}
+	workflow.Go(ctx, func(ctx workflow.Context) {
+		for {
+			var value contracts.DeliveryControl
+			if !signal.Receive(ctx, &value) {
+				return
+			}
+			receive(value)
+		}
+	})
+	if err := workflow.SetQueryHandler(ctx, DeliveryStatusQuery, func() (contracts.DeliveryProgress, error) {
+		return progress, nil
+	}); err != nil {
+		return contracts.DeliveryResult{}, err
+	}
+	validateDecision := func(next contracts.DeliveryDecision) error {
+		if prior, ok := decisions[next.ID]; ok {
+			if prior == next {
+				return nil
+			}
+			return rejected(contracts.Reject(contracts.CodeConflict, "delivery decision ID was already used"))
+		}
+		c, result := progress.Call, progress.Receipt
+		if next.Validate() != nil || cancelled || !workflow.Now(ctx).Before(deadline) ||
+			progress.State != "WAITING_DECISION" || decision != nil || result == nil ||
+			next.Run != run || next.RequestSHA256 != in.RequestDigest || next.Candidate != result.Candidate ||
+			next.EvidenceSHA256 != result.EvidenceSHA256 {
+			return rejected(contracts.Reject(contracts.CodeConflict, "delivery decision differs from the pending candidate"))
+		}
+		if next.Action == contracts.DeliveryApprove && (c.Stage != contracts.DeliveryReview || result.Outcome != contracts.DeliveryAccepted) ||
+			next.Action == contracts.DeliveryRepair && c.Attempt != 1 {
+			return rejected(contracts.Reject(contracts.CodeConflict, "delivery decision is not allowed after this stage"))
+		}
+		return nil
+	}
+	recordDecision := func(ctx workflow.Context, next contracts.DeliveryDecision) (contracts.DeliveryDecision, error) {
+		drain()
+		if err := validateDecision(next); err != nil {
+			return contracts.DeliveryDecision{}, err
+		}
+		if _, exists := decisions[next.ID]; !exists {
+			decisions[next.ID] = next
+			decision = &next
+		}
+		return next, nil
+	}
+	if err := workflow.SetUpdateHandlerWithOptions(ctx, DeliveryDecisionUpdate, recordDecision,
+		workflow.UpdateHandlerOptions{Validator: validateDecision}); err != nil {
+		return contracts.DeliveryResult{}, err
+	}
+	activityCtx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+		StartToCloseTimeout: 25 * time.Second, ScheduleToCloseTimeout: 80 * time.Second,
+		RetryPolicy: &temporal.RetryPolicy{InitialInterval: time.Second, MaximumInterval: 3 * time.Second, MaximumAttempts: 3},
+	})
+	next := func(stage string, attempt int, predecessor, candidate string, authority *contracts.DeliveryDecision) contracts.DeliveryCall {
+		now := workflow.Now(ctx).UTC()
+		return contracts.DeliveryCall{Scope: m.Scope, Run: run, RequestSHA256: in.RequestDigest,
+			ConfigSHA256: in.Enrollment.Delivery.ConfigSHA256, BaseRevision: m.BaseRevision,
+			Stage: stage, Attempt: attempt, IssuedAt: now, Deadline: minTime(now.Add(contracts.DeliveryStageWindow), deadline),
+			Predecessor: predecessor, Candidate: candidate, Decision: authority}
+	}
+	execute := func(call contracts.DeliveryCall) error {
+		progress = contracts.DeliveryProgress{Call: call, State: "RUNNING"}
+		drain()
+		if cancelled {
+			// At this point no Activity for this exact stage was scheduled.
+			digest, _ := contracts.Digest(call)
+			progress.State, progress.CancellationRequested = "STOPPED", true
+			progress.Receipt = &contracts.DeliveryStageResult{CallSHA256: digest, Outcome: contracts.DeliveryStopped,
+				EvidenceSHA256: contracts.SHA256([]byte("cancel recorded before dispatch:" + digest)), Candidate: call.Candidate}
+			if call.Stage == contracts.DeliveryBuild {
+				progress.Receipt.Candidate = ""
+			}
+			return nil
+		}
+		action := contracts.DeliveryStart
+		for i := 0; ; i++ {
+			var result contracts.DeliveryStageResult
+			reconcile = false
+			err := workflow.ExecuteActivity(activityCtx, DeliveryActivity, contracts.DeliveryStep{
+				Call: call, Action: action,
+			}).Get(activityCtx, &result)
+			drain()
+			if err == nil && call.CheckResult(result) == nil {
+				progress.Receipt = &result
+				if result.Outcome != contracts.DeliveryPending {
+					if cancelled || result.Outcome == contracts.DeliveryStopped {
+						progress.State = "STOPPED"
+					}
+					return nil
+				}
+			} else {
+				progress.State = "UNKNOWN"
+			}
+			// Never dispatch another start after an ambiguous Activity outcome.
+			// No timer history grows while an operator resolves a parked lease.
+			if !reconcile && (i >= 12 || !workflow.Now(ctx).Before(call.Deadline)) {
+				progress.State = "UNKNOWN"
+				if err := workflow.Await(ctx, func() bool { return reconcile }); err != nil {
+					return err
+				}
+			} else if !reconcile {
+				if _, err := workflow.AwaitWithTimeout(ctx, 2*time.Second, func() bool { return reconcile }); err != nil {
+					return err
+				}
+			}
+			action = contracts.DeliveryObserve
+			if cancelled {
+				action = contracts.DeliveryCancel
+			}
+		}
+	}
+	attempt := 1
+	previousCandidate := ""
+	call := next(contracts.DeliveryBuild, attempt, "", "", nil)
+	for {
+		if err := execute(call); err != nil {
+			return contracts.DeliveryResult{Progress: progress}, err
+		}
+		if progress.State == "STOPPED" {
+			return contracts.DeliveryResult{Progress: progress}, nil
+		}
+		result := *progress.Receipt
+		if result.Outcome == contracts.DeliveryRejected && call.Stage != contracts.DeliveryVerify && call.Stage != contracts.DeliveryReview {
+			progress.State = "FAILED"
+			return contracts.DeliveryResult{Progress: progress}, nil
+		}
+		if call.Stage == contracts.DeliveryHandoff {
+			final := progress
+			final.State = "SUCCEEDED"
+			doc := contracts.EvidenceDocument{SchemaVersion: contracts.Version, Scope: m.Scope,
+				EpochID: m.EpochID, TaskID: m.TaskID, SubmissionID: m.SubmissionID,
+				RequestDigest: in.RequestDigest, BaseRevision: m.BaseRevision, AttemptID: contracts.DeliveryAttemptID,
+				Message: m.Message, Run: run, Delivery: &final}
+			write := contracts.EvidenceWrite{EvidenceRoot: in.Enrollment.EvidenceRoot, Document: doc}
+			for {
+				reconcile = false
+				var receipt contracts.Artifact
+				err := workflow.ExecuteActivity(activityCtx, WriteEvidenceActivity, write).Get(activityCtx, &receipt)
+				drain()
+				if cancelled {
+					progress.State = "STOPPED"
+					return contracts.DeliveryResult{Progress: progress}, nil
+				}
+				if err == nil {
+					return contracts.DeliveryResult{Progress: final, Evidence: &receipt}, nil
+				}
+				progress.State = "UNKNOWN"
+				if err := workflow.Await(ctx, func() bool { return reconcile }); err != nil {
+					return contracts.DeliveryResult{Progress: progress}, err
+				}
+			}
+		}
+		if !workflow.Now(ctx).Before(deadline) {
+			progress.State = "FAILED"
+			return contracts.DeliveryResult{Progress: progress}, nil
+		}
+		switch {
+		case call.Stage == contracts.DeliveryBuild:
+			call = next(contracts.DeliveryCommit, attempt, result.EvidenceSHA256, "", nil)
+		case call.Stage == contracts.DeliveryCommit:
+			if result.Candidate == previousCandidate {
+				progress.State = "FAILED"
+				return contracts.DeliveryResult{Progress: progress}, nil
+			}
+			call = next(contracts.DeliveryVerify, attempt, result.EvidenceSHA256, result.Candidate, nil)
+		case call.Stage == contracts.DeliveryVerify && result.Outcome == contracts.DeliveryAccepted:
+			call = next(contracts.DeliveryReview, attempt, result.EvidenceSHA256, result.Candidate, nil)
+		default:
+			progress.State = "WAITING_DECISION"
+			decision = nil
+			if attempt == 2 && result.Outcome == contracts.DeliveryRejected {
+				progress.State = "FAILED"
+				return contracts.DeliveryResult{Progress: progress}, nil
+			}
+			got, err := workflow.AwaitWithTimeout(ctx, deadline.Sub(workflow.Now(ctx)), func() bool { return decision != nil || cancelled })
+			if err != nil {
+				return contracts.DeliveryResult{Progress: progress}, err
+			}
+			drain()
+			if cancelled {
+				progress.State = "STOPPED"
+				return contracts.DeliveryResult{Progress: progress}, nil
+			}
+			if !got || decision == nil || !workflow.Now(ctx).Before(deadline) {
+				progress.State = "FAILED"
+				return contracts.DeliveryResult{Progress: progress}, nil
+			}
+			if decision.Action == contracts.DeliveryApprove {
+				call = next(contracts.DeliveryHandoff, attempt, result.EvidenceSHA256, result.Candidate, decision)
+			} else {
+				previousCandidate = result.Candidate
+				attempt++
+				call = next(contracts.DeliveryBuild, attempt, result.EvidenceSHA256, result.Candidate, decision)
+			}
+		}
+	}
+}
+
+func minTime(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
+}

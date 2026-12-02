@@ -1,0 +1,304 @@
+package control
+
+import (
+	"context"
+	"path/filepath"
+	"time"
+
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/lima"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/candidate"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/control/launchpolicy"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/policy"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/worker"
+)
+
+const clampBase = "def clamp_percent(value):\n    return value\n"
+
+type ClampProposal struct {
+	Receipt  contracts.LaunchReceipt
+	Artifact *candidate.ProposalArtifact
+}
+
+// ClampBuilder supplies supervised native results from the receiver-held
+// journal. Only the enrolled fixed public task reaches this interface.
+type ClampBuilder interface {
+	Proposal(context.Context, contracts.DeliveryCall, contracts.LaunchRef, string) (ClampProposal, error)
+}
+
+type ClampDelivery struct {
+	Enrollment         contracts.Enrollment
+	CandidateRoot      string
+	Verifier           lima.WorkerConfig
+	VerificationTarget contracts.WorkerTarget
+	Builder            ClampBuilder
+}
+
+func deliveryLaunch(c contracts.DeliveryCall, stage string) contracts.LaunchRef {
+	attempt := "one"
+	if c.Attempt == 2 {
+		stage += "-repair"
+		attempt = "two"
+	}
+	return contracts.LaunchRef{Scope: c.Scope, Run: c.Run, StepID: stage, AttemptID: attempt, LaunchID: "clamp"}
+}
+
+func (d ClampDelivery) Advance(ctx context.Context, step contracts.DeliveryStep) (contracts.DeliveryStageResult, error) {
+	c := step.Call
+	ref := deliveryLaunch(c, "builder")
+	switch c.Stage {
+	case contracts.DeliveryBuild:
+		return d.build(ctx, step, ref)
+	case contracts.DeliveryCommit:
+		return d.commit(ctx, step, ref)
+	case contracts.DeliveryVerify:
+		return d.verify(ctx, step, ref)
+	case contracts.DeliveryReview, contracts.DeliveryHandoff:
+		return d.review(ctx, step, ref)
+	default:
+		return contracts.DeliveryStageResult{}, contracts.Reject(contracts.CodeInvalid, "unsupported clamp delivery stage")
+	}
+}
+
+func stageResult(c contracts.DeliveryCall, outcome, revision string, evidence any) contracts.DeliveryStageResult {
+	result := contracts.DeliveryStageResult{Outcome: outcome, Candidate: revision}
+	result.CallSHA256, _ = contracts.Digest(c)
+	if evidence != nil {
+		result.EvidenceSHA256, _ = contracts.Digest(evidence)
+	}
+	return result
+}
+
+func (d ClampDelivery) build(ctx context.Context, step contracts.DeliveryStep, ref contracts.LaunchRef) (contracts.DeliveryStageResult, error) {
+	c := step.Call
+	if step.Action == contracts.DeliveryStart && !time.Now().Before(c.Deadline) {
+		// Earlier Activity attempts may already have dispatched this launch.
+		step.Action = contracts.DeliveryObserve
+	}
+	if step.Action == contracts.DeliveryStart {
+		prepared, err := candidate.Prepare(ctx, d.CandidateRoot, d.Enrollment, ref)
+		if err != nil {
+			return contracts.DeliveryStageResult{}, err
+		}
+		if err := candidate.VerifyProposalPreimage(ctx, prepared, contracts.CheckFixturePath, contracts.SHA256([]byte(clampBase))); err != nil {
+			return contracts.DeliveryStageResult{}, err
+		}
+	}
+	p, err := d.Builder.Proposal(ctx, c, ref, step.Action)
+	if err != nil {
+		return contracts.DeliveryStageResult{}, err
+	}
+	if p.Receipt.LeaseOccupied {
+		return stageResult(c, contracts.DeliveryPending, "", nil), nil
+	}
+	outcome := contracts.DeliveryRejected
+	switch {
+	case p.Receipt.State == contracts.LaunchStopped:
+		outcome = contracts.DeliveryStopped
+	case p.Artifact != nil:
+		outcome = contracts.DeliveryAccepted
+	}
+	return stageResult(c, outcome, "", p.Receipt), nil
+}
+
+func (d ClampDelivery) commit(ctx context.Context, step contracts.DeliveryStep, ref contracts.LaunchRef) (contracts.DeliveryStageResult, error) {
+	c := step.Call
+	builder, err := d.Builder.Proposal(ctx, c, ref, contracts.DeliveryObserve)
+	if err != nil {
+		return contracts.DeliveryStageResult{}, err
+	}
+	proof, _ := contracts.Digest(builder.Receipt)
+	if builder.Artifact == nil || proof != c.Predecessor {
+		return contracts.DeliveryStageResult{}, contracts.Reject(contracts.CodeConflict, "proposal differs from the scheduled build result")
+	}
+	proposal, err := candidate.ReadAppliedProposal(ctx, d.CandidateRoot, d.Enrollment, ref)
+	if err == nil {
+		if proposal.Scope.File != contracts.CheckFixturePath || proposal.OutputSHA256 != builder.Artifact.SHA256 ||
+			proposal.Scope.PreimageSHA256 != contracts.SHA256([]byte(clampBase)) || proposal.OutputSource != candidate.WorkerProposal {
+			return contracts.DeliveryStageResult{}, contracts.Reject(contracts.CodeConflict, "applied commit differs from the approved native proposal")
+		}
+		return stageResult(c, contracts.DeliveryAccepted, proposal.CandidateRevision, proposal), nil
+	}
+	if step.Action != contracts.DeliveryStart {
+		return contracts.DeliveryStageResult{}, err
+	}
+	if !time.Now().Before(c.Deadline) {
+		return contracts.DeliveryStageResult{}, contracts.Reject(contracts.CodeExpired, "cannot start an expired candidate write")
+	}
+	prepared, err := candidate.Prepare(ctx, d.CandidateRoot, d.Enrollment, ref)
+	if err != nil {
+		return contracts.DeliveryStageResult{}, err
+	}
+	scope := candidate.ProposalScope{SchemaVersion: contracts.Version, Launch: ref,
+		EnrollmentSHA256: prepared.Binding.EnrollmentSHA256, BaseRevision: c.BaseRevision,
+		WorkspaceSHA256: prepared.WorkspaceSHA256, BaseTree: prepared.Tree,
+		File: contracts.CheckFixturePath, PreimageSHA256: contracts.SHA256([]byte(clampBase))}
+	proposal, err = candidate.ApplyProposal(ctx, d.CandidateRoot, d.Enrollment, ref, scope, *builder.Artifact)
+	if err != nil {
+		return contracts.DeliveryStageResult{}, err
+	}
+	return stageResult(c, contracts.DeliveryAccepted, proposal.CandidateRevision, proposal), nil
+}
+
+func clampCheck(p candidate.ProposalReceipt) contracts.CandidateCheck {
+	return contracts.CandidateCheck{Builder: p.Scope.Launch, EnrollmentSHA256: p.Scope.EnrollmentSHA256,
+		BaseRevision: p.Scope.BaseRevision, CandidateRevision: p.CandidateRevision, TreeObjectID: p.Tree,
+		SourceSHA256: p.OutputSHA256, CheckSHA256: lima.CandidateCheckSHA256()}
+}
+
+func (d ClampDelivery) verifier() worker.Service {
+	return worker.Service{Root: d.Verifier.StateRoot, Runner: d.Verifier.Runner(),
+		CapacitySHA256: d.VerificationTarget.CapacitySHA256}
+}
+
+func (d ClampDelivery) readProposal(ctx context.Context, c contracts.DeliveryCall, ref contracts.LaunchRef) (candidate.ProposalReceipt, error) {
+	p, err := candidate.ReadAppliedProposal(ctx, d.CandidateRoot, d.Enrollment, ref)
+	if err != nil {
+		return p, err
+	}
+	if p.CandidateRevision != c.Candidate || p.Scope.BaseRevision != c.BaseRevision ||
+		p.Scope.File != contracts.CheckFixturePath || p.Scope.PreimageSHA256 != contracts.SHA256([]byte(clampBase)) ||
+		p.OutputSource != candidate.WorkerProposal {
+		return p, contracts.Reject(contracts.CodeConflict, "candidate differs from this scoped supervised commit")
+	}
+	return p, nil
+}
+
+func (d ClampDelivery) verify(ctx context.Context, step contracts.DeliveryStep, ref contracts.LaunchRef) (contracts.DeliveryStageResult, error) {
+	c := step.Call
+	p, err := d.readProposal(ctx, c, ref)
+	if err != nil {
+		return contracts.DeliveryStageResult{}, err
+	}
+	digest, _ := contracts.Digest(p)
+	if digest != c.Predecessor {
+		return contracts.DeliveryStageResult{}, contracts.Reject(contracts.CodeConflict, "candidate commit receipt changed before verification")
+	}
+	check := clampCheck(p)
+	verifyRef := deliveryLaunch(c, "verifier")
+	target := d.VerificationTarget
+	request := contracts.LaunchRequest{
+		SchemaVersion: contracts.Version, Ref: verifyRef, Kind: contracts.KindFixture, IssuedAt: c.IssuedAt,
+		Deadline: c.Deadline, RunnerID: target.RunnerID, BootID: target.BootID, OutputLimit: 4096,
+		Verification: &check, PolicySHA256: policy.Digest(),
+	}
+	service := d.verifier()
+	var r contracts.LaunchReceipt
+	switch step.Action {
+	case contracts.DeliveryStart:
+		runner := d.Verifier.Runner()
+		service.Runner = runner
+		var facts policy.Facts
+		service.Prepare = func(ctx context.Context, request contracts.LaunchRequest) error {
+			source, err := candidate.VerificationInput(ctx, d.CandidateRoot, d.Enrollment, request)
+			if err != nil {
+				return err
+			}
+			identity, err := runner.Identity(ctx)
+			if err != nil {
+				return err
+			}
+			facts, err = launchpolicy.InspectVerification(request, identity, time.Now().UTC())
+			runner.VerificationSource = source
+			return err
+		}
+		service.Authorize = func(ctx context.Context, _ contracts.LaunchRequest) (*contracts.LaunchAuthorization, error) {
+			// The reviewed local enrollment permits this fixed check on the
+			// exact candidate receipt produced by its only allowed write.
+			return launchpolicy.AuthorizeFacts(ctx, policy.Grant{SchemaVersion: policy.Version,
+				GrantID: "approved-clamp-verifier", Binding: facts.Binding, Effect: facts.Effect,
+				NotBefore: c.IssuedAt, ExpiresAt: c.Deadline, MaxOutputBytes: 4096}, facts)
+		}
+		r, err = service.Start(ctx, request)
+	case contracts.DeliveryObserve:
+		r, err = service.Observe(ctx, verifyRef)
+	case contracts.DeliveryCancel:
+		r, err = service.Stop(ctx, verifyRef)
+	}
+	if err != nil {
+		return contracts.DeliveryStageResult{}, err
+	}
+	invocation, err := request.Invocation()
+	if err != nil || r.Ref != verifyRef || r.RequestDigest != invocation.RequestDigest {
+		return contracts.DeliveryStageResult{}, contracts.Reject(contracts.CodeConflict, "verification readback differs from its scheduled launch")
+	}
+	if r.LeaseOccupied {
+		return stageResult(c, contracts.DeliveryPending, "", nil), nil
+	}
+	if r.State == contracts.LaunchStopped && r.Observation != nil && r.Observation.StopProof.Complete() {
+		return stageResult(c, contracts.DeliveryStopped, c.Candidate, r), nil
+	}
+	result, err := verifiedCheck(r, check)
+	if err != nil {
+		return contracts.DeliveryStageResult{}, err
+	}
+	outcome := contracts.DeliveryRejected
+	if result.Verdict == "passed" {
+		outcome = contracts.DeliveryAccepted
+	}
+	return stageResult(c, outcome, c.Candidate, r), nil
+}
+
+func verifiedCheck(r contracts.LaunchReceipt, check contracts.CandidateCheck) (contracts.CandidateCheckResult, error) {
+	digest, _ := contracts.Digest(check)
+	o := r.Observation
+	if r.LeaseOccupied || r.State != contracts.LaunchExited || r.Authorization == nil ||
+		r.Authorization.Validate(r.RequestDigest, policy.Digest()) != nil || o == nil || !o.StopProof.Complete() ||
+		o.Verification == nil || o.Verification.BindingSHA256 != digest ||
+		!contracts.IsDigest(o.Verification.ObservedSHA256) || o.Verification.ObservedSHA256 != o.Output.StdoutSHA256 ||
+		o.Output.Truncated || o.ExitCode == nil || *o.ExitCode != 0 {
+		return contracts.CandidateCheckResult{}, contracts.Reject(contracts.CodeUnknown, "candidate check has no terminal observed verification verdict")
+	}
+	return *o.Verification, nil
+}
+
+func (d ClampDelivery) review(ctx context.Context, step contracts.DeliveryStep, ref contracts.LaunchRef) (contracts.DeliveryStageResult, error) {
+	c := step.Call
+	p, err := d.readProposal(ctx, c, ref)
+	if err != nil {
+		return contracts.DeliveryStageResult{}, err
+	}
+	verified, err := d.verifier().Observe(ctx, deliveryLaunch(c, "verifier"))
+	if err != nil {
+		return contracts.DeliveryStageResult{}, err
+	}
+	proof, err := verifiedCheck(verified, clampCheck(p))
+	if err != nil || proof.Verdict != "passed" {
+		return contracts.DeliveryStageResult{}, contracts.WithCause(contracts.CodeConflict, "review requires the exact passing candidate check", err)
+	}
+	verifierDigest, _ := contracts.Digest(verified)
+	var snapshot candidate.SnapshotResult
+	if c.Stage == contracts.DeliveryReview && verifierDigest != c.Predecessor {
+		return contracts.DeliveryStageResult{}, contracts.Reject(contracts.CodeConflict, "review received a different verifier result")
+	}
+	if c.Stage == contracts.DeliveryReview && step.Action == contracts.DeliveryStart && time.Now().Before(c.Deadline) {
+		snapshot, err = candidate.Snapshot(ctx, d.CandidateRoot, d.Enrollment, ref, c.Candidate)
+	} else {
+		snapshot, err = candidate.ReadSnapshot(ctx, d.CandidateRoot, d.Enrollment, ref, c.Candidate)
+	}
+	if err != nil || snapshot.Manifest.Tree != p.Tree || snapshot.Manifest.Revision != p.CandidateRevision {
+		return contracts.DeliveryStageResult{}, contracts.WithCause(contracts.CodeConflict, "restored review tree differs from verified candidate", err)
+	}
+	root, err := filepath.EvalSymlinks(d.CandidateRoot)
+	if err != nil {
+		return contracts.DeliveryStageResult{}, err
+	}
+	path, err := filepath.Rel(root, filepath.Join(snapshot.Directory, "candidate.bundle"))
+	if err != nil || !filepath.IsLocal(path) {
+		return contracts.DeliveryStageResult{}, contracts.WithCause(contracts.CodeConflict, "verified artifact is outside the managed candidate root", err)
+	}
+	proposalDigest, _ := contracts.Digest(p)
+	view := contracts.DeliveryReviewInput{BaseRevision: c.BaseRevision, CandidateRevision: c.Candidate,
+		Tree: p.Tree, File: p.Scope.File, BlobSHA256: p.OutputSHA256,
+		ProposalSHA256: proposalDigest, VerificationSHA256: verifierDigest, ObservedSHA256: proof.ObservedSHA256,
+		Bundle: contracts.Artifact{RelativePath: path, Size: snapshot.Manifest.BundleBytes, SHA256: snapshot.Manifest.BundleSHA256}}
+	result := stageResult(c, contracts.DeliveryAccepted, c.Candidate, view)
+	result.Review = &view
+	if c.Stage == contracts.DeliveryHandoff {
+		if result.EvidenceSHA256 != c.Predecessor {
+			return contracts.DeliveryStageResult{}, contracts.Reject(contracts.CodeConflict, "handoff differs from the approved review")
+		}
+		result.Artifact = &view.Bundle
+	}
+	return result, nil
+}

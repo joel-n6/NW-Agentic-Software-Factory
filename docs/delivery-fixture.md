@@ -1,0 +1,113 @@
+# Run the scoped delivery fixture
+
+The factory can take one public Python task through normal Temporal admission,
+execute a native Codex proposal against a local synthetic Responses endpoint,
+commit the approved file change, run an isolated verifier, and hand off an
+independently restored Git bundle. The fixture covers one delivery path for
+[F18](implementation-plan.md). It uses a dedicated disposable guest and local
+workflow state. Model replies, usage and prices are synthetic. The fixture
+has no upstream provider credentials or GitHub write authority.
+
+## Reproduce failure, repair and handoff
+
+Use the pinned [worker lab](worker-fixture.md),
+[Temporal CLI](fixture.md) and [Agentgateway release](model-gateway-fixture.md).
+Start the disposable guest. The fixture provisions its own loopback upstream,
+test certificate, hard two-unit synthetic pool, owner plans, SQLite store,
+and temporary Git targets. Run this on the qualified macOS arm64 and
+Ubuntu 24.04 arm64 tuple with the checked-out project dependencies installed.
+
+```bash
+umask 077
+python3 -I scripts/check-supervised-gateway.py "$lima_home" "$agentgateway" --delivery > "$lab/delivery.json"
+```
+
+The native proposal replaces only `percent.py` in an enrolled disposable Git
+repository. The first reply is off by one. The credential-free verifier
+rejects that exact commit and the fixture refuses approval. The test restarts
+the poller, confirms the original candidate is still current, and submits
+one exact repair decision. A corrected second proposal produces a distinct
+commit with fresh observed verification and custody checks. The original
+decision can replay without a third launch. A stale approval is refused.
+The fixture restores the bundle in a fresh Git object database and submits
+a decision through the owner-authenticated Unix socket. The report includes one
+synthetic upstream request and one retained reservation per attempt, one
+changed file, the unchanged source and peer repositories, and the final handoff checksum.
+
+## Follow an admitted run
+
+The evaluation driver uses these same commands. The delivery configuration
+enrolls a private Git candidate root, operator plan directory, both measured
+runner and boot identities, and the capacity pin for their shared journal.
+It binds the queue independently of task content.
+
+```bash
+factoryd --bind-delivery --enrollment "$draft" --delivery-config "$config" > "$enrollment"
+factory enroll --enrollment "$enrollment" --receipt "$receipt"
+factoryd --enrollment "$enrollment" --delivery-config "$config" \
+  --operator-socket "$socket" --operator-receipt "$receipt"
+```
+
+In another terminal, use `submit` and `evidence` with that enrollment and
+receipt. Use the [local operator socket](operator.md) for exact-run
+status, cancellation and reconciliation.
+The task manifest selects `"deliver_candidate": true` and zero fixture
+delay. The only supported input is the pinned public clamp task. The submission
+message cannot change the approved provider prompt, target, file or check.
+
+For each builder launch, the trusted operator prepares its exact native profile
+and grant using [managed inspection](managed-launch.md) and the approved
+reviewed-route setup from the model gateway fixture. Keep the plan in the
+private plans directory under the SHA-256 of its canonical launch reference,
+with `.json` appended. It binds the scheduled build call, published clamp
+prompt and file preimage, compiled native inputs, worker request and exact
+OPA grant. The [reproducer](../scripts/check-delivery-fixture.py) shows the plan
+format and writes it atomically. Absent or conflicting inputs stop
+progress. A later observation cannot dispatch a replacement.
+
+## Inspect the candidate and decide
+
+At `WAITING_DECISION` with stage `review-input`, the status receipt gives the
+reviewer the exact base, candidate, tree, sole changed file, blob digest,
+passing observed check digest and bundle checksum and size. Resolve
+`review_input.bundle.relative_path` under the configured candidate root.
+Restore the bundle into a separate Git object database of the same object
+format, check its size and SHA-256, and inspect the source diff from the
+reported base to the reported candidate. The independent verifier checks
+behavior on fixed inputs in its confined guest process. The review-input
+stage checks custody, the scoped diff and the same independently verified
+revision. Substantive code findings are the reviewer's responsibility.
+
+A trusted owner decision binds the admitted run, manifest digest, exact
+candidate and current evidence digest. Save a private JSON file with a
+`decision` object containing `decision_id`, `action`, `run`,
+`request_sha256`, `candidate_revision` and `evidence_sha256` from the current
+review input. Add the independent review notes in the top-level `findings`
+field. Use `approve` only for the matching review-input stage. The CLI hashes
+the notes if the decision omits `findings_sha256`.
+
+```bash
+factory operator approve --socket "$socket" --manifest "$manifest" \
+  --run-id "$run_id" --review "$review"
+```
+
+After the first verifier result or review input, `request-changes` can
+authorize one repair. Use a new decision ID with that action and the exact
+current candidate. A new commit requires fresh verification and review.
+
+```bash
+factory operator request-changes --socket "$socket" --manifest "$manifest" \
+  --run-id "$run_id" --review "$repair"
+```
+
+The owner socket derives the caller's effective UID from the kernel. The
+host's private evidence stores that UID and the notes with the submitted
+decision. Temporal records acceptance and the findings digest. The fixture’s guest
+workers receive no review notes.
+An unconfirmed effect keeps its original identity for reconciliation.
+Time and a cancellation request alone supply no stop proof.
+
+The fixture uses a simulated owner with synthetic findings. Its automated
+checks cover scoped custody, exact decision binding and isolated behavior.
+A reviewed live milestone requires substantive independent findings,
+an authenticated human decision, and its own qualified provider route.

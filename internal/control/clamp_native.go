@@ -1,0 +1,163 @@
+package control
+
+import (
+	"context"
+	"errors"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/lima"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/candidate"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/control/launchpolicy"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/jsoninput"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/policy"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/worker"
+)
+
+// ClampNativePlan is an operator-reviewed launch, kept in private host state
+// under the digest of the exact builder LaunchRef. It is never loaded from
+// candidate files, task messages, model output, or Temporal history.
+type ClampNativePlan struct {
+	SchemaVersion int                         `json:"schema_version"`
+	Call          contracts.DeliveryCall      `json:"call"`
+	PromptSHA256  string                      `json:"prompt_sha256"`
+	BaseSHA256    string                      `json:"base_sha256"`
+	Input         launchpolicy.PreparedInputs `json:"input"`
+	Request       contracts.LaunchRequest     `json:"request"`
+	Grant         policy.Grant                `json:"grant"`
+}
+
+type clampNative struct {
+	config lima.WorkerConfig
+	target contracts.WorkerTarget
+	plans  string
+}
+
+func (n clampNative) Proposal(ctx context.Context, call contracts.DeliveryCall, ref contracts.LaunchRef, action string) (ClampProposal, error) {
+	plan, err := n.readPlan(ctx, call, ref, action == contracts.DeliveryStart)
+	if err != nil {
+		return ClampProposal{}, err
+	}
+	request := plan.Request
+	runner := n.config.Runner()
+	service := worker.Service{Root: n.config.StateRoot, Runner: runner, CapacitySHA256: n.target.CapacitySHA256}
+	var receipt contracts.LaunchReceipt
+	switch action {
+	case contracts.DeliveryStart:
+		var prepared *launchpolicy.PreparedLaunch
+		service.Prepare = func(ctx context.Context, request contracts.LaunchRequest) error {
+			var err error
+			prepared, err = plan.Input.Open(ctx, request)
+			if err == nil {
+				runner.Prepared = prepared.Payload
+			}
+			return err
+		}
+		service.Authorize = func(ctx context.Context, request contracts.LaunchRequest) (*contracts.LaunchAuthorization, error) {
+			identity, err := runner.Identity(ctx)
+			if err != nil {
+				return nil, err
+			}
+			return launchpolicy.Authorize(ctx, plan.Grant, request, prepared.Manifest, identity, time.Now().UTC())
+		}
+		receipt, err = service.Start(ctx, request)
+	case contracts.DeliveryObserve:
+		receipt, err = service.Observe(ctx, ref)
+	case contracts.DeliveryCancel:
+		receipt, err = service.Stop(ctx, ref)
+	default:
+		return ClampProposal{}, contracts.Reject(contracts.CodeInvalid, "unsupported native proposal action")
+	}
+	if err != nil {
+		return ClampProposal{}, err
+	}
+	in, err := request.Invocation()
+	if err != nil || receipt.Ref != ref || receipt.RequestDigest != in.RequestDigest {
+		return ClampProposal{}, contracts.Reject(contracts.CodeConflict, "native launch differs from the exact approved request")
+	}
+	out := ClampProposal{Receipt: receipt}
+	if receipt.LeaseOccupied {
+		return out, nil
+	}
+	o := receipt.Observation
+	if o == nil || o.Validate(in) != nil || !o.StopProof.Complete() || receipt.Authorization == nil ||
+		receipt.Authorization.Validate(in.RequestDigest, policy.Digest()) != nil {
+		return ClampProposal{}, contracts.Reject(contracts.CodeUnknown, "native builder lacks an authorized terminal observation")
+	}
+	if receipt.CancelRequestedAt != nil || o.State != contracts.LaunchExited || o.ExitCode == nil || *o.ExitCode != 0 ||
+		o.Native == nil || !o.Native.CompanionAbsent || o.Native.ProviderResult == nil {
+		return out, nil
+	}
+	result := o.Native.ProviderResult
+	out.Artifact = &candidate.ProposalArtifact{Launch: ref, Text: result.Artifact,
+		SHA256: result.ArtifactSHA256, Source: candidate.WorkerProposal}
+	return out, nil
+}
+
+func (n clampNative) readPlan(ctx context.Context, call contracts.DeliveryCall, ref contracts.LaunchRef, wait bool) (ClampNativePlan, error) {
+	key, _ := contracts.Digest(ref)
+	filename := key + ".json"
+	var plan ClampNativePlan
+	for {
+		err := readPrivatePlan(n.plans, filename, &plan)
+		if err == nil {
+			break
+		}
+		if !wait || !errors.Is(err, fs.ErrNotExist) {
+			return plan, err
+		}
+		timer := time.NewTimer(500 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return plan, ctx.Err()
+		case <-timer.C:
+		}
+	}
+	stage := plan.Call
+	if plan.SchemaVersion != contracts.Version || stage.Validate() != nil || stage.Stage != contracts.DeliveryBuild ||
+		stage.Scope != call.Scope || stage.Run != call.Run || stage.RequestSHA256 != call.RequestSHA256 ||
+		stage.ConfigSHA256 != call.ConfigSHA256 || stage.BaseRevision != call.BaseRevision || stage.Attempt != call.Attempt ||
+		plan.PromptSHA256 != contracts.SHA256([]byte(contracts.ReviewedClampPrompt)) ||
+		plan.BaseSHA256 != contracts.SHA256([]byte(clampBase)) {
+		return plan, contracts.Reject(contracts.CodeConflict, "native plan differs from enrolled public task and builder")
+	}
+	expectedStage, _ := contracts.Digest(stage)
+	actualStage, _ := contracts.Digest(call)
+	if call.Stage == contracts.DeliveryBuild && expectedStage != actualStage {
+		return plan, contracts.Reject(contracts.CodeConflict, "native plan differs from the scheduled build stage")
+	}
+	r := plan.Request
+	if r.Ref != ref || r.RunnerID != n.target.RunnerID || r.BootID != n.target.BootID || r.Kind != contracts.KindReviewedCodex ||
+		r.ProfileSHA256 != n.config.NativeProfileSHA256 || r.PolicySHA256 != policy.Digest() || r.Prepared == nil ||
+		!r.IssuedAt.Equal(stage.IssuedAt) || !r.Deadline.Equal(stage.Deadline) || r.Validate() != nil {
+		return plan, contracts.Reject(contracts.CodeConflict, "native request differs from the scheduled stage and reviewed worker")
+	}
+	return plan, nil
+}
+
+func readPrivatePlan(root, name string, out any) error {
+	file, err := os.OpenFile(filepath.Join(root, name), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	owner, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || owner.Uid != uint32(os.Geteuid()) || !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
+		return contracts.Reject(contracts.CodeInvalid, "native plan requires a private regular owner file")
+	}
+	data, err := io.ReadAll(io.LimitReader(file, jsoninput.MaxBytes+1))
+	if err != nil {
+		return err
+	}
+	return jsoninput.Decode(data, out)
+}
