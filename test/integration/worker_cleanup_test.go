@@ -178,20 +178,22 @@ func TestLimaFixtureChildCleanup(t *testing.T) {
 	if third.UnitName == first.UnitName || third.UnitName == peer.UnitName {
 		t.Fatal("capacity credit reused an existing unit")
 	}
-	t.Logf("selected %s and sleep PID %d removed; peer %s and sleep PID %d retained",
-		first.UnitName, firstHelper.PID, peer.UnitName, peerHelper.PID)
+	t.Logf("selected %s and sleep PID/session %d/%d removed; peer %s and sleep PID/session %d/%d retained",
+		first.UnitName, firstHelper.PID, firstHelper.Session, peer.UnitName, peerHelper.PID, peerHelper.Session)
 }
 
 type fixtureHelper struct {
-	PID   int
-	PPID  int
-	Start uint64
+	PID     int
+	PPID    int
+	Group   int
+	Session int
+	Start   uint64
 }
 
 func observeSleep(t *testing.T, ctx context.Context, cfg lima.WorkerConfig, unit string) fixtureHelper {
 	t.Helper()
 	var helper fixtureHelper
-	until(t, ctx, 5*time.Second, "fixed sleep helper in its worker cgroup", func() bool {
+	until(t, ctx, 5*time.Second, "fixed sleep helper in a separate session in its worker cgroup", func() bool {
 		var err error
 		helper, err = sampleFixtureUnit(ctx, cfg, unit, fixtureHelper{})
 		if err != nil {
@@ -213,21 +215,29 @@ expected=/system.slice/$unit
 group=/sys/fs/cgroup$expected
 if (( pid > 0 )); then
   [[ $(systemctl show --property=LoadState --value -- "$unit") = not-found && ! -e $group ]]
-  if [[ -r /proc/$pid/stat ]]; then
+  # A terminated child can briefly remain as a zombie before PID 1 reaps it.
+  for _ in {1..20}; do
+    [[ -r /proc/$pid/stat ]] || exit 0
     observed=$(awk '{print $22}' "/proc/$pid/stat" 2>/dev/null) || exit 0
-    [[ $observed != "$start" ]]
-  fi
-  exit 0
+    [[ $observed = "$start" ]] || exit 0
+    sleep 0.05
+  done
+  exit 1
 fi
 [[ $(systemctl show --property=ControlGroup --value -- "$unit") = "$expected" ]]
+main=$(systemctl show --property=MainPID --value -- "$unit")
+[[ $main =~ ^[1-9][0-9]*$ ]]
+grep -Fxq "$main" "$group/cgroup.procs"
+read -r main_group main_session < <(awk '{print $5, $6}' "/proc/$main/stat")
 while IFS= read -r candidate; do
   [[ $candidate =~ ^[0-9]+$ ]] || exit 1
   [[ -r /proc/$candidate/comm ]] || continue
   [[ $(cat "/proc/$candidate/comm" 2>/dev/null) = sleep ]] || continue
   grep -Fxq "0::$expected" "/proc/$candidate/cgroup"
-  read -r parent started < <(awk '{print $4, $22}' "/proc/$candidate/stat")
+  read -r parent pgroup session started < <(awk '{print $4, $5, $6, $22}' "/proc/$candidate/stat")
   grep -Fxq "$parent" "$group/cgroup.procs"
-  printf '%s %s %s\n' "$candidate" "$parent" "$started"
+  [[ $candidate = "$pgroup" && $candidate = "$session" && $session != "$main_session" && $pgroup != "$main_group" ]]
+  printf '%s %s %s %s %s\n' "$candidate" "$parent" "$pgroup" "$session" "$started"
 done < "$group/cgroup.procs"
 `
 	home, err := os.UserHomeDir()
@@ -248,7 +258,7 @@ done < "$group/cgroup.procs"
 	if len(out) == 0 {
 		return member, nil
 	}
-	if _, err := fmt.Sscan(string(out), &member.PID, &member.PPID, &member.Start); err != nil {
+	if _, err := fmt.Sscan(string(out), &member.PID, &member.PPID, &member.Group, &member.Session, &member.Start); err != nil {
 		return fixtureHelper{}, fmt.Errorf("decode fixed helper identity: %w", err)
 	}
 	return member, nil
