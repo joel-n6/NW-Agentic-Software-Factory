@@ -100,6 +100,13 @@ registry file alongside its current lock witness stopped further admissions.
 A coherent rollback of the installation and its recovery records requires an
 independently retained checkpoint. [Ownership decision](adr/0012-installation-writable-repository-ownership.md)
 
+Both installed delivery layouts also passed with the native Lima builder,
+a separate verifier and the local owner socket. In each layout the two
+legitimate owners handed off independently restored bundles. Foreign gateway
+approval, verifier enrollment and owner decision material were refused.
+Both original checkouts stayed unchanged, and each builder used one
+synthetic upstream response. [Installed delivery reproduction](delivery-fixture.md#reproduce-repository-isolation)
+
 The standalone development fixture can still produce private candidates and
 local evidence. Beads and Dolt intake remains read-only. GitHub publication
 and tracker writes each require a verified external resource identity and a
