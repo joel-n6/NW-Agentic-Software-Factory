@@ -14,6 +14,7 @@ import sys
 import time
 
 MODEL = "gpt-6.2-sol"
+GATEWAY_RESPONSE_MODEL = "factory-fixture-model"
 PROMPT = "Reply with FACTORY_SMOKE_OK and nothing else."
 REPLY = "FACTORY_SMOKE_OK"
 AUTHORIZATION = "Bearer factory-synthetic-credential-only"
@@ -83,7 +84,7 @@ def accepted(body, revision):
     return b"FACTORY_CANDIDATE_AGENTS_MARKER" not in body and b"factory-candidate-skill-marker" not in body
 
 
-def response():
+def response(gateway=False):
     item = {"type": "message", "role": "assistant", "id": MESSAGE_ID, "status": "completed",
             "content": [{"type": "output_text", "text": REPLY, "annotations": []}]}
     usage = {**USAGE, "total_tokens": sum(USAGE.values()),
@@ -94,6 +95,13 @@ def response():
         {"type": "response.output_item.done", "output_index": 0, "item": item},
         {"type": "response.completed", "response": completed},
     ]
+    if gateway:
+        # The stock gateway reads model attribution from typed Responses events.
+        for sequence, event in enumerate(events):
+            event["sequence_number"] = sequence
+        events[0]["response"].update(object="response", created_at=123, model=GATEWAY_RESPONSE_MODEL,
+                                     status="in_progress", output=[])
+        completed.update(object="response", created_at=123, model=GATEWAY_RESPONSE_MODEL, service_tier="default")
     return "".join("data: " + json.dumps(event, separators=(",", ":")) + "\n\n" for event in events).encode()
 
 
@@ -176,7 +184,7 @@ class Gate(BaseHTTPRequestHandler):
                 self.send_error(upstream.status if 400 <= upstream.status <= 599 else 502)
                 return None
             stream = upstream.read(MAX_REQUEST + 1)
-            if stream == response():
+            if stream == response(gateway=True):
                 return stream
         except (OSError, http.client.HTTPException):
             pass

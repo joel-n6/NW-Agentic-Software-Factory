@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager, suppress
 import base64
+from datetime import datetime, timezone
 import hashlib
 import http.client
 import json
@@ -107,6 +108,9 @@ def review_pending(socket_path, launch, route_hash, state, finished):
             body = base64.b64decode(snapshot["body_base64"], validate=True)
             assert request["launch"] == launch["ref"] and request["host_route_sha256"] == route_hash
             assert re.fullmatch(r"[0-9a-f]{64}", request["callback_id"])
+            expires = datetime.fromisoformat(request["expires_at"])
+            assert request["expires_at"].endswith("Z") and expires <= datetime.fromisoformat(launch["deadline"])
+            assert 0 < (expires - datetime.now(timezone.utc)).total_seconds() <= 1.25
             assert request["request_bytes"] == len(body)
             assert request["request_sha256"] == hashlib.sha256(body).hexdigest()
             assert native_fixture["accepted"](body, state["revision"])
@@ -131,14 +135,17 @@ class Upstream(gateway_fixture["FixtureHandler"]):
         expected.update(max_output_tokens=64, service_tier="default", store=False)
         if (self.path != "/v1/responses" or native_fixture["decode"](data) != expected
                 or self.headers.get_all("Authorization") != ["Bearer dummy-upstream-only"]
-                or set(map(str.lower, self.headers)) != gateway_fixture["UPSTREAM_HEADERS"]):
+                or self.headers.get_all("X-Client-Request-Id") != [state["review_request"]["callback_id"]]
+                or set(map(str.lower, self.headers)) != gateway_fixture["UPSTREAM_HEADERS"] | {"x-client-request-id"}):
             self.reply(400)
             return
         state["matched"] = True
+        state["provider_request_id"] = "req_factory_" + secrets.token_hex(16)
         if state["mode"] == "outage":
-            self.reply(503, Retry_After="7")
+            self.reply(503, Retry_After="7", X_Request_Id=state["provider_request_id"])
         else:
-            self.reply(200, native_fixture["response"](), Content_Type="text/event-stream")
+            self.reply(200, native_fixture["response"](gateway=True), Content_Type="text/event-stream",
+                       X_Request_Id=state["provider_request_id"])
 
 
 def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, state, mode):
@@ -190,6 +197,14 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
         # The transport request itself conveys no approval for a fresh launch.
         expect_code("invalid", worker, "start", "--config", base, *args)
         with pending_authorizer(work, directory, pool_dir, envelope, auth_port) as owner_socket:
+            if mode == "success":
+                probe = json.dumps({"model": native_fixture["MODEL"], "input": "correlation-spoof-fixture"}).encode()
+                for header in ("X-Client-Request-Id", "X-Factory-Dispatch-Id"):
+                    status, *_ = gateway_fixture["request"](
+                        port, state["token"], body=probe, extra_headers={header: "caller-supplied-id"},
+                    )
+                    assert status == 403 and read_pool(pool_dir) == before
+                assert owner_request(owner_socket, "GET", "/pending")[0] == 404
             finished = Event()
             reviewer = None
             if mode != "denied":
@@ -205,7 +220,8 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
             finally:
                 finished.set()
                 if reviewer is not None:
-                    reviewer.join()
+                    reviewer.join(timeout=3)
+                    assert not reviewer.is_alive()
             if "review_error" in state:
                 raise state["review_error"]
             assert receipt["state"] == "exited" and receipt["unit_name"] == unit and not receipt["lease_occupied"]
@@ -254,13 +270,56 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
         assert json.loads(run(worker, "start", "--config", base, "--request", request)) == receipt
         assert read_pool(pool_dir) == after and state["received"] == int(charged)
         complete = True
+        log = (work / "gateway.log").read_text()
+        assert token not in log and state["token"] not in log
+        assert "dummy-upstream-only" not in log and native_fixture["PROMPT"] not in log
+        if "reviewed" in state:
+            assert state["reviewed"].decode() not in log
+        manifest = json.loads((Path(bundle) / "manifest.json").read_text())
         return {"case": mode, "receipt": receipt, "gateway_status": status, "upstream_requests": state["received"],
-                "review": state.get("review_request"), "pool_reservations": len(after["reservations"])}
+                "review": state.get("review_request"), "pool_reservations": len(after["reservations"]),
+                "compiled_model_route": manifest["model_route"], "selected_effect": facts["effect"],
+                "synthetic_provider_request_id": state.get("provider_request_id")}
     finally:
         if not complete:
             with suppress(OSError, subprocess.SubprocessError):
                 run(worker, "cancel", "--config", base, "--ref", ref)
         guest("rm", "-f", token_path)
+
+
+def correlate_gateway(work, results):
+    text = (work / "gateway.log").read_text()
+    assert "caller-supplied-id" not in text and "correlation-spoof-fixture" not in text
+    rows = [json.loads(line) for line in text.splitlines() if line.startswith("{")]
+    for row in rows:
+        assert not {"authorization", "http.request.headers.authorization", "request.body",
+                    "http.request.body"} & row.keys()
+    for result in results:
+        review = result["review"]
+        if review is None:
+            continue
+        dispatch = review["callback_id"]
+        observed = [row for row in rows if row.get("factory.dispatch_id") == dispatch]
+        if result["case"] == "cap":
+            assert not observed
+            continue
+        assert len(observed) == 1, (result["case"], len(observed))
+        row = observed[0]
+        assert row["factory.provider_request_id"] == result["synthetic_provider_request_id"]
+        assert row["gen_ai.request.model"] == native_fixture["MODEL"]
+        evidence = {
+            "factory.dispatch_id": dispatch,
+            "factory.provider_request_id": row["factory.provider_request_id"],
+            "gen_ai.request.model": row["gen_ai.request.model"],
+        }
+        if result["case"] == "success":
+            expected = {"gen_ai.response.model": native_fixture["GATEWAY_RESPONSE_MODEL"],
+                        "gen_ai.usage.input_tokens": 12, "gen_ai.usage.output_tokens": 4}
+            assert all(row.get(key) == value for key, value in expected.items()), {key: row.get(key) for key in expected}
+            evidence.update(expected)
+        else:
+            assert not any(key.startswith("gen_ai.usage.") for key in row)
+        result["gateway_observation"] = evidence
 
 
 def check(lima_home, gateway_binary):
@@ -314,7 +373,7 @@ def check(lima_home, gateway_binary):
             with gateway_fixture["serve"](Upstream, state=state) as upstream:
                 auth_port = gateway_fixture["free_port"]()
                 with gateway_fixture["gateway"](gateway_binary, work, upstream.server_port, auth_port,
-                                                model=native_fixture["MODEL"], management=False) as port:
+                                                model=native_fixture["MODEL"], management=False, correlation=True) as port:
                     route_hash = hashlib.sha256((work / "route.yaml").read_bytes()).hexdigest()
                     ssh_config = lima_home / INSTANCE / "ssh.config"
                     argv = ["/usr/bin/ssh", "-F", str(ssh_config), "-o", "ControlMaster=no",
@@ -346,6 +405,7 @@ def check(lima_home, gateway_binary):
                         assert len({item["receipt"]["request_digest"] for item in results}) == 4
                         assert sum(row["amount_micro_usd"] for row in read_pool(pool_dir)["reservations"]) == 2
                         assert hashlib.sha256((work / "route.yaml").read_bytes()).hexdigest() == route_hash
+            correlate_gateway(work, results)
             print(json.dumps({"synthetic_only": True, "host_route_sha256": route_hash,
                               "pool": pool, "results": results}, sort_keys=True))
         finally:

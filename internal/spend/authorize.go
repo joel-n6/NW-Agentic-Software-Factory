@@ -140,10 +140,10 @@ func (a *authorizer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, stop := context.WithTimeout(r.Context(), reservationTimeout)
 	defer stop()
 	err = grant.reserve(ctx, a.path, time.Now, a.launchDigest, a.grantDigest, nil)
-	writeDecision(w, ctx, err)
+	writeDecision(w, ctx, err, "")
 }
 
-func writeDecision(w http.ResponseWriter, ctx context.Context, err error) {
+func writeDecision(w http.ResponseWriter, ctx context.Context, err error, dispatchID string) {
 	switch {
 	case errors.Is(err, ErrExhausted):
 		w.WriteHeader(http.StatusTooManyRequests)
@@ -152,6 +152,9 @@ func writeDecision(w http.ResponseWriter, ctx context.Context, err error) {
 	case err != nil || ctx.Err() != nil:
 		w.WriteHeader(http.StatusServiceUnavailable)
 	default:
+		if dispatchID != "" {
+			w.Header().Set("X-Factory-Dispatch-Id", dispatchID)
+		}
 		w.WriteHeader(http.StatusNoContent)
 	}
 }
@@ -193,6 +196,7 @@ func matchesModel(body []byte, model string) bool {
 
 func validCallback(r *http.Request, credential string) bool {
 	return r.Method == http.MethodPost && r.RequestURI == callback && r.URL.Path == callback &&
+		len(r.Header.Values("X-Client-Request-Id")) == 0 && len(r.Header.Values("X-Factory-Dispatch-Id")) == 0 &&
 		validContentHeaders(r) && matchesCredential(r.Header.Values("Authorization"), credential)
 }
 

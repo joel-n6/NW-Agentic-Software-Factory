@@ -176,7 +176,7 @@ func (a *PendingAuthorizer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		ReviewSHA256: reviewDigest, ExpiresAt: request.ExpiresAt,
 	}
 	if err := fence.record(ctx, a.path, grant.Pool); err != nil {
-		writeDecision(w, ctx, err)
+		writeDecision(w, ctx, err, "")
 		return
 	}
 	review := &pendingReview{request: request, body: body, ctx: ctx, approved: make(chan struct{})}
@@ -206,7 +206,7 @@ func (a *PendingAuthorizer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		err = grant.reserve(ctx, a.path, time.Now, launchDigest, grantDigest, &fence)
 	}
-	writeDecision(w, ctx, err)
+	writeDecision(w, ctx, err, request.CallbackID)
 }
 
 // ReviewHandler requires filesystem-scoped operator authority. Raw bytes are

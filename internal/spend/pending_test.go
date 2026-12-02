@@ -81,8 +81,12 @@ func TestPendingReviewBindsExactBytesAndScope(t *testing.T) {
 	p := testPending(t, root, g, ReviewWindow)
 	reviewer := p.ReviewHandler()
 	original := " " + syntheticBody + "\n"
-	result := make(chan int, 1)
-	go func() { result <- check(p, request(t.Context(), key, original)) }()
+	response := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		p.ServeHTTP(response, request(t.Context(), key, original))
+		close(done)
+	}()
 	review, body := currentPending(t, reviewer)
 	if string(body) != original || review.Launch != g.Launch ||
 		review.RequestSHA256 != contracts.SHA256(body) || review.RequestBytes != len(body) ||
@@ -115,8 +119,9 @@ func TestPendingReviewBindsExactBytesAndScope(t *testing.T) {
 	if got := approve(t, reviewer, review); got != http.StatusNoContent {
 		t.Fatalf("approval failed: %d", got)
 	}
-	if got := <-result; got != http.StatusNoContent {
-		t.Fatalf("exact callback did not reserve: %d", got)
+	<-done
+	if response.Code != http.StatusNoContent || response.Header().Get("X-Factory-Dispatch-Id") != review.CallbackID {
+		t.Fatalf("exact callback did not publish its durable dispatch: status=%d", response.Code)
 	}
 	// Treat delivery of this response as unknown. A restart cannot replay
 	// the approval or reauthorize either the exact or changed ingress.
@@ -188,6 +193,15 @@ func TestPendingRefusesInvalidIngressWithoutConsumingFence(t *testing.T) {
 	} {
 		if got := check(p, request(t.Context(), key, body)); got != http.StatusForbidden {
 			t.Fatalf("invalid request returned %d", got)
+		}
+	}
+	for _, header := range []string{"X-Client-Request-Id", "X-Factory-Dispatch-Id"} {
+		req := request(t.Context(), key, syntheticBody)
+		req.Header.Set(header, strings.Repeat("a", 64))
+		response := httptest.NewRecorder()
+		p.ServeHTTP(response, req)
+		if response.Code != http.StatusForbidden || response.Header().Get("X-Factory-Dispatch-Id") != "" {
+			t.Fatalf("caller-supplied %s passed callback: %d", header, response.Code)
 		}
 	}
 	if got := readLedger(t, root); len(got.Pending) != 0 || len(got.Reservations) != 0 {

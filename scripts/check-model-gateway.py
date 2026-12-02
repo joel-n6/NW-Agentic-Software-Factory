@@ -180,7 +180,7 @@ def authorizer(binary, directory, state, grant, port):
 
 
 @contextmanager
-def gateway(binary, directory, upstream, authorizer, *, model=MODEL, management=True):
+def gateway(binary, directory, upstream, authorizer, *, model=MODEL, management=True, correlation=False):
     ports = {}
     reserved = {upstream, authorizer}
     names = ("ADMIN", "STATS", "READY", "GATEWAY") if management else ("GATEWAY",)
@@ -191,6 +191,34 @@ def gateway(binary, directory, upstream, authorizer, *, model=MODEL, management=
         reserved.add(port)
     template = Path(__file__).resolve().parents[1] / "deploy/local/model-gateway-fixture.yaml"
     config = template.read_text().replace(MODEL, model)
+    if correlation:
+        config = config.replace("config:\n", """frontendPolicies:
+  accessLog:
+    add:
+      factory.dispatch_id: 'extauthz.factory_dispatch_id'
+      factory.provider_request_id: 'response.headers["x-request-id"]'
+config:
+  logging:
+    format: json
+    level: info
+""", 1)
+        model_rule = f'request.body).model == "{model}"'
+        config = config.replace(model_rule, model_rule +
+                                ' && has(extauthz.factory_dispatch_id) && extauthz.factory_dispatch_id != ""')
+        config = config.replace("    bindAddress: 127.0.0.1\n", """    bindAddress: 127.0.0.1
+    authorization:
+      rules:
+      - require: '!("x-client-request-id" in request.headers) && !("x-factory-dispatch-id" in request.headers)'
+""", 1)
+        config = config.replace("content-encoding]", "content-encoding, x-client-request-id, x-factory-dispatch-id]")
+        config = config.replace("        http:\n", """        http:
+          metadata:
+            factory_dispatch_id: 'response.headers["x-factory-dispatch-id"]'
+""", 1)
+        config = config.replace("    retry:\n", """        set:
+          x-client-request-id: 'extauthz.factory_dispatch_id'
+    retry:
+""", 1)
     if not management:
         for name in ("ADMIN", "STATS", "READY"):
             config = config.replace(f'"127.0.0.1:{name}_PORT"', '"off"')
@@ -225,12 +253,13 @@ def gateway(binary, directory, upstream, authorizer, *, model=MODEL, management=
         yield ports["GATEWAY_PORT"]
 
 
-def request(port, token, path=ROUTE, body=RAW_REQUEST, *, allow_truncated=False):
+def request(port, token, path=ROUTE, body=RAW_REQUEST, *, allow_truncated=False, extra_headers=None):
     client = http.client.HTTPConnection("127.0.0.1", port, timeout=4)
     try:
         client.request("POST", path, body=body,
                        headers={"Authorization": "Bearer " + token, "Content-Type": "application/json",
-                                "OpenAI-Organization": "dummy-worker-organization", "X-API-Key": "dummy-worker-key"})
+                                "OpenAI-Organization": "dummy-worker-organization", "X-API-Key": "dummy-worker-key",
+                                **(extra_headers or {})})
         response = client.getresponse()
         first = response.readline()
         first_at = time.monotonic()
