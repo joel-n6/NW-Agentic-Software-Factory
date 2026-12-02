@@ -30,7 +30,7 @@ func main() {
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
-		fmt.Fprintln(stdout, "Usage: factory <fixture|context|profile|candidate|operator|validate|enroll|submit|status|cancel|reconcile|evidence|restore-check> [options]")
+		fmt.Fprintln(stdout, "Usage: factory <fixture|context|profile|candidate|operator|draft-observe|validate|enroll|submit|status|cancel|reconcile|evidence|restore-check> [options]")
 		return 0
 	}
 	ctx, cancel := context.WithTimeout(ctx, commandTimeout)
@@ -66,6 +66,9 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 	}
 	if command == "candidate" {
 		return candidateCommand(ctx, args[1:], help)
+	}
+	if command == "draft-observe" {
+		return draftObserve(ctx, args[1:], help)
 	}
 	if command == "operator" {
 		return operatorCommand(ctx, args[1:], help)

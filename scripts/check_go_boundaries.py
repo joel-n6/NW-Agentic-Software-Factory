@@ -12,6 +12,7 @@ PROFILES = f"{MODULE}/internal/profiles"
 POLICY = f"{MODULE}/internal/policy"
 LAUNCH_POLICY = f"{MODULE}/internal/control/launchpolicy"
 JSONINPUT = f"{MODULE}/internal/jsoninput"
+GITHUB = f"{MODULE}/internal/adapters/github"
 BEADS = f"{MODULE}/internal/adapters/beads"
 WORKER = f"{MODULE}/internal/worker"
 CANDIDATE = f"{MODULE}/internal/candidate"
@@ -87,6 +88,8 @@ def allowed_imports(package):
         return POLICY_IMPORTS
     if package == JSONINPUT or package.startswith(f"{JSONINPUT}/"):
         return JSONINPUT_IMPORTS
+    if package == GITHUB or package.startswith(f"{GITHUB}/"):
+        return CONTRACT_IMPORTS | {CONTRACTS, "context", "io", "net/http", "strconv"}
     if package == BEADS or package.startswith(f"{BEADS}/"):
         return BEADS_IMPORTS
     if package == WORKER or package.startswith(f"{WORKER}/"):

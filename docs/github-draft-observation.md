@@ -1,0 +1,85 @@
+# Observe an existing public GitHub draft
+
+`factory draft-observe` reads one existing same-repository draft and observes
+one expected check. It is a read-only part of [F09](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/50).
+The local Git bundle path continues to work without a GitHub installation.
+
+Use the repository enrollment and a separate operator-reviewed target file.
+Pin the numeric repository, draft and App IDs from independently reviewed
+GitHub metadata. Pin the precise base ref and SHA, the head ref and SHA, and
+the expected check name. Use the `enrollment_digest` from the enrollment
+receipt as `enrollment_sha256`. Decimal strings retain the exact IDs in
+JSON tooling. Keep the target file under operator control.
+
+```json
+{
+  "schema_version": 1,
+  "scope": {"project_id": "demo", "repository_id": "repo-a", "source_id": "fixture"},
+  "enrollment_sha256": "<enrollment digest>",
+  "owner": "example-owner",
+  "repository": "example-repository",
+  "repository_id": "123456",
+  "draft_number": "14",
+  "draft_id": "345678",
+  "base_branch": "main",
+  "base_sha": "<exact enrolled base SHA>",
+  "head_repository_id": "123456",
+  "head_branch": "factory/example",
+  "head_sha": "<exact candidate SHA>",
+  "check_name": "build",
+  "check_app_id": "456789",
+  "deadline": "2026-12-02T21:00:00Z"
+}
+```
+
+```sh
+factory draft-observe --enrollment "$enrollment" --target "$reviewed_target"
+```
+
+The observer checks the public repository's numeric ID, the open draft and
+both repository IDs. It reads actual base and head refs and then rereads the
+draft after listing the checks. A check must match the exact configured name,
+producer App and head SHA and cite the same pull request and ref identities.
+Each response is a bounded point-in-time observation. An open pull request
+that is ready for review reports `pull_request_open_not_draft`. Closed and
+merged pull requests report `pull_request_closed` and `pull_request_merged`
+respectively, after binding the same stable pull request and repository IDs.
+Incomplete disposition fields leave the state unconfirmed.
+Forks, checks without exact PR attribution, and legacy commit statuses
+have separate qualification needs.
+[GitHub pull request API](https://docs.github.com/en/rest/pulls/pulls?apiVersion=2026-03-10#get-a-pull-request)
+· [Git ref API](https://docs.github.com/en/rest/git/refs?apiVersion=2026-03-10#get-a-reference)
+· [Check runs API](https://docs.github.com/en/rest/checks/runs?apiVersion=2026-03-10#list-check-runs-for-a-git-reference)
+
+GitHub Actions uses a generated merge commit for `GITHUB_SHA` on the
+`pull_request` event. The PR's head commit is available separately. The
+Checks API associates a run with a commit through `head_sha` and identifies
+related pull requests through `pull_requests`. This observer matches both
+API fields. A merge-only check can be absent from the head lookup, and a
+run bearing another SHA stays unconfirmed even with an exact PR association.
+These fields do not prove the commit that a workflow actually checked out or
+the event that produced the check.
+[GitHub Actions pull request events](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request)
+
+The receipt distinguishes success, failure, inconclusive completion, missing,
+pending, ambiguity, unconfirmed readback, and elapsed deadlines. A completed
+check accepted before the deadline retains its original result on readback.
+GitHub's `action_required` conclusion is reported separately. A waiting
+check does not identify an approval requirement. Access errors, malformed
+data, changing pagination and incomplete attribution leave the state
+unconfirmed. Multiple runs from the pinned producer with the same check name
+are ambiguous, including reruns.
+
+Requests are anonymous HTTPS GETs to `api.github.com` using API version
+`2026-03-10`. The observer follows no redirects, ignores environment proxies,
+and has a 15-second total window, a 2 MiB response limit, up to four pages of
+50 check runs and at most ten GETs. It refuses the commit-level check list
+when the suite count reaches GitHub's 1,000-suite boundary. Pagination links
+indicate continuation. The observer constructs the next request itself.
+[GitHub pagination](https://docs.github.com/en/rest/using-the-rest-api/using-pagination-in-the-rest-api)
+
+The output records the expected identities, actual matched check status and
+observed completion time when confirmed. It contains no evidence about push
+or pull-request execution safety, required approvals, or publisher authority.
+Live Actions policy inspection, required environment approvals, draft writes,
+write reconciliation and review feedback remain in F09.
