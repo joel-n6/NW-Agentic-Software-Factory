@@ -2,30 +2,32 @@
 
 The factory accepts a versioned task manifest for a disposable Git repository. Temporal records the submission and runs a deterministic task that waits briefly, then writes a checksummed result. The two sample repositories share the same local task ID, submission ID, and Git commit. Their repository and source identities keep their runs separate.
 
-This is the F01/F02 evaluation path. It runs on loopback under one trusted operator, without provider accounts, repository credentials, or a tracker. Process isolation and the first real worker are later implementation work. F11 covers the persistent PostgreSQL profile, authorization, and backup and restore. F27 covers factory self-development. [F01](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/6) · [F02](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/7) · [Implementation plan](implementation-plan.md)
+This is the F01/F02 evaluation path. It runs on loopback under one trusted operator, without provider accounts, repository credentials, or a tracker. Use the separate [isolated worker fixture](worker-fixture.md) to evaluate supervised process execution. F11 covers the persistent PostgreSQL profile, authorization, and backup and restore. F27 covers factory self-development. [F01](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/6) · [F02](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/7) · [Implementation plan](implementation-plan.md)
 
 ## Start the fixture
 
-Use the Go 1.27.4 toolchain, a Git build with SHA-256 support, and Temporal CLI 1.10.1 with Server 1.32.2. The Go dependencies and Temporal versions are pinned in [go.mod](../go.mod) and [versions.env](../deploy/local/versions.env). Run the commands from a checkout in one shell.
+Use the Go 1.27.4 toolchain, a Git build with SHA-256 support, and Temporal CLI 1.10.1 with Server 1.32.2. The Go dependencies and Temporal versions are pinned in [go.mod](../go.mod) and [versions.env](../deploy/local/versions.env). Run the commands from a fresh checkout in one shell.
 
 Install the matching host builds from [Go's official downloads](https://go.dev/dl/#go1.27.4) and the [Temporal CLI 1.10.1 release](https://github.com/temporalio/cli/releases/tag/v1.10.1), checking the published archive checksums. Verify `go version` and `temporal --version` before starting; the launcher rejects another Temporal CLI or embedded server version. The [Go workflow](../.github/workflows/go.yml) installs the Linux test binary with a committed checksum.
 
 ```sh
+port=7233
+temporal_address="127.0.0.1:$port"
 mkdir -p bin
 go build -o bin/ ./cmd/factory ./cmd/factoryd
 run_dir="$(mktemp -d)"
 fixture_dir="$run_dir/fixture"
-bin/factory fixture --dir "$fixture_dir" --object-format sha256
-scripts/start-temporal.sh "$run_dir/temporal" >"$run_dir/temporal.log" 2>&1 &
+bin/factory fixture --dir "$fixture_dir" --object-format sha256 --port "$port"
+scripts/start-temporal.sh "$run_dir/temporal" "$port" >"$run_dir/temporal.log" 2>&1 &
 temporal_pid=$!
 ```
 
-Wait for the new server to start on 127.0.0.1:7233. Inspect `"$run_dir/temporal.log"` if startup fails. If the port is in use, select a free port and pass it to both `factory fixture --port` and the startup script's second argument. Use a fresh fixture directory when changing routing.
+If 7233 is already in use, replace `7233` on the first line with a free port. Wait for the new server at `"$temporal_address"` before continuing. Inspect `"$run_dir/temporal.log"` if startup fails. Use a fresh fixture directory when changing routing.
 
 The disposable server starts with 24-hour retention. Set it to 72 hours once for this SQLite store, then start the controller. The controller polls the queue derived from the fixture evidence root. Both repositories share that root and queue, so one controller serves the pair. A second fixture root needs its own controller.
 
 ```sh
-temporal --disable-config-env --disable-config-file --address 127.0.0.1:7233 \
+temporal --disable-config-env --disable-config-file --address "$temporal_address" \
   operator namespace update --namespace default --retention 72h
 
 bin/factory validate --enrollment "$fixture_dir/enrollment-a.json" \
