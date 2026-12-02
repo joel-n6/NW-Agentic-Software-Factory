@@ -109,7 +109,10 @@
         "CI runs the required Go and documentation checks. Record installation steps, startup and idle resource use for the development Temporal setup."
       ],
       "description": "Scaffold one Go module with only the packages the first fixture uses. Pin the Go toolchain and Temporal development setup. Add configuration validation, the first CLI commands, fixture generation for two disposable repositories, and formatting, vet, unit-test, import-boundary, dependency, and license checks. Record development setup measurements as input to the persistent Temporal and PostgreSQL qualification in F11.\n\nAcceptance criteria\n\n- From a clean clone, build the CLI, validate fixture enrollment and start the pinned evaluation environment without an account or external tracker.\n- Generate two disposable Git repositories with colliding local task names and explicit trusted enrollment identities. Exercise the factory repository’s Git object format and treat object IDs as opaque. The repo contains synthetic data and no operator state.\n- CI runs the required Go and documentation checks. Record installation steps, startup and idle resource use for the development Temporal setup.",
-      "priority": "high"
+      "priority": "high",
+      "implementationStatus": "implemented",
+      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/6",
+      "evidence": "docs/fixture.md"
     },
     {
       "key": "F02",
@@ -126,7 +129,10 @@
         "Two enrolled repositories sharing local task IDs admit distinct runs. Scoped retries return only their original run; ambiguous source aliases, conflicting routing and mismatched project/repository identities reject before effects."
       ],
       "description": "Validate and admit a task manifest to Temporal, then run one deterministic fixture worker. Add CLI submit, status and evidence lookup with structured status, attempt IDs, and hashed filesystem artifacts. Use the workflow history for durable coordination without another scheduler or task store. Enforce explicit closed-ID reuse rejection, input-digest conflict detection, and an immutable-identity retry horizon bounded by verified retention. Missing or expired lineage cannot start a replacement without safe reconciliation. Bind project, repository, source instance and local task identity explicitly; demonstrate collision-safe admission across the fixture pair.\n\nAcceptance criteria\n\n- A native task manifest admits and executes exactly one fixture task for a repeated submission identity.\n- Restart preserves the run and terminal result. CLI and filesystem evidence link task, run, attempt and a verifiable checksum.\n- Completed-ID replay returns the matching result or rejects, never repeats the task. A conflicting payload rejects. Expired identity or missing lineage refuses automated restart, including when workflow history is absent.\n- Two enrolled repositories sharing local task IDs admit distinct runs. Scoped retries return only their original run; ambiguous source aliases, conflicting routing and mismatched project/repository identities reject before effects.",
-      "priority": "high"
+      "priority": "high",
+      "implementationStatus": "implemented",
+      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/7",
+      "evidence": "docs/fixture.md"
     },
     {
       "key": "F03",

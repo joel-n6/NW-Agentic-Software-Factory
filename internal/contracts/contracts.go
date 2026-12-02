@@ -1,0 +1,287 @@
+// Package contracts defines the versioned fixture data shared by the controller and worker.
+package contracts
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"regexp"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+)
+
+const (
+	Version       = 1
+	MaxAdmissions = 128
+	MaxEpoch      = 24 * time.Hour
+	MinRetention  = 72 * time.Hour
+	MaxMessage    = 4096
+	MaxDelay      = 60
+)
+
+const (
+	CodeInvalid        = "invalid"
+	CodeConflict       = "conflict"
+	CodeExpired        = "expired"
+	CodeMissingLineage = "missing_lineage"
+	CodeUnknown        = "unknown"
+	CodeEvidenceLost   = "evidence_lost"
+)
+
+type Error struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+	cause   error
+}
+
+func (e *Error) Error() string { return e.Code + ": " + e.Message }
+func (e *Error) Unwrap() error { return e.cause }
+
+func Reject(code, message string) *Error {
+	return &Error{Code: code, Message: message}
+}
+
+// WithCause keeps diagnostic context without exposing it in the public message.
+func WithCause(code, message string, cause error) *Error {
+	return &Error{Code: code, Message: message, cause: cause}
+}
+
+type Scope struct {
+	ProjectID    string `json:"project_id"`
+	RepositoryID string `json:"repository_id"`
+	SourceID     string `json:"source_id"`
+}
+
+type Enrollment struct {
+	SchemaVersion   int       `json:"schema_version"`
+	Scope           Scope     `json:"scope"`
+	EpochID         string    `json:"epoch_id"`
+	IssuedAt        time.Time `json:"issued_at"`
+	ExpiresAt       time.Time `json:"expires_at"`
+	RepositoryPath  string    `json:"repository_path"`
+	BaseRevision    string    `json:"base_revision"`
+	TemporalAddress string    `json:"temporal_address"`
+	Namespace       string    `json:"namespace"`
+	TaskQueue       string    `json:"task_queue"`
+	EvidenceRoot    string    `json:"evidence_root"`
+}
+
+type Manifest struct {
+	SchemaVersion int       `json:"schema_version"`
+	Scope         Scope     `json:"scope"`
+	EpochID       string    `json:"epoch_id"`
+	TaskID        string    `json:"task_id"`
+	SubmissionID  string    `json:"submission_id"`
+	IssuedAt      time.Time `json:"issued_at"`
+	BaseRevision  string    `json:"base_revision"`
+	Message       string    `json:"message"`
+	SourceURI     string    `json:"source_uri,omitempty"`
+	DelaySeconds  int       `json:"delay_seconds"`
+}
+
+type EnrollmentReceipt struct {
+	SchemaVersion    int    `json:"schema_version"`
+	EnrollmentDigest string `json:"enrollment_digest"`
+	NamespaceID      string `json:"namespace_id"`
+	WorkflowID       string `json:"workflow_id"`
+	RunID            string `json:"run_id,omitempty"`
+	State            string `json:"state"`
+}
+
+type RunRef struct {
+	WorkflowID string `json:"workflow_id"`
+	RunID      string `json:"run_id"`
+}
+
+type Admission struct {
+	SchemaVersion int       `json:"schema_version"`
+	Scope         Scope     `json:"scope"`
+	EpochID       string    `json:"epoch_id"`
+	TaskID        string    `json:"task_id"`
+	SubmissionID  string    `json:"submission_id"`
+	RequestDigest string    `json:"request_digest"`
+	AttemptID     string    `json:"attempt_id"`
+	State         string    `json:"state"`
+	Reason        string    `json:"reason,omitempty"`
+	Run           RunRef    `json:"run"`
+	Artifact      *Artifact `json:"artifact,omitempty"`
+}
+
+type Artifact struct {
+	RelativePath string `json:"relative_path"`
+	SHA256       string `json:"sha256"`
+	Size         int64  `json:"size"`
+}
+
+type FixtureInput struct {
+	Enrollment    Enrollment `json:"enrollment"`
+	Manifest      Manifest   `json:"manifest"`
+	RequestDigest string     `json:"request_digest"`
+}
+
+type EvidenceWrite struct {
+	EvidenceRoot string           `json:"evidence_root"`
+	Document     EvidenceDocument `json:"document"`
+}
+
+type EvidenceDocument struct {
+	SchemaVersion int    `json:"schema_version"`
+	Scope         Scope  `json:"scope"`
+	EpochID       string `json:"epoch_id"`
+	TaskID        string `json:"task_id"`
+	SubmissionID  string `json:"submission_id"`
+	RequestDigest string `json:"request_digest"`
+	BaseRevision  string `json:"base_revision"`
+	AttemptID     string `json:"attempt_id"`
+	Message       string `json:"message"`
+	Run           RunRef `json:"run"`
+}
+
+var slug = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$`)
+
+func (s Scope) Validate() error {
+	if !slug.MatchString(s.ProjectID) || !slug.MatchString(s.RepositoryID) || !slug.MatchString(s.SourceID) {
+		return Reject(CodeInvalid, "project, repository, and source IDs must be lowercase ASCII slugs of 1 to 64 characters")
+	}
+	return nil
+}
+
+func (e Enrollment) Validate(now time.Time) error {
+	if e.SchemaVersion != Version {
+		return Reject(CodeInvalid, "unsupported enrollment version")
+	}
+	if err := e.Scope.Validate(); err != nil {
+		return err
+	}
+	if !slug.MatchString(e.EpochID) || !canonicalTime(e.IssuedAt) || !canonicalTime(e.ExpiresAt) ||
+		!e.IssuedAt.Before(e.ExpiresAt) || e.ExpiresAt.Sub(e.IssuedAt) > MaxEpoch {
+		return Reject(CodeInvalid, "enrollment must name an epoch with a UTC window of at most 24 hours")
+	}
+	if now.Before(e.IssuedAt) {
+		return Reject(CodeInvalid, "enrollment epoch has not started")
+	}
+	if !now.Before(e.ExpiresAt) {
+		return Reject(CodeExpired, "enrollment epoch has expired")
+	}
+	if !opaque(e.BaseRevision, 256) || !opaque(e.RepositoryPath, 4096) ||
+		!opaque(e.TemporalAddress, 256) || !opaque(e.Namespace, 256) ||
+		!opaque(e.TaskQueue, 256) || !opaque(e.EvidenceRoot, 4096) {
+		return Reject(CodeInvalid, "enrollment requires a base revision and complete repository, Temporal, and evidence routing")
+	}
+	if e.TaskQueue != ExpectedTaskQueue(e.EvidenceRoot) {
+		return Reject(CodeConflict, "fixture task queue does not match its evidence root")
+	}
+	return nil
+}
+
+// ExpectedTaskQueue binds one fixture queue to its canonical evidence directory.
+func ExpectedTaskQueue(evidenceRoot string) string {
+	return "factory-fixture-v1-" + SHA256([]byte(evidenceRoot))
+}
+
+func (m Manifest) Validate(e Enrollment, now time.Time) error {
+	if err := e.Validate(now); err != nil {
+		return err
+	}
+	if m.SchemaVersion != Version {
+		return Reject(CodeInvalid, "unsupported task manifest version")
+	}
+	if m.Scope != e.Scope || m.EpochID != e.EpochID || m.BaseRevision != e.BaseRevision {
+		return Reject(CodeConflict, "manifest scope, epoch, or base revision does not match enrollment")
+	}
+	if !slug.MatchString(m.TaskID) || !slug.MatchString(m.SubmissionID) {
+		return Reject(CodeInvalid, "task and submission IDs must be lowercase ASCII slugs of 1 to 64 characters")
+	}
+	if !canonicalTime(m.IssuedAt) || m.IssuedAt.Before(e.IssuedAt) || m.IssuedAt.After(now) {
+		return Reject(CodeInvalid, "manifest issuance must be in UTC within its current enrollment epoch")
+	}
+	if !validMessage(m.Message) || m.DelaySeconds < 0 || m.DelaySeconds > MaxDelay {
+		return Reject(CodeInvalid, "fixture message or delay exceeds its limit")
+	}
+	if m.SourceURI != "" && !validURI(m.SourceURI) {
+		return Reject(CodeInvalid, "source_uri must be a bounded absolute URI without credentials")
+	}
+	return nil
+}
+
+func (d EvidenceDocument) Validate() error {
+	if d.SchemaVersion != Version || d.Scope.Validate() != nil ||
+		!slug.MatchString(d.EpochID) || !slug.MatchString(d.TaskID) || !slug.MatchString(d.SubmissionID) ||
+		!opaque(d.AttemptID, 256) || !opaque(d.Run.WorkflowID, 256) || !opaque(d.Run.RunID, 256) ||
+		!opaque(d.BaseRevision, 256) || !IsDigest(d.RequestDigest) || !validMessage(d.Message) {
+		return Reject(CodeInvalid, "invalid fixture evidence document")
+	}
+	return nil
+}
+
+func canonicalTime(t time.Time) bool {
+	return !t.IsZero() && t.Location() == time.UTC
+}
+
+func opaque(s string, limit int) bool {
+	return len(s) > 0 && len(s) <= limit && strings.TrimSpace(s) == s && utf8.ValidString(s) &&
+		!strings.ContainsFunc(s, unicode.IsControl)
+}
+
+func validMessage(s string) bool {
+	return len(s) <= MaxMessage && utf8.ValidString(s)
+}
+
+func validURI(s string) bool {
+	if !opaque(s, 2048) {
+		return false
+	}
+	u, err := url.Parse(s)
+	return err == nil && u.IsAbs() && u.User == nil && (u.Host != "" || u.Opaque != "")
+}
+
+// IsDigest reports whether s is a canonical lowercase SHA-256 digest.
+func IsDigest(s string) bool {
+	if len(s) != sha256.Size*2 || strings.ToLower(s) != s {
+		return false
+	}
+	_, err := hex.DecodeString(s)
+	return err == nil
+}
+
+// Digest hashes the canonical JSON representation of a validated versioned struct.
+func Digest(v any) (string, error) {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return "", fmt.Errorf("encode digest input: %w", err)
+	}
+	return SHA256(data), nil
+}
+
+func SHA256(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+type workflowIdentity struct {
+	Version      int    `json:"version"`
+	Scope        Scope  `json:"scope"`
+	EpochID      string `json:"epoch_id"`
+	TaskID       string `json:"task_id,omitempty"`
+	SubmissionID string `json:"submission_id,omitempty"`
+}
+
+func (e Enrollment) WorkflowID() string {
+	return workflowID("fixture-enrollment", workflowIdentity{Version: e.SchemaVersion, Scope: e.Scope, EpochID: e.EpochID})
+}
+
+func (m Manifest) WorkflowID() string {
+	return workflowID("fixture-run", workflowIdentity{
+		Version: m.SchemaVersion, Scope: m.Scope, EpochID: m.EpochID, TaskID: m.TaskID, SubmissionID: m.SubmissionID,
+	})
+}
+
+func workflowID(prefix string, identity workflowIdentity) string {
+	// The identity struct contains only JSON-safe strings and integers.
+	digest, _ := Digest(identity)
+	return prefix + "-" + digest
+}

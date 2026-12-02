@@ -1,6 +1,6 @@
 # Repository structure
 
-Keep one repository and, when implementation starts, one Go module. Separate deterministic decisions from external effects and isolate integrations behind narrow contracts. Create packages when they acquire real behavior; empty service scaffolds and generic plugin frameworks are not a prerequisite.
+Keep one repository and one Go module. Separate deterministic decisions from external effects and isolate integrations behind narrow contracts. Create packages when they acquire real behavior; empty service scaffolds and generic plugin frameworks are not a prerequisite.
 
 ## Present layout
 
@@ -10,34 +10,40 @@ LICENSE, NOTICE           Apache-2.0 terms and attribution
 CONTRIBUTING.md            Contribution and validation workflow
 SECURITY.md               Private reporting procedure
 AGENTS.md                 Instructions for agents working in this repository
-.github/                  Issue/PR templates and unprivileged documentation CI
+.github/                  Issue/PR templates and unprivileged CI
+cmd/factory/              Operator CLI for the local fixture
+cmd/factoryd/             Temporal poller for the local fixture
+internal/
+  activities/             Typed bridge to filesystem evidence
+  contracts/              Versioned enrollment, task and evidence contracts
+  control/                Enrollment validation and scoped Temporal operations
+  evidence/               Scoped artifact writes, checksums and lookup
+  fixture/                Disposable Git repositories and sample inputs
+  workflows/              Deterministic admission and fixture workflows
+deploy/local/versions.env Pinned Temporal development server versions
 docs/
   architecture.md         Accepted design and failure semantics
+  fixture.md              Local fixture installation and recovery
   component-decisions.md  Reuse choices, licenses, and primary sources
   implementation-plan.md  Phase outcomes and stable backlog keys
   backlog.json            Portable issue definitions and dependency graph
   adr/                    Architectural decisions and their status
   research-series.md      Editorial plan
 scripts/check_docs.py     Local links, backlog, and ADR checks
+scripts/check_go_boundaries.py  Go package import checks
+scripts/start-temporal.sh  Pinned loopback development server
 ```
 
-## Implementation layout
+## Planned directories
 
-These paths are a placement plan, not existing runtime components. F01 introduces the minimum needed for the first fixture; later issues add their own packages.
+Add these paths when their capabilities land.
 
 ```text
-cmd/factory/              Operator CLI: parse, validate, invoke control service
-cmd/factoryd/             Controller composition and process lifecycle
 cmd/factory-worker/       Worker supervisor entry point
 internal/
-  contracts/              Versioned task, attempt, receipt, and evidence types
-  control/                Enrollment, authenticated commands, authorization
-  workflows/              Deterministic Temporal orchestration
-  activities/             Temporal bridges to typed effect operations
   worker/                 Launch journal, process supervision, cancellation
   context/                Cited context assembly and content digests
   policy/                 Policy inputs, evaluation, and verdict records
-  evidence/               Artifact manifests, checksums, and evidence lookup
   adapters/               Beads, GitHub, model/harness, gateway-config and artifact-store adapters
   profiles/               Reviewed profile resolution and native configuration materialization
 profiles/                 Versioned role/model/tool capability manifests
@@ -47,7 +53,6 @@ schemas/                  External manifest/receipt schemas once needed
 examples/                 Public task manifests, role definitions, fake worker
 test/integration/         Disposable cross-component and fault tests
 test/e2e/                 Operator journeys and release qualification
-deploy/local/             Pinned evaluation/persistent profiles and runbooks
 deploy/gateways/          Optional independently scoped model and MCP profiles
 ```
 
@@ -62,7 +67,7 @@ Package unit tests live beside their Go implementation. Fixture data belongs in 
 - Optional Linear, Backstage, and research integrations depend on core contracts; the core cannot depend on their availability.
 - Add a public `pkg/` API or separate module only when an actual external consumer needs a supported compatibility contract.
 
-F01 must translate the relevant rules into import-boundary checks as code appears. The public package layout remains changeable through the [ADR process](adr/README.md); it is not a promise of a permanent API.
+The [import checker](../scripts/check_go_boundaries.py) enforces the current boundaries. Extend it as packages acquire new responsibilities. The public package layout remains changeable through the [ADR process](adr/README.md); it is not a promise of a permanent API.
 
 Target repositories may keep project-owned packs under `.factory/skills/`, selected explicitly by the enrolled profile. These source paths are not assumed to be native harness discovery paths. F21 stages reviewed packs into each supported harness's isolated settings directory. No personal configuration or target repository is rewritten merely by enrolling it.
 

@@ -1,0 +1,168 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/control"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/fixture"
+)
+
+const commandTimeout = 15 * time.Second
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	code := run(ctx, os.Args[1:], os.Stdout, os.Stderr)
+	stop()
+	os.Exit(code)
+}
+
+func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
+		fmt.Fprintln(stdout, "Usage: factory <fixture|validate|enroll|submit|status|evidence> [options]")
+		return 0
+	}
+	ctx, cancel := context.WithTimeout(ctx, commandTimeout)
+	defer cancel()
+
+	result, err := execute(ctx, args, stdout)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err == nil {
+		encoder := json.NewEncoder(stdout)
+		encoder.SetIndent("", "  ")
+		err = encoder.Encode(result)
+	}
+	if err != nil {
+		var coded *contracts.Error
+		if !errors.As(err, &coded) {
+			coded = &contracts.Error{Code: "error", Message: err.Error()}
+		}
+		_ = json.NewEncoder(stderr).Encode(struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		}{coded.Code, coded.Message})
+		return 1
+	}
+	return 0
+}
+
+func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
+	command := args[0]
+	flags := flag.NewFlagSet(command, flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	flags.Usage = func() {} // Report parse failures as JSON without usage text.
+
+	var opts fixture.Options
+	var enrollmentFile, receiptFile, manifestFile string
+	switch command {
+	case "fixture":
+		flags.StringVar(&opts.Directory, "dir", "", "Absolute path to a new or empty directory outside Git checkouts")
+		flags.StringVar(&opts.ObjectFormat, "object-format", "", "Git object format: sha1 or sha256 (default: current checkout or sha256)")
+		flags.StringVar(&opts.ProjectMode, "project-mode", "shared", "Place repositories in a shared project or separate projects")
+		flags.IntVar(&opts.Port, "port", fixture.DefaultPort, "Loopback Temporal port")
+	case "validate", "enroll", "submit", "status", "evidence":
+		flags.StringVar(&enrollmentFile, "enrollment", "", "Path to the enrollment JSON")
+		if command != "validate" {
+			flags.StringVar(&receiptFile, "receipt", "", "Path to the enrollment receipt JSON")
+		}
+		if command != "enroll" {
+			flags.StringVar(&manifestFile, "manifest", "", "Path to the task manifest JSON")
+		}
+	default:
+		return nil, contracts.Reject(contracts.CodeInvalid, fmt.Sprintf("unknown command %q", command))
+	}
+
+	if err := flags.Parse(args[1:]); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			flags.SetOutput(help)
+			fmt.Fprintf(help, "Usage: factory %s [options]\n", command)
+			flags.PrintDefaults()
+			return nil, err
+		}
+		return nil, contracts.Reject(contracts.CodeInvalid, err.Error())
+	}
+	if flags.NArg() != 0 {
+		return nil, contracts.Reject(contracts.CodeInvalid, "unexpected positional arguments")
+	}
+	if command == "fixture" {
+		return fixture.Create(ctx, opts)
+	}
+
+	if enrollmentFile == "" || (command != "validate" && receiptFile == "") || (command != "enroll" && manifestFile == "") {
+		return nil, contracts.Reject(contracts.CodeInvalid, "supply all required file paths; see factory "+command+" --help")
+	}
+	enrollment, err := control.LoadEnrollment(enrollmentFile)
+	if err != nil {
+		return nil, err
+	}
+	var manifest contracts.Manifest
+	if command != "enroll" {
+		manifest, err = control.LoadManifest(manifestFile)
+		if err != nil {
+			return nil, err
+		}
+	}
+	now := time.Now()
+	switch command {
+	case "validate", "submit":
+		if err := manifest.Validate(enrollment, now); err != nil {
+			return nil, err
+		}
+	case "enroll":
+		if err := enrollment.Validate(now); err != nil {
+			return nil, err
+		}
+	case "status", "evidence":
+		if err := manifest.Validate(enrollment, manifest.IssuedAt); err != nil {
+			return nil, err
+		}
+	}
+	if command == "validate" {
+		if err := control.ValidateLocal(ctx, enrollment); err != nil {
+			return nil, err
+		}
+		return struct {
+			Valid bool `json:"valid"`
+		}{true}, nil
+	}
+
+	var receipt contracts.EnrollmentReceipt
+	if command != "enroll" {
+		receipt, err = control.LoadReceipt(receiptFile)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, contracts.Reject(contracts.CodeMissingLineage, "enrollment receipt is missing")
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	controller, err := control.Open(ctx, enrollment)
+	if err != nil {
+		return nil, err
+	}
+	defer controller.Close()
+	if command == "enroll" {
+		return controller.Init(ctx, receiptFile)
+	}
+	switch command {
+	case "submit":
+		return controller.Submit(ctx, receipt, manifest)
+	case "status":
+		return controller.Status(ctx, receipt, manifest)
+	case "evidence":
+		return controller.Evidence(ctx, receipt, manifest)
+	default:
+		panic("unreachable command")
+	}
+}

@@ -1,0 +1,180 @@
+// Package workflows owns deterministic fixture coordination. External writes
+// happen only through the evidence activity.
+package workflows
+
+import (
+	"errors"
+	"time"
+
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+	"go.temporal.io/api/enums/v1"
+	"go.temporal.io/sdk/temporal"
+	"go.temporal.io/sdk/workflow"
+)
+
+const (
+	AdmissionWorkflow     = "factory.admission.v1"
+	FixtureWorkflow       = "factory.fixture.v1"
+	SubmitUpdate          = "submit"
+	StatusQuery           = "status"
+	WriteEvidenceActivity = "factory.write-evidence.v1"
+)
+
+// EnrollmentInput is immutable bootstrap context, also checked against the
+// first history event during enrollment reconciliation.
+type EnrollmentInput struct {
+	Enrollment  contracts.Enrollment `json:"enrollment"`
+	NamespaceID string               `json:"namespace_id"`
+}
+
+type StatusResult struct {
+	Admission contracts.Admission `json:"admission"`
+	Error     *contracts.Error    `json:"error,omitempty"`
+}
+
+func rejected(err error) error {
+	var coded *contracts.Error
+	if errors.As(err, &coded) {
+		return temporal.NewNonRetryableApplicationError(coded.Message, coded.Code, nil)
+	}
+	return temporal.NewNonRetryableApplicationError(err.Error(), contracts.CodeInvalid, nil)
+}
+
+// Admission holds a bounded ledger in Temporal history, not a second task DB.
+// A record is reserved before yielding to child dispatch, so concurrent updates
+// and a lost client reply cannot dispatch another copy of the same submission.
+func Admission(ctx workflow.Context, in EnrollmentInput) error {
+	e := in.Enrollment
+	if err := e.Validate(workflow.Now(ctx)); err != nil {
+		return rejected(err)
+	}
+	records := make(map[string]*contracts.Admission)
+	inFlight := 0
+	lookup := func(m contracts.Manifest) (contracts.Admission, error) {
+		if err := m.Validate(e, m.IssuedAt); err != nil {
+			return contracts.Admission{}, rejected(err)
+		}
+		digest, err := contracts.Digest(m)
+		if err != nil {
+			return contracts.Admission{}, rejected(err)
+		}
+		r, ok := records[m.SubmissionID]
+		if !ok {
+			return contracts.Admission{}, rejected(contracts.Reject(contracts.CodeMissingLineage, "submission has no admission record"))
+		}
+		if r.RequestDigest != digest {
+			return contracts.Admission{}, rejected(contracts.Reject(contracts.CodeConflict, "submission identity already has different input"))
+		}
+		return *r, nil
+	}
+	if err := workflow.SetQueryHandler(ctx, StatusQuery, func(m contracts.Manifest) (StatusResult, error) {
+		a, err := lookup(m)
+		if err != nil {
+			var app *temporal.ApplicationError
+			if errors.As(err, &app) {
+				return StatusResult{Error: contracts.Reject(app.Type(), app.Message())}, nil
+			}
+			return StatusResult{}, err
+		}
+		return StatusResult{Admission: a}, nil
+	}); err != nil {
+		return err
+	}
+	validate := func(m contracts.Manifest) error {
+		if err := m.Validate(e, workflow.Now(ctx)); err != nil {
+			return rejected(err)
+		}
+		if r, ok := records[m.SubmissionID]; ok {
+			digest, err := contracts.Digest(m)
+			if err != nil {
+				return rejected(err)
+			}
+			if r.RequestDigest != digest {
+				return rejected(contracts.Reject(contracts.CodeConflict, "submission identity already has different input"))
+			}
+		} else if len(records) >= contracts.MaxAdmissions {
+			return rejected(contracts.Reject(contracts.CodeInvalid, "fixture admission capacity reached"))
+		}
+		return nil
+	}
+	err := workflow.SetUpdateHandlerWithOptions(ctx, SubmitUpdate, func(ctx workflow.Context, m contracts.Manifest) (contracts.Admission, error) {
+		// Validation also runs here: another update may have run after validation.
+		if err := validate(m); err != nil {
+			return contracts.Admission{}, err
+		}
+		if _, exists := records[m.SubmissionID]; exists {
+			return lookup(m)
+		}
+		digest, err := contracts.Digest(m)
+		if err != nil {
+			return contracts.Admission{}, rejected(err)
+		}
+		r := &contracts.Admission{SchemaVersion: contracts.Version, Scope: m.Scope, EpochID: m.EpochID,
+			TaskID: m.TaskID, SubmissionID: m.SubmissionID, RequestDigest: digest, AttemptID: "fixture-1",
+			State: "ADMITTED", Run: contracts.RunRef{WorkflowID: m.WorkflowID()}}
+		records[m.SubmissionID] = r
+		inFlight++
+		childCtx := workflow.WithChildOptions(ctx, workflow.ChildWorkflowOptions{
+			WorkflowID: r.Run.WorkflowID, TaskQueue: e.TaskQueue,
+			WorkflowIDReusePolicy:    enums.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE,
+			ParentClosePolicy:        enums.PARENT_CLOSE_POLICY_TERMINATE,
+			WorkflowExecutionTimeout: 3 * time.Minute,
+		})
+		future := workflow.ExecuteChildWorkflow(childCtx, FixtureWorkflow, contracts.FixtureInput{Enrollment: e, Manifest: m, RequestDigest: digest})
+		var execution workflow.Execution
+		if err := future.GetChildWorkflowExecution().Get(ctx, &execution); err != nil {
+			inFlight--
+			r.State, r.Reason = "UNKNOWN", "child start was not confirmed; reconciliation required"
+			return *r, nil
+		}
+		r.Run.RunID = execution.RunID
+		r.State = "RUNNING"
+		workflow.Go(ctx, func(ctx workflow.Context) {
+			defer func() { inFlight-- }()
+			var artifact contracts.Artifact
+			if err := future.Get(ctx, &artifact); err != nil {
+				r.State, r.Reason = "FAILED", "fixture failed; inspect its pinned Temporal history"
+				return
+			}
+			r.Artifact, r.State = &artifact, "SUCCEEDED"
+		})
+		return *r, nil
+	}, workflow.UpdateHandlerOptions{Validator: validate})
+	if err != nil {
+		return err
+	}
+	if err := workflow.Sleep(ctx, e.ExpiresAt.Sub(workflow.Now(ctx))); err != nil {
+		return err
+	}
+	return workflow.Await(ctx, func() bool { return inFlight == 0 && workflow.AllHandlersFinished(ctx) })
+}
+
+// Fixture models only a deterministic wait and idempotent local evidence write.
+// It does not launch a process, run Git hooks, call a model or modify a target.
+func Fixture(ctx workflow.Context, in contracts.FixtureInput) (contracts.Artifact, error) {
+	if err := in.Manifest.Validate(in.Enrollment, in.Manifest.IssuedAt); err != nil {
+		return contracts.Artifact{}, rejected(err)
+	}
+	digest, err := contracts.Digest(in.Manifest)
+	if err != nil || digest != in.RequestDigest {
+		return contracts.Artifact{}, rejected(contracts.Reject(contracts.CodeConflict, "fixture input digest differs"))
+	}
+	if err := workflow.Sleep(ctx, time.Duration(in.Manifest.DelaySeconds)*time.Second); err != nil {
+		return contracts.Artifact{}, err
+	}
+	info := workflow.GetInfo(ctx)
+	m := in.Manifest
+	doc := contracts.EvidenceDocument{SchemaVersion: contracts.Version, Scope: m.Scope, EpochID: m.EpochID,
+		TaskID: m.TaskID, SubmissionID: m.SubmissionID, RequestDigest: in.RequestDigest, BaseRevision: m.BaseRevision,
+		AttemptID: "fixture-1", Message: m.Message,
+		Run: contracts.RunRef{WorkflowID: info.WorkflowExecution.ID, RunID: info.WorkflowExecution.RunID}}
+	ctx = workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+		StartToCloseTimeout: 15 * time.Second, ScheduleToCloseTimeout: time.Minute,
+		RetryPolicy: &temporal.RetryPolicy{InitialInterval: time.Second, MaximumInterval: 5 * time.Second, MaximumAttempts: 3},
+	})
+	var artifact contracts.Artifact
+	err = workflow.ExecuteActivity(ctx, WriteEvidenceActivity, contracts.EvidenceWrite{
+		EvidenceRoot: in.Enrollment.EvidenceRoot, Document: doc,
+	}).Get(ctx, &artifact)
+	return artifact, err
+}
