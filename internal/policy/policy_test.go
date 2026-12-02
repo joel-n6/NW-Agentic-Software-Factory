@@ -141,6 +141,25 @@ func TestBindingAndCapabilityDriftDeny(t *testing.T) {
 	}
 }
 
+func TestCandidateCheckGrantAllowsOnlyReadOnlyVerifier(t *testing.T) {
+	evaluator := newEvaluator(t)
+	grant, facts := reviewInputs()
+	binding := facts.Binding
+	binding.Role = "verifier"
+	binding.Launch.StepID = "verifier"
+	binding.ManifestSHA256, binding.ContextSHA256, binding.HarnessSHA256 = "", "", ""
+	binding.CandidateCheckSHA256 = contracts.SHA256([]byte("reviewed candidate check"))
+	grant.Binding, facts.Binding = binding, binding
+	grant.Effect, facts.Effect = CandidateCheckEffect(), CandidateCheckEffect()
+	if decision, err := evaluator.Evaluate(t.Context(), grant, facts); err != nil || !decision.Allowed {
+		t.Fatalf("reviewed verifier was denied: %+v %v", decision, err)
+	}
+	grant.Effect.WorktreeAccess, facts.Effect.WorktreeAccess = "candidate-write", "candidate-write"
+	if decision, err := evaluator.Evaluate(t.Context(), grant, facts); err != nil || decision.Allowed {
+		t.Fatalf("matched grant elevated verifier writes: %+v %v", decision, err)
+	}
+}
+
 func TestUnknownInvalidOrCancelledFactsFailClosed(t *testing.T) {
 	evaluator := newEvaluator(t)
 	for name, change := range map[string]func(*Grant, *Facts){

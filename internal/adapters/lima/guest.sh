@@ -54,7 +54,14 @@ if [[ $profile = candidate-edit && $# = 8 ]]; then
   profile=''
 fi
 prepared_manifest=${9:-} prepared_revision=${10:-} prepared_config=${11:-}
-if [[ $# = 11 ]]; then
+verification=false
+if [[ $profile = candidate-check && $# = 11 ]]; then
+  verification=true
+  profile=''
+  check_binding=$prepared_manifest check_source=$prepared_revision check_definition=$prepared_config
+  [[ $check_binding =~ ^[0-9a-f]{64}$ && $check_source =~ ^[0-9a-f]{64}$ && $check_definition =~ ^[0-9a-f]{64}$ ]]
+  prepared_manifest='' prepared_revision='' prepared_config=''
+elif [[ $# = 11 ]]; then
   [[ -n $profile && $prepared_manifest =~ ^[0-9a-f]{64}$ && $prepared_config =~ ^[0-9a-f]{64}$ ]]
   [[ $prepared_revision =~ ^[0-9a-f]+$ && ${#prepared_revision} -le 128 ]]
 fi
@@ -192,16 +199,23 @@ report_fenced() {
   read_unit
   learn_invocation
   [[ $load = not-found && $active = inactive && -z $group && ! -d $group_dir ]] || unknown
-  if [[ $candidate = true ]]; then
+  if [[ $candidate = true || $verification = true ]]; then
     rm -rf --one-file-system -- "$record/work" || unknown
     [[ ! -e $record/work && ! -L $record/work ]] || unknown
     sync -f "$record" || unknown
+  fi
+  if [[ $candidate = true ]]; then
     printf 'candidate_workspace_absent=true\n'
     if [[ -f $record/candidate_result && -f $record/exit && $(cat "$record/exit") = 0 ]]; then
       IFS=: read -r artifact payload < "$record/candidate_result" || unknown
       [[ $artifact =~ ^[a-f0-9]{64}$ && $payload =~ ^[A-Za-z0-9+/=]{1,80}$ ]] || unknown
       printf 'candidate_result_sha256=%s\ncandidate_result_base64=%s\n' "$artifact" "$payload"
     fi
+  fi
+  if [[ $verification = true && -f $record/exit && $(cat "$record/exit") = 0 &&
+        -f $record/stdout && $(stat -c %s "$record/stdout") -le 128 ]]; then
+    printf 'candidate_check_binding=%s\ncandidate_check_output=%s\n' \
+      "$check_binding" "$(base64 --wrap=0 -- "$record/stdout")"
   fi
   printf 'invocation_id=%s\nunit_absent=true\ncgroup_absent=true\nstart_fenced=true\n' "$invocation"
   if [[ -n $profile ]]; then
@@ -241,13 +255,28 @@ if [[ $operation = start && $new = true ]]; then
   # inside its unit mount namespace. Each launch receives a separate Git dir.
   if [[ ! -e /run/factory-work ]]; then install -d -m 0700 -o root -g root /run/factory-work; fi
   [[ -d /run/factory-work && ! -L /run/factory-work && $(stat -c '%u:%g:%a' /run/factory-work) = 0:0:700 ]] || unknown
-  mkdir -p -- "$record/work/repo" "$record/work/home"
+  if [[ $verification = true ]]; then
+    [[ ${candidate_check_payload:-} =~ ^[A-Za-z0-9+/=]{1,10924}$ && -x /usr/bin/python3.12 ]] || unknown
+    check_root=$record/work
+    install -d -m 0755 "$check_root" "$check_root/fixture" "$check_root/usr/bin" \
+      "$check_root/usr/lib/python3.12" "$check_root/usr/lib/aarch64-linux-gnu" "$check_root/dev"
+    ln -s usr/lib "$check_root/lib"
+    ln -s aarch64-linux-gnu/ld-linux-aarch64.so.1 "$check_root/usr/lib/ld-linux-aarch64.so.1"
+    printf '%s' "$candidate_check_payload" | base64 --decode > "$check_root/fixture/percent.py" || unknown
+    # shellcheck disable=SC2154
+    printf '%s\n' "$candidate_check_recipe" > "$check_root/fixture/check.py"
+    printf '%s  %s\n' "$check_source" "$check_root/fixture/percent.py" "$check_definition" "$check_root/fixture/check.py" |
+      sha256sum --check --status || unknown
+    chmod 0444 "$check_root/fixture/percent.py" "$check_root/fixture/check.py"
+  else
+    mkdir -p -- "$record/work/repo" "$record/work/home"
+  fi
   if [[ $candidate = true ]]; then
     [[ ${candidate_payload:-} = IyBEaXNwb3NhYmxlIGZhY3RvcnkgZml4dHVyZQo= ]] || unknown
     printf '%s' "$candidate_payload" | base64 --decode > "$record/work/repo/README.md"
     chmod 0755 "$record/work" "$record/work/repo" "$record/work/home"
     chown factoryworker:factoryworker -- "$record/work/repo/README.md"
-  else
+  elif [[ $verification = false ]]; then
     git_dir=()
     if [[ -n $prepared_manifest ]]; then
       git_dir=(--separate-git-dir "$record/work/git")
@@ -262,11 +291,29 @@ if [[ $operation = start && $new = true ]]; then
   (( remaining > 0 && remaining <= 600 )) || unknown
   workload=() native_options=() internal_limit=$limit task_limit=16
   writable=/run/factory-work
-  if [[ $candidate = true ]]; then
+  unit_user=(-p 'User=factoryworker' -p 'Group=factoryworker')
+  workspace_mounts=(-p "BindPaths=$record/work:/run/factory-work" -p 'WorkingDirectory=/run/factory-work/repo')
+  workspace_home=/run/factory-work/home
+  protect_control_groups=yes
+  if [[ $verification = true ]]; then
+    if (( remaining > 5 )); then remaining=5; fi
+    writable='' workspace_home=/fixture internal_limit=4096 task_limit=6
+    # This root has no cgroup filesystem. The systemd compatibility mount
+    # used by ProtectControlGroups also mounts proc, which we omit here.
+    protect_control_groups=no
+    check_user=fcheck-${unit:8:22}
+    unit_user=(-p 'DynamicUser=yes' -p "User=$check_user" -p "Group=$check_user")
+    workspace_mounts=(-p "RootDirectory=$check_root" -p 'MountAPIVFS=no' -p 'WorkingDirectory=/fixture'
+      -p 'BindReadOnlyPaths=/usr/bin/python3.12 /usr/bin/env /usr/lib/python3.12 /usr/lib/aarch64-linux-gnu')
+    native_options=(-p 'CapabilityBoundingSet=' -p 'RestrictAddressFamilies=AF_UNIX' -p 'MemoryMax=96M')
+    # shellcheck disable=SC2154
+    workload=(/usr/bin/python3.12 -I -B -S /fixture/check.py "$(id -u factoryworker)" "$candidate_check_inputs")
+  elif [[ $candidate = true ]]; then
     writable=/run/factory-work/repo
     native_options=(-p "InaccessiblePaths=$state_root" -p 'ProtectProc=invisible' -p 'ProtectKernelTunables=yes')
     # No Git directory, controller storage, or user-selected command is staged.
     # The fixed workload checks ordinary path access before making a single edit.
+    # shellcheck disable=SC2016
     workload=(/bin/bash -c '
       set -euo pipefail
       deadline=$1 span=$2
@@ -372,15 +419,15 @@ FIXTURE
   systemd-run --quiet --unit "$unit" --expand-environment=no \
     -p 'Type=exec' -p 'ExitType=cgroup' -p 'RemainAfterExit=yes' -p 'Restart=no' \
     -p 'KillMode=control-group' -p 'TimeoutStopSec=3s' -p "TimeoutStartSec=${remaining}s" -p "RuntimeMaxSec=${remaining}s" \
-    -p "ConditionPathExists=!$record/fence" -p 'User=factoryworker' -p 'Group=factoryworker' \
+    -p "ConditionPathExists=!$record/fence" "${unit_user[@]}" \
     -p 'NoNewPrivileges=yes' -p 'PrivateNetwork=yes' -p 'PrivateTmp=yes' -p 'PrivateDevices=yes' \
-    -p 'ProtectHome=yes' -p 'ProtectSystem=strict' -p 'ProtectControlGroups=yes' \
+    -p 'ProtectHome=yes' -p 'ProtectSystem=strict' -p "ProtectControlGroups=$protect_control_groups" \
     -p 'InaccessiblePaths=-/run/dbus -/run/user' \
-    -p "BindPaths=$record/work:/run/factory-work" -p "ReadWritePaths=$writable" \
-    -p 'WorkingDirectory=/run/factory-work/repo' -p "LimitFSIZE=$internal_limit" -p 'LimitCORE=0' -p "TasksMax=$task_limit" \
+    "${workspace_mounts[@]}" -p "ReadWritePaths=$writable" \
+    -p "LimitFSIZE=$internal_limit" -p 'LimitCORE=0' -p "TasksMax=$task_limit" \
     -p "StandardOutput=file:$record/stdout" -p "StandardError=file:$record/stderr" \
     "${native_options[@]}" \
-    /usr/bin/env -i HOME=/run/factory-work/home PATH=/usr/bin:/bin LC_ALL=C \
+    /usr/bin/env -i "HOME=$workspace_home" PATH=/usr/bin:/bin LC_ALL=C \
     "${workload[@]}" >&2 || unknown
 fi
 
