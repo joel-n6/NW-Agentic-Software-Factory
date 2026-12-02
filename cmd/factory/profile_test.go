@@ -66,6 +66,19 @@ func TestProfileCLIStagesPinnedRoleAndRejectsChangedAuthority(t *testing.T) {
 		}
 	}
 	expectFailure(contracts.CodeConflict)
+	stageArgs := args
+	args = append([]string{"profile", "verify"}, stageArgs[1:]...)
+	if invoke() != 0 {
+		t.Fatal(stderr.String())
+	}
+	var checked profiles.Manifest
+	if err := json.Unmarshal(stdout.Bytes(), &checked); err != nil || checked.Digest != manifest.Digest {
+		t.Fatalf("verify returned a different manifest: %s, %v", stdout.String(), err)
+	}
+	cfg.Profile.ProfileRevision++
+	f.writeJSON(f.configFile, cfg)
+	expectFailure(contracts.CodeConflict)
+	args = stageArgs
 	cfg.Profile.Launch.LaunchID = "another"
 	f.writeJSON(f.configFile, cfg)
 	f.write(f.requestFile, []byte(`{"schema_version":1,"model_route":"elsewhere"}`))

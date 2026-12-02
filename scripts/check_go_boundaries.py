@@ -32,7 +32,7 @@ CONTEXT_IMPORTS = CONTRACT_IMPORTS | {
     "path/filepath", "strconv",
 }
 PROFILES_IMPORTS = CONTRACT_IMPORTS | {
-    CONTEXT, CONTRACTS, "cmp", "io/fs", "os", "path/filepath", "syscall",
+    CONTEXT, CONTRACTS, "cmp", "io", "io/fs", "os", "path/filepath", "syscall",
 }
 JSONINPUT_IMPORTS = CONTRACT_IMPORTS | {CONTRACTS, "io", "os", "golang.org/x/sys/unix"}
 BEADS_IMPORTS = CONTRACT_IMPORTS | {

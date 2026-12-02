@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -96,12 +97,29 @@ func TestCompileScopedSkillsAndDrift(t *testing.T) {
 		t.Fatal("profile revision did not change digest while keeping the same launch reservation")
 	}
 	req.Launch.LaunchID = "launch-two"
-	newLaunch := compileFixture(t, req, packet)
+	initialSubjectRevision := req.SubjectRevision
+	req.SubjectRevision = "next-reviewed-revision"
+	revised := packet
+	revised.Skills = slices.Clone(packet.Skills)
+	projectSkill := &revised.Skills[1]
+	projectSkill.Content += "Record verification results separately.\n"
+	projectSkill.Citation.Revision = req.SubjectRevision
+	projectSkill.Citation.SHA256 = contracts.SHA256([]byte(projectSkill.Content))
+	signPacket(t, &revised)
+	newLaunch := compileFixture(t, req, revised)
+	if reflect.DeepEqual(first.files, newLaunch.files) {
+		t.Fatal("a changed reviewed skill must change the native inputs")
+	}
+
 	req.Launch.LaunchID = "launch-three"
 	req.ProfileRevision = 1
+	req.SubjectRevision = initialSubjectRevision
 	rollback := compileFixture(t, req, packet)
-	if newLaunch.manifest.Directory == rollback.manifest.Directory || !reflect.DeepEqual(first.files, rollback.files) {
-		t.Fatal("rollback must reproduce the original native bytes in a new launch")
+	if newLaunch.manifest.Directory == rollback.manifest.Directory ||
+		rollback.manifest.SubjectRevision != first.manifest.SubjectRevision ||
+		rollback.manifest.ContextSHA256 != first.manifest.ContextSHA256 ||
+		!reflect.DeepEqual(first.files, rollback.files) {
+		t.Fatal("rollback must reproduce the original reviewed native inputs in a new launch")
 	}
 }
 

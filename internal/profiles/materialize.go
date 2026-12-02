@@ -83,13 +83,13 @@ func writeBundle(dir *os.Root, bundle Bundle) error {
 	if err := syncDirectory(dir, "."); err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(bundle.manifest, "", "  ")
+	data, err := manifestBytes(bundle.manifest)
 	if err != nil {
 		return err
 	}
 	// Publish the manifest only once its complete bytes are durable.
 	const staged = ".manifest.pending"
-	if err := writeExclusive(dir, staged, append(data, '\n')); err != nil {
+	if err := writeExclusive(dir, staged, data); err != nil {
 		return err
 	}
 	if err := dir.Link(staged, "manifest.json"); err != nil {
@@ -99,6 +99,14 @@ func writeBundle(dir *os.Root, bundle Bundle) error {
 		return err
 	}
 	return syncDirectory(dir, ".")
+}
+
+func manifestBytes(manifest Manifest) ([]byte, error) {
+	data, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(data, '\n'), nil
 }
 
 func openOutputRoot(path string) (*os.Root, error) {

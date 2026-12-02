@@ -49,6 +49,15 @@ go run ./cmd/factory profile \
 
 Use a private output root outside Git worktrees and harness settings. The result identifies the launch directory and the hashes of its inputs. The manifest records the project, repository, task source, subject revision, workflow run, step, attempt, launch, and profile revision. The separate request may select context within the enrolled pins. Only the trusted configuration selects the role, launch and route.
 
+Verify an existing launch against the same reviewed inputs with the following command. It reassembles the pinned role and skills, checks the expected manifest and every file, and rejects extra entries. A successful result returns the same manifest digest. The check reads the operator's private staging directory. The guest checks the files it receives separately.
+
+```bash
+go run ./cmd/factory profile verify \
+  --config .factory-local/context/profile.json \
+  --request .factory-local/context/request.json \
+  --out "$profile_root"
+```
+
 ## Skills and revisions
 
 The native alias includes the skill's scope. For example, selecting a skill named `review` in both repositories produces `factory-review` and `project-review`. The manifest records the original Git citation and the SHA-256 of the staged document with its native name. This compiler accepts a single `SKILL.md` with a matching name, one description and a body. Skills that need companion programs or additional frontmatter need their own support.

@@ -22,6 +22,10 @@ type profileConfig struct {
 }
 
 func compileProfile(ctx context.Context, args []string, help io.Writer) (any, error) {
+	verify := len(args) > 0 && args[0] == "verify"
+	if verify {
+		args = args[1:]
+	}
 	var configPath, requestPath, outputRoot string
 	flags := flag.NewFlagSet("profile", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
@@ -30,7 +34,7 @@ func compileProfile(ctx context.Context, args []string, help io.Writer) (any, er
 	flags.StringVar(&outputRoot, "out", "", "Existing private directory outside Git worktrees for immutable launch inputs")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			fmt.Fprintln(help, "Usage: factory profile --config FILE --request FILE --out DIRECTORY")
+			fmt.Fprintln(help, "Usage: factory profile [verify] --config FILE --request FILE --out DIRECTORY")
 			flags.SetOutput(help)
 			flags.PrintDefaults()
 			return nil, err
@@ -64,7 +68,10 @@ func compileProfile(ctx context.Context, args []string, help io.Writer) (any, er
 		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, contracts.WithCause(contracts.CodeUnknown, "profile preparation ended before materialization", err)
+		return nil, contracts.WithCause(contracts.CodeUnknown, "profile preparation deadline reached", err)
+	}
+	if verify {
+		return profiles.Verify(outputRoot, bundle)
 	}
 	return profiles.Materialize(outputRoot, bundle)
 }
