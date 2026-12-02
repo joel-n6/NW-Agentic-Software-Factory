@@ -48,6 +48,8 @@ Scope and bearer fences survive restart and count toward a limit of 48 pending r
 
 Additional local checks showed that a one-request in-memory bucket denied a second call and reopened on gateway restart. A 10-token bucket let the first mock response report 26 total tokens, then blocked the next call. The outbound token override limits the requested output. A mock response reporting 65 output tokens still reached the client. Agentgateway's database-backed virtual-key budgets also account after a response and can miss usage the provider does not report. [Rate limits](https://agentgateway.dev/docs/standalone/latest/documentation/configuration/resiliency/rate-limits/) · [Budget and spend limits](https://agentgateway.dev/docs/standalone/latest/documentation/llm/cost-controls/budget-limits/)
 
+The hosted check also verifies that a sparse, data-only HTTP 200 stream can report token counts without a returned model in gateway telemetry. The supervised check uses typed Responses events and requires the observed model and token counts independently. Leave missing fields unknown.
+
 Durable per-run spend accounting belongs to the controller's pre-dispatch reservation. The gateway supplies the fail-closed HTTP authorization hook and native transport. Real provider authentication, the provider's output-limit contract, billed usage, native harness compatibility, and deployment of the trusted authorization boundary need separate evidence. Follow [F22](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/28).
 
 ## Exercise the supervised synthetic transport

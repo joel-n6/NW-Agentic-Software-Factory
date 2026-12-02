@@ -198,9 +198,6 @@ def gateway(binary, directory, upstream, authorizer, *, model=MODEL, management=
       factory.dispatch_id: 'extauthz.factory_dispatch_id'
       factory.provider_request_id: 'response.headers["x-request-id"]'
 config:
-  logging:
-    format: json
-    level: info
 """, 1)
         model_rule = f'request.body).model == "{model}"'
         config = config.replace(model_rule, model_rule +
@@ -338,6 +335,11 @@ def check(binary, spend):
                     assert request(port, token)[0] == 409, fault
                     assert ledger.read_bytes() == after_fault and upstream.calls == [True] * count, fault
                     retained = current
+        # Sparse SSE is forwarded successfully, but its reported usage does not establish a returned model.
+        rows = [json.loads(line) for line in (temp / "gateway.log").read_text().splitlines() if line.startswith("{")]
+        completed = [row for row in rows if row.get("gen_ai.usage.input_tokens") == USAGE["input_tokens"]]
+        assert len(completed) == 1 and completed[0].get("gen_ai.usage.output_tokens") == USAGE["output_tokens"]
+        assert "gen_ai.response.model" not in completed[0]
         # Each failure has unknown billed usage. Check that both processes
         # restart without making any accepted grant reusable.
         assert ledger.read_bytes() == after_fault

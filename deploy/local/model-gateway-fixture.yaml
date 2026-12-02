@@ -1,5 +1,8 @@
 # Rendered by scripts/check-model-gateway.py for the synthetic fixture.
 config:
+  logging:
+    format: json
+    level: info
   adminAddr: "127.0.0.1:ADMIN_PORT"
   statsAddr: "127.0.0.1:STATS_PORT"
   readinessAddr: "127.0.0.1:READY_PORT"
