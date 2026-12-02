@@ -34,12 +34,27 @@ a decision through the owner-authenticated Unix socket. The report includes one
 synthetic upstream request and one retained reservation per attempt, one
 changed file, the unchanged source and peer repositories, and the final handoff checksum.
 
+## Reproduce repository isolation
+
+Use the same command with `--paired-delivery shared` and
+`--paired-delivery separate` to enroll two disposable repositories in one
+Temporal installation. Both use the same local task identifiers and approved
+`percent.py` edit. The driver refuses a same-name foreign checkout before
+binding an enrollment. It also tries one repository's gateway approval,
+verification enrollment and review evidence against the other. Both legitimate
+owners can still verify and hand off their own bundles. The gateway responses,
+approvals and spend reservations are synthetic.
+
 ## Follow an admitted run
 
 The evaluation driver uses these same commands. The delivery configuration
+contains the unmodified ordinary enrollment under `source_enrollment` and
 enrolls a private Git candidate root, operator plan directory, both measured
 runner and boot identities, and the capacity pin for their shared journal.
-It binds the queue independently of task content.
+It binds the queue independently of task content. A different path, epoch
+or base requires a new reviewed source binding, even if the repository IDs
+match. These names are operator configuration. The immutable public task,
+prepared inputs and allowed effects still apply.
 
 ```bash
 factoryd --bind-delivery --enrollment "$draft" --delivery-config "$config" > "$enrollment"

@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -31,40 +32,36 @@ func TestDeliverySignalFencesNativeStartWhilePlanIsMissing(t *testing.T) {
 	}
 	builder := clampNative{config: lima.WorkerConfig{StateRoot: journal}, plans: plans,
 		target: contracts.WorkerTarget{JournalID: id}}
-	started := make(chan struct{})
+	var suite testsuite.WorkflowTestSuite
+	env := suite.NewTestWorkflowEnvironment()
+	in := contracts.FixtureInput{Enrollment: e, Manifest: m}
+	in.RequestDigest, _ = contracts.Digest(m)
+	var starts atomic.Int32
 	active, stop := context.WithCancel(t.Context())
 	defer stop()
 	watched := clampBuilderFunc(func(ctx context.Context, call contracts.DeliveryCall, ref contracts.LaunchRef, action string) (ClampProposal, error) {
 		if action == contracts.DeliveryStart {
-			close(started)
+			starts.Add(1)
+			// Send the signal only after the real activity has prepared its candidate.
+			// Enqueue it on the SDK event loop without blocking that loop.
+			env.RegisterDelayedCallback(func() {
+				err := env.SignalWorkflowByID(m.WorkflowID(), workflows.DeliveryControlSignal,
+					contracts.DeliveryControl{RequestSHA256: in.RequestDigest, Action: contracts.DeliveryCancel})
+				if err != nil {
+					t.Error(err)
+				}
+			}, 0)
 			ctx = active
 		}
 		return builder.Proposal(ctx, call, ref, action)
 	})
 	d := ClampDelivery{Enrollment: e, CandidateRoot: candidateRoot, Builder: watched}
 	act := activities.Delivery{Runner: d, Scope: e.Scope, ConfigSHA256: e.Delivery.ConfigSHA256, BaseRevision: e.BaseRevision}
-	in := contracts.FixtureInput{Enrollment: e, Manifest: m}
-	in.RequestDigest, _ = contracts.Digest(m)
-
-	var suite testsuite.WorkflowTestSuite
-	env := suite.NewTestWorkflowEnvironment()
-	env.SetTestTimeout(5 * time.Second)
+	env.SetTestTimeout(20 * time.Second)
 	env.SetStartTime(m.IssuedAt)
 	env.SetStartWorkflowOptions(client.StartWorkflowOptions{ID: e.WorkflowID(), TaskQueue: e.TaskQueue})
 	env.RegisterWorkflowWithOptions(workflows.Delivery, workflow.RegisterOptions{Name: workflows.DeliveryWorkflow})
 	env.RegisterActivityWithOptions(act.Advance, activity.RegisterOptions{Name: workflows.DeliveryActivity})
-	env.RegisterDelayedCallback(func() {
-		select {
-		case <-started:
-		case <-time.After(2 * time.Second):
-			t.Error("build activity never started")
-		}
-		err := env.SignalWorkflowByID(m.WorkflowID(), workflows.DeliveryControlSignal,
-			contracts.DeliveryControl{RequestSHA256: in.RequestDigest, Action: contracts.DeliveryCancel})
-		if err != nil {
-			t.Error(err)
-		}
-	}, 100*time.Millisecond)
 	env.ExecuteWorkflow(func(ctx workflow.Context) (contracts.DeliveryResult, error) {
 		parent := workflow.GetInfo(ctx).WorkflowExecution
 		input := in
@@ -80,6 +77,9 @@ func TestDeliverySignalFencesNativeStartWhilePlanIsMissing(t *testing.T) {
 	var out contracts.DeliveryResult
 	if err := env.GetWorkflowResult(&out); err != nil {
 		t.Fatal(err)
+	}
+	if n := starts.Load(); n != 1 {
+		t.Fatalf("expected one actual build start, got %d", n)
 	}
 	p := out.Progress
 	if p.State != "STOPPED" || !p.CancellationRequested || p.Receipt == nil || p.Receipt.Outcome != contracts.DeliveryStopped {

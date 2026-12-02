@@ -271,6 +271,12 @@ func recovery(t *testing.T, repo, factory, factoryd, mode string) {
 		t.Logf("repository=%s task=%s workflow=%s run=%s artifact_sha256=%s", doc.Scope.RepositoryID, doc.TaskID,
 			doc.Run.WorkflowID, doc.Run.RunID, item.finished.Artifact.SHA256)
 	}
+	if finishedA.Artifact.RelativePath == finishedB.Artifact.RelativePath ||
+		filepath.Base(finishedA.Artifact.RelativePath) != filepath.Base(finishedB.Artifact.RelativePath) {
+		t.Fatal("colliding artifact filenames did not have distinct scoped storage")
+	}
+	reject(t, root, contracts.CodeConflict, factory, manifestArgs("evidence", a, b.Manifest)...)
+	reject(t, root, contracts.CodeConflict, factory, manifestArgs("evidence", b, a.Manifest)...)
 
 	if mode == "separate" {
 		return // History deletion behavior does not vary with project grouping.
