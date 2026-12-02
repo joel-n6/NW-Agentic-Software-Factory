@@ -209,7 +209,10 @@
         "Test inherited settings, native plugins and local tool discovery, startup hooks, shell egress and candidate writes against the actual enforced profile. Reject disallowed settings before process start or credential exposure. An unavailable selected route fails closed."
       ],
       "description": "Embed OPA in the Go controller. Bind policy decisions to trusted project, repository, role, execution, tool, route and write facts, and enforce the result outside the model. Persist single-host capacity reservations across restarts without an extra service. A selected gateway profile requires its exact routes and refuses fallback.\n\nAcceptance criteria\n\n- Deny out-of-scope files, tools, egress, credentials, evidence and effect targets through the actual runner and controller. Legitimate work can finish. Workers lack publisher, task mutation and Temporal/storage administration access.\n- Enforce configured local project and host concurrency under racing submissions, bounded execution and retry counts. Hold capacity conservatively for unconfirmed launches. Mark unknown usage honestly and apply the selected budget policy.\n- Test inherited settings, native plugins and local tool discovery, startup hooks, shell egress and candidate writes against the actual enforced profile. Reject disallowed settings before process start or credential exposure. An unavailable selected route fails closed.",
-      "priority": "high"
+      "priority": "high",
+      "implementationStatus": "in_progress",
+      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/20",
+      "evidence": "docs/worker-fixture.md"
     },
     {
       "key": "F08",

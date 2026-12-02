@@ -79,3 +79,58 @@ func TestStateRootsMustBeDisjointIncludingAliases(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestCapacityEnrollmentDoesNotContactLima(t *testing.T) {
+	dir := t.TempDir()
+	state := filepath.Join(dir, "state")
+	if err := os.Mkdir(state, 0700); err != nil {
+		t.Fatal(err)
+	}
+	configPath, limitsPath := filepath.Join(dir, "config.json"), filepath.Join(dir, "limits.json")
+	data, err := json.Marshal(config{SchemaVersion: 1, StateRoot: state, LimaPath: "/missing-lima", LimaHome: filepath.Join(dir, "lima"), Instance: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(configPath, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(limitsPath, []byte(`{"schema_version":1,"host":2,"projects":[{"project_id":"project-a","limit":1}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"enroll-capacity", "--config", configPath, "--limits", limitsPath}
+	var pin string
+	for range 2 {
+		var stdout, stderr bytes.Buffer
+		if run(t.Context(), args, &stdout, &stderr) != 0 || stderr.Len() != 0 || !bytes.Contains(stdout.Bytes(), []byte(`"project-a"`)) {
+			t.Fatalf("capacity enrollment failed without a guest: %s %s", stdout.String(), stderr.String())
+		}
+		var enrollment struct {
+			CapacitySHA256 string `json:"capacity_sha256"`
+		}
+		if err := json.Unmarshal(stdout.Bytes(), &enrollment); err != nil || !contracts.IsDigest(enrollment.CapacitySHA256) ||
+			(pin != "" && pin != enrollment.CapacitySHA256) {
+			t.Fatalf("enrollment returned an invalid or changed digest: %s %v", stdout.String(), err)
+		}
+		pin = enrollment.CapacitySHA256
+	}
+	var cfg config
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	cfg.CapacitySHA256 = contracts.SHA256([]byte("unrelated policy"))
+	data, err = json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(configPath, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if run(t.Context(), args, &stdout, &stderr) != 1 || stdout.Len() != 0 {
+		t.Fatal("enrollment accepted changed managed configuration")
+	}
+	var failure contracts.Error
+	if err := json.Unmarshal(stderr.Bytes(), &failure); err != nil || failure.Code != contracts.CodeConflict {
+		t.Fatalf("expected capacity pin conflict: %s", stderr.String())
+	}
+}
