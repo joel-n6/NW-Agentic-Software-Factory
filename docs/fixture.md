@@ -76,6 +76,8 @@ An enrollment admits up to 128 distinct submissions in its 24-hour epoch. A repe
 
 The controller records a private, canonical pending intent in `evidence/enrollments/` before the bootstrap request. The active enrollment receipt pins the namespace ID, workflow ID, and run ID. Keep it with the unchanged enrollment and manifests. If an enrollment call has an unknown outcome, repeat `enroll` with the same inputs to reconcile the pending intent. Missing or unconfirmed lineage stops recovery. Creating a new epoch is a separate enrollment, so it is unsuitable for retrying an ambiguous submission.
 
+The [PostgreSQL recovery rehearsal](postgres-recovery.md) verifies two restored task histories and their retained evidence before any factory worker starts.
+
 To restart the development server, stop both processes and start the server against the same `"$run_dir/temporal"` directory and port, then restart the controller. The existing store retains the namespace identity and retention setting. Start a fresh fixture for a fresh experiment. Recovery after database loss, history deletion, or stale restore requires operator reconciliation. The fixture uses plain local files and a loopback server, so the operator owns access to the inputs, state, and evidence.
 
 ## Local setup measurements

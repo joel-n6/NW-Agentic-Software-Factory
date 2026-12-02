@@ -1,0 +1,23 @@
+# Rehearse PostgreSQL recovery locally
+
+This opt-in F11 drill uses two synthetic repositories on one macOS arm64 host. It requires the factory source revision that contains `factory restore-check`, the pinned Go toolchain, Git with SHA-256 support, Python 3.11 or newer, and PostgreSQL 18.7 tools. It starts a fresh database as the current unprivileged user and requires no service accounts, provider credentials, or connection to an existing database.
+
+From the factory checkout, build the CLI and poller, then supply the absolute directory of the PostgreSQL 18.7 tools:
+
+```sh
+go build -o bin/ ./cmd/factory ./cmd/factoryd
+python3 -I scripts/check-postgres-restore.py \
+  --factory-bin "$PWD/bin" \
+  --pg-bin /absolute/path/to/postgresql-18.7/bin
+```
+
+The script downloads the official macOS arm64 Temporal Server and SQL Tool 1.32.2 archive and the Temporal CLI 1.10.1 archive. It checks the fixed published SHA-256 hashes before extracting the three tools. Use `--server-archive` and `--cli-archive` to use locally cached copies with the same verification. Allow a little over 1 GB of temporary disk space for the tools, database, and physical copies. [Temporal Server release](https://github.com/temporalio/temporal/releases/tag/v1.32.2) · [Temporal CLI release](https://github.com/temporalio/cli/releases/tag/v1.10.1)
+
+The script stops the poller, Temporal, and PostgreSQL before copying the entire database directory. It restores two separate copies on loopback and keeps the original synthetic evidence files, enrollment receipts, and checkpoints for comparison. [PostgreSQL file system backup guidance](https://www.postgresql.org/docs/18/backup-file.html)
+
+- The newer copy recovers both exact parent and child identities and the checksummed artifact without starting a factory poller. Swapping the receipts or the checkpoints between repositories returns `conflict`.
+- The older copy contains both parent enrollments and predates the tasks. Both restore checks return `missing_lineage`. The script reads the parents' histories before and after the refusal to verify they were unchanged.
+
+The only success output is a compact JSON receipt with the tested versions, run identities, artifact checksums, and refusal codes. The script uses a private temporary directory, generates a disposable database password, stops owned processes, and removes its temporary files. If a restore check is unconfirmed, keep the original inputs and disable affected automation until the operator reconciles the exact lineage.
+
+This rehearsal uses the local TCP trust boundary for Temporal and a private PostgreSQL cluster. It tests a cold physical copy with retained evidence. F11 still covers the release operating profile, restoration of evidence storage, and operator procedures for other recovery cases.
