@@ -78,6 +78,7 @@ class Upstream(FixtureHandler):
         with suppress(json.JSONDecodeError, UnicodeDecodeError):
             matched = (
                 self.path == ROUTE and json.loads(body) == UPSTREAM_REQUEST
+                and isinstance(self.connection, ssl.SSLSocket) and self.connection.version() == "TLSv1.3"
                 and self.headers.get_all("Authorization") == ["Bearer dummy-upstream-only"]
                 and set(map(str.lower, self.headers)) == UPSTREAM_HEADERS
             )
@@ -150,6 +151,7 @@ subjectAltName = DNS:{TLS_HOSTNAME}
     openssl("x509", "-req", "-in", "server.csr", "-CA", "issuer.pem", "-CAkey", "issuer.key",
             "-set_serial", "1", "-days", "1", "-extfile", config, "-extensions", "server", "-out", "server.pem")
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_3
     context.set_alpn_protocols(["http/1.1"])
     context.load_cert_chain(directory / "server.pem", directory / "server.key")
     return context
