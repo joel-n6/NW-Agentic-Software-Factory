@@ -50,12 +50,13 @@ attempts = case / "attempts"
 attempts.mkdir(mode=0o700)
 targets = {}
 now = datetime.now(timezone.utc).replace(microsecond=0)
-for suffix, span in (("a", 35), ("b", 12)):
+for label, suffix, step, span in (("a", "a", "builder", 35), ("b", "b", "builder", 12),
+                                  ("a-repeat", "a", "builder-confirmation", 2)):
     enrolled = case / "pair" / f"enrollment-{suffix}.json"
     enrollment = json.loads(enrolled.read_text())
     ref = {"scope": enrollment["scope"], "run": {"workflow_id": "candidate-worker", "run_id": case.name.lower()},
-           "step_id": "builder", "attempt_id": "attempt-1", "launch_id": "launch-1"}
-    ref_file = file_json(f"ref-{suffix}.json", ref)
+           "step_id": step, "attempt_id": "attempt-1", "launch_id": "launch-1"}
+    ref_file = file_json(f"ref-{label}.json", ref)
     prepared = cli(factory, "candidate", "prepare", "--root", attempts, "--enrollment", enrolled, "--ref", ref_file)
     binding = prepared["binding"]
     request = {"schema_version": 1, "ref": ref, "kind": "candidate-edit-fixture", "runner_id": identity["runner_id"],
@@ -63,8 +64,8 @@ for suffix, span in (("a", 35), ("b", 12)):
                "output_limit": 4096, "fixture_seconds": span,
                "candidate": {"enrollment_sha256": binding["enrollment_sha256"], "base_revision": binding["base_revision"],
                              "workspace_sha256": prepared["workspace_sha256"]}}
-    request_file = file_json(f"request-{suffix}.json", request)
-    targets[suffix] = (enrolled, ref_file, prepared, request_file, enrollment)
+    request_file = file_json(f"request-{label}.json", request)
+    targets[label] = (enrolled, ref_file, prepared, request_file, enrollment)
 
 # Foreign enrollment and absent preparation must be rejected before reservation.
 for bad, code in ((targets["a"][0], "conflict"), (None, "invalid")):
@@ -92,20 +93,33 @@ assert all(canceled["observation"]["stop_proof"].values())
 stopped_a = dispatch("start", "--request", targets["a"][3])
 assert stopped_a == canceled
 
-deadline = time.monotonic() + 24
-while True:
-    finished = dispatch("status", "--ref", targets["b"][1])
-    if not finished["lease_occupied"]:
-        break
-    assert time.monotonic() < deadline, finished
-    time.sleep(.3)
+# Once A is stopped, a separate step in A can finish while B continues.
+# The identical payload digest does not collapse their receipt identities.
+repeat = start(targets["a-repeat"])
+assert repeat["state"] == "running", repeat
+
+def completed(target, original):
+    deadline = time.monotonic() + 24
+    while True:
+        receipt = dispatch("status", "--ref", target[1])
+        if not receipt["lease_occupied"]:
+            break
+        assert time.monotonic() < deadline, receipt
+        time.sleep(.3)
+    observation = receipt["observation"]
+    assert receipt["state"] == "exited" and observation["exit_code"] == 0, receipt
+    assert observation["invocation_id"] == original["observation"]["invocation_id"]
+    assert all(observation["stop_proof"].values()) and observation["candidate"]["workspace_absent"]
+    result = base64.b64decode(observation["candidate"]["result"], validate=True)
+    assert result == RESULT and hashlib.sha256(result).hexdigest() == observation["candidate"]["result_sha256"]
+    return receipt, result
+
+finished, emitted = completed(targets["b"], b)
+repeat_finished, repeat_emitted = completed(targets["a-repeat"], repeat)
 proof = finished["observation"]
-assert finished["state"] == "exited" and proof["exit_code"] == 0, finished
-assert proof["invocation_id"] == b["observation"]["invocation_id"]
-assert all(proof["stop_proof"].values())
-assert proof["candidate"]["workspace_absent"]
-emitted = base64.b64decode(proof["candidate"]["result"], validate=True)
-assert emitted == RESULT and hashlib.sha256(emitted).hexdigest() == proof["candidate"]["result_sha256"]
+assert repeat_emitted == emitted and repeat_finished["unit_name"] != finished["unit_name"]
+assert repeat_finished["ref"]["scope"] != finished["ref"]["scope"]
+assert repeat_finished["observation"]["candidate"]["result_sha256"] == proof["candidate"]["result_sha256"]
 assert dispatch("start", "--request", targets["b"][3]) == finished
 for target in targets.values():
     _, _, prepared, _, _ = target
@@ -127,6 +141,7 @@ def refuse_import(request, enrollment, storage=attempts, code="conflict"):
     assert failure.returncode == 1 and json.loads(failure.stderr)["code"] == code, failure.stderr
 
 refuse_import(request_file, targets["a"][0])
+refuse_import(targets["a-repeat"][3], enrolled)
 refuse_import(targets["a"][3], targets["a"][0])
 other_storage = case / "other-attempts"
 other_storage.mkdir(mode=0o700)
@@ -180,13 +195,15 @@ assert (Path(targets["a"][2]["worktree"]) / "README.md").read_bytes() == BASE
 assert run("git", "-C", targets["a"][2]["worktree"], "status", "--porcelain") == b""
 for _, _, _, _, enrollment in targets.values():
     source = Path(enrollment["repository_path"])
+    assert run("git", "-C", source, "symbolic-ref", "--short", "HEAD") == b"main\n"
     assert (source / "README.md").read_bytes() == BASE
     assert run("git", "-C", source, "status", "--porcelain") == b""
     assert run("git", "-C", source, "rev-parse", "HEAD").decode().strip() == enrollment["base_revision"]
 file_json("canceled.json", canceled)
 file_json("finished.json", finished)
+file_json("repeat-finished.json", repeat_finished)
 file_json("imported.json", imported)
 file_json("candidate.json", local)
 print(json.dumps({"project_mode": mode, "object_format": fmt, "canceled": a["unit_name"],
-                  "completed": b["unit_name"], "result_sha256": proof["candidate"]["result_sha256"],
+                  "completed": b["unit_name"], "same_result_other_scope": repeat["unit_name"], "result_sha256": proof["candidate"]["result_sha256"],
                   "commit": local["candidate_revision"], "tree": local["tree_object_id"], "retries": "stable"}))

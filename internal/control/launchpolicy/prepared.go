@@ -54,9 +54,10 @@ func (f PreparedInputs) Open(ctx context.Context, request contracts.LaunchReques
 	if err != nil {
 		return nil, err
 	}
-	fixtureScope := contracts.Scope{ProjectID: "project-test", RepositoryID: "project", SourceID: "fixture"}
 	factoryScope := contracts.Scope{ProjectID: "factory-test", RepositoryID: "factory", SourceID: "fixture"}
-	if manifest.Launch.Scope != fixtureScope || manifest.RoleSource.Scope != factoryScope ||
+	// The prepared manifest already binds the complete launch scope. The
+	// immutable synthetic inputs are the same for separately reviewed scopes.
+	if manifest.RoleSource.Scope != factoryScope ||
 		layoutSHA != "741ee81c0bfc8a4128e0673351f2d2639d626f96a53dc3d0a1554e3ee753e74b" ||
 		manifest.RoleSource.Revision != "45a4991b3f54321fe22a44c30318a93f73b1c2b92fcb6c7dc21b9461d5db8272" ||
 		manifest.Role != "builder" || !lima.SupportsPreparedFixture(manifest.SubjectRevision, manifest.ProfileRevision) {

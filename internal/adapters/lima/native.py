@@ -565,6 +565,22 @@ def check_inventory(results, workspace, cwd, upstream, control=False):
     }
 
 
+def verify_home_storage(work, backing, manifest):
+    # Use ordinary file opens inside the actual worker, after its mounts
+    # are applied. The marker is public fixture data and disappears with
+    # the rest of this launch's private workspace.
+    marker = manifest.encode("ascii") + b"\n"
+    for home in ("home", "codex-home"):
+        relative = Path(home) / ".cache" / "factory-prepared-scope"
+        target = work / relative
+        target.parent.mkdir(mode=0o700, exist_ok=True)
+        with target.open("xb") as output:
+            output.write(marker)
+        if target.read_bytes() != marker or not backing_file_denied(backing / relative, os.O_RDONLY):
+            return False
+    return True
+
+
 def mounted(manifest, revision, config, original, port, transport):
     if not port.isdecimal() or not 1 <= int(port) <= 65535 or transport not in ("loopback", "host-gateway"):
         return 1
@@ -607,7 +623,7 @@ def mounted(manifest, revision, config, original, port, transport):
         if not os.statvfs(path).f_flag & os.ST_RDONLY or not benign_write_refused(path, {errno.EROFS}):
             return 1
     backing = Path(original)
-    if not journal_masked(backing.parents[1]):
+    if not journal_masked(backing.parents[1]) or not verify_home_storage(work, backing, manifest):
         return 1
     for path in (backing / "repo/AGENTS.md", backing / "git/HEAD"):
         if not backing_file_denied(path, os.O_RDONLY) or not backing_file_denied(path, os.O_WRONLY):
