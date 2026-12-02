@@ -1,0 +1,264 @@
+//go:build integration
+
+package integration
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/candidate"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/control"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/fixture"
+)
+
+func TestColdDeliveryRestore(t *testing.T) {
+	ctx, stop := context.WithTimeout(t.Context(), 90*time.Second)
+	defer stop()
+	work, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := strings.TrimSpace(string(command(t, ".", "git", "rev-parse", "--show-toplevel")))
+	binary := filepath.Join(work, "factory")
+	command(t, repo, "go", "build", "-o", binary, "./cmd/factory")
+	port := freePort(t)
+	address := net.JoinHostPort("127.0.0.1", port)
+	server := func() *process {
+		return start(t, ctx, repo, filepath.Join(repo, "scripts", "start-temporal.sh"), filepath.Join(work, "temporal"), port)
+	}
+	first := server()
+	c := dial(t, ctx, address)
+	command(t, work, "temporal", "--disable-config-env", "--disable-config-file", "--address", address,
+		"operator", "namespace", "update", "--namespace", namespace, "--retention", contracts.MinRetention.String())
+	pair := decode[fixture.Pair](t, command(t, work, binary, "fixture", "--dir", filepath.Join(work, "sources"),
+		"--object-format", "sha256", "--port", port))
+	target := pair.Repositories[0]
+	file := filepath.Join(target.Repository, contracts.CheckFixturePath)
+	put := func(name string, content []byte) {
+		t.Helper()
+		if err := os.WriteFile(name, content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(file, []byte("def clamp_percent(value):\n    return value\n"))
+	command(t, target.Repository, "git", "add", contracts.CheckFixturePath)
+	command(t, target.Repository, "git", "-c", "user.name=Restore Fixture", "-c", "user.email=fixture@example.invalid",
+		"commit", "-qm", "Add synthetic clamp base")
+	enrollment := read[contracts.Enrollment](t, target.Enrollment)
+	enrollment.BaseRevision = strings.TrimSpace(string(command(t, target.Repository, "git", "rev-parse", "HEAD")))
+	enrollment.Delivery = &contracts.DeliveryTarget{ConfigSHA256: contracts.SHA256([]byte("offline restore fixture"))}
+	enrollment.TaskQueue = contracts.ExpectedDeliveryTaskQueue(enrollment.EvidenceRoot, enrollment.Scope, *enrollment.Delivery)
+	manifest := read[contracts.Manifest](t, target.Manifest)
+	manifest.DeliverCandidate, manifest.RequireClarification, manifest.DelaySeconds, manifest.BaseRevision = true, true, 0, enrollment.BaseRevision
+	write(t, target.Enrollment, enrollment)
+	write(t, target.Manifest, manifest)
+	root := filepath.Join(work, "candidates")
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// The activities are test doubles. The admitted workflow, evidence
+	// persistence, isolated Git snapshot and server restart are real.
+	owner, err := control.Open(ctx, enrollment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	poller, stopPoller := context.WithCancel(ctx)
+	serving := make(chan error, 1)
+	t.Cleanup(func() {
+		stopPoller()
+		if err := <-serving; err != nil {
+			t.Error(err)
+		}
+		owner.Close()
+	})
+	go func() {
+		defer close(serving)
+		serving <- owner.ServeDelivery(poller, enrollment.Delivery.ConfigSHA256, &restoreDeliveryFixture{enrollment: enrollment, root: root})
+	}()
+	command(t, work, binary, "enroll", "--enrollment", target.Enrollment, "--receipt", target.Receipt)
+	args := func(operation string) []string {
+		return []string{operation, "--enrollment", target.Enrollment, "--receipt", target.Receipt, "--manifest", target.Manifest}
+	}
+	admitted := decode[contracts.Admission](t, command(t, work, binary, args("submit")...))
+	receipt := read[contracts.EnrollmentReceipt](t, target.Receipt)
+	var waiting, saved contracts.Admission
+	until(t, ctx, 20*time.Second, "exact clarification to become available", func() bool {
+		waiting = decode[contracts.Admission](t, command(t, work, binary, args("status")...))
+		return waiting.State == "WAITING_CLARIFICATION" && waiting.Delivery != nil && waiting.Delivery.Question != nil
+	})
+	notes := "Synthetic owner continues the exact verified candidate."
+	if _, err := owner.SubmitClarification(ctx, receipt, manifest, waiting.Run.RunID, uint32(os.Geteuid()), contracts.OperatorClarification{
+		Reply: contracts.ClarificationReply{ID: "cold-test-reply", Action: contracts.ContinueCandidate,
+			QuestionSHA256: waiting.Delivery.QuestionSHA256, NotesSHA256: contracts.SHA256([]byte(notes))},
+		Notes: notes,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	until(t, ctx, 20*time.Second, "review input to become available", func() bool {
+		waiting = decode[contracts.Admission](t, command(t, work, binary, args("status")...))
+		return waiting.State == "WAITING_DECISION" && waiting.Delivery != nil
+	})
+	review := waiting.Delivery.Receipt
+	reviewNotes := "Synthetic review for the cold restart test."
+	if _, err := owner.SubmitOperatorReview(ctx, receipt, manifest, waiting.Run.RunID, uint32(os.Geteuid()), contracts.OperatorReview{
+		Findings: reviewNotes, Decision: contracts.DeliveryDecision{
+			ID: "synthetic-review", Action: contracts.DeliveryApprove, Run: waiting.Run,
+			RequestSHA256: waiting.RequestDigest, Candidate: review.Candidate, EvidenceSHA256: review.EvidenceSHA256,
+			FindingsSHA256: contracts.SHA256([]byte(reviewNotes)),
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	until(t, ctx, 20*time.Second, "admission to record the handoff evidence", func() bool {
+		saved = decode[contracts.Admission](t, command(t, work, binary, args("status")...))
+		return saved.State == "SUCCEEDED" && saved.Artifact != nil
+	})
+	if saved.Run != admitted.Run || saved.Delivery.Receipt.Review == nil {
+		t.Fatal("test fixture did not deliver the exact admitted run")
+	}
+	checkpoint := filepath.Join(work, "checkpoint.json")
+	write(t, checkpoint, saved)
+	stopPoller()
+	if err := <-serving; err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
+	first.stop(t, syscall.SIGTERM)
+	server()
+	readOnlyClient := dial(t, ctx, address)
+	parent := contracts.RunRef{WorkflowID: receipt.WorkflowID, RunID: receipt.RunID}
+	parentBefore := history(t, ctx, readOnlyClient, parent)
+	childBefore := history(t, ctx, readOnlyClient, saved.Run)
+
+	bundle := filepath.Join(root, filepath.FromSlash(saved.Delivery.Receipt.Review.Bundle.RelativePath))
+	attempt := filepath.Dir(filepath.Dir(bundle))
+	before, err := os.Stat(attempt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restore := append(args("restore-check"), "--checkpoint", checkpoint, "--candidate-root", root)
+	result := decode[contracts.Admission](t, command(t, work, binary, restore...))
+	if !reflect.DeepEqual(result, saved) {
+		t.Fatalf("terminal handoff differed after cold restart: %+v", result)
+	}
+	after, err := os.Stat(attempt)
+	if err != nil || !before.ModTime().Equal(after.ModTime()) {
+		t.Fatalf("cold inspection modified the retained candidate directory: %v", err)
+	}
+
+	original, err := os.ReadFile(bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(bundle, append(original, []byte("changed")...))
+	if out, err := invoke(ctx, work, binary, restore...); err == nil {
+		t.Fatalf("tampered bundle passed cold inspection: %s", out)
+	}
+	put(bundle, original)
+	evidenceFile := filepath.Join(enrollment.EvidenceRoot, filepath.FromSlash(saved.Artifact.RelativePath))
+	original, err = os.ReadFile(evidenceFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(evidenceFile, append(original, []byte("changed")...))
+	reject(t, work, contracts.CodeEvidenceLost, binary, restore...)
+	put(evidenceFile, original)
+
+	records, err := filepath.Glob(filepath.Join(enrollment.EvidenceRoot, "*", "clarification-*", "evidence.json"))
+	if err != nil || len(records) != 1 {
+		t.Fatalf("expected one exact clarification evidence file: %v", err)
+	}
+	original, err = os.ReadFile(records[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(records[0], append(original, []byte("changed")...))
+	reject(t, work, contracts.CodeEvidenceLost, binary, restore...)
+	put(records[0], original)
+
+	changed := saved
+	staged := *saved.Delivery
+	changed.Delivery = &staged
+	staged.Call.Candidate = enrollment.BaseRevision
+	write(t, checkpoint, changed)
+	reject(t, work, contracts.CodeConflict, binary, restore...)
+
+	foreign := saved
+	foreign.Run.RunID = "7d66e55f-398c-4732-9923-b21d0d41e889"
+	write(t, checkpoint, foreign)
+	reject(t, work, contracts.CodeMissingLineage, binary, restore...)
+	write(t, checkpoint, saved)
+	if !parentBefore.Equal(history(t, ctx, readOnlyClient, parent)) ||
+		!childBefore.Equal(history(t, ctx, readOnlyClient, saved.Run)) {
+		t.Fatal("cold restore changed persisted history")
+	}
+}
+
+type restoreDeliveryFixture struct {
+	enrollment contracts.Enrollment
+	root       string
+	review     *contracts.DeliveryReviewInput
+}
+
+func (f *restoreDeliveryFixture) Advance(ctx context.Context, step contracts.DeliveryStep) (contracts.DeliveryStageResult, error) {
+	c := step.Call
+	digest, _ := contracts.Digest(c)
+	result := contracts.DeliveryStageResult{CallSHA256: digest, Outcome: contracts.DeliveryAccepted, Candidate: c.Candidate, EvidenceSHA256: digest}
+	ref := contracts.LaunchRef{Scope: c.Scope, Run: c.Run, StepID: "builder", AttemptID: "one", LaunchID: "clamp"}
+	switch c.Stage {
+	case contracts.DeliveryBuild, contracts.DeliveryVerify:
+		return result, nil
+	case contracts.DeliveryCommit:
+		workspace, err := candidate.Prepare(ctx, f.root, f.enrollment, ref)
+		if err != nil {
+			return result, err
+		}
+		proposal := []byte("def clamp_percent(value):\n    return max(0, min(100, value))\n")
+		scope := candidate.ProposalScope{SchemaVersion: contracts.Version, Launch: ref,
+			EnrollmentSHA256: workspace.Binding.EnrollmentSHA256, WorkspaceSHA256: workspace.WorkspaceSHA256,
+			BaseRevision: f.enrollment.BaseRevision, BaseTree: workspace.Tree, File: contracts.CheckFixturePath,
+			PreimageSHA256: contracts.SHA256([]byte("def clamp_percent(value):\n    return value\n"))}
+		applied, err := candidate.ApplyProposal(ctx, f.root, f.enrollment, ref, scope,
+			candidate.ProposalArtifact{Launch: ref, Text: proposal, SHA256: contracts.SHA256(proposal), Source: candidate.OperatorProposal})
+		if err != nil {
+			return result, err
+		}
+		result.Candidate = applied.CandidateRevision
+		return result, nil
+	case contracts.DeliveryReview:
+		snapshot, err := candidate.Snapshot(ctx, f.root, f.enrollment, ref, c.Candidate)
+		if err != nil {
+			return result, err
+		}
+		path, err := filepath.Rel(f.root, filepath.Join(snapshot.Directory, "candidate.bundle"))
+		if err != nil {
+			return result, err
+		}
+		f.review = &contracts.DeliveryReviewInput{BaseRevision: c.BaseRevision, CandidateRevision: c.Candidate,
+			Tree: snapshot.Manifest.Tree, File: contracts.CheckFixturePath,
+			BlobSHA256:     contracts.SHA256([]byte("def clamp_percent(value):\n    return max(0, min(100, value))\n")),
+			ProposalSHA256: digest, VerificationSHA256: c.Predecessor, ObservedSHA256: digest,
+			Bundle: contracts.Artifact{RelativePath: filepath.ToSlash(path), SHA256: snapshot.Manifest.BundleSHA256, Size: snapshot.Manifest.BundleBytes}}
+		result.Review = f.review
+		result.EvidenceSHA256, _ = contracts.Digest(f.review)
+		return result, nil
+	case contracts.DeliveryHandoff:
+		if f.review == nil {
+			return result, fmt.Errorf("handoff lacks a reviewed fixture snapshot")
+		}
+		result.Review, result.Artifact, result.EvidenceSHA256 = f.review, &f.review.Bundle, c.Predecessor
+		return result, nil
+	default:
+		return result, fmt.Errorf("unexpected synthetic delivery stage %s", c.Stage)
+	}
+}

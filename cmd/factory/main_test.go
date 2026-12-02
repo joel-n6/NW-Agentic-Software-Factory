@@ -50,7 +50,7 @@ func TestBadFlagsReturnStructuredError(t *testing.T) {
 	}
 }
 
-func TestRestoreCheckRejectsDeliveryBeforeReadingCheckpointOrDialing(t *testing.T) {
+func TestRestoreCheckRequiresDeliverySnapshotRootBeforeDialing(t *testing.T) {
 	root := t.TempDir()
 	pair, err := fixture.Create(t.Context(), fixture.Options{Directory: filepath.Join(root, "fixture"), ProjectMode: "shared", Port: fixture.DefaultPort})
 	if err != nil {
@@ -95,7 +95,7 @@ func TestRestoreCheckRejectsDeliveryBeforeReadingCheckpointOrDialing(t *testing.
 		"--checkpoint", filepath.Join(root, "absent-checkpoint.json")}, &out, &stderr)
 	var failure contracts.Error
 	if err := json.Unmarshal(stderr.Bytes(), &failure); code == 0 || out.Len() != 0 || err != nil ||
-		failure.Code != contracts.CodeInvalid || failure.Message != "restore-check supports deterministic fixture admissions only" {
-		t.Fatalf("expected the offline profile refusal, got code %d, output %q, error %q", code, out.String(), stderr.String())
+		failure.Code != contracts.CodeInvalid || failure.Message != "delivery restore-check requires an absolute --candidate-root" {
+		t.Fatalf("expected the offline missing root refusal, got code %d, output %q, error %q", code, out.String(), stderr.String())
 	}
 }

@@ -2,8 +2,10 @@ package control
 
 import (
 	"context"
+	"path/filepath"
 	"reflect"
 
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/candidate"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/workflows"
 	commonpb "go.temporal.io/api/common/v1"
@@ -11,22 +13,24 @@ import (
 	"go.temporal.io/sdk/converter"
 )
 
-// ValidateRestoreRoute confines the cold restore check to the fixture child
-// workflows whose terminal evidence it understands.
-func ValidateRestoreRoute(e contracts.Enrollment, m contracts.Manifest) error {
+// ValidateRestoreRoute requires the additional snapshot store only for delivery.
+func ValidateRestoreRoute(e contracts.Enrollment, m contracts.Manifest, candidateRoot string) error {
 	if err := m.Validate(e, m.IssuedAt); err != nil {
 		return err
 	}
-	if m.DeliverCandidate {
-		return contracts.Reject(contracts.CodeInvalid, "restore-check supports deterministic fixture admissions only")
+	if m.DeliverCandidate && !filepath.IsAbs(candidateRoot) {
+		return contracts.Reject(contracts.CodeInvalid, "delivery restore-check requires an absolute --candidate-root")
+	}
+	if !m.DeliverCandidate && candidateRoot != "" {
+		return contracts.Reject(contracts.CodeInvalid, "--candidate-root is only used for a delivery restore-check")
 	}
 	return nil
 }
 
 // CheckRestore reads persisted history and local evidence without polling any
 // task queue. Keep effectful workers stopped until all expected runs reconcile.
-func (c *Controller) CheckRestore(ctx context.Context, r contracts.EnrollmentReceipt, m contracts.Manifest, saved contracts.Admission) (contracts.Admission, error) {
-	if err := ValidateRestoreRoute(c.enrollment, m); err != nil {
+func (c *Controller) CheckRestore(ctx context.Context, r contracts.EnrollmentReceipt, m contracts.Manifest, saved contracts.Admission, candidateRoot string) (contracts.Admission, error) {
+	if err := ValidateRestoreRoute(c.enrollment, m, candidateRoot); err != nil {
 		return saved, err
 	}
 	if err := c.checkReceipt(r, false); err != nil {
@@ -36,7 +40,7 @@ func (c *Controller) CheckRestore(ctx context.Context, r contracts.EnrollmentRec
 	if err != nil || saved.SchemaVersion != contracts.Version || saved.Scope != m.Scope || saved.TaskID != m.TaskID ||
 		saved.EpochID != m.EpochID || saved.SubmissionID != m.SubmissionID || saved.RequestDigest != digest ||
 		saved.Run.WorkflowID != m.WorkflowID() || saved.Run.RunID == "" || saved.State != "SUCCEEDED" ||
-		saved.Artifact == nil || saved.Reason != "" || saved.Delivery != nil || (saved.Process != nil) != m.ExecuteWorker {
+		saved.Artifact == nil || saved.Reason != "" || (saved.Delivery != nil) != m.DeliverCandidate || (saved.Process != nil) != m.ExecuteWorker {
 		return saved, contracts.Reject(contracts.CodeConflict, "restore checkpoint requires the exact successful admission")
 	}
 	if _, err := c.verifyEnrollment(ctx, r); err != nil {
@@ -48,6 +52,9 @@ func (c *Controller) CheckRestore(ctx context.Context, r contracts.EnrollmentRec
 	if m.ExecuteWorker {
 		want.Admission = &parent
 		name = workflows.ProcessFixtureWorkflow
+	} else if m.DeliverCandidate {
+		want.Admission = &parent
+		name = workflows.DeliveryWorkflow
 	}
 	var child contracts.FixtureInput
 	if err := c.firstInput(ctx, saved.Run.WorkflowID, saved.Run.RunID, name, &child, parent); err != nil {
@@ -75,7 +82,15 @@ func (c *Controller) CheckRestore(ctx context.Context, r contracts.EnrollmentRec
 	}
 	var artifact contracts.Artifact
 	dc := converter.GetDefaultDataConverter()
-	if m.ExecuteWorker {
+	if m.DeliverCandidate {
+		var outcome contracts.DeliveryResult
+		err = dc.FromPayloads(result, &outcome)
+		if err != nil || outcome.Evidence == nil || outcome.Progress.State != "SUCCEEDED" ||
+			outcome.Progress.Validate(want, saved.Run) != nil || !reflect.DeepEqual(saved.Delivery, &outcome.Progress) {
+			return saved, contracts.Reject(contracts.CodeConflict, "restored delivery result differs from the checkpoint")
+		}
+		artifact = *outcome.Evidence
+	} else if m.ExecuteWorker {
 		var outcome contracts.ProcessResult
 		err = dc.FromPayloads(result, &outcome)
 		if err != nil || outcome.Artifact == nil || outcome.Progress.State != "SUCCEEDED" ||
@@ -89,8 +104,35 @@ func (c *Controller) CheckRestore(ctx context.Context, r contracts.EnrollmentRec
 	if artifact != *saved.Artifact {
 		return saved, contracts.Reject(contracts.CodeConflict, "restored artifact differs from the checkpoint")
 	}
-	_, err = c.readEvidence(ctx, m, saved)
-	return saved, err
+	if _, err := c.readEvidence(ctx, m, saved); err != nil {
+		return saved, err
+	}
+	if saved.Delivery != nil {
+		if err := verifyRestoredDeliveryBundle(ctx, c.enrollment, candidateRoot, *saved.Delivery); err != nil {
+			return saved, err
+		}
+	}
+	return saved, nil
+}
+
+func verifyRestoredDeliveryBundle(ctx context.Context, enrollment contracts.Enrollment, root string, progress contracts.DeliveryProgress) error {
+	call := progress.Call
+	view := progress.Receipt.Review
+	canonical, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return contracts.WithCause(contracts.CodeEvidenceLost, "restored candidate root is unavailable", err)
+	}
+	snapshot, err := candidate.InspectSnapshot(ctx, canonical, enrollment, deliveryLaunch(call, "builder"), call.Candidate)
+	if err != nil {
+		return err
+	}
+	relative, err := filepath.Rel(canonical, filepath.Join(snapshot.Directory, "candidate.bundle"))
+	if err != nil || !filepath.IsLocal(relative) || filepath.ToSlash(relative) != view.Bundle.RelativePath ||
+		snapshot.Manifest.Revision != view.CandidateRevision || snapshot.Manifest.Tree != view.Tree ||
+		snapshot.Manifest.BundleSHA256 != view.Bundle.SHA256 || snapshot.Manifest.BundleBytes != view.Bundle.Size {
+		return contracts.Reject(contracts.CodeConflict, "restored Git snapshot differs from the reviewed delivery bundle")
+	}
+	return nil
 }
 
 func (c *Controller) checkParentCompletion(ctx context.Context, parent, child contracts.RunRef, result *commonpb.Payloads) error {
