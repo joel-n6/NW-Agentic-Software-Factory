@@ -44,7 +44,7 @@ Use public GitHub Issues for community intake. An operator turns an approved iss
 
 ### Phase 3 — Optional Beads and Dolt task intake
 
-- **F06 — Qualify the Beads/Dolt task adapter.** Pin one disposable topology. Test readiness, supported ownership operations and scoped source mapping while preserving Dolt and foreign claims. Publish exact supported modes, including read-only fallback.
+- **F06 — Qualify the Beads/Dolt task adapter.** Pin one disposable topology. Test readiness, supported ownership operations and scoped source mapping while preserving Dolt and foreign claims. The [read-only intake profile](beads-intake.md) is implemented. The pinned exact-ID claim does not recheck dependency readiness, so this profile exposes reads only.
 - **F07 — Reconcile claims and run admission.** Persist owner identity and dispatch intent before a conditional Beads claim. Reconcile uncertain outcomes, deduplicate the child workflow and reject stale owners. The F10 extension owns automated promotion and conditional task closure.
 
 **Accept:** A pinned Beads and Dolt tuple preserves the existing store and foreign claims. On qualified write configurations, fault injection shows one authorized run per claim generation. Unproven configurations remain read-only or refuse unsafe work.

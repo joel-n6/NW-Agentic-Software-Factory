@@ -288,7 +288,10 @@
         "A reproducible report pins Beads, Dolt, topology and exact supported CLI operations. Preserve the Dolt endpoint, schema and foreign claims. Unsupported conditional claims select read-only intake.",
         "Test two stores or project mappings with colliding IDs. Reads and supported ownership changes stay on the admitted source instance and project. Reject duplicate writable owners and direct schema writes."
       ],
-      "description": "Qualify Beads on one pinned Dolt topology selected for the adopter, using disposable stores. Verify readiness, claim semantics, actual endpoint/schema and foreign-write behavior. Record supported read-only and claim modes separately. Treat conditional closure as a separate qualification in F10.\n\nAcceptance criteria\n\n- A reproducible report pins Beads, Dolt, topology and exact supported CLI operations. Preserve the Dolt endpoint, schema and foreign claims. Unsupported conditional claims select read-only intake.\n- Test two stores or project mappings with colliding IDs. Reads and supported ownership changes stay on the admitted source instance and project. Reject duplicate writable owners and direct schema writes."
+      "description": "Qualify Beads on one pinned Dolt topology selected for the adopter, using disposable stores. Verify readiness, claim semantics, actual endpoint/schema and foreign-write behavior. Record supported read-only and claim modes separately. Treat conditional closure as a separate qualification in F10.\n\nAcceptance criteria\n\n- A reproducible report pins Beads, Dolt, topology and exact supported CLI operations. Preserve the Dolt endpoint, schema and foreign claims. Unsupported conditional claims select read-only intake.\n- Test two stores or project mappings with colliding IDs. Reads and supported ownership changes stay on the admitted source instance and project. Reject duplicate writable owners and direct schema writes.",
+      "implementationStatus": "implemented_readonly",
+      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/13",
+      "evidence": "docs/beads-intake.md"
     },
     {
       "key": "F07",
