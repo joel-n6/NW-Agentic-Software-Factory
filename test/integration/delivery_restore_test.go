@@ -4,6 +4,7 @@ package integration
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"os"
@@ -21,6 +22,7 @@ import (
 )
 
 const restoreReviewFindings = "Synthetic review for the cold restart test."
+const restoreClarificationAnswer = "Synthetic owner continues the exact verified candidate."
 
 func TestColdDeliveryRestore(t *testing.T) {
 	t.Run("with-clarification", func(t *testing.T) { coldDeliveryRestore(t, true) })
@@ -226,7 +228,7 @@ func completeRestoreDelivery(t *testing.T, ctx context.Context, work, binary str
 			waiting = decode[contracts.Admission](t, command(t, work, binary, args("status")...))
 			return waiting.State == "WAITING_CLARIFICATION" && waiting.Delivery != nil && waiting.Delivery.Question != nil
 		})
-		notes := "Synthetic owner continues the exact verified candidate."
+		notes := restoreClarificationAnswer
 		if _, err := owner.SubmitClarification(ctx, receipt, manifest, waiting.Run.RunID, uint32(os.Geteuid()), contracts.OperatorClarification{
 			Reply: contracts.ClarificationReply{ID: "cold-test-reply", Action: contracts.ContinueCandidate,
 				QuestionSHA256: waiting.Delivery.QuestionSHA256, NotesSHA256: contracts.SHA256([]byte(notes))},
@@ -257,6 +259,47 @@ func completeRestoreDelivery(t *testing.T, ctx context.Context, work, binary str
 	if saved.Run != admitted.Run || saved.Delivery.Receipt.Review == nil {
 		t.Fatal("test fixture did not deliver the exact admitted run")
 	}
+	redacted, err := owner.OperatorExport(ctx, receipt, manifest, saved.Run.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reviewInput := saved.Delivery.Receipt.Review
+	if redacted.EvidenceSHA256 != saved.Artifact.SHA256 || redacted.Delivery == nil ||
+		redacted.Delivery.CandidateRevision != reviewInput.CandidateRevision ||
+		redacted.Delivery.RecordedVerificationSHA256 != reviewInput.VerificationSHA256 ||
+		redacted.Delivery.RecordedBundleSHA256 != reviewInput.Bundle.SHA256 {
+		t.Fatalf("export did not preserve exact evidence identities: %+v", redacted)
+	}
+	exportJSON, err := json.Marshal(redacted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, private := range []string{restoreReviewFindings, restoreClarificationAnswer,
+		contracts.SHA256([]byte(restoreReviewFindings)), contracts.SHA256([]byte(restoreClarificationAnswer)),
+		reviewInput.Bundle.RelativePath, saved.Artifact.RelativePath} {
+		if strings.Contains(string(exportJSON), private) {
+			t.Fatalf("export contains private delivery metadata: %s", exportJSON)
+		}
+	}
+	// The hot export reports recorded handoff hashes. Cold restore separately
+	// verifies the retained bundle, so removing this test bundle does not make
+	// the hot projection claim it has read bytes it never opened.
+	func() {
+		bundle := filepath.Join(work, "candidates", filepath.FromSlash(reviewInput.Bundle.RelativePath))
+		savedBundle := bundle + ".held"
+		if err := os.Rename(bundle, savedBundle); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if err := os.Rename(savedBundle, bundle); err != nil {
+				t.Errorf("restore test bundle: %v", err)
+			}
+		}()
+		out, err := owner.OperatorExport(ctx, receipt, manifest, saved.Run.RunID)
+		if err != nil || !reflect.DeepEqual(redacted, out) {
+			t.Fatalf("hot export changed recorded evidence when only the snapshot was absent: %v", err)
+		}
+	}()
 	stopPoller()
 	if err := <-serving; err != nil {
 		t.Fatal(err)
