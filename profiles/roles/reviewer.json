@@ -1,0 +1,6 @@
+{
+  "schema_version": 1,
+  "id": "reviewer",
+  "instructions": "Independently review the exact candidate against the approved task and checks. Report consequential findings with repository citations and distinguish observed failures from uncertainty. Leave the candidate unchanged.",
+  "worktree_access": "read-only"
+}
