@@ -32,10 +32,11 @@ page again to pick up submissions that arrived earlier in sort order.
 
 Each item shows its admitted workflow identity, child run when confirmed,
 state, reason, task issuance time and any applicable stage or decision deadline.
-Candidate, evidence and artifact identities appear when verified. Use the
-scoped status and evidence commands for the underlying review material. Missing
-child lineage quarantines the known admission and withholds controls. Missing
-enrollment lineage makes the list unavailable.
+Candidate, evidence and artifact identities come from the verified run records.
+`handed-off` means Temporal recorded the exact handoff. Use `evidence` to
+verify the retained evidence and `restore-check` to inspect the bundle during
+recovery. Missing child lineage quarantines the known admission and withholds
+controls. Missing enrollment lineage makes the list unavailable.
 
 `permitted_next_actions` is a point-in-time hint for supported owner commands.
 For example, an isolated check can leave a candidate awaiting review or repair.

@@ -162,6 +162,6 @@ func projectDeliveryWork(w *contracts.OperatorWork, d *contracts.DeliveryProgres
 	case "UNKNOWN", "CANCEL_REQUESTED":
 		w.PermittedNextActions = []string{"reconcile"}
 	case "SUCCEEDED":
-		w.State, w.Reason = "handed-off", "the exact reviewed bundle is ready for handoff"
+		w.State, w.Reason = "handed-off", "Temporal recorded the reviewed handoff. Use evidence or restore-check to verify retained artifacts."
 	}
 }

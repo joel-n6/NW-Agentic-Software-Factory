@@ -2,6 +2,8 @@ package control
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -64,5 +66,26 @@ func TestOperatorWorkProjectsClarificationWithoutApproval(t *testing.T) {
 	view = operatorWork(m, contracts.Admission{State: d.State, Delivery: d}, d.Question.ExpiresAt)
 	if len(view.PermittedNextActions) != 0 {
 		t.Fatalf("an expired clarification offered an action: %+v", view)
+	}
+}
+
+func TestOperatorWorkLabelsHandoffAsRecordedAfterArtifactLoss(t *testing.T) {
+	body := []byte("retained evidence")
+	path := filepath.Join(t.TempDir(), "evidence.json")
+	if err := os.WriteFile(path, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	digest := contracts.SHA256(body)
+	a := contracts.Admission{State: "SUCCEEDED", Artifact: &contracts.Artifact{RelativePath: "evidence.json", SHA256: digest, Size: int64(len(body))},
+		Delivery: &contracts.DeliveryProgress{State: "SUCCEEDED", Call: contracts.DeliveryCall{Stage: contracts.DeliveryHandoff, Candidate: "exact-candidate"}}}
+	before := operatorWork(contracts.Manifest{}, a, time.Now())
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	view := operatorWork(contracts.Manifest{}, a, time.Now())
+	if view.State != "handed-off" || view.ArtifactSHA256 != digest || view.Reason != before.Reason ||
+		!strings.Contains(view.Reason, "Temporal recorded") || !strings.Contains(view.Reason, "evidence or restore-check") ||
+		len(view.PermittedNextActions) != 0 {
+		t.Fatalf("summary misstated the recorded handoff as current artifact availability: %+v", view)
 	}
 }
