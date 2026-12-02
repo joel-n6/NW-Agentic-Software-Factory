@@ -13,7 +13,10 @@ import (
 )
 
 func TestPublishExactDeliveryPlan(t *testing.T) {
-	root := t.TempDir()
+	root := filepath.Join(t.TempDir(), "plans")
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	name := "launch.json"
 	body := map[string]string{"grant": "exact"}
 	if err := publishExactJSON(root, name, body); err != nil {

@@ -196,7 +196,10 @@ policy facts for operator review. Use its `request.public_task` with
 `factory-spend-authz public-task-projection` when preparing the separately
 authorized synthetic route. After reviewing the facts, write a private grant
 with the exact binding, effect, validity interval and output limit. Have the
-reviewed route and callback ready before installing the plan.
+reviewed route and callback ready before installing the plan. Prepare the
+stable inputs before submission. The active builder has a bounded wait for
+its plan. If its Activity times out and the outcome is unknown, use the
+operator's reconciliation procedure before attempting any new dispatch.
 
 ```bash
 "${attempt[@]}" --grant "$reviewed_grant"
