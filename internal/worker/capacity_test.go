@@ -147,6 +147,45 @@ func TestManagedCapacityPinBlocksMissingAndChangedEnrollmentButAllowsRecovery(t 
 	assertWorkerCode(t, err, contracts.CodeInvalid)
 }
 
+func TestPreparedRetryDoesNotConsultRetiredInputsOrMissingCapacity(t *testing.T) {
+	root := privateRoot(t)
+	limits := CapacityLimits{SchemaVersion: contracts.Version, Host: 1,
+		Projects: []ProjectCapacity{{ProjectID: "project-a", Limit: 1}}}
+	pin, err := limits.Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := EnrollCapacity(t.Context(), root, limits); err != nil {
+		t.Fatal(err)
+	}
+	request := capacityRequest("project-a", "prepared-step")
+	prepared := false
+	svc := Service{Root: root, CapacitySHA256: pin, Runner: testRunner{start: func(ctx context.Context, in contracts.LaunchInvocation) (contracts.RunnerObservation, error) {
+		if !prepared {
+			t.Fatal("runner started before preparation")
+		}
+		return running(ctx, in)
+	}, observe: running}, Prepare: func(context.Context, contracts.LaunchRequest) error {
+		prepared = true
+		return nil
+	}}
+	first := mustStart(t, svc, request)
+	if err := os.Rename(filepath.Join(root, capacityDir), filepath.Join(privateRoot(t), "retired")); err != nil {
+		t.Fatal(err)
+	}
+	svc.Prepare = func(context.Context, contracts.LaunchRequest) error {
+		t.Fatal("existing launch consulted retired inputs")
+		return nil
+	}
+	if replay := mustStart(t, svc, request); replay.RequestDigest != first.RequestDigest ||
+		replay.Observation.InvocationID != first.Observation.InvocationID || !replay.LeaseOccupied {
+		t.Fatalf("prepared retry did not reconcile the original lease: %+v", replay)
+	}
+	request.OutputLimit++
+	_, err = svc.Start(t.Context(), request)
+	assertWorkerCode(t, err, contracts.CodeConflict)
+}
+
 type capacityProcessRequest struct {
 	Root   string
 	Launch contracts.LaunchRequest
