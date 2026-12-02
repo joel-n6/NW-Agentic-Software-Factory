@@ -126,3 +126,79 @@ refusal comes from Temporal's missing-history result and the rehearsal's
 decision to keep pollers stopped. Recovery of an active worker, missing
 candidate storage, or a coherent rollback of every local record requires
 separate evidence.
+
+## Keep a complete recovery set
+
+Configure at least 72 hours of Temporal namespace retention. Normal history
+expiry is measured from workflow close. The controller checks the configured
+minimum when it opens the namespace. An enrollment can admit 128 submissions
+during an epoch of at most 24 hours. Expiry blocks submission and exact
+retries. Inspection depends on the original history and the evidence it names.
+Namespace retention does not remove factory files. Choose local evidence and
+backup retention together according to how long a run must remain inspectable.
+[Admission limits and retry behavior](fixture.md#retry-and-recovery-rules)
+
+1. The installation owner pauses new submissions and stops pollers and other
+   writers. Use the [worker recovery procedure](worker-fixture.md) to account
+   for running or uncertain launches. A stopped poller proves only that the
+   poller stopped.
+2. Save the exact successful status JSON for each run you expect to recover.
+   Record the installation, enrollment and child identities, the backup
+   generation, component versions, and checksums of the inputs you
+   will compare during recovery. Keep that checkpoint independently of the
+   backup, under the installation owner's access control. Replacing both
+   the registry and its witness with an older matching pair can evade the
+   local integrity check.
+3. Copy the whole stopped PostgreSQL cluster using the physical procedure
+   exercised above. Retain the matching state from the table below and
+   preserve permissions and configuration paths. Keep provider credentials
+   in their separate custody and backup process.
+4. Restore into an isolated environment and run the documented
+   `restore-check` against each expected success before starting any factory
+   poller. Compare with the independent checkpoint. Installed admission
+   refuses a repository copied to a new filesystem identity under its old
+   claim. Resolve that ownership mismatch separately.
+   Keep affected automation paused if history, ownership, effects or
+   required files cannot be confirmed.
+
+| Keep with the recovery set | What it lets the owner verify |
+| --- | --- |
+| Installation ID, installed binaries, `writable-ownership.json`, and `writable-ownership.lock` | The same writable owner and enrollment. When restoring the lock witness, preserve its file contents as well as its permissions. |
+| Original source checkout and pinned base, enrollment config, active receipt and scoped bootstrap intent, and exact task manifest | The identity that Temporal admitted, including its namespace and run. A new checkout or epoch cannot stand in for missing lineage. |
+| Scoped evidence root, including approval and clarification records, plus the managed candidate snapshot store for deliveries | Evidence bytes and the Git bundle that the completed child recorded. A success or `handed-off` status records the decision; independently checking the files establishes availability. |
+| Applicable worker and capacity journals, guest launch evidence, and spend ledger and dispatch references | Outstanding execution, slot and spend reconciliation. PostgreSQL backups and terminal restore checks cover none of these external authorities. |
+
+## Decide when evidence may be deleted
+
+Keep the original records for any active, waiting, uncertain, or unreconciled
+run. This includes launches with unknown stop proof and provider requests
+whose effects or spend are still unresolved. Keep the ownership registry and
+its witness for the whole installation. An expired enrollment, removed
+workspace, or elapsed history retention does not release a repository claim,
+clear a reservation, or authorize a new run.
+
+After reconciling a terminal run, the installation owner may retire its
+private evidence and snapshot only after the retention period and any review,
+handoff, or recovery obligations have ended. Confirm the exact enrolled scope,
+check for shared references, and apply the same schedule to copies. Do not
+delete the evidence root, which may contain several scopes and their
+enrollment intents. The factory has no evidence garbage collector, scoped
+purge command, or owner-rotation command. Deleting retained files prevents
+subsequent full verification. Deleting Temporal history alone leaves local
+files in place, and a recorded successful decision can outlast its artifact.
+Use the [disposable deletion drill](fixture.md#local-setup-measurements) to
+verify that missing history refuses a replacement.
+
+## Reproduction and release scope
+
+| Profile | Pinned or observed components and exercised boundary |
+| --- | --- |
+| Development and installed ownership | Go 1.27.4. Temporal CLI 1.10.1 with embedded Server 1.32.2 and SQLite. Observed on macOS 27.2.1 arm64 with Git 2.56.0. The installed regression covers local ownership, exact replay and queue separation. [Local fixture](fixture.md) |
+| Persistent recovery rehearsal | macOS arm64, Temporal Server and SQL Tool 1.32.2, CLI 1.10.1, PostgreSQL 18.7, and Python 3.11 or later for the drill. It exercises cold physical restore on one host with evidence retained, including the optional synthetic delivery. |
+| Isolated native route | The exercised worker uses Lima 2.2.1 with VZ, the digest-pinned Ubuntu 24.04 arm64 guest image, and Codex 0.173.0. The live trial adds Agentgateway 1.8.0 in a separate Linux custodian and uses one reviewed OpenAI task. [Worker fixture](worker-fixture.md) · [Live route](model-gateway-fixture.md#first-live-gateway-result) |
+
+These are reproduction profiles for tested slices. A distributed alpha
+release still requires an exact source revision, artifact checksums,
+dependency inventory, and an end-to-end support statement. Recovery after
+losing all local state, upgrading persisted state, or restoring outstanding
+work remains separate qualification. [Release practices](engineering.md#dependencies-compatibility-and-releases)
