@@ -1,9 +1,11 @@
 package candidate
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -123,6 +125,40 @@ func TestIndependentCandidateWorktrees(t *testing.T) {
 			if err != nil || actual != result.Tree {
 				t.Fatalf("candidate tree could not be independently checked: %s %v", actual, err)
 			}
+			var copies [3]SnapshotResult
+			var failures [3]error
+			var racers sync.WaitGroup
+			begin := make(chan struct{})
+			for i := range copies {
+				racers.Go(func() {
+					<-begin
+					copies[i], failures[i] = Snapshot(ctx, root, enrolled[0], ref[0], result.Candidate)
+				})
+			}
+			close(begin)
+			racers.Wait()
+			snapshot := copies[0]
+			for i, copy := range copies {
+				if failures[i] != nil || copy != snapshot {
+					t.Fatalf("racing snapshots differed: %+v %v", copy, failures[i])
+				}
+			}
+			if snapshot.Manifest.Revision != result.Candidate || snapshot.Manifest.Tree != result.Tree ||
+				snapshot.Manifest.Binding != result.Binding {
+				t.Fatalf("snapshot did not identify the exact candidate and scope: %+v", snapshot)
+			}
+			bundlePath := filepath.Join(snapshot.Directory, "candidate.bundle")
+			rawBundle, err := os.ReadFile(bundlePath)
+			if err != nil || int64(len(rawBundle)) != snapshot.Manifest.BundleBytes ||
+				contracts.SHA256(rawBundle) != snapshot.Manifest.BundleSHA256 {
+				t.Fatalf("snapshot bytes do not match the recorded digest: %v", err)
+			}
+			if _, err := Snapshot(ctx, root, enrolled[0], ref[0], result.Binding.BaseRevision); err == nil {
+				t.Fatal("sealed a new snapshot from a stale request")
+			}
+			if _, err := Snapshot(ctx, root, enrolled[1], ref[1], result.Candidate); err == nil {
+				t.Fatal("exported a peer candidate through the wrong launch")
+			}
 			peer, err := Inspect(ctx, root, enrolled[1], ref[1])
 			if err != nil || peer != prepared[1] {
 				t.Fatalf("peer checkout changed: %+v %v", peer, err)
@@ -149,6 +185,42 @@ func TestIndependentCandidateWorktrees(t *testing.T) {
 			}
 			if replay, err := Prepare(ctx, root, enrolled[0], ref[0]); err != nil || replay != prepared[0] {
 				t.Fatalf("existing preparation depended on the retired source: %+v %v", replay, err)
+			}
+			if _, err := gitText(ctx, result.Worktree, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+				"commit", "--allow-empty", "-m", "Next candidate"); err != nil {
+				t.Fatal(err)
+			}
+			if replay, err := Snapshot(ctx, root, enrolled[0], ref[0], result.Candidate); err != nil || replay != snapshot {
+				t.Fatalf("original snapshot changed after the candidate advanced: %+v %v", replay, err)
+			}
+			if err := os.Rename(result.Worktree, result.Worktree+"-retired"); err != nil {
+				t.Fatal(err)
+			}
+			if replay, err := Snapshot(ctx, root, enrolled[0], ref[0], result.Candidate); err != nil || replay != snapshot {
+				t.Fatalf("snapshot replay required the retired candidate: %+v %v", replay, err)
+			}
+			manifestPath := filepath.Join(snapshot.Directory, "manifest.json")
+			originalManifest, err := os.ReadFile(manifestPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			otherScope := snapshot.Manifest
+			otherScope.Binding.Launch = ref[1]
+			changed, err := json.Marshal(otherScope)
+			if err != nil || os.WriteFile(manifestPath, changed, 0o600) != nil {
+				t.Fatal("cannot stage mismatched fixture manifest")
+			}
+			if _, err := Snapshot(ctx, root, enrolled[0], ref[0], result.Candidate); err == nil {
+				t.Fatal("replayed a substituted manifest")
+			}
+			if err := os.WriteFile(manifestPath, originalManifest, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Truncate(bundlePath, int64(len(rawBundle)/2)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Snapshot(ctx, root, enrolled[0], ref[0], result.Candidate); err == nil {
+				t.Fatal("accepted a truncated bundle")
 			}
 			t.Logf("%s candidate %s, tree %s, both source/peer worktrees unchanged", format, result.Candidate, result.Tree)
 		})
