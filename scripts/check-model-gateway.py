@@ -220,7 +220,7 @@ def authorizer(binary, directory, state, grant, port):
 
 @contextmanager
 def gateway(binary, directory, upstream, authorizer, *, model=MODEL, management=True, correlation=False,
-            upstream_peer=None):
+            upstream_peer=None, text_only=False):
     ports = {}
     reserved = {upstream, authorizer}
     names = ("ADMIN", "STATS", "READY", "GATEWAY") if management else ("GATEWAY",)
@@ -254,6 +254,17 @@ config:
 """, 1)
         config = config.replace("    retry:\n", """        set:
           x-client-request-id: 'extauthz.factory_dispatch_id'
+    retry:
+""", 1)
+    if text_only:
+        if not correlation or upstream_peer is None:
+            raise ValueError("text-only synthetic projection requires bound TLS and correlation")
+        config = config.replace("    retry:\n", f"""        body: >-
+          {{"model": {json.dumps(model)}, "stream": true, "store": false, "service_tier": "default",
+          "max_output_tokens": 64, "tools": [], "tool_choice": "none", "parallel_tool_calls": false,
+          "input": json(request.body).input.filter(item, item.type == "message").map(item,
+          {{"type": "message", "role": item.role, "content": item.content.map(part,
+          {{"type": "input_text", "text": part.text}})}})}}
     retry:
 """, 1)
     if upstream_peer is not None:

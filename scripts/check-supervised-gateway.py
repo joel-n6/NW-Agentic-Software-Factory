@@ -96,6 +96,40 @@ def pending_authorizer(work, directory, pool_dir, enrollment, port):
     assert not review_socket.exists()
 
 
+def canonical_body(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def text_only_request(body):
+    """Independently check the closed upstream projection, without writing the text."""
+    request = native_fixture["decode"](body)
+    fields = {"model", "stream", "input", "tool_choice", "parallel_tool_calls", "reasoning", "store",
+              "include", "prompt_cache_key", "text", "client_metadata"}
+    if set(request) != fields or not 1 <= len(request["input"]) <= 8:
+        raise ValueError("unmeasured native envelope")
+    messages, text_bytes, declarations = [], 0, 0
+    for item in request["input"]:
+        if item["type"] == "additional_tools" and item["role"] == "developer":
+            if (set(item) != {"id", "role", "tools", "type"} or not 1 <= len(item["tools"]) <= 8
+                    or any(tool["type"] != "namespace" for tool in item["tools"])):
+                raise ValueError("unmeasured native declaration")
+            declarations += 1
+            continue
+        if (set(item) != {"id", "type", "role", "content"} or item["type"] != "message"
+                or item["role"] not in ("developer", "user") or not 1 <= len(item["content"]) <= 4):
+            raise ValueError("unmeasured native input item")
+        for part in item["content"]:
+            if set(part) != {"type", "text"} or part["type"] != "input_text" or not isinstance(part["text"], str):
+                raise ValueError("unsupported non-text input")
+            text_bytes += len(part["text"].encode("utf-8"))
+        messages.append({"type": "message", "role": item["role"], "content": item["content"]})
+    if declarations != 1 or not 0 < text_bytes <= 16384:
+        raise ValueError("native input outside the reviewed fixture bounds")
+    return {"model": native_fixture["MODEL"], "stream": True, "input": messages, "tools": [],
+            "tool_choice": "none", "parallel_tool_calls": False, "max_output_tokens": 64,
+            "service_tier": "default", "store": False}
+
+
 def review_pending(socket_path, launch, route_hash, state, finished):
     try:
         while not finished.is_set():
@@ -115,6 +149,8 @@ def review_pending(socket_path, launch, route_hash, state, finished):
             assert request["request_bytes"] == len(body)
             assert request["request_sha256"] == hashlib.sha256(body).hexdigest()
             assert native_fixture["accepted"](body, state["revision"])
+            if state["text_only"]:
+                state["projection"] = text_only_request(body)
             state["reviewed"] = body
             state["review_request"] = request
             assert owner_request(socket_path, "POST", "/approve", request)[0] == 204
@@ -132,15 +168,22 @@ class Upstream(gateway_fixture["FixtureHandler"]):
         data = self.read_body()
         state = self.server.state
         state["received"] += 1
-        expected = native_fixture["decode"](state["reviewed"])
-        expected.update(max_output_tokens=64, service_tier="default", store=False)
-        if (self.path != "/v1/responses" or native_fixture["decode"](data) != expected
+        if state["text_only"]:
+            expected = state["projection"]
+        else:
+            expected = native_fixture["decode"](state["reviewed"])
+            expected.update(max_output_tokens=64, service_tier="default", store=False)
+        actual = native_fixture["decode"](data)
+        if (self.path != "/v1/responses" or canonical_body(actual) != canonical_body(expected)
                 or self.headers.get_all("Authorization") != ["Bearer dummy-upstream-only"]
                 or self.headers.get_all("X-Client-Request-Id") != [state["review_request"]["callback_id"]]
                 or set(map(str.lower, self.headers)) != gateway_fixture["UPSTREAM_HEADERS"] | {"x-client-request-id"}):
             self.reply(400)
             return
         state["matched"] = True
+        if state["text_only"]:
+            state["projected_bytes"] = len(data)
+            state["projected_sha256"] = hashlib.sha256(data).hexdigest()
         state["provider_request_id"] = "req_factory_" + secrets.token_hex(16)
         if state["mode"] == "partition":
             state["arrival"].set()
@@ -233,7 +276,8 @@ def check_partition(work, guest, port, state, receipt, request, ref, base, marke
     return ended
 
 
-def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, state, mode, recovery=None):
+def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, state, mode, recovery=None,
+             text_only=False):
     directory = work / mode
     directory.mkdir(mode=0o700)
     worker = work / "factory-worker"
@@ -267,7 +311,7 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
     approved = save(directory / "approved.json", {**config, "managed_grant": grant})
     state.clear()
     state.update(token=secrets.token_urlsafe(32), revision=launch["prepared_profile"]["subject_revision"],
-                 received=0, matched=False, mode=mode)
+                 received=0, matched=False, mode=mode, text_only=text_only)
     if recovery is not None:
         state.update(arrival=Event(), release=Event(), response_released=Event())
     token = secrets.token_urlsafe(32) if mode == "denied" else state["token"]
@@ -277,6 +321,10 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
     limits = {"gateway_sha256": gateway_fixture["SHA256"], "host_route_sha256": route_hash,
               "max_output_tokens": 64, "service_tier": "default", "store": False,
               "basis": "synthetic fixture units only"}
+    if text_only:
+        limits.update(profile="text-only-offline-v1",
+                      synthetic_ca_sha256=hashlib.sha256((work / "issuer.pem").read_bytes()).hexdigest(),
+                      upstream_hostname=gateway_fixture["TLS_HOSTNAME"], billable_input_token_limit=None)
     envelope = save(directory / "enrollment.json", {
         "host_route_sha256": route_hash,
         "worker": {"state_root": config["state_root"],
@@ -421,10 +469,18 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
         if "reviewed" in state:
             assert state["reviewed"].decode() not in log
         manifest = json.loads((Path(bundle) / "manifest.json").read_text())
-        return {"case": mode, "receipt": receipt, "gateway_status": status, "upstream_requests": state["received"],
+        result = {"case": mode, "receipt": receipt, "gateway_status": status, "upstream_requests": state["received"],
                 "review": state.get("review_request"), "pool_reservations": len(after["reservations"]),
                 "compiled_model_route": manifest["model_route"], "selected_effect": facts["effect"],
                 "synthetic_provider_request_id": state.get("provider_request_id")}
+        if text_only:
+            projection = state.get("projection")
+            result["projected_request"] = {
+                "reviewed_semantic_sha256": hashlib.sha256(canonical_body(projection)).hexdigest() if projection else None,
+                "forwarded_sha256": state.get("projected_sha256"), "bytes": state.get("projected_bytes"),
+                "pricing_basis": limits,
+            }
+        return result
     finally:
         if recovery is not None:
             state["release"].set()
@@ -476,7 +532,7 @@ def correlate_gateway(work, results):
         result["gateway_observation"] = evidence
 
 
-def check(lima_home, gateway_binary, recovery_check=False):
+def check(lima_home, gateway_binary, recovery_check=False, text_only=False):
     assert os.uname().sysname == "Darwin" and os.uname().machine == "arm64"
     if (not lima_home.is_absolute() or not gateway_binary.is_absolute()
             or lima_home != lima_home.resolve() or lima_home == Path.home() / ".lima"
@@ -537,10 +593,13 @@ def check(lima_home, gateway_binary, recovery_check=False):
             pool_dir.mkdir(mode=0o700)
             pool = json.loads(run(work / "factory-spend-authz", "init", "--state", pool_dir,
                                   "--limit-micro-usd", "2"))
-            with gateway_fixture["serve"](Upstream, state=state) as upstream:
+            tls = gateway_fixture["upstream_tls"](work) if text_only else None
+            peer = (work / "issuer.pem", gateway_fixture["TLS_HOSTNAME"]) if text_only else None
+            with gateway_fixture["serve"](Upstream, tls=tls, state=state) as upstream:
                 auth_port = gateway_fixture["free_port"]()
                 with gateway_fixture["gateway"](gateway_binary, work, upstream.server_port, auth_port,
-                                                model=native_fixture["MODEL"], management=False, correlation=True) as port:
+                                                model=native_fixture["MODEL"], management=False, correlation=True,
+                                                upstream_peer=peer, text_only=text_only) as port:
                     route_hash = hashlib.sha256((work / "route.yaml").read_bytes()).hexdigest()
                     ssh_config = lima_home / INSTANCE / "ssh.config"
                     argv = ["/usr/bin/ssh", "-F", str(ssh_config), "-o", "ControlMaster=no",
@@ -569,7 +628,8 @@ def check(lima_home, gateway_binary, recovery_check=False):
                         modes = (("wrong-profile", "cancel-before", "partition", "success") if recovery_check
                                  else ("success", "denied", "outage", "cap"))
                         results = [exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, state,
-                                            mode, recovery if mode == "partition" else None) for mode in modes]
+                                            mode, recovery if mode == "partition" else None, text_only=text_only)
+                                   for mode in modes]
                         assert len({item["review"]["callback_id"] for item in results if item["review"]}) == 3
                         assert len({item["receipt"]["request_digest"] for item in results}) == len(modes)
                         assert sum(row["amount_micro_usd"] for row in read_pool(pool_dir)["reservations"]) == 2
@@ -583,6 +643,7 @@ def check(lima_home, gateway_binary, recovery_check=False):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) not in (3, 4) or (len(sys.argv) == 4 and sys.argv[3] != "--recovery"):
-        raise SystemExit("Usage: python3 -I scripts/check-supervised-gateway.py ABS_LIMA_HOME ABS_AGENTGATEWAY [--recovery]")
-    check(*map(Path, sys.argv[1:3]), recovery_check=len(sys.argv) == 4)
+    option = sys.argv[3:] or [""]
+    if len(sys.argv) not in (3, 4) or option[0] not in ("", "--recovery", "--text-only"):
+        raise SystemExit("Usage: python3 -I scripts/check-supervised-gateway.py ABS_LIMA_HOME ABS_AGENTGATEWAY [--recovery|--text-only]")
+    check(*map(Path, sys.argv[1:3]), recovery_check=option[0] == "--recovery", text_only=option[0] == "--text-only")
