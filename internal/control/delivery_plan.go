@@ -34,7 +34,8 @@ func PrepareDeliveryPlan(ctx context.Context, enrollment contracts.Enrollment, c
 	input launchpolicy.PreparedInputs, grant *policy.Grant,
 ) (DeliveryPlanPreparation, error) {
 	now := time.Now().UTC()
-	if cfg.Task == nil || enrollment.Delivery == nil || a.Delivery == nil || a.Delivery.State != "RUNNING" || a.Delivery.CancellationRequested {
+	if cfg.Task == nil || enrollment.Delivery == nil || a.Delivery == nil || a.Delivery.CancellationRequested ||
+		(a.Delivery.State != contracts.DeliveryWaitingPlan && a.Delivery.State != "RUNNING") {
 		return DeliveryPlanPreparation{}, contracts.Reject(contracts.CodeConflict, "owner status does not show an active public-file builder")
 	}
 	call := a.Delivery.Call

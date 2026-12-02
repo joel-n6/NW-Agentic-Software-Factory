@@ -40,7 +40,7 @@ type clampNative struct {
 	repair func(context.Context, contracts.DeliveryCall) (contracts.PublicTaskRepair, error)
 }
 
-func (n clampNative) Proposal(ctx context.Context, call contracts.DeliveryCall, ref contracts.LaunchRef, action string) (ClampProposal, error) {
+func (n clampNative) Proposal(ctx context.Context, call contracts.DeliveryCall, ref contracts.LaunchRef, action, planSHA256 string) (ClampProposal, error) {
 	runner := n.config.Runner()
 	service := worker.Service{Root: n.config.StateRoot, Runner: runner, CapacitySHA256: n.target.CapacitySHA256}
 	if call.Stage == contracts.DeliveryBuild && (action == contracts.DeliveryCancel ||
@@ -51,9 +51,15 @@ func (n clampNative) Proposal(ctx context.Context, call contracts.DeliveryCall, 
 			return ClampProposal{NoDispatch: proof}, err
 		}
 	}
-	plan, err := n.readPlan(ctx, call, ref, action == contracts.DeliveryStart)
+	plan, err := n.readPlan(ctx, call, ref, action == contracts.DeliveryStart && planSHA256 == "")
 	if err != nil {
 		return ClampProposal{}, err
+	}
+	if planSHA256 != "" {
+		measured, err := contracts.Digest(plan)
+		if err != nil || measured != planSHA256 {
+			return ClampProposal{}, contracts.Reject(contracts.CodeConflict, "private plan changed before the approved start")
+		}
 	}
 	request := plan.Request
 	var receipt contracts.LaunchReceipt
@@ -119,6 +125,25 @@ func (n clampNative) Proposal(ctx context.Context, call contracts.DeliveryCall, 
 	out.Artifact = &candidate.ProposalArtifact{Launch: ref, Text: result.Artifact,
 		SHA256: result.ArtifactSHA256, Source: candidate.WorkerProposal}
 	return out, nil
+}
+
+// CheckPlan reads the exact owner file without preparing a worktree, opening
+// the launch journal, or contacting the runner.
+func (n clampNative) CheckPlan(ctx context.Context, call contracts.DeliveryCall, ref contracts.LaunchRef) (string, error) {
+	plan, err := n.readPlan(ctx, call, ref, false)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	invocation, err := plan.Request.Invocation()
+	now := time.Now().UTC()
+	if err != nil || plan.Grant.Binding.RequestSHA256 != invocation.RequestDigest ||
+		now.Before(plan.Grant.NotBefore) || !now.Before(plan.Grant.ExpiresAt) {
+		return "", contracts.Reject(contracts.CodeConflict, "private plan lacks a current grant for its exact request")
+	}
+	return contracts.Digest(plan)
 }
 
 func (n clampNative) readPlan(ctx context.Context, call contracts.DeliveryCall, ref contracts.LaunchRef, wait bool) (ClampNativePlan, error) {

@@ -161,7 +161,7 @@ class DeliveryFixture:
         self.start_poller()
         self.admitted = self.invoke("submit")
         assert self.invoke("submit")["run"] == self.admitted["run"]
-        return self.await_status("RUNNING", "build", 1)
+        return self.await_status("WAITING_PLAN" if self.public_task else "RUNNING", "build", 1)
 
     def start_poller(self):
         index = len(self.daemons)
@@ -532,7 +532,7 @@ class DeliveryFixture:
             assert self.await_status("WAITING_DECISION", "verify", 1) == failed
             self.decide(failed, "request-changes",
                         note=self.repair_note)
-            results.append(builder(self.await_status("RUNNING", "build", 2)))
+            results.append(builder(self.await_status("WAITING_PLAN" if self.public_task else "RUNNING", "build", 2)))
             pending = self.await_status("WAITING_CLARIFICATION", "review-input", 2)
             review = self.clarify(pending)
             assert review["receipt"]["candidate_revision"] != failed["receipt"]["candidate_revision"]

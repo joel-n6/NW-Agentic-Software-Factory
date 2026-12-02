@@ -50,6 +50,9 @@ func TestNativeRepairRefusesStaleOrSwappedPriorBeforeAdmission(t *testing.T) {
 			return approved, nil
 		}}
 	key, _ := contracts.Digest(ref)
+	if got, err := n.CheckPlan(t.Context(), step, ref); err != nil || got != "" {
+		t.Fatalf("missing plan should wait, got %q: %v", got, err)
+	}
 	for _, tc := range []struct {
 		name, message string
 		mutate        func(*contracts.PublicTaskRepair)
@@ -83,7 +86,7 @@ func TestNativeRepairRefusesStaleOrSwappedPriorBeforeAdmission(t *testing.T) {
 				t.Fatal(err)
 			}
 			var rejected *contracts.Error
-			if _, err := n.Proposal(t.Context(), step, ref, contracts.DeliveryStart); !errors.As(err, &rejected) ||
+			if _, err := n.Proposal(t.Context(), step, ref, contracts.DeliveryStart, ""); !errors.As(err, &rejected) ||
 				rejected.Code != contracts.CodeConflict || rejected.Message != tc.message || calls != tc.calls {
 				t.Fatalf("wrong admission refusal: %v (prior reads %d)", err, calls)
 			}
@@ -93,4 +96,42 @@ func TestNativeRepairRefusesStaleOrSwappedPriorBeforeAdmission(t *testing.T) {
 			}
 		})
 	}
+	t.Run("changed approved plan", func(t *testing.T) {
+		invocation, err := request.Invocation()
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan := ClampNativePlan{SchemaVersion: contracts.Version, Call: step, Request: request,
+			BaseSHA256: task.PreimageSHA256, PromptSHA256: contracts.SHA256([]byte(input.Prompt())),
+			Grant: policy.Grant{GrantID: "original", Binding: policy.Binding{RequestSHA256: invocation.RequestDigest},
+				NotBefore: step.IssuedAt, ExpiresAt: step.Deadline}}
+		save := func() {
+			t.Helper()
+			raw, err := json.Marshal(plan)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(plans, key+".json"), raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		save()
+		want, _ := contracts.Digest(plan)
+		got, err := n.CheckPlan(t.Context(), step, ref)
+		if err != nil || got != want {
+			t.Fatalf("exact prepared plan did not produce its digest: %s %v", got, err)
+		}
+		plan.Grant.GrantID = "changed"
+		save()
+		var rejected *contracts.Error
+		_, err = n.Proposal(t.Context(), step, ref, contracts.DeliveryStart, got)
+		if !errors.As(err, &rejected) || rejected.Code != contracts.CodeConflict ||
+			rejected.Message != "private plan changed before the approved start" {
+			t.Fatalf("a changed plan reached dispatch: %v", err)
+		}
+		if entries, err := os.ReadDir(journal); err != nil || len(entries) != 0 {
+			t.Fatal("private plan check or refusal created launch state")
+		}
+	})
+
 }

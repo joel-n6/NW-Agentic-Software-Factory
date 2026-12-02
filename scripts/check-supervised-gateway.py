@@ -374,7 +374,7 @@ def check_partition(work, guest, port, state, receipt, request, ref, base, marke
 
 
 def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, state, mode, recovery=None,
-             text_only=False, projected_sha=None, compartment=None, delivery=None, progress=None, paired=False, foreign_review=None, public_task=None):
+             text_only=False, projected_sha=None, compartment=None, delivery=None, progress=None, paired=False, foreign_review=None, public_task=None, wait_for_plan=False):
     directory = work / (f"delivery-attempt-{progress['call']['attempt']}" if progress else mode)
     directory.mkdir(mode=0o700)
     worker = work / "factory-worker"
@@ -499,6 +499,21 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
         enrollment["terms"]["pricing_basis_sha256"] = hashlib.sha256(json.dumps(quote,separators=(",", ":")).encode()).hexdigest()
     envelope = save(directory / "enrollment.json", enrollment)
     before = read_pool(pool_dir)
+    waiting = None
+    if wait_for_plan:
+        issue = datetime.fromisoformat(progress["call"]["issued_at"])
+        while (datetime.now(timezone.utc) - issue).total_seconds() < 95:
+            time.sleep(0.5)
+        stage = delivery.invoke("status")
+        require(stage["state"] == "WAITING_PLAN" and stage["delivery"] == progress)
+        require(datetime.now(timezone.utc) < datetime.fromisoformat(progress["call"]["deadline"]))
+        require(not any(path.is_dir() for path in Path(config["state_root"]).iterdir()))
+        require(not list((delivery.work / "plans").glob("*.json")))
+        require(read_pool(pool_dir) == before and not before["reservations"] and state["received"] == 0)
+        guest("test", "!", "-e", f"/var/lib/factory-worker/{unit.removesuffix('.service')}")
+        waiting = {"seconds": int((datetime.now(timezone.utc) - issue).total_seconds()),
+                   "state": stage["state"], "launch_intents": 0, "occupied_leases": 0,
+                   "reservations": 0, "upstream_requests": 0}
     if compartment is not None:
         compartment.case(mode)
     guest("sh", "-c", 'set -C; umask 077; cat > "$1"; chmod 0400 "$1"', "fixture", token_path,
@@ -666,6 +681,8 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
                 "review": state.get("review_request"), "pool_reservations": len(after["reservations"]),
                 "compiled_model_route": manifest["model_route"], "selected_effect": facts["effect"],
                 "synthetic_provider_request_id": state.get("provider_request_id")}
+        if waiting is not None:
+            result["before_plan_approval"] = waiting
         if compartment is not None and mode == "loss":
             result["gateway_and_authorizer_restart_replay_denied"] = True
         if foreign_review is not None:
@@ -745,7 +762,7 @@ def correlate_gateway(work, results):
 
 def check(lima_home, gateway_binary, recovery_check=False, text_only=False, projected_sha=None, preview_export=None,
           linux_gateway=None, custodian_home=None, delivery_check=False, paired_delivery=None, installed=False,
-          public_task=False, public_task_model=None):
+          public_task=False, public_task_model=None, wait_for_plan=False):
     require(public_task_model is None or (public_task and public_task_model == LUNA))
     require(not public_task or (text_only and not projected_sha and not linux_gateway and not paired_delivery))
     require(os.uname().sysname == "Darwin" and os.uname().machine == "arm64")
@@ -927,7 +944,8 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
                         return exercise(flow.work, config, guest, port, auth_port, route_hash, pool_dir, pool,
                                         state, "success", text_only=True, projected_sha=projected_sha,
                                         delivery=flow, progress=progress, paired=bool(paired_delivery),
-                                        foreign_review=foreign_review, public_task=attempt)
+                                        foreign_review=foreign_review, public_task=attempt,
+                                        wait_for_plan=wait_for_plan and progress["call"]["attempt"] == 1)
 
                     read_reservations = lambda: read_pool(pool_dir)
                     workflow_port = gateway_fixture["free_port"]()
@@ -992,8 +1010,8 @@ if __name__ == "__main__":
             (len(option) == 3 and option[0] != "--reviewed-routed-gateway") or
             (len(option) == 2 and option[0] not in ("--preview-public-clamp", "--reviewed-linux-gateway", "--paired-delivery", "--installed-paired-delivery")) or
             (option[0] in ("--paired-delivery", "--installed-paired-delivery") and (len(option) != 2 or option[1] not in ("shared", "separate"))) or
-            (len(option) == 1 and option[0] not in ("", "--recovery", "--text-only", "--reviewed-provider", "--delivery", "--public-task", "--public-task-delivery", "--public-task-luna", "--public-task-luna-delivery"))):
-        raise SystemExit("Usage: python3 -I scripts/check-supervised-gateway.py ABS_LIMA_HOME ABS_AGENTGATEWAY [--recovery|--text-only|--reviewed-provider|--delivery|--public-task|--public-task-delivery|--public-task-luna|--public-task-luna-delivery|--paired-delivery shared|separate|--installed-paired-delivery shared|separate|--preview-public-clamp ABS_EXPORT|--reviewed-linux-gateway ABS_LINUX_BIN|--reviewed-routed-gateway ABS_LINUX_BIN ABS_GATEWAY_HOME]")
+            (len(option) == 1 and option[0] not in ("", "--recovery", "--text-only", "--reviewed-provider", "--delivery", "--public-task", "--public-task-delivery", "--public-task-luna", "--public-task-luna-delivery", "--public-task-plan-wait"))):
+        raise SystemExit("Usage: python3 -I scripts/check-supervised-gateway.py ABS_LIMA_HOME ABS_AGENTGATEWAY [--recovery|--text-only|--reviewed-provider|--delivery|--public-task|--public-task-delivery|--public-task-luna|--public-task-luna-delivery|--public-task-plan-wait|--paired-delivery shared|separate|--installed-paired-delivery shared|separate|--preview-public-clamp ABS_EXPORT|--reviewed-linux-gateway ABS_LINUX_BIN|--reviewed-routed-gateway ABS_LINUX_BIN ABS_GATEWAY_HOME]")
     fixture_args = tuple(map(Path, sys.argv[1:3]))
     if option[0] == "--preview-public-clamp":
         receipt = check(*fixture_args, text_only=True, projected_sha="preview", preview_export=option[1])
@@ -1013,11 +1031,11 @@ if __name__ == "__main__":
             receipt = check(*fixture_args, text_only=True, projected_sha=projected_sha,
                             linux_gateway=linux, custodian_home=custodian,
                             delivery_check=option[0] == "--delivery" or bool(paired), paired_delivery=paired, installed=installed)
-    elif option[0] in ("--public-task", "--public-task-delivery", "--public-task-luna", "--public-task-luna-delivery"):
-        delivery = option[0].endswith("-delivery")
+    elif option[0] in ("--public-task", "--public-task-delivery", "--public-task-luna", "--public-task-luna-delivery", "--public-task-plan-wait"):
+        delivery = option[0].endswith("-delivery") or option[0] == "--public-task-plan-wait"
         model = LUNA if "-luna" in option[0] else None
         receipt = check(*fixture_args, text_only=True, public_task=True, delivery_check=delivery,
-                        installed=delivery, public_task_model=model)
+                        installed=delivery, public_task_model=model, wait_for_plan=option[0] == "--public-task-plan-wait")
     else:
         receipt = check(*fixture_args, recovery_check=option[0] == "--recovery", text_only=option[0] == "--text-only")
     print(json.dumps(receipt, sort_keys=True))

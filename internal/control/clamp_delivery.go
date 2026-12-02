@@ -24,7 +24,7 @@ type ClampProposal struct {
 // ClampBuilder supplies supervised native results from the receiver-held
 // journal. Only the enrolled fixed public task reaches this interface.
 type ClampBuilder interface {
-	Proposal(context.Context, contracts.DeliveryCall, contracts.LaunchRef, string) (ClampProposal, error)
+	Proposal(context.Context, contracts.DeliveryCall, contracts.LaunchRef, string, string) (ClampProposal, error)
 }
 
 type ClampDelivery struct {
@@ -92,9 +92,26 @@ func stageResult(c contracts.DeliveryCall, outcome, revision string, evidence an
 
 func (d ClampDelivery) build(ctx context.Context, step contracts.DeliveryStep, ref contracts.LaunchRef) (contracts.DeliveryStageResult, error) {
 	c := step.Call
+	if step.Action == contracts.DeliveryCheckPlan {
+		probe, ok := d.Builder.(interface {
+			CheckPlan(context.Context, contracts.DeliveryCall, contracts.LaunchRef) (string, error)
+		})
+		if !ok {
+			return contracts.DeliveryStageResult{}, contracts.Reject(contracts.CodeInvalid, "public-file builder cannot inspect the private plan")
+		}
+		plan, err := probe.CheckPlan(ctx, c, ref)
+		if err != nil {
+			return contracts.DeliveryStageResult{}, err
+		}
+		result := stageResult(c, contracts.DeliveryPending, "", nil)
+		if plan != "" {
+			result.Outcome, result.EvidenceSHA256 = contracts.DeliveryAccepted, plan
+		}
+		return result, nil
+	}
 	if step.Action == contracts.DeliveryStart && !time.Now().Before(c.Deadline) {
 		// Earlier Activity attempts may already have dispatched this launch.
-		step.Action = contracts.DeliveryObserve
+		step.Action, step.PlanSHA256 = contracts.DeliveryObserve, ""
 	}
 	if step.Action == contracts.DeliveryStart {
 		prepared, err := candidate.Prepare(ctx, d.CandidateRoot, d.Enrollment, ref)
@@ -106,7 +123,7 @@ func (d ClampDelivery) build(ctx context.Context, step contracts.DeliveryStep, r
 			return contracts.DeliveryStageResult{}, err
 		}
 	}
-	p, err := d.Builder.Proposal(ctx, c, ref, step.Action)
+	p, err := d.Builder.Proposal(ctx, c, ref, step.Action, step.PlanSHA256)
 	if err != nil {
 		return contracts.DeliveryStageResult{}, err
 	}
@@ -149,7 +166,7 @@ func (d ClampDelivery) build(ctx context.Context, step contracts.DeliveryStep, r
 
 func (d ClampDelivery) commit(ctx context.Context, step contracts.DeliveryStep, ref contracts.LaunchRef) (contracts.DeliveryStageResult, error) {
 	c := step.Call
-	builder, err := d.Builder.Proposal(ctx, c, ref, contracts.DeliveryObserve)
+	builder, err := d.Builder.Proposal(ctx, c, ref, contracts.DeliveryObserve, "")
 	if err != nil {
 		return contracts.DeliveryStageResult{}, err
 	}

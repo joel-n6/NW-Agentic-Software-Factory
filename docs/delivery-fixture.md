@@ -170,7 +170,11 @@ The first candidate fails an isolated stdin/stdout check. Use the owner
 socket's exact repair and clarification path to advance the second attempt.
 The final review binds the checked candidate and independently reopened Git
 bundle. The run compares cold readback to the exact admitted handoff after
-stopping the poller.
+stopping the poller. To rehearse a slower owner review, replace
+`--public-task-delivery` with `--public-task-plan-wait`. The slow check
+waits 95 seconds on the first attempt, proves the worker and spend state are
+still empty, and then installs the approved plan through the normal owner
+command.
 
 For an already admitted public-file task, use the owner's socket to prepare the
 current builder attempt. Supply the reviewed delivery configuration, the
@@ -197,16 +201,24 @@ policy facts for operator review. Use its `request.public_task` with
 authorized synthetic route. After reviewing the facts, write a private grant
 with the exact binding, effect, validity interval and output limit. Have the
 reviewed route and callback ready before installing the plan. Prepare the
-stable inputs before submission. The active builder has a bounded wait for
-its plan. If its Activity times out and the outcome is unknown, use the
-operator's reconciliation procedure before attempting any new dispatch.
+stable inputs before submission. New public-file builds report
+`WAITING_PLAN` until the controller sees the exact approved plan. This
+wait holds no builder lease or spend reservation and uses the original
+three-minute stage deadline. The read-only check runs about every five
+seconds, so allow time for the workflow to see the plan before the
+deadline. Cancellation or expiry during this wait ends the stage before
+it schedules a builder start. After the start is scheduled, an uncertain
+result is reconciled or stopped against the same launch. The workflow
+does not schedule a replacement. Existing histories keep their original
+execution path.
 
 ```bash
 "${attempt[@]}" --grant "$reviewed_grant"
 ```
 
 The command verifies the grant and installs a private plan for the current
-builder attempt. The existing workflow may consume that plan immediately.
+builder attempt. The workflow records its digest when it observes the plan
+and checks the same digest at start.
 Model dispatch remains subject to the separate one-use gateway callback
 approval. A repair plan also binds the retained prior candidate and its exact
 evidence. The command derives those bytes from the first attempt, keeping review

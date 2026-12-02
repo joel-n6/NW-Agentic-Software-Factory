@@ -6,14 +6,16 @@ import (
 )
 
 const (
-	DeliveryAttemptID = "delivery-1"
-	DeliveryBuild     = "build"
-	DeliveryCommit    = "commit"
-	DeliveryVerify    = "verify"
-	DeliveryReview    = "review-input"
-	DeliveryHandoff   = "handoff"
+	DeliveryAttemptID   = "delivery-1"
+	DeliveryWaitingPlan = "WAITING_PLAN"
+	DeliveryBuild       = "build"
+	DeliveryCommit      = "commit"
+	DeliveryVerify      = "verify"
+	DeliveryReview      = "review-input"
+	DeliveryHandoff     = "handoff"
 
 	DeliveryStart     = "start"
+	DeliveryCheckPlan = "check-plan"
 	DeliveryObserve   = "observe"
 	DeliveryCancel    = "cancel"
 	DeliveryReconcile = "reconcile"
@@ -62,8 +64,9 @@ type DeliveryControl struct {
 }
 
 type DeliveryStep struct {
-	Call   DeliveryCall `json:"call"`
-	Action string       `json:"action"`
+	Call       DeliveryCall `json:"call"`
+	Action     string       `json:"action"`
+	PlanSHA256 string       `json:"plan_sha256,omitempty"`
 }
 
 type DeliveryStageResult struct {
@@ -256,6 +259,10 @@ func (p DeliveryProgress) Validate(in FixtureInput, run RunRef) error {
 		return err
 	}
 	switch p.State {
+	case DeliveryWaitingPlan:
+		if c.Stage == DeliveryBuild && c.TaskSHA256 != "" && p.Receipt == nil && !p.CancellationRequested {
+			return nil
+		}
 	case "WAITING_CLARIFICATION":
 		return nil
 	case "RUNNING", "UNKNOWN", "CANCEL_REQUESTED":
