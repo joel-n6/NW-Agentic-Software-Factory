@@ -83,3 +83,24 @@ func TestPrepareDeliveryPlanRejectsUnscheduledAndWrongScope(t *testing.T) {
 		})
 	}
 }
+
+func TestPlanPreparationLeavesHarnessAndBareRepositoryUntouched(t *testing.T) {
+	parent := t.TempDir()
+	harness, bare := filepath.Join(parent, ".codex"), filepath.Join(parent, "bare")
+	for _, path := range []string{harness, bare, filepath.Join(bare, "objects")} {
+		if err := os.Mkdir(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(bare, "HEAD"), []byte("ref: refs/heads/main\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{harness, bare} {
+		if err := publishExactJSON(path, "config-attempt.json", "sample"); err == nil {
+			t.Fatalf("accepted private runtime input in %s", path)
+		}
+		if _, err := os.Lstat(filepath.Join(path, "config-attempt.json")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("created a file before validating %s: %v", path, err)
+		}
+	}
+}

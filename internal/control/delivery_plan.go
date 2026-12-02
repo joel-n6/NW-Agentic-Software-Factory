@@ -55,7 +55,7 @@ func PrepareDeliveryPlan(ctx context.Context, enrollment contracts.Enrollment, c
 	if err := worker.ValidateRoot(input.ProfileRoot); err != nil {
 		return DeliveryPlanPreparation{}, err
 	}
-	for _, root := range []string{cfg.PlansRoot, cfg.CandidateRoot, cfg.Native.StateRoot, enrollment.EvidenceRoot, cfg.Native.LimaHome} {
+	for _, root := range []string{cfg.PlansRoot, cfg.CandidateRoot, cfg.Native.StateRoot, enrollment.EvidenceRoot, enrollment.RepositoryPath, cfg.Native.LimaHome, cfg.Verifier.LimaHome} {
 		if err := lima.SeparateStateRoots(input.ProfileRoot, root); err != nil {
 			return DeliveryPlanPreparation{}, err
 		}
@@ -169,7 +169,7 @@ func publishExactJSON(path, name string, value any) error {
 	if len(data) > jsoninput.MaxBytes {
 		return contracts.Reject(contracts.CodeInvalid, "delivery input exceeds the private JSON bound")
 	}
-	root, err := os.OpenRoot(path)
+	root, err := profiles.OpenOutputRoot(path)
 	if err != nil {
 		return err
 	}
