@@ -10,6 +10,7 @@ check-go:
 	go mod tidy -diff
 	go mod verify
 	python3 scripts/check_go_boundaries.py
+	bash -n scripts/worker-lab.sh internal/adapters/lima/guest.sh
 	go vet ./...
 	go test -race ./...
 
