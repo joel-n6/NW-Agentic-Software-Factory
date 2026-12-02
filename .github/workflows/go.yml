@@ -46,3 +46,27 @@ jobs:
           printf '%s\n' "$tool_dir" >> "$GITHUB_PATH"
       - name: Exercise recovery against Temporal
         run: make check-integration
+
+  gateway-check:
+    name: Model gateway fixture
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Exercise the pinned gateway on synthetic loopback services
+        shell: bash
+        run: |
+          tool_dir="$(mktemp -d "$RUNNER_TEMP/gateway.XXXXXX")"
+          gateway_bin="$tool_dir/agentgateway-darwin-arm64"
+          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --retry 3 \
+            --output "$gateway_bin" https://github.com/agentgateway/agentgateway/releases/download/v1.8.0/agentgateway-darwin-arm64
+          chmod 700 "$gateway_bin"
+          go build -o "$tool_dir/factory-spend-authz" ./cmd/factory-spend-authz
+          # The fixture checks the release SHA-256 before executing the binary.
+          python3 -I scripts/check-model-gateway.py "$gateway_bin" "$tool_dir/factory-spend-authz"

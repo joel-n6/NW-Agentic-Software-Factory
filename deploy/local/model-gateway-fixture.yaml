@@ -1,0 +1,49 @@
+# Rendered by scripts/check-model-gateway.py for the synthetic fixture.
+config:
+  adminAddr: "127.0.0.1:ADMIN_PORT"
+  statsAddr: "127.0.0.1:STATS_PORT"
+  readinessAddr: "127.0.0.1:READY_PORT"
+  session:
+    key: disabled
+gateways:
+  fixture:
+    port: GATEWAY_PORT
+    bindAddress: 127.0.0.1
+routes:
+- name: responses-only
+  gateways: [fixture]
+  matches:
+  - method: POST
+    path:
+      exact: /v1/responses
+  backends:
+  - ai:
+      name: local-responses-fixture
+      provider:
+        openAI: {}
+      hostOverride: "127.0.0.1:UPSTREAM_PORT"
+      pathOverride: /v1/responses
+  policies:
+    authorization:
+      rules:
+      - require: 'request.pathAndQuery == "/v1/responses" && json(request.body).model == "fixture-model"'
+    extAuthz:
+      host: "127.0.0.1:AUTHORIZE_PORT"
+      failureMode: deny
+      includeRequestHeaders: [authorization, content-type, content-encoding]
+      includeRequestBody:
+        maxRequestBytes: 65536
+        allowPartialMessage: false
+      protocol:
+        http:
+          path: '"/permit" + request.pathAndQuery'
+    backendAuth:
+      key: dummy-upstream-only
+    retry:
+      attempts: 0
+      codes: []
+    ai:
+      routes:
+        /v1/responses: responses
+      overrides:
+        max_output_tokens: 64
