@@ -220,7 +220,7 @@ def authorizer(binary, directory, state, grant, port):
 
 @contextmanager
 def gateway(binary, directory, upstream, authorizer, *, model=MODEL, management=True, correlation=False,
-            upstream_peer=None, text_only=False):
+            upstream_peer=None, text_only=False, output_tokens=64, public_prompt=None):
     ports = {}
     reserved = {upstream, authorizer}
     names = ("ADMIN", "STATS", "READY", "GATEWAY") if management else ("GATEWAY",)
@@ -259,10 +259,15 @@ config:
     if text_only:
         if not correlation or upstream_peer is None:
             raise ValueError("text-only synthetic projection requires bound TLS and correlation")
+        message_filter = 'item.type == "message"'
+        if public_prompt is not None:
+            message_filter += (' && item.role == "user" && size(item.content) == 1'
+                               f' && item.content[0].text == {json.dumps(public_prompt)}')
+        config = config.replace("max_output_tokens: 64", f"max_output_tokens: {output_tokens}")
         config = config.replace("    retry:\n", f"""        body: >-
           {{"model": {json.dumps(model)}, "stream": true, "store": false, "service_tier": "default",
-          "max_output_tokens": 64, "tools": [], "tool_choice": "none", "parallel_tool_calls": false,
-          "input": json(request.body).input.filter(item, item.type == "message").map(item,
+          "max_output_tokens": {output_tokens}, "tools": [], "tool_choice": "none", "parallel_tool_calls": false,
+          "input": json(request.body).input.filter(item, {message_filter}).map(item,
           {{"type": "message", "role": item.role, "content": item.content.map(part,
           {{"type": "input_text", "text": part.text}})}})}}
     retry:

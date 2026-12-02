@@ -84,6 +84,23 @@ Add `--text-only` to the same supervised command. The pinned Codex build sends a
 
 This check keeps the worker’s synthetic effect and result. It runs on loopback and supplies no live provider authority. A real grant needs an independent bound on billable input for the exact projected body, current prices for every enabled billable dimension, and the pinned upstream identity and output-limit contract. A text byte limit and synthetic usage cannot supply that bound. An incomplete stream or unknown usage keeps its reservation booked.
 
+### Preview and exercise the reviewed public coding route
+
+Use the same disposable Lima setup and pinned gateway. To capture only the reviewed public `percent.py` task for an independent input count, run:
+
+```sh
+preview_dir=$(mktemp -d)
+chmod 700 "$preview_dir"
+python3 -I scripts/check-supervised-gateway.py "$lab/lima" "$gateway_bin" \
+  --preview-public-clamp "$preview_dir/projected.json"
+```
+
+The preview uses a separately pinned `codex-reviewed-responses` launch and the owner-only pending socket. It verifies the native incoming envelope, keeps only the exact selected public user message, and rejects ambiguity or substitution. Generated developer instructions, skills inventory, environment, metadata, and all tool declarations stay out of the projected file. The preview refuses even an exact approval, sends zero requests to the local TLS peer and makes zero reservations. The file contains the canonical semantic projection with its SHA-256. The actual wire SHA is observed separately during the TLS exercise because JSON member ordering can differ.
+
+Use `--reviewed-provider` with the same command and without an export path to test the same measured launch and typed result against a local TLS stub. It captures the preview, then uses sealed route and TLS-policy files, the exact projection digest, a quote with explicit synthetic rates, and one launch-scoped bearer. The gateway's distinct upstream bearer stays on the host. The finished receipt preserves the exact bounded UTF-8 proposal and its hash in the private journal with the request and response IDs, model, stop proof, and observed usage if present. The worktree stays read-only. No provider access or repository write is granted by this fixture.
+
+An operator-attested external quote binds the reviewed route and TLS-policy SHA-256, pricing evidence, exact projected input, model, expiry, one dispatch, and a 512-token output cap including reasoning. Use the maximum applicable rates across context bands and cache-write rules. Rates are integer micro-USD per million tokens. The authorizer computes the rounded-up full input bound at the larger uncached or all-in cache-write rate, including any surcharge, plus the full output bound. The cap includes retained reservations for missing or unresolved usage. Real provider operation still needs verified live endpoint and egress enrollment, independently checked token limits and current pricing, and external result and cost reconciliation. The fixture authorizes neither live generation nor reimbursement.
+
 ### Exercise cancellation during control loss
 
 Run the same check with `--recovery`. A valid managed in-guest launch with its exact journal and request digest cannot create an owner review or a spend reservation on the host gateway. The CLI then cancels a gateway worker while its exact request awaits review. Replay through the running authorizer and after restart forwards nothing and creates no spend reservation. Next the synthetic upstream holds an accepted request, and a test transport drops observation and stop calls for that launch. Fresh worker CLI processes record an unconfirmed cancellation, reattach to the same worker and companion, and deny the waiting request in the one-slot journal. Restoring control verifies both units and cgroups are gone, the start fence is set, and the unit's scoped credential is absent. The waiting request can then start. The fixture deletes its own staged dummy token. Replaying the consumed credential and request through the gateway cannot forward again, and the reservation remains booked. A subsequent native launch with a fresh dummy credential can still complete.

@@ -66,6 +66,8 @@ func run(ctx context.Context, args []string) error {
 		config := fs.String("enrollment", "", "Private reviewed launch terms and host route digest")
 		address := fs.String("listen", "127.0.0.1:0", "IPv4 loopback listen address")
 		reviewDir := fs.String("review-dir", "", "Private owner directory for review.sock")
+		reviewed := fs.Bool("reviewed-gateway", false, "Require the separately priced provider route and worker profile")
+		preview := fs.Bool("preview-reviewed-gateway", false, "Expose one owner-only request preview and deny every permit")
 		if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 || *state == "" || *config == "" || *reviewDir == "" {
 			return errors.New("supply the private state, enrollment, and review directory")
 		}
@@ -75,7 +77,14 @@ func run(ctx context.Context, args []string) error {
 		}
 		// Select the host gateway recipe independently of the operator's exact
 		// worker hash. The in-guest responder uses a different native profile.
-		handler, err := spend.NewPendingAuthorizer(ctx, *state, enrollment, lima.NativeProfileFor(true), spend.ReviewWindow)
+		if *preview != enrollment.PreviewOnly || (*preview && *reviewed) || *reviewed != (enrollment.Quote != nil) {
+			return errors.New("reviewed gateway selection requires explicit activation and a priced quote")
+		}
+		profile := lima.NativeProfileFor(true)
+		if *reviewed || *preview {
+			profile = lima.ReviewedNativeProfileSHA256()
+		}
+		handler, err := spend.NewPendingAuthorizer(ctx, *state, enrollment, profile, spend.ReviewWindow)
 		if err != nil {
 			return err
 		}

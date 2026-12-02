@@ -162,7 +162,7 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 		}{
 			SchemaVersion: contracts.Version, FixtureReady: true, JournalID: journalID,
 			CapacitySHA256: cfg.CapacitySHA256, Identity: identity, AvailablePolicySHA256: policy.Digest(),
-			NativeAvailableProfileSHA256: lima.NativeProfileFor(cfg.SyntheticGateway), AvailableCandidateCheckSHA256: lima.CandidateCheckSHA256(),
+			NativeAvailableProfileSHA256: cfg.Runner().ExpectedNativeProfileSHA256(), AvailableCandidateCheckSHA256: lima.CandidateCheckSHA256(),
 			APIAuth: apiAuthStatus(), LiveRoute: "unqualified",
 			WorkerEnrollment: enrollment,
 		}, nil
@@ -285,7 +285,7 @@ func bindWorkerEnrollment(path string, cfg config, identity lima.Identity, journ
 	if path == "" {
 		return nil, nil
 	}
-	if cfg.NativeProfileSHA256 != "" || cfg.SyntheticGateway || cfg.ManagedGrant != nil {
+	if cfg.NativeProfileSHA256 != "" || cfg.SyntheticGateway || cfg.ReviewedGateway || cfg.ManagedGrant != nil {
 		return nil, contracts.Reject(contracts.CodeConflict, "native profiles and grants cannot select the deterministic worker")
 	}
 	if err := worker.ValidateCapacitySelection(cfg.StateRoot, cfg.CapacitySHA256); err != nil {

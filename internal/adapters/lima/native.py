@@ -5,6 +5,7 @@ import hashlib
 import http.client
 import json
 import os
+import re
 import selectors
 import socket
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -20,6 +21,13 @@ HARNESS_SHA256 = "873b852e63cd9f3b0fb7da3f7429c74ab5fd8a5b0fb84f8d227f517da03141
 GATEWAY_RESPONSE_MODEL = "factory-fixture-model"
 PROMPT = "Reply with FACTORY_SMOKE_OK and nothing else."
 REPLY = "FACTORY_SMOKE_OK"
+CLAMP_PROMPT = ("Propose one change to the public fixture percent.py. The complete base file is:\n"
+                "def clamp_percent(value):\n    return value\n\n"
+                "Preserve the clamp_percent(value) API. For integer input, return a value clamped to the inclusive "
+                "range 0 to 100, leaving values in range unchanged. Return the complete replacement percent.py "
+                "as raw UTF-8 Python with a trailing LF. No Markdown fences, commentary, other files, or tool calls.")
+PROVIDER_OUTPUT_LIMIT = 512
+ARTIFACT_LIMIT = 8192
 AUTHORIZATION = "Bearer factory-synthetic-credential-only"
 USAGE = {"input_tokens": 12, "output_tokens": 4}
 MAX_REQUEST = 64 * 1024
@@ -41,7 +49,7 @@ def decode(body):
     return json.loads(body, object_pairs_hook=unique)
 
 
-def accepted(body, revision):
+def accepted(body, revision, prompt=PROMPT):
     data = decode(body)
     if data["model"] != MODEL or data["stream"] is not True:
         return False
@@ -63,9 +71,9 @@ def accepted(body, revision):
             if len(parts) != 1:
                 return False
             value = parts[0]["text"].strip()
-            if value == PROMPT:
+            if value == prompt:
                 user_prompts += 1
-            elif value.startswith("<environment_context>") and value.endswith("</environment_context>") and PROMPT not in value:
+            elif value.startswith("<environment_context>") and value.endswith("</environment_context>") and prompt not in value:
                 environment_messages += 1
             else:
                 return False
@@ -87,9 +95,9 @@ def accepted(body, revision):
     return b"FACTORY_CANDIDATE_AGENTS_MARKER" not in body and b"factory-candidate-skill-marker" not in body
 
 
-def response(gateway=False):
+def response(gateway=False, observed_model=GATEWAY_RESPONSE_MODEL, reply=REPLY):
     item = {"type": "message", "role": "assistant", "id": MESSAGE_ID, "status": "completed",
-            "content": [{"type": "output_text", "text": REPLY, "annotations": []}]}
+            "content": [{"type": "output_text", "text": reply, "annotations": []}]}
     usage = {**USAGE, "total_tokens": sum(USAGE.values()),
              "input_tokens_details": {"cached_tokens": 0}, "output_tokens_details": {"reasoning_tokens": 0}}
     completed = {"id": RESPONSE_ID, "model": MODEL, "status": "completed", "output": [item], "usage": usage}
@@ -102,9 +110,9 @@ def response(gateway=False):
         # The stock gateway reads model attribution from typed Responses events.
         for sequence, event in enumerate(events):
             event["sequence_number"] = sequence
-        events[0]["response"].update(object="response", created_at=123, model=GATEWAY_RESPONSE_MODEL,
+        events[0]["response"].update(object="response", created_at=123, model=observed_model,
                                      status="in_progress", output=[])
-        completed.update(object="response", created_at=123, model=GATEWAY_RESPONSE_MODEL, service_tier="default")
+        completed.update(object="response", created_at=123, model=observed_model, service_tier="default")
     return "".join("data: " + json.dumps(event, separators=(",", ":")) + "\n\n" for event in events).encode()
 
 
@@ -138,7 +146,8 @@ class Gate(BaseHTTPRequestHandler):
             if not 1 <= size <= MAX_REQUEST:
                 raise ValueError("out of bounds")
             body = self.rfile.read(size)
-            if len(body) != size or not accepted(body, self.server.revision) or time.time() >= self.server.deadline:
+            prompt = CLAMP_PROMPT if self.server.reviewed else PROMPT
+            if len(body) != size or not accepted(body, self.server.revision, prompt) or time.time() >= self.server.deadline:
                 raise ValueError("unexpected request")
         except (OSError, ValueError, TypeError, AttributeError, KeyError, RecursionError):
             self.send_error(422)
@@ -153,7 +162,7 @@ class Gate(BaseHTTPRequestHandler):
             else:
                 stream = response()
             with (self.server.record / "native-served").open("x") as permit:
-                permit.write("synthetic-response-v1\n")
+                permit.write("reviewed-response-v1\n" if self.server.reviewed else "synthetic-response-v1\n")
                 permit.flush()
                 os.fsync(permit.fileno())
         except FileExistsError:
@@ -187,9 +196,16 @@ class Gate(BaseHTTPRequestHandler):
                 self.send_error(upstream.status if 400 <= upstream.status <= 599 else 502)
                 return None
             stream = upstream.read(MAX_REQUEST + 1)
+            if self.server.reviewed:
+                result = provider_response(stream, upstream.headers.get_all("X-Request-Id"))
+                with (self.server.record / "provider.json").open("x") as record:
+                    json.dump(result, record)
+                    record.flush()
+                    os.fsync(record.fileno())
+                return stream
             if stream == response(gateway=True):
                 return stream
-        except (OSError, http.client.HTTPException):
+        except (OSError, ValueError, TypeError, KeyError, http.client.HTTPException):
             pass
         finally:
             conn.close()
@@ -197,7 +213,7 @@ class Gate(BaseHTTPRequestHandler):
         return None
 
 
-def serve(record, deadline, delay, revision, gateway):
+def serve(record, deadline, delay, revision, gateway, reviewed):
     if (revision or gateway) and revision not in SUBJECTS:
         return 1
     if time.time() >= deadline:
@@ -205,12 +221,97 @@ def serve(record, deadline, delay, revision, gateway):
     with HTTPServer(("127.0.0.1", 0), Gate) as gate:
         gate.timeout = 0.2
         gate.deadline, gate.record, gate.delay, gate.revision = deadline, record, delay, revision
-        gate.gateway = gateway
+        gate.gateway, gate.reviewed = gateway, reviewed
         with (record / "native-port").open("x") as ready:
             ready.write(str(gate.server_address[1]) + "\n")
         while time.time() < deadline:
             gate.handle_request()
     return 124
+
+
+# This pilot recognizes one completed text artifact. A missing usage report
+# does not turn an unknown provider outcome into zero tokens or a refund.
+def provider_response(stream, request_ids):
+    if not 1 <= len(stream) <= MAX_REQUEST or not request_ids or len(request_ids) != 1:
+        raise ValueError("incomplete provider stream or correlation")
+    request_id = request_ids[0]
+    if not re.fullmatch(r"req_[A-Za-z0-9_-]{1,120}", request_id):
+        raise ValueError("invalid provider correlation")
+    accepted_events = {"response.created", "response.in_progress", "response.output_item.added",
+                       "response.output_item.done", "response.content_part.added", "response.content_part.done",
+                       "response.output_text.delta", "response.output_text.done", "response.completed"}
+    events = [decode(line[6:]) for line in stream.splitlines() if line.startswith(b"data: ")]
+    # Fail closed on an unsupported event or terminal state. Buffered transport
+    # never relays a new effect or an unverified terminal result to the harness.
+    if (not events or events[0]["type"] != "response.created" or events[-1]["type"] != "response.completed"
+            or any(event["type"] not in accepted_events for event in events)
+            or sum(event["type"] == "response.completed" for event in events) != 1):
+        raise ValueError("unexpected provider event")
+    for event in events:
+        if "item" in event and event["item"]["type"] not in ("message", "reasoning"):
+            raise ValueError("unsupported provider output item")
+    completed = events[-1]["response"]
+    response_id = completed["id"]
+    if (not re.fullmatch(r"resp_[A-Za-z0-9_-]{1,120}", response_id)
+            or response_id != events[0]["response"]["id"]
+            or completed["status"] != "completed" or completed["model"] != MODEL):
+        raise ValueError("unverified provider completion")
+    text = []
+    for item in completed["output"]:
+        if item["type"] == "reasoning":
+            continue
+        if item["type"] != "message" or item["role"] != "assistant":
+            raise ValueError("unsupported provider result")
+        for part in item["content"]:
+            if part["type"] != "output_text":
+                raise ValueError("unsupported provider result content")
+            text.append(part["text"])
+    if not text or any(not isinstance(part, str) for part in text):
+        raise ValueError("missing reviewed proposal text")
+    artifact = "".join(text)
+    raw = artifact.encode("utf-8")
+    if (not 1 <= len(raw) <= ARTIFACT_LIMIT or not artifact.endswith("\n") or "```" in artifact
+            or any(ord(ch) < 32 and ch not in "\n\t" for ch in artifact) or "\x7f" in artifact):
+        raise ValueError("proposal must be a bounded raw UTF-8 file with LF")
+    result = {"native_provider_request_id": request_id, "native_provider_response_id": response_id,
+              "native_provider_model": completed["model"], "native_provider_artifact": hashlib.sha256(raw).hexdigest(),
+              "artifact": artifact}
+    usage = completed.get("usage")
+    if usage is not None:
+        input_tokens, output_tokens, total_tokens = (usage[k] for k in ("input_tokens", "output_tokens", "total_tokens"))
+        if (any(type(count) is not int for count in (input_tokens, output_tokens, total_tokens))
+                or not 0 <= input_tokens <= 2_000_000 or not 0 <= output_tokens <= PROVIDER_OUTPUT_LIMIT
+                or total_tokens != input_tokens + output_tokens):
+            raise ValueError("provider usage exceeds the reviewed envelope")
+        result.update(native_provider_input=input_tokens, native_provider_output=output_tokens)
+    return result
+
+
+def verify_provider(record):
+    if (record / "native-served").read_bytes() != b"reviewed-response-v1\n":
+        return 1
+    result = decode((record / "provider.json").read_bytes())
+    with (record / "stdout").open("rb") as stream:
+        body = stream.read(INTERNAL_FILE_LIMIT + 1)
+    if len(body) > INTERNAL_FILE_LIMIT:
+        return 1
+    events = [decode(line) for line in body.splitlines()]
+    replies = [event["item"]["text"] for event in events if event.get("type") == "item.completed"
+               and event.get("item", {}).get("type") == "agent_message"]
+    turns = [event for event in events if event.get("type") == "turn.completed"]
+    artifact = result.pop("artifact")
+    if replies != [artifact] or len(turns) != 1:
+        return 1
+    if "native_provider_input" in result:
+        usage = turns[0]["usage"]
+        if (usage.get("input_tokens"), usage.get("output_tokens")) != (result["native_provider_input"], result["native_provider_output"]):
+            return 1
+    for key, value in result.items():
+        print(f"{key}={value}")
+    encoded = base64.b64encode(artifact.encode("utf-8")).decode()
+    for index, offset in enumerate(range(0, len(encoded), 200)):
+        print(f"native_artifact_{index}={encoded[offset:offset + 200]}")
+    return 0
 
 
 def verify(record):
@@ -514,11 +615,17 @@ if __name__ == "__main__":
     try:
         command = sys.argv[1]
         if command == "serve":
-            if sys.argv[6] not in ("true", "false"):
+            if any(value not in ("true", "false") for value in sys.argv[6:8]):
                 sys.exit(2)
-            sys.exit(serve(Path(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]), sys.argv[5], sys.argv[6] == "true"))
+            sys.exit(serve(Path(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]), sys.argv[5],
+                           sys.argv[6] == "true", sys.argv[7] == "true"))
         if command == "verify":
             sys.exit(verify(Path(sys.argv[2])))
+        if command == "reviewed-prompt":
+            print(CLAMP_PROMPT)
+            sys.exit(0)
+        if command == "verify-provider":
+            sys.exit(verify_provider(Path(sys.argv[2])))
         if command == "stage":
             sys.exit(stage(Path(sys.argv[2]), *sys.argv[3:]))
         if command == "mounted":

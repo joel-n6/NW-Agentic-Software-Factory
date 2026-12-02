@@ -28,6 +28,9 @@ type PendingEnrollment struct {
 	HostRouteSHA256 string                 `json:"host_route_sha256"`
 	Worker          worker.DispatchBinding `json:"worker"`
 	Terms           Grant                  `json:"terms"`
+	Quote           *ReviewedQuote         `json:"reviewed_quote,omitempty"`
+	ReviewedFiles   *ReviewedRouteFiles    `json:"reviewed_files,omitempty"`
+	PreviewOnly     bool                   `json:"preview_only,omitempty"`
 }
 
 func LoadPendingEnrollment(path string) (PendingEnrollment, error) {
@@ -44,6 +47,21 @@ func (e PendingEnrollment) validate() error {
 	}
 	if err := e.Worker.Validate(); err != nil {
 		return err
+	}
+	if e.PreviewOnly && e.Quote != nil {
+		return errors.New("preview never accepts a paid quote")
+	}
+	if (e.Quote == nil) != (e.ReviewedFiles == nil) {
+		return errors.New("reviewed quote requires sealed route and TLS policy files")
+	}
+	if q := e.Quote; q != nil {
+		amount, err := q.worstCase()
+		digest, hashErr := contracts.Digest(*q)
+		if err != nil || hashErr != nil || q.HostRouteSHA256 != e.HostRouteSHA256 || q.Model != e.Terms.Model ||
+			q.ExpiresAt.Before(e.Terms.ExpiresAt) || digest != e.Terms.PricingBasisSHA256 || amount != e.Terms.WorstCaseMicroUSD ||
+			!e.ReviewedFiles.matches(*q) {
+			return errors.New("pending terms do not match the measured route and reviewed quote")
+		}
 	}
 	return e.Terms.validateTerms()
 }
@@ -161,6 +179,14 @@ func (a *PendingAuthorizer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
+	if q := a.enrollment.Quote; a.enrollment.PreviewOnly || q != nil {
+		projected, err := projectedRequestDigest(body)
+		if err != nil || (q != nil && (projected != q.ProjectedRequestSHA256 || !time.Now().Before(q.ExpiresAt) ||
+			!a.enrollment.ReviewedFiles.matches(*q))) {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+	}
 	grant.RequestSHA256, grant.RequestBytes = contracts.SHA256(body), len(body)
 	if err := grant.validate(); err != nil {
 		w.WriteHeader(http.StatusForbidden)
@@ -175,6 +201,26 @@ func (a *PendingAuthorizer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		CallbackID: hex.EncodeToString(id[:]), HostRouteSHA256: a.enrollment.HostRouteSHA256,
 		Launch: grant.Launch, RequestSHA256: grant.RequestSHA256, RequestBytes: grant.RequestBytes,
 		ExpiresAt: deadline.UTC(),
+	}
+	if a.enrollment.PreviewOnly {
+		if err := a.withWorker(ctx, func() error { return nil }); err != nil {
+			writeDecision(w, ctx, err, "")
+			return
+		}
+		a.mu.Lock()
+		if a.current != nil {
+			a.mu.Unlock()
+			w.WriteHeader(http.StatusConflict)
+			return
+		}
+		a.current = &pendingReview{request: request, body: body, ctx: ctx}
+		a.mu.Unlock()
+		<-ctx.Done()
+		a.mu.Lock()
+		a.current = nil
+		a.mu.Unlock()
+		w.WriteHeader(http.StatusForbidden)
+		return
 	}
 	// These typed records contain no maps or custom encoders other than time.
 	launchDigest, launchErr := contracts.Digest(grant.Launch)
@@ -209,6 +255,10 @@ func (a *PendingAuthorizer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if ctx.Err() != nil {
 		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	if q := a.enrollment.Quote; q != nil && !a.enrollment.ReviewedFiles.matches(*q) {
+		w.WriteHeader(http.StatusServiceUnavailable)
 		return
 	}
 	grantDigest, err := contracts.Digest(struct {
@@ -257,6 +307,10 @@ func (a *PendingAuthorizer) ReviewHandler() http.Handler {
 				Body    []byte         `json:"body_base64"`
 			}{current.request, current.body})
 		case r.Method == http.MethodPost && r.RequestURI == "/approve":
+			if a.enrollment.PreviewOnly {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
 			var exact PendingRequest
 			body, err := io.ReadAll(io.LimitReader(r.Body, 4097))
 			if err != nil || len(body) > 4096 || !validContentHeaders(r) || jsoninput.Decode(body, &exact) != nil {

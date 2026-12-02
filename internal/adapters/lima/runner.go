@@ -80,6 +80,18 @@ func NativeProfileFor(syntheticGateway bool) string {
 	return contracts.SHA256([]byte(content))
 }
 
+// ReviewedNativeProfileSHA256 pins the distinct one-call Responses recipe.
+func ReviewedNativeProfileSHA256() string {
+	return contracts.SHA256([]byte(nativeRecipe + "\x00" + nativeResponder + "\x00reviewed-host-gateway-v1"))
+}
+
+func nativeProfileFor(synthetic, reviewed bool) string {
+	if reviewed {
+		return ReviewedNativeProfileSHA256()
+	}
+	return NativeProfileFor(synthetic)
+}
+
 // Runner connects only to the named guest in the supplied private Lima state.
 // This backend accepts only closed fixture routes.
 type Runner struct {
@@ -88,6 +100,7 @@ type Runner struct {
 	Instance            string
 	NativeProfileSHA256 string
 	SyntheticGateway    bool
+	ReviewedGateway     bool
 	Prepared            *PreparedPayload
 	CandidateInput      string
 	VerificationSource  string
@@ -107,13 +120,22 @@ type Identity struct {
 	CodexVersion        string `json:"codex_version,omitempty"`
 	NativeProfileSHA256 string `json:"native_profile_sha256,omitempty"`
 	SyntheticGateway    bool   `json:"synthetic_gateway,omitempty"`
+	ReviewedGateway     bool   `json:"reviewed_gateway,omitempty"`
 }
 
 type transport struct {
 	path, home, instance, id, binaryDigest string
 	nativeProfile, recipe, startInput      string
-	syntheticGateway                       bool
+	syntheticGateway, reviewedGateway      bool
 	env                                    []string
+}
+
+func (i Identity) ExpectedNativeProfileSHA256() string {
+	return nativeProfileFor(i.SyntheticGateway, i.ReviewedGateway)
+}
+
+func (r Runner) ExpectedNativeProfileSHA256() string {
+	return nativeProfileFor(r.SyntheticGateway, r.ReviewedGateway)
 }
 
 func (r Runner) transport() (transport, error) {
@@ -155,12 +177,17 @@ func (r Runner) transport() (transport, error) {
 		}
 	}
 	recipe := guestRecipe
+	if r.SyntheticGateway && r.ReviewedGateway {
+		return transport{}, contracts.Reject(contracts.CodeInvalid, "select exactly one native gateway mode")
+	}
 	syntheticGateway := r.SyntheticGateway && r.NativeProfileSHA256 != ""
+	reviewedGateway := r.ReviewedGateway && r.NativeProfileSHA256 != ""
 	if r.NativeProfileSHA256 != "" {
-		if r.NativeProfileSHA256 != NativeProfileFor(syntheticGateway) {
+		if r.NativeProfileSHA256 != nativeProfileFor(syntheticGateway, reviewedGateway) {
 			return transport{}, contracts.Reject(contracts.CodeInvalid, "native smoke profile digest does not match this worker")
 		}
-		recipe = "native_gateway=" + strconv.FormatBool(syntheticGateway) + "\n" +
+		recipe = "native_gateway=" + strconv.FormatBool(syntheticGateway || reviewedGateway) + "\n" +
+			"native_reviewed_gateway=" + strconv.FormatBool(reviewedGateway) + "\n" +
 			"native_responder=$(cat <<'FACTORY_OFFLINE_PY'\n" + nativeResponder + "FACTORY_OFFLINE_PY\n)\n" + nativeRecipe + "\n" + recipe
 	} else {
 		inputs, _ := json.Marshal(candidateCheckDefinition.Inputs)
@@ -169,7 +196,7 @@ func (r Runner) transport() (transport, error) {
 	}
 	id := "lima-" + contracts.SHA256([]byte(home + "\x00" + r.Instance + "\x00" + binaryDigest + "\x00" + contracts.SHA256([]byte(recipe))))[:32]
 	return transport{path: path, home: home, instance: r.Instance, id: id, binaryDigest: binaryDigest,
-		nativeProfile: r.NativeProfileSHA256, recipe: recipe, syntheticGateway: syntheticGateway,
+		nativeProfile: r.NativeProfileSHA256, recipe: recipe, syntheticGateway: syntheticGateway, reviewedGateway: reviewedGateway,
 		env: []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "HOME=" + hostHome, "LIMA_HOME=" + home}}, nil
 }
 
@@ -271,24 +298,32 @@ func (t transport) identity(ctx context.Context) (Identity, error) {
 	}
 	if !bootPattern.MatchString(values["boot_id"]) || values["guest"] != "ubuntu-24.04" || values["systemd"] != "255" ||
 		values["kernel"] == "" || values["git"] == "" || values["native_profile_sha256"] != t.nativeProfile ||
-		(values["synthetic_gateway"] == "true") != t.syntheticGateway {
+		(values["synthetic_gateway"] == "true") != t.syntheticGateway ||
+		(values["reviewed_gateway"] == "true") != t.reviewedGateway {
 		return Identity{}, contracts.Reject(codeIncompatibleRunner, "guest did not report the prepared Ubuntu/systemd tuple")
 	}
 	return Identity{RunnerID: t.id, BootID: values["boot_id"], LimaVersion: limaVersion, LimaSHA256: t.binaryDigest, RecipeSHA256: contracts.SHA256([]byte(t.recipe)), GuestVersion: values["guest"],
 		GuestKernel: values["kernel"], SystemdVersion: values["systemd"], GitVersion: values["git"], CodexVersion: values["codex"],
-		NativeProfileSHA256: t.nativeProfile, SyntheticGateway: t.syntheticGateway}, nil
+		NativeProfileSHA256: t.nativeProfile, SyntheticGateway: t.syntheticGateway, ReviewedGateway: t.reviewedGateway}, nil
 }
 
 // ValidateLaunchTransport requires a prepared profile and policy pin for the
 // relay. The supervisor checks the evaluated grant before dispatch.
 func (r Runner) ValidateLaunchTransport(request contracts.LaunchRequest) error {
-	if !r.SyntheticGateway && request.ProfileSHA256 == NativeProfileFor(true) {
-		return contracts.Reject(contracts.CodeConflict, "synthetic gateway profile requires the explicit operator transport selection")
+	if r.SyntheticGateway && r.ReviewedGateway {
+		return contracts.Reject(contracts.CodeConflict, "native gateway modes are mutually exclusive")
 	}
-	if r.SyntheticGateway && (request.Kind != contracts.KindCodexSmoke || request.Prepared == nil ||
-		request.PolicySHA256 == "" || request.ProfileSHA256 != NativeProfileFor(true) ||
+	if (!r.SyntheticGateway && request.ProfileSHA256 == NativeProfileFor(true)) ||
+		(!r.ReviewedGateway && request.ProfileSHA256 == ReviewedNativeProfileSHA256()) {
+		return contracts.Reject(contracts.CodeConflict, "gateway profile requires the explicit operator transport selection")
+	}
+	if (request.Kind == contracts.KindReviewedCodex) != r.ReviewedGateway {
+		return contracts.Reject(contracts.CodeConflict, "reviewed Responses launch requires the corresponding measured transport")
+	}
+	if (r.SyntheticGateway || r.ReviewedGateway) && (!contracts.IsNativeKind(request.Kind) || request.Prepared == nil ||
+		request.PolicySHA256 == "" || request.ProfileSHA256 != r.ExpectedNativeProfileSHA256() ||
 		r.NativeProfileSHA256 != request.ProfileSHA256) {
-		return contracts.Reject(contracts.CodeConflict, "synthetic gateway requires its pinned prepared profile and managed launch policy")
+		return contracts.Reject(contracts.CodeConflict, "gateway requires its pinned prepared profile and managed launch policy")
 	}
 	return nil
 }
@@ -342,7 +377,7 @@ func (t transport) operation(ctx context.Context, operation string, launch contr
 	if t.id != request.RunnerID {
 		return contracts.RunnerObservation{}, contracts.Reject(contracts.CodeConflict, "Lima runner identity differs from the launch")
 	}
-	if (request.Kind == contracts.KindCodexSmoke && request.ProfileSHA256 != t.nativeProfile) || !unitPattern.MatchString(launch.UnitName) ||
+	if (contracts.IsNativeKind(request.Kind) && request.ProfileSHA256 != t.nativeProfile) || !unitPattern.MatchString(launch.UnitName) ||
 		!bootPattern.MatchString(request.BootID) || !contracts.IsDigest(launch.RequestDigest) ||
 		request.FixtureSeconds < 0 || request.FixtureSeconds > 60 || request.OutputLimit < 1 || request.OutputLimit > 65536 ||
 		request.Deadline.Unix() < 0 {
@@ -371,7 +406,7 @@ func (t transport) operation(ctx context.Context, operation string, launch contr
 	}
 	args := []string{operation, launch.UnitName, request.BootID, launch.RequestDigest,
 		strconv.FormatInt(request.Deadline.Unix(), 10), strconv.Itoa(request.FixtureSeconds), strconv.Itoa(request.OutputLimit)}
-	if request.Kind == contracts.KindCodexSmoke {
+	if contracts.IsNativeKind(request.Kind) {
 		args = append(args, t.nativeProfile)
 	} else if request.Kind == contracts.KindCandidateEdit {
 		if t.nativeProfile != "" {
@@ -465,7 +500,7 @@ func observation(launch contracts.LaunchInvocation, values map[string]string, no
 		o.Verification = &contracts.CandidateCheckResult{BindingSHA256: values["candidate_check_binding"],
 			Verdict: verdict, ObservedSHA256: contracts.SHA256(data)}
 	}
-	if launch.Request.Kind == contracts.KindCodexSmoke {
+	if contracts.IsNativeKind(launch.Request.Kind) {
 		companion := values["companion_invocation_id"]
 		absent := values["companion_absent"]
 		if (companion != "" && !invocationPattern.MatchString(companion)) || (absent != "true" && absent != "false") {
@@ -483,14 +518,36 @@ func observation(launch contracts.LaunchInvocation, values map[string]string, no
 				ConfigSHA256: values["prepared_config"],
 			}
 			o.Native.FilesVerified = verified == "true"
-			readback, err := nativeReadback(values, launch.Request.ProfileSHA256 == NativeProfileFor(true))
+			readback, err := nativeReadback(values, launch.Request.ProfileSHA256 == NativeProfileFor(true) || launch.Request.ProfileSHA256 == ReviewedNativeProfileSHA256())
 			if err != nil {
 				return o, err
 			}
 			o.Native.EffectiveProfile = readback
 		}
+		reviewed := launch.Request.ProfileSHA256 == ReviewedNativeProfileSHA256()
+		if id := values["native_provider_request_id"]; id != "" {
+			if !reviewed || o.Native.EffectiveProfile == nil {
+				return o, errors.New("unexpected reviewed provider result")
+			}
+			artifact, err := decodeWireChunks(values, "native_artifact_", 55)
+			if err != nil || len(artifact) < 1 || len(artifact) > contracts.ReviewedArtifactLimit {
+				return o, errors.New("missing or oversized reviewed artifact")
+			}
+			result := &contracts.ProviderResult{Artifact: artifact, RequestID: id, ResponseID: values["native_provider_response_id"],
+				Model: values["native_provider_model"], ArtifactSHA256: values["native_provider_artifact"]}
+			input, output := values["native_provider_input"], values["native_provider_output"]
+			if input != "" || output != "" {
+				i, iErr := strconv.Atoi(input)
+				u, uErr := strconv.Atoi(output)
+				if iErr != nil || uErr != nil {
+					return o, errors.New("incomplete provider usage")
+				}
+				result.Usage = &contracts.ProviderUsage{InputTokens: i, OutputTokens: u}
+			}
+			o.Native.ProviderResult = result
+		}
 		if artifact := values["native_artifact_sha256"]; artifact != "" {
-			if artifact != contracts.SHA256([]byte("FACTORY_SMOKE_OK")) ||
+			if reviewed || artifact != contracts.SHA256([]byte("FACTORY_SMOKE_OK")) ||
 				(o.Native.Prepared != nil && o.Native.EffectiveProfile == nil) {
 				return o, errors.New("guest returned an unexpected synthetic artifact or missing effective profile")
 			}
@@ -530,23 +587,25 @@ func matchesCandidateCheck(data []byte) bool {
 	return true
 }
 
-func nativeReadback(values map[string]string, gateway bool) (*contracts.NativeProfileReadback, error) {
+func decodeWireChunks(values map[string]string, prefix string, limit int) ([]byte, error) {
 	for key := range values {
-		if index, ok := strings.CutPrefix(key, "prepared_inventory_"); ok &&
-			(len(index) != 1 || index[0] < '0' || index[0] > '7') {
-			return nil, errors.New("guest effective profile contained an unexpected chunk")
+		if index, ok := strings.CutPrefix(key, prefix); ok {
+			position, err := strconv.Atoi(index)
+			if err != nil || position < 0 || position >= limit || strconv.Itoa(position) != index {
+				return nil, errors.New("guest result contained an unexpected chunk")
+			}
 		}
 	}
 	var encoded strings.Builder
 	ended := false
-	for part := range 8 {
-		piece := values["prepared_inventory_"+strconv.Itoa(part)]
+	for part := range limit {
+		piece := values[prefix+strconv.Itoa(part)]
 		if piece == "" {
 			ended = true
 			continue
 		}
 		if ended || len(piece) > 200 {
-			return nil, errors.New("guest effective profile exceeded its wire bounds")
+			return nil, errors.New("guest result exceeded its wire bounds")
 		}
 		encoded.WriteString(piece)
 		ended = len(piece) < 200
@@ -556,8 +615,17 @@ func nativeReadback(values map[string]string, gateway bool) (*contracts.NativePr
 	}
 	raw, err := base64.StdEncoding.Strict().DecodeString(encoded.String())
 	if err != nil {
-		return nil, errors.New("guest effective profile was malformed")
+		return nil, errors.New("guest result base64 was malformed")
 	}
+	return raw, nil
+}
+
+func nativeReadback(values map[string]string, gateway bool) (*contracts.NativeProfileReadback, error) {
+	raw, err := decodeWireChunks(values, "prepared_inventory_", 8)
+	if err != nil || len(raw) == 0 {
+		return nil, err
+	}
+
 	var readback contracts.NativeProfileReadback
 	if err := jsoninput.Decode(raw, &readback); err != nil ||
 		(readback.Route.Authority == "host-gateway") != gateway {
