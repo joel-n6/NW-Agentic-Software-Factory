@@ -1,6 +1,6 @@
 # Gateways and portable factory capabilities
 
-**Status: Accepted direction for the first live route and independent gateway profiles.** The credential-free Codex fixture is implemented. Live routes remain unqualified. [ADR-0011](adr/0011-gateway-first-live-qualification.md) This evaluation informs [ADR-0007](adr/0007-independent-gateways.md), [ADR-0008](adr/0008-versioned-harness-profiles.md), and the [implementation plan](implementation-plan.md).
+**Status: Accepted direction for the first live route and independent gateway profiles.** The credential-free Codex fixture is implemented. The [live clamp trial](model-gateway-fixture.md#first-live-gateway-result) exercised one spend-limited text route with Codex and OpenAI. [ADR-0011](adr/0011-gateway-first-live-qualification.md) This evaluation informs [ADR-0007](adr/0007-independent-gateways.md), [ADR-0008](adr/0008-versioned-harness-profiles.md), and the [implementation plan](implementation-plan.md).
 
 ## Recommendation
 
