@@ -1,6 +1,6 @@
 # Isolated worker fixture
 
-The F03 worker increment runs a fixed, credential-free process inside a dedicated Lima guest. Its operator CLI records launch intent before dispatch, reports bounded evidence, and preserves uncertainty across retries. It does not yet run a live coding model or qualify F03 in full. F05 capability enforcement, F08's integrated recovery suite, and F26's concurrent repository qualification remain separate gates.
+The F03 worker runs a deterministic process and an optional keyless Codex smoke inside a dedicated Lima guest. Its operator CLI records launch intent before dispatch, reports bounded evidence, and preserves uncertainty across retries. F03 live supervision, F05 capability enforcement, F08 integrated recovery, and F26 concurrent repository qualification remain open.
 
 The supported experiment uses one macOS arm64 host, Lima 2.2.1 with VZ, and the pinned Ubuntu 24.04 arm64 image in [the guest profile](../deploy/local/worker-lima.yaml). The observed host was macOS 27.2.1; the guest reported Linux 6.8.0-142-generic, systemd 255, and Git 2.43.0. Other host and guest combinations have not been qualified. The setup script does not modify personal Lima state or install tools globally.
 
@@ -81,6 +81,34 @@ The receipt binds the project/repository/source, workflow run, step, attempt, la
 
 The request's output limit bounds combined retained stdout/stderr metadata. Guest disk capture uses a kernel limit on each stream and therefore occupies at most twice that limit; the receipt marks truncated output. That kernel limit also constrains files written by this fixed fixture. It is not a general coding-workspace quota. After unit setup, the fixed payload checks the guest's absolute wall clock and starts a timeout for the remaining time. Systemd also bounds setup and runtime. An expired payload exits before fixture work; termination has a bounded grace period and remains separate from the host's observation deadline. Neither a timeout nor a successful cancellation request proves that a process stopped.
 
+## Optional keyless Codex smoke
+
+After creating the dedicated guest, run `scripts/install-lab-codex.sh /private/tmp/factory-worker-lima` to stage the pinned Linux arm64 Codex 0.173.0 release. The guest also needs its Ubuntu Python 3. Doctor checks the executable digest and refuses a system Codex directory containing configuration. This fixed smoke uses an isolated synthetic workspace and no shell or MCP tools.
+
+Use the following command after the base doctor example. It derives a separate operator configuration from the supported profile digest. Then run the launch-generation example against `native-doctor.json`, use `kind: codex-smoke-offline`, add `profile_sha256` from its identity, and give the run a new reference. The same start, status, and cancel commands take `native-config.json`. To exercise cancellation, set `fixture_seconds` to 20 and cancel before the synthetic responder replies.
+
+```bash
+python3 - <<'PY'
+import json
+import os
+from pathlib import Path
+
+os.umask(0o077)
+directory = Path('.factory-local/worker')
+config = json.loads((directory / 'config.json').read_text())
+doctor = json.loads((directory / 'doctor.json').read_text())
+config['native_profile_sha256'] = doctor['native_available_profile_sha256']
+(directory / 'native-config.json').write_text(json.dumps(config, indent=2) + '\n')
+PY
+.factory-local/bin/factory-worker doctor \
+  --config .factory-local/worker/native-config.json \
+  > .factory-local/worker/native-doctor.json
+```
+
+Codex and the fixed local Responses responder share an isolated loopback-only network. The runner starts them as separate systemd units, records both invocation IDs, and checks both units and cgroups before releasing the lease. The responder accepts a fixed synthetic prompt and uses a synthetic token. A verified result includes the SHA-256 of `FACTORY_SMOKE_OK` and synthetic input/output counts of 12 and 4. An exit without `native.result` provides process evidence only. The responder has no provider client, so its counts are unrelated to provider usage or spend.
+
+The native fixture uses a separate 1 MiB per-file guest limit for Codex state, including SQLite files and raw temporary console staging. The request still caps combined retained console summaries at up to 64 KiB. Only hashes and sizes from retained prefixes reach the host receipt. This fixture supplies no aggregate disk quota.
+
 ## Retry and stop guarantees
 
 The host creates and syncs a private reservation and immutable intent before calling the runner. It serializes competing operations with a file lock. A repeated request observes the same launch; a changed digest or attempt conflicts. A contender that reaches a reservation before its intent is written receives a missing-lineage error and cannot dispatch. Separate workflow steps have separate reservations. This increment admits one immutable launch per scoped workflow step; a future reviewed continuation policy must authorize later attempts.
@@ -89,10 +117,12 @@ The guest also persists its launch intent before asking PID 1 to start the unit.
 
 These guarantees apply within one configured, intact host journal and its matching guest journal. The host journal and Lima state must be disjoint directories. Do not change the state-root configuration, delete, recreate, or edit state to clear an unknown launch. Keep affected work quarantined until its process and effects have been reconciled. Restore gaps and explicit recovery procedures remain F08/F11 work. Stop the dedicated guest through its own Lima state only after inspecting its outstanding launches; stopping a VM is not permission to erase its journal.
 
+Drain outstanding launches with the tool and configuration that started them before changing the runner recipe or enabling the native profile. The recipe digest is part of the runner identity. A new identity refuses old launches, and old deterministic request digests remain valid with their original sealed identity.
+
 ## Validation and remaining qualification
 
 The host race tests cover intent-before-dispatch, same-request races, changed identity, lost replies, a restarted service, missing receipt, deadline handling, stale observations, cancellation, and proof requirements. Adapter tests cover bounded output and control responses. `make check-go` runs these deterministic tests on ordinary hosted CI without a VM or credentials.
 
 The disposable guest additionally passed natural completion, a duplicate with the same invocation, cancellation with unit/cgroup/fence proof, deadline termination with exit 124, and output truncation. The exact embedded payload, invoked after its deadline, exited 124 with no output or fixture work. Substituted Lima executables were refused before preflight and during later observations; their side-effect markers were absent and the host retained the lease. An initial namespace setup failure was detected and corrected before the passing runs. Exact local evidence remains outside source control.
 
-The separately verified Linux Codex 0.173.0 binary can report its version offline, but no provider request has been made. The public setup script installs only the deterministic fixture prerequisites. F03 stays open until a pinned native API-key route passes its trusted smoke test and records model/usage uncertainty correctly. The project's live qualification budget is operator state, not a value embedded in this public repository.
+The supervised native smoke exercised completion and duplicate retry with the same two invocation IDs, 48-byte retained truncation, a lost observation that held its lease, exact recovery, cancellation, and deadline cleanup without a synthetic result. The published scope is the credential-free trusted fixture. Live provider supervision remains a separate F03 requirement.

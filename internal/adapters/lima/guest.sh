@@ -29,13 +29,23 @@ doctor() {
   fi
 }
 
-if [[ $# = 1 && $1 = doctor ]]; then doctor; exit 0; fi
-if [[ $# != 7 ]]; then exit 2; fi
+if [[ ${1:-} = doctor ]]; then
+  [[ $# = 1 || ( $# = 2 && $2 =~ ^[0-9a-f]{64}$ ) ]]
+  doctor
+  if [[ $# = 2 ]]; then
+    native_prepared
+    printf 'native_profile_sha256=%s\n' "$2"
+  fi
+  exit 0
+fi
+if [[ $# != 7 && $# != 8 ]]; then exit 2; fi
 operation=$1 unit=$2 expected_boot=$3 digest=$4 deadline=$5 span=$6 limit=$7
+profile=${8:-}
 [[ $operation =~ ^(start|observe|stop)$ && $unit =~ ^factory-[a-f0-9]{64}\.service$ ]]
 [[ $expected_boot =~ ^[a-f0-9-]{36}$ && $digest =~ ^[a-f0-9]{64}$ ]]
 [[ $deadline =~ ^[1-9][0-9]{0,10}$ && $span =~ ^(0|[1-9][0-9]?)$ && $limit =~ ^[1-9][0-9]{0,4}$ ]]
 (( span <= 60 && limit <= 65536 ))
+[[ -z $profile || $profile =~ ^[0-9a-f]{64}$ ]]
 printf 'boot_id=%s\nunit_name=%s\nrequest_digest=%s\n' "$boot_id" "$unit" "$digest"
 unknown() { printf 'state=unknown\n'; exit 0; }
 [[ $boot_id = "$expected_boot" ]] || unknown
@@ -44,6 +54,8 @@ prepared
 record=$state_root/${unit%.service}
 expected_group=/system.slice/$unit
 group_dir=/sys/fs/cgroup$expected_group
+gate_unit=${unit%.service}-gate.service
+gate_group=/sys/fs/cgroup/system.slice/$gate_unit
 
 # One private root-side lock covers competing SSH requests. The kernel releases
 # it after a transport failure; a durable intent prevents another start.
@@ -60,8 +72,8 @@ persist() {
 }
 
 read_unit() {
-  local body key value
-  body=$(systemctl show --property=Id,LoadState,ActiveState,SubState,InvocationID,ControlGroup,MainPID,ExecMainCode,ExecMainStatus,Result -- "$unit") || unknown
+  local target=${1:-$unit} body key value
+  body=$(systemctl show --property=Id,LoadState,ActiveState,SubState,InvocationID,ControlGroup,MainPID,ExecMainCode,ExecMainStatus,Result -- "$target") || unknown
   id='' load='' active='' sub='' current='' group='' pid='' exec_code='' exec_status='' result=''
   while IFS='=' read -r key value; do
     case $key in
@@ -77,18 +89,22 @@ read_unit() {
       Result) result=$value ;;
     esac
   done <<< "$body"
-  [[ $id = "$unit" && $load =~ ^(loaded|not-found)$ ]] || unknown
-  [[ -z $group || $group = "$expected_group" ]] || unknown
+  [[ $id = "$target" && $load =~ ^(loaded|not-found)$ ]] || unknown
+  [[ -z $group || $group = "/system.slice/$target" ]] || unknown
   [[ -z $current || $current =~ ^[a-f0-9]{32}$ ]] || unknown
 }
 
 learn_invocation() {
+  local path=${1:-$record/invocation}
   invocation=
-  if [[ -f $record/invocation ]]; then invocation=$(cat "$record/invocation"); fi
+  if [[ -f $path ]]; then
+    invocation=$(cat "$path")
+    [[ $invocation =~ ^[a-f0-9]{32}$ ]] || unknown
+  fi
   if [[ -n $current ]]; then
     [[ -z $invocation || $invocation = "$current" ]] || unknown
     if [[ -z $invocation ]]; then
-      persist "$record/invocation" "$current"
+      persist "$path" "$current"
       invocation=$current
     fi
   fi
@@ -100,12 +116,24 @@ no_processes() {
 }
 
 unload() {
+  local target=${1:-$unit}
   if [[ $load = loaded ]]; then
-    systemctl stop -- "$unit" >&2 || unknown
+    systemctl stop -- "$target" >&2 || unknown
     # A stopped transient unit may already have been garbage collected.
-    systemctl reset-failed -- "$unit" >/dev/null 2>&1 || true
-    read_unit
+    systemctl reset-failed -- "$target" >/dev/null 2>&1 || true
+    read_unit "$target"
   fi
+}
+
+read_gate() {
+  read_unit "$gate_unit"
+  learn_invocation "$record/companion_invocation"
+  gate_invocation=$invocation
+}
+
+report_gate() {
+  printf 'profile_sha256=%s\ncompanion_unit=%s\ncompanion_invocation_id=%s\ncompanion_absent=%s\n' \
+    "$profile" "$gate_unit" "$gate_invocation" "$1"
 }
 
 output() {
@@ -125,9 +153,20 @@ output() {
 }
 
 report_fenced() {
+  if [[ -n $profile ]]; then
+    read_gate
+    [[ $load = not-found && $active = inactive && -z $group && ! -d $gate_group ]] || unknown
+  fi
   read_unit
+  learn_invocation
   [[ $load = not-found && $active = inactive && -z $group && ! -d $group_dir ]] || unknown
   printf 'invocation_id=%s\nunit_absent=true\ncgroup_absent=true\nstart_fenced=true\n' "$invocation"
+  if [[ -n $profile ]]; then
+    report_gate true
+    if [[ -f $record/native_artifact && -f $record/exit && $(cat "$record/exit") = 0 ]]; then
+      printf 'native_artifact_sha256=%s\n' "$(cat "$record/native_artifact")"
+    fi
+  fi
   if [[ -f $record/exit ]]; then
     printf 'state=exited\nexit_code=%s\n' "$(cat "$record/exit")"
   else
@@ -140,6 +179,10 @@ report_fenced() {
 new=false
 if [[ ! -e $record ]]; then
   [[ $operation != observe ]] || unknown
+  if [[ -n $profile ]]; then
+    read_unit "$gate_unit"
+    [[ $load = not-found && ! -d $gate_group ]] || unknown
+  fi
   read_unit
   [[ $load = not-found && ! -d $group_dir ]] || unknown
   mkdir -- "$record"
@@ -163,6 +206,25 @@ if [[ $operation = start && $new = true ]]; then
   install -m 0600 /dev/null "$record/stderr"
   remaining=$(( deadline - $(date +%s) ))
   (( remaining > 0 && remaining <= 600 )) || unknown
+  workload=() native_options=() internal_limit=$limit task_limit=16
+  if [[ -n $profile ]]; then
+    native_prepared || unknown
+    native_prepare
+    native_start_gate
+    remaining=$(( deadline - $(date +%s) ))
+    (( remaining > 0 && remaining <= 600 )) || unknown
+    # The embedded native recipe defines the command and verifies its port.
+    # shellcheck disable=SC2154
+    workload=(/bin/bash -c "$native_client" fixture "$deadline" "$port")
+    native_options=(-p "JoinsNamespaceOf=$gate_unit" -p "BindsTo=$gate_unit" -p "After=$gate_unit"
+      -p "BindReadOnlyPaths=$record/native.toml:/run/factory-work/codex-home/config.toml"
+      -p 'ReadOnlyPaths=/run/factory-work/repo /run/factory-work/instructions.md')
+    if [[ -d /etc/codex ]]; then
+      native_options+=(-p "BindReadOnlyPaths=$record/empty-system-config:/etc/codex")
+    fi
+    internal_limit=1048576
+    task_limit=32
+  else
   # PID 1 checks the durable fence too, covering a queued start RPC after SSH
   # loss. Retain the unit after exit until we journal its exact invocation.
   # The relative PID 1 caps are fallback bounds. The payload checks the guest's
@@ -188,6 +250,8 @@ exec /usr/bin/timeout --kill-after=1s "$limit" /bin/bash -c '
 ' fixture "$deadline" "$span"
 FIXTURE
 )
+    workload=(/bin/bash -c "$fixture" fixture "$deadline" "$span")
+  fi
   # shellcheck disable=SC2016
   systemd-run --quiet --unit "$unit" --expand-environment=no \
     -p 'Type=exec' -p 'ExitType=cgroup' -p 'RemainAfterExit=yes' -p 'Restart=no' \
@@ -197,22 +261,35 @@ FIXTURE
     -p 'ProtectHome=yes' -p 'ProtectSystem=strict' -p 'ProtectControlGroups=yes' \
     -p 'InaccessiblePaths=-/run/dbus -/run/user' \
     -p "BindPaths=$record/work:/run/factory-work" -p 'ReadWritePaths=/run/factory-work' \
-    -p 'WorkingDirectory=/run/factory-work/repo' -p "LimitFSIZE=$limit" -p 'LimitCORE=0' -p 'TasksMax=16' \
+    -p 'WorkingDirectory=/run/factory-work/repo' -p "LimitFSIZE=$internal_limit" -p 'LimitCORE=0' -p "TasksMax=$task_limit" \
     -p "StandardOutput=file:$record/stdout" -p "StandardError=file:$record/stderr" \
+    "${native_options[@]}" \
     /usr/bin/env -i HOME=/run/factory-work/home PATH=/usr/bin:/bin LC_ALL=C \
-    /bin/bash -c "$fixture" fixture "$deadline" "$span" >&2 || unknown
+    "${workload[@]}" >&2 || unknown
 fi
 
+gate_live=false
+if [[ -n $profile ]]; then
+  read_gate
+  if [[ $active = active && $sub = running && -n $gate_invocation ]] && grep -Fxq 'populated 1' "$gate_group/cgroup.events"; then
+    gate_live=true
+  fi
+fi
 read_unit
 learn_invocation
 if [[ $operation = stop || -f $record/fence ]]; then
   if [[ ! -f $record/fence ]]; then persist "$record/fence" "$digest"; fi
   unload
+  if [[ -n $profile ]]; then read_gate; unload "$gate_unit"; fi
   report_fenced
 fi
 
 if [[ $load = loaded && -n $invocation ]]; then
   if [[ $active = active && $sub = running && $group = "$expected_group" ]] && grep -Fxq "populated 1" "$group_dir/cgroup.events"; then
+    if [[ -n $profile ]]; then
+      [[ $gate_live = true ]] || unknown
+      report_gate false
+    fi
     printf 'state=running\ninvocation_id=%s\n' "$invocation"
     output
     exit 0
@@ -225,9 +302,15 @@ if [[ $load = loaded && -n $invocation ]]; then
       *) unknown ;;
     esac
     (( status <= 255 )) || unknown
+    if [[ -n $profile && $status = 0 && -n $gate_invocation ]] &&
+      native_artifact=$(/usr/bin/python3 -I -B "$record/responder.py" verify "$record"); then
+      [[ $native_artifact =~ ^[0-9a-f]{64}$ ]] || unknown
+      persist "$record/native_artifact" "$native_artifact"
+    fi
     persist "$record/exit" "$status"
     persist "$record/fence" "$digest"
     unload
+    if [[ -n $profile ]]; then read_gate; unload "$gate_unit"; fi
     report_fenced
   fi
 fi
