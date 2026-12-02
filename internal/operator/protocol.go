@@ -29,16 +29,29 @@ const (
 // Request targets an existing admitted child. The connection selects the
 // operator and the server selects the enrollment and receipt.
 type Request struct {
-	SchemaVersion int                `json:"schema_version"`
-	Operation     string             `json:"operation"`
-	RunID         string             `json:"run_id"`
-	Manifest      contracts.Manifest `json:"manifest"`
+	SchemaVersion int                       `json:"schema_version"`
+	Operation     string                    `json:"operation"`
+	RunID         string                    `json:"run_id"`
+	Manifest      contracts.Manifest        `json:"manifest"`
+	Review        *contracts.OperatorReview `json:"review,omitempty"`
 }
 
 func (r Request) Validate() error {
-	if r.SchemaVersion != contracts.Version || (r.Operation != Status && r.Operation != Cancel && r.Operation != Reconcile) ||
-		len(r.RunID) == 0 || len(r.RunID) > 128 || strings.IndexFunc(r.RunID, func(c rune) bool { return c < 33 || c > 126 }) >= 0 {
-		return contracts.Reject(contracts.CodeInvalid, "operator request requires a supported action and exact child run")
+	if r.SchemaVersion != contracts.Version || len(r.RunID) == 0 || len(r.RunID) > 128 || strings.IndexFunc(r.RunID, func(c rune) bool { return c < 33 || c > 126 }) >= 0 {
+		return contracts.Reject(contracts.CodeInvalid, "operator request requires an exact child run")
+	}
+	switch r.Operation {
+	case Status, Cancel, Reconcile:
+		if r.Review != nil {
+			return contracts.Reject(contracts.CodeInvalid, "unexpected review on a lifecycle operation")
+		}
+	case contracts.DeliveryApprove, contracts.DeliveryRepair:
+		if !r.Manifest.DeliverCandidate || r.Review == nil || r.Review.Decision.Action != r.Operation || r.Review.Decision.Run.RunID != r.RunID || r.Review.Decision.Run.WorkflowID != r.Manifest.WorkflowID() {
+			return contracts.Reject(contracts.CodeConflict, "review operation differs from its exact delivery")
+		}
+		return r.Review.Validate()
+	default:
+		return contracts.Reject(contracts.CodeInvalid, "unsupported operator request")
 	}
 	return nil
 }

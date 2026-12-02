@@ -17,10 +17,10 @@ import (
 
 // Serve runs the original credential-free fixture poller.
 func (c *Controller) Serve(ctx context.Context) error {
-	if c.enrollment.Worker != nil {
+	if c.enrollment.Worker != nil || c.enrollment.Delivery != nil {
 		return contracts.Reject(contracts.CodeInvalid, "worker-bound enrollment requires operator worker configuration")
 	}
-	return c.serve(ctx, activities.ProcessFixture{})
+	return c.serve(ctx, activities.ProcessFixture{}, activities.Delivery{})
 }
 
 // ServeWithWorker independently checks the registered configuration. Task
@@ -60,10 +60,22 @@ func (c *Controller) ServeWithWorker(ctx context.Context, cfg lima.WorkerConfig)
 	return c.serve(ctx, activities.ProcessFixture{
 		Worker: worker.Service{Root: cfg.StateRoot, Runner: runner, CapacitySHA256: cfg.CapacitySHA256}, Target: &target, Scope: e.Scope, TaskQueue: e.TaskQueue,
 		JournalID: func() (string, error) { return worker.JournalID(cfg.StateRoot) },
+	}, activities.Delivery{})
+}
+
+// ServeDelivery registers only the operator-enrolled delivery runner on its
+// dedicated queue. Its configuration digest is independent of task inputs.
+func (c *Controller) ServeDelivery(ctx context.Context, configSHA256 string, runner activities.DeliveryRunner) error {
+	e := c.enrollment
+	if e.Delivery == nil || e.Delivery.ConfigSHA256 != configSHA256 || runner == nil {
+		return contracts.Reject(contracts.CodeConflict, "delivery runner differs from enrolled configuration")
+	}
+	return c.serve(ctx, activities.ProcessFixture{}, activities.Delivery{
+		Runner: runner, Scope: e.Scope, BaseRevision: e.BaseRevision, ConfigSHA256: configSHA256,
 	})
 }
 
-func (c *Controller) serve(ctx context.Context, process activities.ProcessFixture) error {
+func (c *Controller) serve(ctx context.Context, process activities.ProcessFixture, delivery activities.Delivery) error {
 	w := temporalworker.New(c.client, c.enrollment.TaskQueue, temporalworker.Options{
 		WorkerStopTimeout:                      5 * time.Second,
 		MaxConcurrentActivityExecutionSize:     4,
@@ -78,6 +90,10 @@ func (c *Controller) serve(ctx context.Context, process activities.ProcessFixtur
 		w.RegisterActivityWithOptions(process.Start, activity.RegisterOptions{Name: workflows.StartProcessActivity})
 		w.RegisterActivityWithOptions(process.Observe, activity.RegisterOptions{Name: workflows.ObserveProcessActivity})
 		w.RegisterActivityWithOptions(process.Stop, activity.RegisterOptions{Name: workflows.StopProcessActivity})
+	}
+	if delivery.Runner != nil {
+		w.RegisterWorkflowWithOptions(workflows.Delivery, workflow.RegisterOptions{Name: workflows.DeliveryWorkflow})
+		w.RegisterActivityWithOptions(delivery.Advance, activity.RegisterOptions{Name: workflows.DeliveryActivity})
 	}
 	if err := w.Start(); err != nil {
 		return err

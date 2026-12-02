@@ -11,10 +11,22 @@ import (
 	"go.temporal.io/sdk/converter"
 )
 
+// ValidateRestoreRoute confines the cold restore check to the fixture child
+// workflows whose terminal evidence it understands.
+func ValidateRestoreRoute(e contracts.Enrollment, m contracts.Manifest) error {
+	if err := m.Validate(e, m.IssuedAt); err != nil {
+		return err
+	}
+	if m.DeliverCandidate {
+		return contracts.Reject(contracts.CodeInvalid, "restore-check supports deterministic fixture admissions only")
+	}
+	return nil
+}
+
 // CheckRestore reads persisted history and local evidence without polling any
 // task queue. Keep effectful workers stopped until all expected runs reconcile.
 func (c *Controller) CheckRestore(ctx context.Context, r contracts.EnrollmentReceipt, m contracts.Manifest, saved contracts.Admission) (contracts.Admission, error) {
-	if err := m.Validate(c.enrollment, m.IssuedAt); err != nil {
+	if err := ValidateRestoreRoute(c.enrollment, m); err != nil {
 		return saved, err
 	}
 	if err := c.checkReceipt(r, false); err != nil {
@@ -24,7 +36,7 @@ func (c *Controller) CheckRestore(ctx context.Context, r contracts.EnrollmentRec
 	if err != nil || saved.SchemaVersion != contracts.Version || saved.Scope != m.Scope || saved.TaskID != m.TaskID ||
 		saved.EpochID != m.EpochID || saved.SubmissionID != m.SubmissionID || saved.RequestDigest != digest ||
 		saved.Run.WorkflowID != m.WorkflowID() || saved.Run.RunID == "" || saved.State != "SUCCEEDED" ||
-		saved.Artifact == nil || saved.Reason != "" || (saved.Process != nil) != m.ExecuteWorker {
+		saved.Artifact == nil || saved.Reason != "" || saved.Delivery != nil || (saved.Process != nil) != m.ExecuteWorker {
 		return saved, contracts.Reject(contracts.CodeConflict, "restore checkpoint requires the exact successful admission")
 	}
 	if _, err := c.verifyEnrollment(ctx, r); err != nil {

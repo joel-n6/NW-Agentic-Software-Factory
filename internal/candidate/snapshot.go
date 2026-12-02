@@ -185,3 +185,32 @@ func verifySnapshot(ctx context.Context, attempt, dir *os.Root, b binding, revis
 	}
 	return SnapshotManifest{b, revision, tree, hex.EncodeToString(hash.Sum(nil)), size}, nil
 }
+
+// ReadSnapshot independently verifies the existing snapshot without exporting
+// another bundle. Its temporary Git object database is removed before return.
+func ReadSnapshot(ctx context.Context, path string, e contracts.Enrollment, ref contracts.LaunchRef, revision string) (SnapshotResult, error) {
+	ctx, stop := context.WithTimeout(ctx, workspaceTimeout)
+	defer stop()
+	if !objectID(revision) {
+		return SnapshotResult{}, contracts.Reject(contracts.CodeInvalid, "snapshot requires the exact candidate commit")
+	}
+	wanted, key, err := bind(e, ref)
+	if err != nil {
+		return SnapshotResult{}, err
+	}
+	root, _, err := openRoot(path)
+	if err != nil {
+		return SnapshotResult{}, err
+	}
+	defer root.Close()
+	attempt, err := openPrivate(root, key)
+	if err != nil {
+		return SnapshotResult{}, storageError("cannot open exact candidate snapshot lineage", err)
+	}
+	defer attempt.Close()
+	base, err := readPreparation(attempt, wanted)
+	if err != nil {
+		return SnapshotResult{}, err
+	}
+	return storedSnapshot(ctx, attempt, "snapshot-"+contracts.SHA256([]byte(revision)), base.Binding, revision)
+}

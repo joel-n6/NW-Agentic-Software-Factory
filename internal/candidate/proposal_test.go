@@ -104,8 +104,18 @@ func TestScopedProposalProducesOneRealCommit(t *testing.T) {
 			if change, err := gitText(ctx, original.Worktree, "diff-tree", "--no-commit-id", "--name-status", "-r", original.Candidate, result.CandidateRevision); err != nil || change != "M\t"+file {
 				t.Fatalf("proposal changed more than the single file: %q %v", change, err)
 			}
-			if _, err := Snapshot(ctx, root, enrolled[0], refs[0], result.CandidateRevision); err != nil {
+			if readback, err := ReadAppliedProposal(ctx, root, enrolled[0], refs[0]); err != nil || readback != result {
+				t.Fatalf("committed proposal did not read back: %+v %v", readback, err)
+			}
+			if _, err := ReadSnapshot(ctx, root, enrolled[0], refs[0], result.CandidateRevision); err == nil {
+				t.Fatal("a readback unexpectedly created a snapshot")
+			}
+			snapshot, err := Snapshot(ctx, root, enrolled[0], refs[0], result.CandidateRevision)
+			if err != nil {
 				t.Fatal(err)
+			}
+			if restored, err := ReadSnapshot(ctx, root, enrolled[0], refs[0], result.CandidateRevision); err != nil || restored != snapshot {
+				t.Fatalf("published snapshot did not read back: %+v %v", restored, err)
 			}
 			// Simulate a crash after the exact commit reached HEAD, but before
 			// the output receipt could be published.
