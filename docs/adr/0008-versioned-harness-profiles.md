@@ -2,7 +2,7 @@
 
 Status: Accepted
 Date: 2026-12-01
-Decision authority: Maintainer-delegated architecture finalization on 2026-12-01; see ADR-0010. Implementation and qualification remain pending.
+Decision authority: Maintainer-delegated architecture finalization on 2026-12-01; see ADR-0010. The first compiler and its trusted fixture are described in the [native profile runbook](../native-profiles.md).
 
 ## Context
 

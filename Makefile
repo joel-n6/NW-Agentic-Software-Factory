@@ -10,10 +10,10 @@ check-go:
 	go mod tidy -diff
 	go mod verify
 	python3 scripts/check_go_boundaries.py
-	bash -n scripts/worker-lab.sh
-	bash -n internal/adapters/lima/guest.sh
-	bash -n internal/adapters/lima/native.sh
-	python3 -c 'import ast, pathlib; ast.parse(pathlib.Path("internal/adapters/lima/native.py").read_text())'
+	@for script in scripts/worker-lab.sh internal/adapters/lima/guest.sh internal/adapters/lima/native.sh scripts/check-native-profile.sh scripts/install-lab-codex.sh; do \
+		bash -n "$$script" || exit 1; \
+	done
+	python3 -m py_compile internal/adapters/lima/native.py scripts/check-native-profile-fixture.py scripts/check-native-profile-guest.py
 	go vet ./...
 	go test -race ./...
 
