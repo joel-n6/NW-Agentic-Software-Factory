@@ -26,5 +26,24 @@ approved_effect if {
 approved_route(route) if route == ["loopback-only", "synthetic-responses", "synthetic-only"]
 approved_route(route) if route == ["loopback-and-private-relay", "synthetic-host-gateway", "dummy-launch-only"]
 
+approved_effect if {
+	input.facts.binding.role == "verifier"
+	input.facts.binding.manifest_sha256 == ""
+	input.facts.effect == {
+		"kind": "candidate-check",
+		"worktree_access": "read-only",
+		"network": "loopback-only",
+		"model_route": "disabled",
+		"mcp_route": "disabled",
+		"credentials": "none",
+		"repository_writes": "denied",
+		"publication": "denied",
+	}
+}
+
 reviewed_role if input.facts.binding.role == "builder"
 reviewed_role if input.facts.binding.role == "reviewer"
+reviewed_role if {
+	input.facts.binding.role == "verifier"
+	input.facts.effect.kind == "candidate-check"
+}

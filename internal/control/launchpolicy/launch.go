@@ -18,6 +18,11 @@ func Authorize(ctx context.Context, grant policy.Grant, request contracts.Launch
 	if err != nil {
 		return nil, err
 	}
+	return AuthorizeFacts(ctx, grant, facts)
+}
+
+// AuthorizeFacts evaluates facts already measured from reviewed operator input.
+func AuthorizeFacts(ctx context.Context, grant policy.Grant, facts policy.Facts) (*contracts.LaunchAuthorization, error) {
 	evaluator, err := policy.New(ctx)
 	if err != nil {
 		return nil, err
@@ -33,6 +38,31 @@ func Authorize(ctx context.Context, grant policy.Grant, request contracts.Launch
 		SchemaVersion: contracts.Version, Allowed: true, RequestSHA256: facts.Binding.RequestSHA256,
 		PolicySHA256: decision.PolicySHA256, GrantSHA256: decision.GrantSHA256,
 		FactsSHA256: decision.FactsSHA256, DecisionSHA256: decision.Digest,
+	}, nil
+}
+
+// InspectVerification builds policy facts after the candidate package verifies
+// the reviewed commit and exact fixture blob. It selects no native harness.
+func InspectVerification(request contracts.LaunchRequest, identity lima.Identity, now time.Time) (policy.Facts, error) {
+	in, err := request.Invocation()
+	if err != nil {
+		return policy.Facts{}, err
+	}
+	check := request.Verification
+	if check == nil || request.PolicySHA256 != policy.Digest() || check.CheckSHA256 != lima.CandidateCheckSHA256() ||
+		identity.RunnerID != request.RunnerID || identity.BootID != request.BootID || identity.NativeProfileSHA256 != "" || identity.SyntheticGateway {
+		return policy.Facts{}, contracts.Reject(contracts.CodeConflict, "candidate check differs from its reviewed policy, definition or runner")
+	}
+	digest, err := contracts.Digest(check)
+	if err != nil {
+		return policy.Facts{}, err
+	}
+	return policy.Facts{
+		SchemaVersion: policy.Version, Deadline: request.Deadline, ObservedAt: now,
+		OutputLimit: request.OutputLimit, Effect: policy.CandidateCheckEffect(),
+		Binding: policy.Binding{Launch: request.Ref, BaseRevision: check.BaseRevision, Role: "verifier",
+			RequestSHA256: in.RequestDigest, RecipeSHA256: identity.RecipeSHA256, RunnerID: identity.RunnerID,
+			BootID: identity.BootID, CandidateCheckSHA256: digest},
 	}, nil
 }
 

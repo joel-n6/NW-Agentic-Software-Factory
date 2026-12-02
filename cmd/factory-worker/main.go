@@ -85,10 +85,8 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 			flags.StringVar(&preparation.root, "profile-root", "", "Private root of the verified prepared profile")
 			flags.StringVar(&preparation.subjectBundle, "subject-bundle", "", "Pinned synthetic subject Git bundle")
 		}
-		if command != "inspect" {
-			flags.StringVar(&candidateRoot, "candidate-root", "", "Private root of the prepared synthetic candidate")
-			flags.StringVar(&candidateEnrollment, "candidate-enrollment", "", "Reviewed enrollment for the synthetic candidate")
-		}
+		flags.StringVar(&candidateRoot, "candidate-root", "", "Private root of the prepared synthetic candidate")
+		flags.StringVar(&candidateEnrollment, "candidate-enrollment", "", "Reviewed enrollment for the synthetic candidate")
 	case "status", "cancel":
 		flags.StringVar(&refFile, "ref", "", "Exact scope, run, step, attempt, and launch identity JSON")
 	default:
@@ -150,20 +148,22 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 			return nil, err
 		}
 		return struct {
-			SchemaVersion                int                   `json:"schema_version"`
-			FixtureReady                 bool                  `json:"fixture_ready"`
-			JournalID                    string                `json:"journal_id"`
-			CapacitySHA256               string                `json:"capacity_sha256,omitempty"`
-			Identity                     lima.Identity         `json:"identity"`
-			AvailablePolicySHA256        string                `json:"available_policy_sha256"`
-			NativeAvailableProfileSHA256 string                `json:"native_available_profile_sha256"`
-			APIAuth                      string                `json:"api_auth"`
-			LiveRoute                    string                `json:"live_route"`
-			WorkerEnrollment             *contracts.Enrollment `json:"worker_enrollment,omitempty"`
+			SchemaVersion                 int                   `json:"schema_version"`
+			FixtureReady                  bool                  `json:"fixture_ready"`
+			JournalID                     string                `json:"journal_id"`
+			CapacitySHA256                string                `json:"capacity_sha256,omitempty"`
+			Identity                      lima.Identity         `json:"identity"`
+			AvailablePolicySHA256         string                `json:"available_policy_sha256"`
+			NativeAvailableProfileSHA256  string                `json:"native_available_profile_sha256"`
+			AvailableCandidateCheckSHA256 string                `json:"available_candidate_check_sha256"`
+			APIAuth                       string                `json:"api_auth"`
+			LiveRoute                     string                `json:"live_route"`
+			WorkerEnrollment              *contracts.Enrollment `json:"worker_enrollment,omitempty"`
 		}{
 			SchemaVersion: contracts.Version, FixtureReady: true, JournalID: journalID,
 			CapacitySHA256: cfg.CapacitySHA256, Identity: identity, AvailablePolicySHA256: policy.Digest(),
-			NativeAvailableProfileSHA256: lima.NativeProfileFor(cfg.SyntheticGateway), APIAuth: apiAuthStatus(), LiveRoute: "unqualified",
+			NativeAvailableProfileSHA256: lima.NativeProfileFor(cfg.SyntheticGateway), AvailableCandidateCheckSHA256: lima.CandidateCheckSHA256(),
+			APIAuth: apiAuthStatus(), LiveRoute: "unqualified",
 			WorkerEnrollment: enrollment,
 		}, nil
 	}
@@ -193,8 +193,28 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 			}
 			return candidate.ImportWorkerResult(ctx, candidateRoot, enrollment, request, receipt)
 		}
+		if request.Verification != nil {
+			if preparation.present() || cfg.NativeProfileSHA256 != "" || cfg.SyntheticGateway {
+				return nil, contracts.Reject(contracts.CodeConflict, "candidate verification requires the credential-free worker")
+			}
+			if command == "inspect" {
+				return prepareVerification(ctx, runner, request, candidateRoot, candidateEnrollment)
+			}
+			var facts policy.Facts
+			service.Prepare = func(ctx context.Context, launch contracts.LaunchRequest) error {
+				var err error
+				facts, err = prepareVerification(ctx, runner, launch, candidateRoot, candidateEnrollment)
+				return err
+			}
+			if cfg.ManagedGrant != nil {
+				service.Authorize = func(ctx context.Context, _ contracts.LaunchRequest) (*contracts.LaunchAuthorization, error) {
+					return launchpolicy.AuthorizeFacts(ctx, *cfg.ManagedGrant, facts)
+				}
+			}
+			return service.Start(ctx, request)
+		}
 		if command == "inspect" {
-			if request.Prepared == nil {
+			if request.Prepared == nil || candidateRoot != "" || candidateEnrollment != "" {
 				return nil, contracts.Reject(contracts.CodeInvalid, "inspection requires a prepared managed request")
 			}
 			launch, err := preparation.prepare(ctx, request)
