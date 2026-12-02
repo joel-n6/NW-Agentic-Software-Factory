@@ -102,6 +102,9 @@ func run(path, workerConfig, deliveryConfig string, bindDelivery bool, socket, r
 		if request.Operation == operator.Status {
 			return c.OperatorStatus(call, receipt, request.Manifest, request.RunID)
 		}
+		if request.Clarification != nil {
+			return c.SubmitClarification(call, receipt, request.Manifest, request.RunID, uid, *request.Clarification)
+		}
 		if request.Review != nil {
 			return c.SubmitOperatorReview(call, receipt, request.Manifest, request.RunID, uid, *request.Review)
 		}

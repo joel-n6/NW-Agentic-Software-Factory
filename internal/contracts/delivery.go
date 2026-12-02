@@ -101,10 +101,13 @@ type DeliveryResult struct {
 }
 
 type DeliveryProgress struct {
-	CancellationRequested bool                 `json:"cancellation_requested,omitempty"`
-	Call                  DeliveryCall         `json:"call"`
-	State                 string               `json:"state"`
-	Receipt               *DeliveryStageResult `json:"receipt,omitempty"`
+	CancellationRequested bool                   `json:"cancellation_requested,omitempty"`
+	Call                  DeliveryCall           `json:"call"`
+	State                 string                 `json:"state"`
+	Receipt               *DeliveryStageResult   `json:"receipt,omitempty"`
+	Question              *ClarificationQuestion `json:"clarification_question,omitempty"`
+	QuestionSHA256        string                 `json:"clarification_question_sha256,omitempty"`
+	Clarifications        []ClarificationReceipt `json:"clarifications,omitempty"`
 }
 
 func ExpectedDeliveryTaskQueue(evidenceRoot string, scope Scope, target DeliveryTarget) string {
@@ -225,7 +228,12 @@ func (p DeliveryProgress) Validate(in FixtureInput, run RunRef) error {
 			return err
 		}
 	}
+	if err := p.validateClarifications(in); err != nil {
+		return err
+	}
 	switch p.State {
+	case "WAITING_CLARIFICATION":
+		return nil
 	case "RUNNING", "UNKNOWN", "CANCEL_REQUESTED":
 		return nil
 	case "WAITING_DECISION":
@@ -243,4 +251,50 @@ func (p DeliveryProgress) Validate(in FixtureInput, run RunRef) error {
 		}
 	}
 	return Reject(CodeConflict, "delivery progress lacks the required stage evidence")
+}
+
+func (p DeliveryProgress) validateClarifications(in FixtureInput) error {
+	c := p.Call
+	if !in.Manifest.RequireClarification && (p.Question != nil || len(p.Clarifications) != 0) || len(p.Clarifications) > c.Attempt {
+		return Reject(CodeConflict, "delivery has unexpected clarification evidence")
+	}
+	binds := func(q ClarificationQuestion) bool {
+		return q.Validate() == nil && q.Run == c.Run && q.RequestSHA256 == c.RequestSHA256 &&
+			q.ConfigSHA256 == c.ConfigSHA256 && !q.ExpiresAt.After(in.Enrollment.ExpiresAt)
+	}
+	lastAttempt := 0
+	seen := map[string]bool{}
+	for _, r := range p.Clarifications {
+		if r.Validate() != nil || !binds(r.Question) || r.Question.Attempt <= lastAttempt ||
+			r.Question.Attempt > c.Attempt || seen[r.Reply.ID] {
+			return Reject(CodeConflict, "delivery has mismatched clarification evidence")
+		}
+		seen[r.Reply.ID], lastAttempt = true, r.Question.Attempt
+	}
+	if p.Question != nil {
+		q := *p.Question
+		hash, _ := Digest(q)
+		if hash != p.QuestionSHA256 || !binds(q) || q.Attempt != c.Attempt || q.Attempt <= lastAttempt || c.Stage != DeliveryReview || c.Candidate != q.Candidate ||
+			p.Receipt == nil || p.Receipt.Outcome != DeliveryAccepted || p.Receipt.EvidenceSHA256 != q.ReviewSHA256 ||
+			p.State != "WAITING_CLARIFICATION" && p.State != "CANCEL_REQUESTED" {
+			return Reject(CodeConflict, "clarification question differs from the pending review")
+		}
+	} else if p.State == "WAITING_CLARIFICATION" || p.QuestionSHA256 != "" {
+		return Reject(CodeConflict, "delivery has no pending clarification question")
+	}
+	approvedReview := c.Stage == DeliveryReview && p.State == "WAITING_DECISION" && p.Receipt != nil && p.Receipt.Outcome == DeliveryAccepted
+	if in.Manifest.RequireClarification && (c.Stage == DeliveryHandoff || approvedReview) {
+		if lastAttempt != c.Attempt {
+			return Reject(CodeConflict, "handoff has no accepted clarification for this candidate")
+		}
+		q := p.Clarifications[len(p.Clarifications)-1].Question
+		reviewDigest := c.Predecessor
+		if approvedReview {
+			reviewDigest = p.Receipt.EvidenceSHA256
+		}
+		if q.Candidate != c.Candidate || q.ReviewSHA256 != reviewDigest {
+			return Reject(CodeConflict, "handoff clarification differs from the approved candidate")
+		}
+	}
+	return nil
 }

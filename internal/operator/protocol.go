@@ -24,16 +24,18 @@ const (
 	Status    = "status"
 	Cancel    = "cancel"
 	Reconcile = "reconcile"
+	Clarify   = "clarify"
 )
 
 // Request targets an existing admitted child. The connection selects the
 // operator and the server selects the enrollment and receipt.
 type Request struct {
-	SchemaVersion int                       `json:"schema_version"`
-	Operation     string                    `json:"operation"`
-	RunID         string                    `json:"run_id"`
-	Manifest      contracts.Manifest        `json:"manifest"`
-	Review        *contracts.OperatorReview `json:"review,omitempty"`
+	SchemaVersion int                              `json:"schema_version"`
+	Operation     string                           `json:"operation"`
+	RunID         string                           `json:"run_id"`
+	Manifest      contracts.Manifest               `json:"manifest"`
+	Review        *contracts.OperatorReview        `json:"review,omitempty"`
+	Clarification *contracts.OperatorClarification `json:"clarification,omitempty"`
 }
 
 func (r Request) Validate() error {
@@ -42,11 +44,16 @@ func (r Request) Validate() error {
 	}
 	switch r.Operation {
 	case Status, Cancel, Reconcile:
-		if r.Review != nil {
+		if r.Review != nil || r.Clarification != nil {
 			return contracts.Reject(contracts.CodeInvalid, "unexpected review on a lifecycle operation")
 		}
+	case Clarify:
+		if !r.Manifest.RequireClarification || r.Clarification == nil || r.Review != nil {
+			return contracts.Reject(contracts.CodeConflict, "clarification requires an enrolled pending candidate")
+		}
+		return r.Clarification.Validate()
 	case contracts.DeliveryApprove, contracts.DeliveryRepair:
-		if !r.Manifest.DeliverCandidate || r.Review == nil || r.Review.Decision.Action != r.Operation || r.Review.Decision.Run.RunID != r.RunID || r.Review.Decision.Run.WorkflowID != r.Manifest.WorkflowID() {
+		if !r.Manifest.DeliverCandidate || r.Review == nil || r.Clarification != nil || r.Review.Decision.Action != r.Operation || r.Review.Decision.Run.RunID != r.RunID || r.Review.Decision.Run.WorkflowID != r.Manifest.WorkflowID() {
 			return contracts.Reject(contracts.CodeConflict, "review operation differs from its exact delivery")
 		}
 		return r.Review.Validate()
@@ -115,6 +122,10 @@ func safeFailure(err error) *failure {
 			return &failure{coded.Code, "request is invalid for the enrolled task"}
 		case contracts.CodeConflict:
 			return &failure{coded.Code, "request differs from enrolled task or child identity"}
+		case contracts.CodeExpired:
+			return &failure{coded.Code, "operator decision deadline has passed"}
+		case contracts.CodeEvidenceLost:
+			return &failure{coded.Code, "retained operator evidence is unavailable"}
 		case contracts.CodeMissingLineage:
 			return &failure{coded.Code, "existing task lineage is unavailable"}
 		}

@@ -74,18 +74,19 @@ type Enrollment struct {
 }
 
 type Manifest struct {
-	SchemaVersion    int       `json:"schema_version"`
-	Scope            Scope     `json:"scope"`
-	EpochID          string    `json:"epoch_id"`
-	TaskID           string    `json:"task_id"`
-	SubmissionID     string    `json:"submission_id"`
-	IssuedAt         time.Time `json:"issued_at"`
-	BaseRevision     string    `json:"base_revision"`
-	Message          string    `json:"message"`
-	SourceURI        string    `json:"source_uri,omitempty"`
-	DelaySeconds     int       `json:"delay_seconds"`
-	ExecuteWorker    bool      `json:"execute_worker,omitempty"`
-	DeliverCandidate bool      `json:"deliver_candidate,omitempty"`
+	SchemaVersion        int       `json:"schema_version"`
+	Scope                Scope     `json:"scope"`
+	EpochID              string    `json:"epoch_id"`
+	TaskID               string    `json:"task_id"`
+	SubmissionID         string    `json:"submission_id"`
+	IssuedAt             time.Time `json:"issued_at"`
+	BaseRevision         string    `json:"base_revision"`
+	Message              string    `json:"message"`
+	SourceURI            string    `json:"source_uri,omitempty"`
+	DelaySeconds         int       `json:"delay_seconds"`
+	ExecuteWorker        bool      `json:"execute_worker,omitempty"`
+	DeliverCandidate     bool      `json:"deliver_candidate,omitempty"`
+	RequireClarification bool      `json:"require_clarification,omitempty"`
 }
 
 type EnrollmentReceipt struct {
@@ -230,6 +231,9 @@ func (m Manifest) Validate(e Enrollment, now time.Time) error {
 	}
 	if m.DeliverCandidate != (e.Delivery != nil) || m.DeliverCandidate && (m.ExecuteWorker || m.DelaySeconds != 0) {
 		return Reject(CodeInvalid, "candidate delivery requires its exact enrolled route and no fixture execution")
+	}
+	if m.RequireClarification && !m.DeliverCandidate {
+		return Reject(CodeInvalid, "clarification requires enrolled candidate delivery")
 	}
 	if m.SourceURI != "" && !validURI(m.SourceURI) {
 		return Reject(CodeInvalid, "source_uri must be a bounded absolute URI without credentials")

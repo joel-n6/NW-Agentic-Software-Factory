@@ -30,6 +30,7 @@ class DeliveryFixture:
         self.environment = {name: os.environ[name] for name in ("HOME", "PATH")}
         self.decisions = []
         self.notes = {}
+        self.clarification = None
         self.statuses = []
 
     def invoke(self, command):
@@ -40,7 +41,7 @@ class DeliveryFixture:
                        "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_NO_REPLACE_OBJECTS": "1"}
         return self.run("git", "-c", "core.hooksPath=/dev/null", *args, env=environment)
 
-    def start(self, *, target_name="a", project_mode="shared", start_temporal=True):
+    def start(self, *, target_name="a", project_mode="shared", start_temporal=True, require_clarification=False):
         work, cfg, save, run = self.work, self.cfg, self.save, self.run
         for name in ("plans", "candidates"):
             (work / name).mkdir(mode=0o700)
@@ -103,6 +104,8 @@ class DeliveryFixture:
         m = json.loads((fixtures / f"manifest-{target_name}.json").read_text())
         m.update(scope=scope, base_revision=base, delay_seconds=0, deliver_candidate=True,
                  message="Clamp integer percentages to the inclusive public range 0 to 100.")
+        if require_clarification:
+            m["require_clarification"] = True
         self.manifest = save(work / "manifest.json", m)
         self.receipt = work / "receipt.json"
         self.socket = work / "owner.sock"
@@ -177,6 +180,46 @@ class DeliveryFixture:
         self.decisions.append({"action": action, "decision_id": value["decision_id"],
                                "candidate": value["candidate_revision"], "accepted": not expected_error})
 
+    def clarify(self, progress):
+        question = progress["clarification_question"]
+        identity = progress["clarification_question_sha256"]
+        assert question["candidate_revision"] == progress["receipt"]["candidate_revision"]
+        assert question["review_sha256"] == progress["receipt"]["evidence_sha256"]
+        assert digest(canonical(question)) == identity
+        call_args = ("--socket", self.socket, "--manifest", self.manifest, "--run-id", question["run"]["run_id"])
+        actual = json.loads(self.run(self.bin, "operator", "status", *call_args))["delivery"]
+        assert actual == progress
+        self.decide(progress, "approve", expected_error=True, identity="unresolved-clarification",
+                    note="Synthetic negative test: no handoff before clarification.")
+        old = self.poller
+        self.stop_poller()
+        self.start_poller()
+        assert old != self.poller and self.await_status("WAITING_CLARIFICATION", "review-input", question["attempt"]) == progress
+        note = "Synthetic owner clarification: 0 and 100 are inclusive; continue this exact read-only candidate."
+        active = {"reply_id": "clarify-clamp", "action": "continue-current-candidate", "question_sha256": identity}
+        def reply(value, text, expected, args=call_args):
+            submission = self.save(self.work / "operator-clarification.json", {"reply": value, "notes": text})
+            try:
+                result = json.loads(self.run(self.bin, "operator", "clarify", *args, "--reply", submission))
+            except subprocess.CalledProcessError as error:
+                assert expected and json.loads(error.stderr)["code"] == expected, error.stderr
+                return None
+            assert not expected
+            return result
+        reply({**active, "question_sha256": "f" * 64}, note, "conflict")
+        reply({**active, "action": "replace-approved-task"}, note, "invalid")
+        reply(active, note, "conflict", (*call_args[:-1], "foreign-child"))
+        advanced = reply(active, note, "")
+        assert advanced["delivery"]["state"] == "WAITING_DECISION"
+        accepted = advanced["delivery"]["clarifications"][0]
+        assert accepted["question"] == question and accepted["reply"]["notes_sha256"] == digest(note.encode())
+        assert accepted["owner_uid"] == os.geteuid() and "notes" not in accepted
+        assert reply(active, note, "")["delivery"] == advanced["delivery"]
+        reply(active, "Synthetic altered reply.", "conflict")
+        reply({**active, "reply_id": "late-new-id"}, note, "conflict")
+        self.clarification = (accepted, note, active)
+        return advanced["delivery"]
+
     def stop_poller(self):
         self.poller.terminate()
         self.poller.wait(timeout=15)
@@ -222,6 +265,20 @@ class DeliveryFixture:
         notes = [r["findings"].encode() for r in records.values()]
         accepted = [records[identity]["decision"]["findings_sha256"].encode() for identity in self.notes]
 
+        owner_files = list(self.evidence.glob("*/clarification-*/evidence.json"))
+        if self.clarification is not None:
+            clarification, note, _ = self.clarification
+            assert len(owner_files) == 1
+            info = owner_files[0].stat()
+            assert info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == 0o600
+            body = owner_files[0].read_bytes()
+            record = json.loads(body)
+            assert record["owner_uid"] == clarification["owner_uid"] and record["submission"]["notes"] == note
+            assert digest(body) == clarification["record_sha256"] and record["question"] == clarification["question"]
+            notes.append(note.encode())
+            accepted.append(clarification["reply"]["notes_sha256"].encode())
+        else:
+            assert not owner_files
         run = self.admitted["run"]
         history = self.run("temporal", "--address", self.endpoint, "workflow", "show",
                            "--workflow-id", run["workflow_id"], "--run-id", run["run_id"], "--output", "json")
@@ -273,6 +330,15 @@ class DeliveryFixture:
         exported = self.invoke("evidence")
         assert exported["delivery"] == final and exported["run"] == self.admitted["run"]
         assert exported["delivery"]["receipt"]["review_input"] == p["receipt"]["review_input"]
+        if self.clarification is not None:
+            saved, note, action = self.clarification
+            assert exported["delivery"]["clarifications"] == [saved]
+            replay = self.save(self.work / "reply-after-handoff.json", {"reply": action, "notes": note})
+            confirmed = json.loads(self.run(self.bin, "operator", "clarify", "--socket", self.socket, "--manifest", self.manifest,
+                                            "--run-id", final["call"]["run"]["run_id"], "--reply", replay))
+            assert confirmed["delivery"] == final and confirmed["delivery"]["clarifications"] == [saved]
+        else:
+            assert "clarifications" not in exported["delivery"]
         assert len(pool["reservations"]) == 2
         owner = self.verify_owner_records(attempts)
         return {"admitted": self.admitted, "stages": self.statuses, "decisions": self.decisions, "handoff": exported,
@@ -351,7 +417,7 @@ class DeliveryFixture:
     def exercise(self, builder, read_pool, guest):
         self.guest = guest
         try:
-            results = [builder(self.start())]
+            results = [builder(self.start(require_clarification=True))]
             failed = self.await_status("WAITING_DECISION", "verify", 1)
             assert failed["receipt"]["outcome"] == "rejected"
             self.statuses.append(failed)
@@ -363,7 +429,8 @@ class DeliveryFixture:
             self.decide(failed, "request-changes",
                         note="Synthetic repair review: the initial percent.py result returned 99 for an input above 100.")
             results.append(builder(self.await_status("RUNNING", "build", 2)))
-            review = self.await_status("WAITING_DECISION", "review-input", 2)
+            pending = self.await_status("WAITING_CLARIFICATION", "review-input", 2)
+            review = self.clarify(pending)
             assert review["receipt"]["candidate_revision"] != failed["receipt"]["candidate_revision"]
             self.statuses.append(review)
             self.decide(failed, "request-changes",
