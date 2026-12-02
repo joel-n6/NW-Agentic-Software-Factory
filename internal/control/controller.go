@@ -32,8 +32,8 @@ type Controller struct {
 	now         func() time.Time
 }
 
-// Open is limited to a trusted operator's loopback evaluation server. Remote
-// authentication, socket authorization and persistent deployments belong to F11.
+// Open uses the trusted operator's loopback evaluation server. Its TCP
+// administration stays within that trust boundary even with an operator socket.
 func Open(ctx context.Context, e contracts.Enrollment) (*Controller, error) {
 	if err := ValidateLocal(ctx, e); err != nil {
 		return nil, err
@@ -443,10 +443,49 @@ func (c *Controller) readProcess(ctx context.Context, input contracts.FixtureInp
 // SignalProcess targets only the verified child's first run. A signal confirms
 // a durable request, while the returned status may still await worker proof.
 func (c *Controller) SignalProcess(ctx context.Context, r contracts.EnrollmentReceipt, m contracts.Manifest, stop bool) (contracts.Admission, error) {
+	return c.signalProcess(ctx, r, m, "", stop)
+}
+
+// VerifyOperatorReceipt checks existing admission lineage without bootstrapping it.
+func (c *Controller) VerifyOperatorReceipt(ctx context.Context, r contracts.EnrollmentReceipt) error {
+	if err := c.checkReceipt(r, false); err != nil {
+		return err
+	}
+	_, err := c.verifyEnrollment(ctx, r)
+	return err
+}
+
+// OperatorStatus verifies that the readback is the requested first child run.
+func (c *Controller) OperatorStatus(ctx context.Context, r contracts.EnrollmentReceipt, m contracts.Manifest, runID string) (contracts.Admission, error) {
+	a, err := c.Status(ctx, r, m)
+	if err != nil {
+		return contracts.Admission{}, err
+	}
+	if runID == "" || a.Run.RunID != runID {
+		return contracts.Admission{}, contracts.Reject(contracts.CodeConflict, "operator targets a different child run")
+	}
+	return a, nil
+}
+
+// SignalOperatorProcess accepts only a nonempty pinned child run.
+func (c *Controller) SignalOperatorProcess(ctx context.Context, r contracts.EnrollmentReceipt, m contracts.Manifest, runID string, stop bool) (contracts.Admission, error) {
+	if runID == "" {
+		return contracts.Admission{}, contracts.Reject(contracts.CodeInvalid, "operator signal requires an exact child run")
+	}
+	return c.signalProcess(ctx, r, m, runID, stop)
+}
+
+func (c *Controller) signalProcess(ctx context.Context, r contracts.EnrollmentReceipt, m contracts.Manifest, expectedRun string, stop bool) (contracts.Admission, error) {
 	if !m.ExecuteWorker {
 		return contracts.Admission{}, contracts.Reject(contracts.CodeInvalid, "task has no admitted worker process")
 	}
-	a, err := c.Status(ctx, r, m)
+	status := c.Status
+	if expectedRun != "" {
+		status = func(ctx context.Context, r contracts.EnrollmentReceipt, m contracts.Manifest) (contracts.Admission, error) {
+			return c.OperatorStatus(ctx, r, m, expectedRun)
+		}
+	}
+	a, err := status(ctx, r, m)
 	if err != nil {
 		return a, err
 	}
@@ -464,7 +503,7 @@ func (c *Controller) SignalProcess(ctx context.Context, r contracts.EnrollmentRe
 	if err := c.client.SignalWorkflow(ctx, a.Run.WorkflowID, a.Run.RunID, signal, a.RequestDigest); err != nil {
 		return a, lineageError(err)
 	}
-	return c.Status(ctx, r, m)
+	return status(ctx, r, m)
 }
 
 func (c *Controller) Evidence(ctx context.Context, r contracts.EnrollmentReceipt, m contracts.Manifest) (contracts.EvidenceDocument, error) {

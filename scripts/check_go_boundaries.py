@@ -17,6 +17,7 @@ WORKER = f"{MODULE}/internal/worker"
 CANDIDATE = f"{MODULE}/internal/candidate"
 LIMA = f"{MODULE}/internal/adapters/lima"
 SPEND = f"{MODULE}/internal/spend"
+OPERATOR = f"{MODULE}/internal/operator"
 
 # Explicit allowlists prevent an accidental dependency on an SDK, process,
 # filesystem, or networking package. Time types and durations are allowed.
@@ -63,9 +64,15 @@ SPEND_IMPORTS = CONTRACT_IMPORTS | {
     CONTRACTS, JSONINPUT, WORKER, "context", "crypto/rand", "crypto/subtle", "encoding/base64",
     "encoding/json/jsontext", "io", "io/fs", "mime", "net/http", "os", "path/filepath", "sync", "syscall", "golang.org/x/sys/unix",
 }
+OPERATOR_IMPORTS = CONTRACT_IMPORTS | {
+    CONTRACTS, JSONINPUT, "context", "io", "net", "net/http", "os", "path/filepath",
+    "runtime", "syscall", "golang.org/x/sys/unix",
+}
 
 
 def allowed_imports(package):
+    if package == OPERATOR or package.startswith(f"{OPERATOR}/"):
+        return OPERATOR_IMPORTS
     if package == LAUNCH_POLICY:
         return {CONTRACTS, LIMA, POLICY, PROFILES, "context", "time"}
     if package == CONTRACTS or package.startswith(f"{CONTRACTS}/"):
