@@ -308,7 +308,7 @@ func (t transport) operation(ctx context.Context, operation string, launch contr
 		args = append(args, t.nativeProfile)
 	}
 	if p := request.Prepared; p != nil {
-		if p.SubjectRevision != fixtureSubject {
+		if _, ok := preparedFixtures[p.SubjectRevision]; !ok {
 			return contracts.RunnerObservation{}, contracts.Reject(contracts.CodeConflict, "prepared launch requires the pinned synthetic revision")
 		}
 		args = append(args, p.ManifestSHA256, p.SubjectRevision, p.ConfigSHA256)
