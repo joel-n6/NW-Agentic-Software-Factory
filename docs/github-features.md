@@ -4,7 +4,7 @@ This public repository uses GitHub's free security, review and community feature
 
 ## Main branch and pull requests
 
-The `main` ruleset requires a pull request, passing trusted GitHub Actions checks, an up-to-date branch and resolved review conversations. It blocks branch deletion and force pushes and has no bypass actors. Administrators follow the same contribution path; changing an administrative setting is not an ordinary merge procedure. Publish work on a topic branch, open a PR, inspect its exact candidate and checks, and merge through GitHub.
+The `main` ruleset requires a pull request, passing trusted GitHub Actions checks, an up-to-date branch and resolved review conversations. It blocks branch deletion and force pushes and has no bypass actors. The [versioned ruleset](../.github/rulesets/main.json) records the intended configuration; editing it does not automatically change GitHub's active settings. Administrators follow the same contribution path; changing an administrative setting is not an ordinary merge procedure. Publish work on a topic branch, open a PR, inspect its exact candidate and checks, and merge through GitHub.
 
 Require the observed `check` documentation/test context and `Dependency review` context after their setup PR succeeds. Bind them to the GitHub Actions integration. Do not add an unobserved, renamed or selectively skipped check to the ruleset: a missing required check can block every contribution. Workflow changes must keep the required contexts available for all PRs to `main`, including forks. Required checks and branch protection do not prove a workflow change is trustworthy; maintainers review it before merge.
 
