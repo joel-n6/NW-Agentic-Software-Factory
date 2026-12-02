@@ -15,6 +15,7 @@ import (
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/jsoninput"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/worker"
 )
 
 // ReviewWindow leaves time for gateway response delivery inside Agentgateway's
@@ -24,8 +25,9 @@ const ReviewWindow = 1200 * time.Millisecond
 // PendingEnrollment is the trusted launch and budget configuration. Request
 // fingerprint fields in Terms are unset until the owner reviews one callback.
 type PendingEnrollment struct {
-	HostRouteSHA256 string `json:"host_route_sha256"`
-	Terms           Grant  `json:"terms"`
+	HostRouteSHA256 string                 `json:"host_route_sha256"`
+	Worker          worker.DispatchBinding `json:"worker"`
+	Terms           Grant                  `json:"terms"`
 }
 
 func LoadPendingEnrollment(path string) (PendingEnrollment, error) {
@@ -39,6 +41,9 @@ func LoadPendingEnrollment(path string) (PendingEnrollment, error) {
 func (e PendingEnrollment) validate() error {
 	if !contracts.IsDigest(e.HostRouteSHA256) || e.Terms.RequestBytes != 0 || e.Terms.RequestSHA256 != "" {
 		return errors.New("pending review requires an exact host route and unset request fingerprint")
+	}
+	if err := e.Worker.Validate(); err != nil {
+		return err
 	}
 	return e.Terms.validateTerms()
 }
@@ -119,6 +124,9 @@ func NewPendingAuthorizer(ctx context.Context, path string, enrollment PendingEn
 	if window <= 0 || window > ReviewWindow {
 		return nil, errors.New("pending approval window is outside the supported bound")
 	}
+	if id, err := worker.JournalID(enrollment.Worker.StateRoot); err != nil || id != enrollment.Worker.JournalSHA256 {
+		return nil, errors.New("cannot verify the approved worker journal for pending dispatch")
+	}
 	ctx, stop := context.WithTimeout(ctx, reservationTimeout)
 	defer stop()
 	if err := withLedger(ctx, path, enrollment.Terms.Pool, func(*os.Root, ledger, int64) error { return nil }); err != nil {
@@ -175,7 +183,7 @@ func (a *PendingAuthorizer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		LaunchSHA256: launchDigest, CredentialSHA256: grant.CredentialSHA256,
 		ReviewSHA256: reviewDigest, ExpiresAt: request.ExpiresAt,
 	}
-	if err := fence.record(ctx, a.path, grant.Pool); err != nil {
+	if err := a.withWorker(ctx, func() error { return fence.record(ctx, a.path, grant.Pool) }); err != nil {
 		writeDecision(w, ctx, err, "")
 		return
 	}
@@ -204,9 +212,24 @@ func (a *PendingAuthorizer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Review PendingRequest
 	}{Grant: grant, Review: request})
 	if err == nil {
-		err = grant.reserve(ctx, a.path, time.Now, launchDigest, grantDigest, &fence)
+		err = a.withWorker(ctx, func() error {
+			return grant.reserve(ctx, a.path, time.Now, launchDigest, grantDigest, &fence)
+		})
 	}
 	writeDecision(w, ctx, err, request.CallbackID)
+}
+
+func (a *PendingAuthorizer) withWorker(ctx context.Context, admit func() error) error {
+	terms := a.enrollment.Terms
+	err := a.enrollment.Worker.WithDispatch(ctx, terms.Launch, terms.ExpiresAt, admit)
+	var failure *contracts.Error
+	if errors.As(err, &failure) && failure.Code == contracts.CodeConflict {
+		return ErrConsumed
+	}
+	if err != nil && !errors.Is(err, ErrConsumed) && !errors.Is(err, ErrExhausted) {
+		return ErrUnavailable
+	}
+	return err
 }
 
 // ReviewHandler requires filesystem-scoped operator authority. Raw bytes are
