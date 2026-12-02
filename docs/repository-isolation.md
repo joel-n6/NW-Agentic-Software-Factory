@@ -79,6 +79,14 @@ workspace mounts and observes each worker's own ordinary home and cache
 writes. Each worker's mounted preflight reads its own writes and refuses the
 backing path under the masked journal. The receipts confirm the effective
 shell, extension, hook and MCP settings and their own terminal stop proofs.
+Run the same check with `--probe-peer` for named ordinary read attempts inside
+both live worker units. That option builds a temporary test-only worker
+with an added preflight probe, preserving the normal runner's sandbox and
+mounts. The driver confirms the exact peer files exist before releasing each
+probe. In both project layouts the owner reads its own fixture contents,
+and the peer open is denied for the checkout marker, Git HEAD, home cache
+and harness cache. Both units then complete normally with stop proof.
+
 The harness enables no brokered tools in this profile. General writable native
 execution, publication, shared-service access and live provider qualification
 continue under their respective issues.
@@ -107,6 +115,18 @@ approval, verifier enrollment and owner decision material were refused.
 Both original checkouts stayed unchanged, and each builder used one
 synthetic upstream response. [Installed delivery reproduction](delivery-fixture.md#reproduce-repository-isolation)
 
+Installed export was exercised through the normal CLI and owner sockets with
+Temporal and the synthetic worker in both project layouts. A matching manifest
+and exact run return the scoped redacted record after evidence verification.
+Swapped manifests and run IDs fail, even with colliding task and submission
+IDs. Partial runs and damaged evidence fail. The separate delivery restore test
+distinguishes a recorded bundle hash from observed bundle availability.
+[Operator export](operator.md#export-redacted-evidence)
+
+```sh
+go test -tags integration -run '^TestInstalledRedactedExportPair$' -count=1 -v ./test/integration
+```
+
 The standalone development fixture can still produce private candidates and
 local evidence. Beads and Dolt intake remains read-only. GitHub publication
 and tracker writes each require a verified external resource identity and a
@@ -123,4 +143,8 @@ separate grant.
 | Release transition | Build the artifact from that same observed merged revision and record provenance/checksum. It passes the fixed suite, compatible upgrade/rollback and post-activation smoke. Record old/new artifact/configuration identity and state compatibility. |
 | Second-target readiness | An independently reviewed qualification record links passing supported scope with no unresolved blocking findings. Then validate the second target's own profile. A task count, documentation merge or claimed success does not establish readiness. |
 
-F26/F27 are planned work, not passed gates. MCP and shared gateways, direct access, remote hosts, Beads write modes and extra providers need their own evidence when selected. The first live model route follows [ADR-0011](adr/0011-gateway-first-live-qualification.md). [ADR-0010](adr/0010-lean-release-and-community-planning.md) and the revised plan apply the release simplification: alpha stops at draft/handoff, human protected merge can satisfy F27, and automatic merge is an independent extension.
+F26 is qualified for one installation on the tested macOS arm64 host with the
+pinned Lima Linux profile, synthetic effects, and the local owner socket.
+F27 still requires the protected self-development and release transition.
+MCP and shared gateways, direct access, remote hosts, Beads write modes and
+extra providers need their own evidence when selected. The first live model route follows [ADR-0011](adr/0011-gateway-first-live-qualification.md). [ADR-0010](adr/0010-lean-release-and-community-planning.md) and the revised plan apply the release simplification: alpha stops at draft/handoff, human protected merge can satisfy F27, and automatic merge is an independent extension.

@@ -26,6 +26,7 @@ const (
 	Cancel       = "cancel"
 	Reconcile    = "reconcile"
 	Clarify      = "clarify"
+	Export       = "export"
 )
 
 // Request targets an existing admitted child. The connection selects the
@@ -44,7 +45,7 @@ func (r Request) Validate() error {
 		return contracts.Reject(contracts.CodeInvalid, "operator request requires an exact child run")
 	}
 	switch r.Operation {
-	case Status, Cancel, Reconcile:
+	case Status, Cancel, Reconcile, Export:
 		if r.Review != nil || r.Clarification != nil {
 			return contracts.Reject(contracts.CodeInvalid, "unexpected review on a lifecycle operation")
 		}
@@ -73,6 +74,7 @@ type response struct {
 	SchemaVersion int                         `json:"schema_version"`
 	Admission     *contracts.Admission        `json:"admission,omitempty"`
 	Work          *contracts.OperatorWorkPage `json:"work,omitempty"`
+	Evidence      *contracts.EvidenceExport   `json:"evidence,omitempty"`
 	Error         *failure                    `json:"error,omitempty"`
 }
 
@@ -85,8 +87,11 @@ type failure struct {
 // The client cannot supply this value in its request.
 type Handler func(context.Context, uint32, Request) (contracts.Admission, error)
 
-// ListHandler projects admissions from the server's configured enrollment.
-type ListHandler func(context.Context, string) (contracts.OperatorWorkPage, error)
+// ViewHandlers provide read-only views from the server's configured enrollment.
+type ViewHandlers struct {
+	List   func(context.Context, string) (contracts.OperatorWorkPage, error)
+	Export func(context.Context, Request) (contracts.EvidenceExport, error)
+}
 
 type peerKey struct{}
 
@@ -95,14 +100,14 @@ type peer struct {
 	valid bool
 }
 
-func handle(owner uint32, operation Handler, list ListHandler) http.Handler {
+func handle(owner uint32, operation Handler, views ViewHandlers) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p, _ := r.Context().Value(peerKey{}).(peer)
 		if !p.valid || p.uid != owner {
 			writeResponse(w, http.StatusForbidden, nil, &failure{"forbidden", "operator socket requires its owner"})
 			return
 		}
-		if r.Method != http.MethodPost || (r.RequestURI != endpoint && (r.RequestURI != listEndpoint || list == nil)) || r.Header.Get("Content-Type") != "application/json" ||
+		if r.Method != http.MethodPost || (r.RequestURI != endpoint && (r.RequestURI != listEndpoint || views.List == nil)) || r.Header.Get("Content-Type") != "application/json" ||
 			r.Header.Get("Content-Encoding") != "" || r.ContentLength > maxWire {
 			writeResponse(w, http.StatusBadRequest, nil, &failure{contracts.CodeInvalid, "unsupported operator request"})
 			return
@@ -120,7 +125,7 @@ func handle(owner uint32, operation Handler, list ListHandler) http.Handler {
 				writeResponse(w, http.StatusBadRequest, nil, &failure{contracts.CodeInvalid, "invalid operator work request"})
 				return
 			}
-			page, err := list(ctx, view.After)
+			page, err := views.List(ctx, view.After)
 			if err != nil {
 				writeResponse(w, http.StatusConflict, nil, safeFailure(err))
 				return
@@ -131,6 +136,23 @@ func handle(owner uint32, operation Handler, list ListHandler) http.Handler {
 		var request Request
 		if jsoninput.Decode(data, &request) != nil || request.Validate() != nil {
 			writeResponse(w, http.StatusBadRequest, nil, &failure{contracts.CodeInvalid, "invalid bounded operator request"})
+			return
+		}
+		if request.Operation == Export {
+			if views.Export == nil {
+				writeResponse(w, http.StatusBadRequest, nil, &failure{contracts.CodeInvalid, "operator export is unavailable"})
+				return
+			}
+			exported, err := views.Export(ctx, request)
+			if err != nil {
+				writeResponse(w, http.StatusConflict, nil, safeFailure(err))
+				return
+			}
+			if !exported.CheckFor(request.Manifest, request.RunID) {
+				writeResponse(w, http.StatusInternalServerError, nil, &failure{contracts.CodeEvidenceLost, "operator export identities are unavailable"})
+				return
+			}
+			writeValue(w, http.StatusOK, response{SchemaVersion: contracts.Version, Evidence: &exported})
 			return
 		}
 		value, err := operation(ctx, p.uid, request)
@@ -190,7 +212,7 @@ func Call(ctx context.Context, socket string, action Request) (contracts.Admissi
 	if err != nil {
 		return contracts.Admission{}, err
 	}
-	if result.Admission == nil || result.Work != nil || result.Admission.Run.RunID != action.RunID ||
+	if result.Admission == nil || result.Work != nil || result.Evidence != nil || result.Admission.Run.RunID != action.RunID ||
 		result.Admission.SchemaVersion != contracts.Version || result.Admission.Scope != action.Manifest.Scope ||
 		result.Admission.EpochID != action.Manifest.EpochID || result.Admission.TaskID != action.Manifest.TaskID ||
 		result.Admission.SubmissionID != action.Manifest.SubmissionID || result.Admission.RequestDigest != digest ||
@@ -209,10 +231,28 @@ func List(ctx context.Context, socket, after string) (contracts.OperatorWorkPage
 	if err != nil {
 		return contracts.OperatorWorkPage{}, err
 	}
-	if result.Admission != nil || result.Work == nil || !result.Work.CheckCursor(after) {
+	if result.Admission != nil || result.Evidence != nil || result.Work == nil || !result.Work.CheckCursor(after) {
 		return contracts.OperatorWorkPage{}, contracts.Reject(contracts.CodeUnknown, "invalid operator work page")
 	}
 	return *result.Work, nil
+}
+
+// CallExport reads a checked, redacted evidence summary of one exact child.
+func CallExport(ctx context.Context, socket string, action Request) (contracts.EvidenceExport, error) {
+	if action.Operation != Export {
+		return contracts.EvidenceExport{}, contracts.Reject(contracts.CodeInvalid, "operator request is not an export")
+	}
+	if err := action.Validate(); err != nil {
+		return contracts.EvidenceExport{}, err
+	}
+	result, err := exchange(ctx, socket, endpoint, action)
+	if err != nil {
+		return contracts.EvidenceExport{}, err
+	}
+	if result.Admission != nil || result.Work != nil || result.Evidence == nil || !result.Evidence.CheckFor(action.Manifest, action.RunID) {
+		return contracts.EvidenceExport{}, contracts.Reject(contracts.CodeUnknown, "operator export did not match the requested child")
+	}
+	return *result.Evidence, nil
 }
 
 func exchange(ctx context.Context, socket, route string, action any) (response, error) {
@@ -254,7 +294,7 @@ func exchange(ctx context.Context, socket, route string, action any) (response, 
 	if err != nil || len(body) > maxWire || jsoninput.Decode(body, &result) != nil || result.SchemaVersion != contracts.Version {
 		return response{}, contracts.Reject(contracts.CodeUnknown, "invalid operator response")
 	}
-	if out.StatusCode != http.StatusOK && result.Admission == nil && result.Work == nil && result.Error != nil {
+	if out.StatusCode != http.StatusOK && result.Admission == nil && result.Work == nil && result.Evidence == nil && result.Error != nil {
 		return response{}, contracts.Reject(result.Error.Code, result.Error.Message)
 	}
 	if out.StatusCode != http.StatusOK || result.Error != nil {

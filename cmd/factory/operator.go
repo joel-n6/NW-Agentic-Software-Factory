@@ -16,7 +16,7 @@ import (
 func operatorCommand(ctx context.Context, args []string, help io.Writer) (any, error) {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
 		fmt.Fprintln(help, "Usage: factory operator list --socket ABS [--after SUBMISSION_ID]")
-		fmt.Fprintln(help, "       factory operator <status|cancel|reconcile|clarify|approve|request-changes> --socket ABS --manifest FILE --run-id CHILD_RUN_ID")
+		fmt.Fprintln(help, "       factory operator <status|cancel|reconcile|clarify|approve|request-changes|export> --socket ABS --manifest FILE --run-id CHILD_RUN_ID")
 		return nil, flag.ErrHelp
 	}
 	if args[0] == "list" {
@@ -71,6 +71,9 @@ func operatorCommand(ctx context.Context, args []string, help io.Writer) (any, e
 			reply.Reply.NotesSHA256 = contracts.SHA256([]byte(reply.Notes))
 		}
 		request.Clarification = &reply
+	}
+	if request.Operation == operator.Export {
+		return operator.CallExport(ctx, socket, request)
 	}
 	return operator.Call(ctx, socket, request)
 }

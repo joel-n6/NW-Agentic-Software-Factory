@@ -6,7 +6,7 @@ Decision authority: Joel Nelson approved one installation-wide ownership registr
 
 ## Context
 
-[ADR-0009](0009-isolated-repositories-and-factory-first.md) calls for one writable owner for each target in an installation. The native fixture pins a checkout and commit per enrollment. Its bootstrap evidence and Temporal workflow IDs are scoped to that enrollment. Two reviewed fixture configurations with distinct scopes and evidence roots can therefore enroll the same local Git common directory. Workers keep candidate writes in private attempt workspaces. The optional Beads/Dolt profile reads only, and the fixture has no external publication or tracker-write entry point.
+[ADR-0009](0009-isolated-repositories-and-factory-first.md) calls for one writable owner for each target in an installation. The native fixture pins a checkout and commit per enrollment. Its bootstrap evidence and Temporal workflow IDs are scoped to that enrollment. The original fixture allowed two reviewed configurations with distinct scopes and evidence roots to enroll the same local Git common directory. Workers keep candidate writes in private attempt workspaces. The optional Beads/Dolt profile reads only, and the fixture has no external publication or tracker-write entry point.
 
 ## Decision
 
@@ -26,6 +26,6 @@ The installer and all writable entry points need the same trusted configuration.
 
 ## Evidence and revisit conditions
 
-On the current fixture, two independent CLI processes enrolled a synthetic checkout and a symlink to that checkout under separate project scopes and separate evidence roots. Both receipts were active. Exact replays returned their original run IDs after restarting the disposable Temporal server. The source Git head and worktree stayed unchanged. This demonstrates the missing guard described in [F26](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/47).
+Before installation-wide ownership, two independent CLI processes enrolled a synthetic checkout and a symlink to that checkout under separate project scopes and separate evidence roots. Both receipts were active. Exact replays returned their original run IDs after restarting the disposable Temporal server. The source Git head and worktree stayed unchanged. This demonstrated the ownership gap tracked in [F26](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/47).
 
-Before enabling writable enrollments, repeat with the installed guard. Require one owner, one conflict before any second dispatch, and exact owner replay after restart. Also check linked worktrees, independent Git stores with identical histories, and missing or mismatched registry state. Revisit the storage choice if a later supported deployment runs multiple trusted controller hosts. [Repository isolation](../repository-isolation.md) · [Implementation plan](../implementation-plan.md)
+The installed regression raced linked worktrees. One owner enrolled, the competing scope received a conflict before dispatch, and replay returned the original run after restart. Independent Git stores with the same history enrolled separately. Missing registry state or a registry that disagrees with the retained witness blocks further admission. Revisit the storage choice if a later supported deployment runs multiple trusted controller hosts. [Repository isolation](../repository-isolation.md) · [Implementation plan](../implementation-plan.md)
