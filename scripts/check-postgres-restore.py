@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""Cold PostgreSQL restore drill for synthetic admissions or a completed delivery."""
+"""Cold PostgreSQL restore drill for synthetic admissions, handoffs or pending review."""
 
 import argparse
+import base64
 from contextlib import ExitStack
 import hashlib
 import json
 import os
 from pathlib import Path
 import platform
+import runpy
 import secrets
 import shutil
 import signal
@@ -243,6 +245,124 @@ class Lab:
         return self.cli("workflow", "show", "--workflow-id", receipt["workflow_id"],
                         "--run-id", receipt["run_id"], "--output", "json").stdout
 
+    def rehearsal_pending(self, args):
+        probe = runpy.run_path(str(Path(__file__).with_name("check-supervised-gateway.py")))
+        preview = self.root / "preview.json"
+        fixture = (args.pending_lima_home, args.pending_gateway_bin)
+        result = probe["check"](*fixture, text_only=True, projected_sha="preview", preview_export=str(preview))
+        projection = result["results"][0]["projected_request"]["reviewed_semantic_sha256"]
+        self.prepare(args)
+        self.start_temporal()
+        self.cli("operator", "namespace", "create", "--namespace", "default", "--retention", "72h")
+        result = probe["check"](*fixture, text_only=True, projected_sha=projection, delivery_check=True,
+                                paired_delivery="separate", installed=True, postgres=self)
+        require(result["synthetic_only"] and result["delivery"]["installed_ownership"], "expected one installed synthetic pair")
+        return {"versions": {"server": SERVER, "cli": CLI, "postgres": POSTGRES},
+                "installed_pending_review": result["delivery"]["physical_pending_recovery"]}
+
+    def recover_pending(self, primary, peer, read_pool):
+        flows = (primary, peer)
+        receipts = [json.loads(flow.receipt.read_bytes()) for flow in flows]
+        saved = [flow.invoke("status") for flow in flows]
+        require(receipts[0]["installation_id"] == receipts[1]["installation_id"] and
+                receipts[0]["installation_id"] and saved[0]["state"] == "WAITING_DECISION" and
+                saved[0]["delivery"]["call"].get("decision") is None and saved[1]["state"] == "SUCCEEDED" and
+                saved[0]["scope"]["project_id"] != saved[1]["scope"]["project_id"],
+                "expected an installed pending decision beside a completed peer")
+        parents = [{k: r[k] for k in ("workflow_id", "run_id")} for r in receipts]
+        children = [a["run"] for a in saved]
+        for flow in flows:
+            flow.stop_poller()
+        histories = [self.parent_history(ref) for ref in (*parents, *children)]
+        ledger = read_pool()
+        journal = self.worker_receipts(primary)
+        require(len(ledger["reservations"]) == 2 and len(journal) == 4, "expected two preserved reservations and four worker receipts")
+        self.snapshot("pending-with-completed-peer")
+
+        self.restore("before-paired-admissions")
+        before = [self.parent_history(ref) for ref in parents]
+        for child in children:
+            missing = self.run(self.root / "temporal", "--disable-config-env", "--disable-config-file",
+                               "--address", self.address, "workflow", "show", "--workflow-id", child["workflow_id"],
+                               "--run-id", child["run_id"], "--output", "json", check=False)
+            require(missing.returncode != 0 and not missing.stdout and b"not found" in missing.stderr.lower(),
+                    "older copy did not report an original child missing")
+        require(set(self.processes) == {"postgres", "temporal"} and
+                before == [self.parent_history(ref) for ref in parents] and
+                ledger == read_pool() and journal == self.worker_receipts(primary),
+                "older-copy refusal started effects or changed the retained records")
+
+        self.restore("pending-with-completed-peer")
+        require(set(self.processes) == {"postgres", "temporal"} and
+                histories == [self.parent_history(ref) for ref in (*parents, *children)],
+                "restored installed histories differ before polling")
+        checkpoint = self.root / "pending-peer-checkpoint.json"
+        checkpoint.write_text(json.dumps(saved[1]))
+        peer_result = self.run(peer.bin, "restore-check", *peer.args, "--checkpoint", checkpoint,
+                               "--candidate-root", peer.work / "candidates")
+        require(json.loads(peer_result.stdout) == saved[1], "completed peer did not pass cold bundle readback")
+        for flow in flows:
+            flow.start_poller()
+        for flow, expected in zip(flows, saved):
+            current = flow.run(flow.bin, "operator", "status", "--socket", flow.socket, "--manifest", flow.manifest,
+                               "--run-id", expected["run"]["run_id"])
+            require(json.loads(current) == expected, "owner readback differs from the saved installed run")
+        primary.decide(saved[0]["delivery"], "approve", expected_error=True, identity="foreign-after-restore",
+                       note="Synthetic negative check after PostgreSQL restart.",
+                       foreign_receipt=saved[1]["delivery"]["receipt"])
+        require(primary.invoke("status") == saved[0], "foreign review moved the recovered pending run")
+        require(ledger == read_pool() and journal == self.worker_receipts(primary),
+                "reattachment changed launch receipts or reservations")
+        return parents, children, saved, histories, ledger, journal
+
+    @staticmethod
+    def worker_receipts(flow):
+        root = Path(flow.cfg["state_root"])
+        receipts = {}
+        for path in root.glob("*/receipt.json"):
+            body = path.read_bytes()
+            receipt = json.loads(body)
+            require(not receipt["lease_occupied"] and receipt["observation"]["stop_proof"] ==
+                    {"unit_absent": True, "cgroup_absent": True, "start_fenced": True},
+                    "pending-review checkpoint has an unconfirmed worker stop")
+            receipts[path.parent.name] = hashlib.sha256(body).hexdigest()
+        return receipts
+
+    @staticmethod
+    def activities(history):
+        events = json.loads(history)["events"]
+        return [event for event in events if "activitytaskscheduled" in
+                event.get("eventType", "").lower().replace("_", "")]
+
+    def confirm_pending(self, primary, peer, read_pool, checkpoint):
+        parents, children, saved, histories, ledger, journal = checkpoint
+        finished = primary.invoke("status")
+        require(finished["state"] == "SUCCEEDED" and finished["run"] == children[0] and
+                finished["delivery"]["receipt"]["review_input"] == saved[0]["delivery"]["receipt"]["review_input"],
+                "owner continuation did not finish the original reviewed candidate")
+        require(peer.invoke("status") == saved[1] and
+                histories[1] == self.parent_history(parents[1]) and histories[3] == self.parent_history(children[1]),
+                "completed peer ran new work after restore")
+        completed = self.activities(histories[2])
+        resumed = self.activities(self.parent_history(children[0]))
+        require(completed and resumed[:len(completed)] == completed and len(resumed) == len(completed) + 2,
+                "continuation changed the original activity schedule or added unexpected calls")
+        new_calls = [event["activityTaskScheduledEventAttributes"] for event in resumed[len(completed):]]
+        require([a["activityType"]["name"] for a in new_calls] ==
+                ["factory.delivery-step.v1", "factory.write-evidence.v1"], "unexpected activities after owner approval")
+        args = new_calls[0]["input"]["payloads"][0]["data"]
+        handoff = json.loads(base64.b64decode(args, validate=True)) if isinstance(args, str) else args
+        require(handoff["call"] == finished["delivery"]["call"] and handoff["action"] == "start",
+                "resumed activity did not execute the exact approved handoff")
+        require(ledger == read_pool() and journal == self.worker_receipts(primary),
+                "continuation changed a worker receipt or a reservation")
+        return {"parent_runs": parents, "child_runs": children, "pending_before_stop": "WAITING_DECISION",
+                "pending_child_resumed": finished["run"], "completed_peer_unchanged": True,
+                "pollers_during_cold_readback": 0, "older_copy_temporal_children_not_found": True,
+                "older_copy_pollers_not_started": True, "retained_reservations": len(ledger["reservations"]),
+                "retained_worker_receipts": len(journal), "additional_activity_calls": ["handoff", "write-evidence"],
+                "resumed_bundle_sha256": finished["delivery"]["receipt"]["review_input"]["bundle"]["sha256"]}
+
     def rehearsal(self, args):
         self.prepare(args)
         self.start_temporal()
@@ -386,8 +506,13 @@ def main():
     parser.add_argument("--pg-bin", type=Path, required=True, help="directory with PostgreSQL 18.7 tools")
     parser.add_argument("--server-archive", type=Path, help="verify and use this cached Temporal Server release asset")
     parser.add_argument("--cli-archive", type=Path, help="verify and use this cached Temporal CLI release asset")
-    parser.add_argument("--delivery-seed", type=Path, help="run the completed-delivery drill with the compiled integration test")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--delivery-seed", type=Path, help="run the completed-delivery drill with the compiled integration test")
+    modes.add_argument("--pending-lima-home", type=Path, help="run the installed pending-review drill with this disposable Lima home")
+    parser.add_argument("--pending-gateway-bin", type=Path, help="pinned macOS Agentgateway binary for pending review")
     args = parser.parse_args()
+    if bool(args.pending_lima_home) != bool(args.pending_gateway_bin):
+        parser.error("pending review requires both guest and gateway paths")
     if platform.system() != "Darwin" or platform.machine() != "arm64" or os.geteuid() == 0:
         parser.error("this rehearsal runs as a non-root user on macOS arm64")
     os.umask(0o077)
@@ -396,7 +521,10 @@ def main():
         with tempfile.TemporaryDirectory(prefix="factory-pg-", dir="/tmp") as temp:
             lab = Lab(Path(temp).resolve(), args)
             try:
-                result = lab.rehearsal_delivery(args) if args.delivery_seed else lab.rehearsal(args)
+                if args.pending_lima_home:
+                    result = lab.rehearsal_pending(args)
+                else:
+                    result = lab.rehearsal_delivery(args) if args.delivery_seed else lab.rehearsal(args)
             finally:
                 lab.stop()
     except KeyboardInterrupt:
