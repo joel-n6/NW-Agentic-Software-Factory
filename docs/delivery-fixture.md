@@ -78,10 +78,11 @@ In another terminal, use `submit` and `evidence` with that enrollment and
 receipt. Use the [local operator socket](operator.md) for exact-run
 status, cancellation and reconciliation.
 The task manifest selects `"deliver_candidate": true` and zero fixture
-delay. The only supported input is the pinned public clamp task. The submission
-message cannot change the approved provider prompt, target, file or check.
+delay. The separate reviewed-provider route uses the pinned public clamp task. The submission
+message cannot change the approved provider prompt, target, file or check. The
+synthetic single-file route below takes its task from reviewed delivery configuration.
 
-For each builder launch, the trusted operator prepares its exact native profile
+For each clamp builder launch, the trusted operator prepares its exact native profile
 and grant using [managed inspection](managed-launch.md) and the approved
 reviewed-route setup from the model gateway fixture. Keep the plan in the
 private plans directory under the SHA-256 of its canonical launch reference,
@@ -144,3 +145,96 @@ The fixture uses a simulated owner with synthetic findings. Its automated
 checks cover scoped custody, exact decision binding and isolated behavior.
 A reviewed live milestone requires substantive independent findings,
 an authenticated human decision, and its own qualified provider route.
+
+## Deliver an enrolled public Python file through the synthetic route
+
+The opt-in single-file mode uses the regular installed delivery queue, owner
+socket, scoped Git proposal and bundle handoff. The operator's private
+delivery configuration selects a `public_task` with a schema version,
+literal tracked file path, exact preimage SHA-256, public instructions and
+the digest of the independent check. The trusted verifier configuration
+contains the Python CLI cases. The builder receives the approved public
+instructions and pinned file bytes. The launch binds the check digest. Keep expected
+outputs, credentials and private source material out of builder context.
+
+Run the credential-free calibration on the pinned disposable worker and
+stock gateway from this runbook.
+
+```sh
+python3 -I scripts/check-supervised-gateway.py "$lima_home" "$agentgateway" --public-task-delivery
+```
+
+The calibration enrolls a small `minutes.py` command. The native worker
+receives its candidate text from a synthetic loopback Responses upstream.
+The first candidate fails an isolated stdin/stdout check. Use the owner
+socket's exact repair and clarification path to advance the second attempt.
+The final review binds the checked candidate and independently reopened Git
+bundle. The run compares cold readback to the exact admitted handoff after
+stopping the poller. To rehearse a slower owner review, replace
+`--public-task-delivery` with `--public-task-plan-wait`. The slow check
+waits 95 seconds on the first attempt, proves the worker and spend state are
+still empty, and then installs the approved plan through the normal owner
+command.
+
+For an already admitted public-file task, use the owner's socket to prepare the
+current builder attempt. Supply the reviewed delivery configuration, the
+existing manifest and exact child run ID. The profile template, context
+selection and subject bundle select the independently approved synthetic
+runtime checkout. The enrolled task's real file is read from its exact base
+commit and projected as public text. The synthetic runtime checkout contains
+neither the task's repository nor the private verifier cases.
+
+```bash
+attempt=(
+  "$factory" delivery prepare-attempt --enrollment "$enrollment"
+  --delivery-config "$config" --manifest "$manifest" --socket "$socket"
+  --run-id "$run_id" --profile-template "$template"
+  --context-request "$context_request" --profile-root "$private_profile_root"
+  --subject-bundle "$subject_bundle"
+)
+"${attempt[@]}" > "$prepared"
+```
+
+Keep the output private. It contains the exact worker request and measured
+policy facts for operator review. Use its `request.public_task` with
+`factory-spend-authz public-task-projection` when preparing the separately
+authorized synthetic route. After reviewing the facts, write a private grant
+with the exact binding, effect, validity interval and output limit. Have the
+reviewed route and callback ready before installing the plan. Prepare the
+stable inputs before submission. New public-file builds report
+`WAITING_PLAN` until the controller sees the exact approved plan. This
+wait holds no builder lease or spend reservation and uses the original
+three-minute stage deadline. The read-only check runs about every five
+seconds, so allow time for the workflow to see the plan before the
+deadline. Cancellation or expiry during this wait ends the stage before
+it schedules a builder start. After the start is scheduled, an uncertain
+result is reconciled or stopped against the same launch. The workflow
+does not schedule a replacement. Existing histories keep their original
+execution path.
+
+```bash
+"${attempt[@]}" --grant "$reviewed_grant"
+```
+
+The command verifies the grant and installs a private plan for the current
+builder attempt. The workflow records its digest when it observes the plan
+and checks the same digest at start.
+Model dispatch remains subject to the separate one-use gateway callback
+approval. A repair plan also binds the retained prior candidate and its exact
+evidence. The command derives those bytes from the first attempt, keeping review
+notes and verifier expectations out of the new model request.
+
+The enrollment pins the task for every attempt. For the one supported
+repair, the controller reopens the previous candidate and verifies its
+file bytes against the retained proposal and the accepted owner decision.
+The second model request carries those bytes and a fixed reason for the
+repair: verification rejected the candidate, or the owner requested a
+revision after verification. The request excludes owner notes, verifier
+cases and diagnostic text. The second attempt requires its own exact
+projection approval, spend reservation and independent verification.
+The calibration checks that the two projected requests have different
+digests and that the repair's prior file matches the first worker artifact.
+
+A different task needs its own reviewed enrollment. This mode uses the
+synthetic-only worker route. Live paid delivery retains the separately
+qualified fixed clamp projection.

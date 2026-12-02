@@ -15,7 +15,7 @@ func ValidCandidateCheckSource(source string) bool {
 }
 
 // CandidateCheck identifies a snapshot and an independent trusted check within
-// the same reviewed run. The verifier receives only the pinned fixture file.
+// the same reviewed run. The verifier receives only the pinned source blob.
 type CandidateCheck struct {
 	Builder           LaunchRef `json:"builder"`
 	EnrollmentSHA256  string    `json:"enrollment_sha256"`
@@ -24,6 +24,7 @@ type CandidateCheck struct {
 	TreeObjectID      string    `json:"tree_object_id"`
 	SourceSHA256      string    `json:"source_sha256"`
 	CheckSHA256       string    `json:"check_sha256"`
+	File              string    `json:"file,omitempty"`
 }
 
 func (c CandidateCheck) valid(ref LaunchRef) bool {
@@ -32,7 +33,7 @@ func (c CandidateCheck) valid(ref LaunchRef) bool {
 			(c.Builder.StepID == "builder-repair" && ref.StepID == "verifier-repair" && c.Builder.AttemptID == ref.AttemptID)) &&
 		IsDigest(c.EnrollmentSHA256) && opaque(c.BaseRevision, 128) &&
 		opaque(c.CandidateRevision, 128) && opaque(c.TreeObjectID, 128) &&
-		IsDigest(c.SourceSHA256) && IsDigest(c.CheckSHA256)
+		IsDigest(c.SourceSHA256) && IsDigest(c.CheckSHA256) && (c.File == "" || PythonCheckPath(c.File))
 }
 
 type CandidateCheckResult struct {

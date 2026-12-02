@@ -24,7 +24,7 @@ type ClampProposal struct {
 // ClampBuilder supplies supervised native results from the receiver-held
 // journal. Only the enrolled fixed public task reaches this interface.
 type ClampBuilder interface {
-	Proposal(context.Context, contracts.DeliveryCall, contracts.LaunchRef, string) (ClampProposal, error)
+	Proposal(context.Context, contracts.DeliveryCall, contracts.LaunchRef, string, string) (ClampProposal, error)
 }
 
 type ClampDelivery struct {
@@ -33,6 +33,7 @@ type ClampDelivery struct {
 	Verifier           lima.WorkerConfig
 	VerificationTarget contracts.WorkerTarget
 	Builder            ClampBuilder
+	Task               *contracts.PublicFileTask
 }
 
 func deliveryLaunch(c contracts.DeliveryCall, stage string) contracts.LaunchRef {
@@ -41,11 +42,23 @@ func deliveryLaunch(c contracts.DeliveryCall, stage string) contracts.LaunchRef 
 		stage += "-repair"
 		attempt = "two"
 	}
-	return contracts.LaunchRef{Scope: c.Scope, Run: c.Run, StepID: stage, AttemptID: attempt, LaunchID: "clamp"}
+	launch := "clamp"
+	if c.TaskSHA256 != "" {
+		launch = "public-file"
+	}
+	return contracts.LaunchRef{Scope: c.Scope, Run: c.Run, StepID: stage, AttemptID: attempt, LaunchID: launch}
 }
 
 func (d ClampDelivery) Advance(ctx context.Context, step contracts.DeliveryStep) (contracts.DeliveryStageResult, error) {
 	c := step.Call
+	var file, digest string
+	if d.Task != nil {
+		file = d.Task.File
+		digest, _ = contracts.Digest(*d.Task)
+	}
+	if c.File != file || c.TaskSHA256 != digest {
+		return contracts.DeliveryStageResult{}, contracts.Reject(contracts.CodeConflict, "delivery differs from the enrolled public task")
+	}
 	ref := deliveryLaunch(c, "builder")
 	switch c.Stage {
 	case contracts.DeliveryBuild:
@@ -57,8 +70,15 @@ func (d ClampDelivery) Advance(ctx context.Context, step contracts.DeliveryStep)
 	case contracts.DeliveryReview, contracts.DeliveryHandoff:
 		return d.review(ctx, step, ref)
 	default:
-		return contracts.DeliveryStageResult{}, contracts.Reject(contracts.CodeInvalid, "unsupported clamp delivery stage")
+		return contracts.DeliveryStageResult{}, contracts.Reject(contracts.CodeInvalid, "unsupported single-file delivery stage")
 	}
+}
+
+func (d ClampDelivery) file() (name, preimage string) {
+	if d.Task != nil {
+		return d.Task.File, d.Task.PreimageSHA256
+	}
+	return contracts.CheckFixturePath, contracts.SHA256([]byte(clampBase))
 }
 
 func stageResult(c contracts.DeliveryCall, outcome, revision string, evidence any) contracts.DeliveryStageResult {
@@ -72,20 +92,38 @@ func stageResult(c contracts.DeliveryCall, outcome, revision string, evidence an
 
 func (d ClampDelivery) build(ctx context.Context, step contracts.DeliveryStep, ref contracts.LaunchRef) (contracts.DeliveryStageResult, error) {
 	c := step.Call
+	if step.Action == contracts.DeliveryCheckPlan {
+		probe, ok := d.Builder.(interface {
+			CheckPlan(context.Context, contracts.DeliveryCall, contracts.LaunchRef) (string, error)
+		})
+		if !ok {
+			return contracts.DeliveryStageResult{}, contracts.Reject(contracts.CodeInvalid, "public-file builder cannot inspect the private plan")
+		}
+		plan, err := probe.CheckPlan(ctx, c, ref)
+		if err != nil {
+			return contracts.DeliveryStageResult{}, err
+		}
+		result := stageResult(c, contracts.DeliveryPending, "", nil)
+		if plan != "" {
+			result.Outcome, result.EvidenceSHA256 = contracts.DeliveryAccepted, plan
+		}
+		return result, nil
+	}
 	if step.Action == contracts.DeliveryStart && !time.Now().Before(c.Deadline) {
 		// Earlier Activity attempts may already have dispatched this launch.
-		step.Action = contracts.DeliveryObserve
+		step.Action, step.PlanSHA256 = contracts.DeliveryObserve, ""
 	}
 	if step.Action == contracts.DeliveryStart {
 		prepared, err := candidate.Prepare(ctx, d.CandidateRoot, d.Enrollment, ref)
 		if err != nil {
 			return contracts.DeliveryStageResult{}, err
 		}
-		if err := candidate.VerifyProposalPreimage(ctx, prepared, contracts.CheckFixturePath, contracts.SHA256([]byte(clampBase))); err != nil {
+		file, preimage := d.file()
+		if err := candidate.VerifyProposalPreimage(ctx, prepared, file, preimage); err != nil {
 			return contracts.DeliveryStageResult{}, err
 		}
 	}
-	p, err := d.Builder.Proposal(ctx, c, ref, step.Action)
+	p, err := d.Builder.Proposal(ctx, c, ref, step.Action, step.PlanSHA256)
 	if err != nil {
 		return contracts.DeliveryStageResult{}, err
 	}
@@ -128,7 +166,7 @@ func (d ClampDelivery) build(ctx context.Context, step contracts.DeliveryStep, r
 
 func (d ClampDelivery) commit(ctx context.Context, step contracts.DeliveryStep, ref contracts.LaunchRef) (contracts.DeliveryStageResult, error) {
 	c := step.Call
-	builder, err := d.Builder.Proposal(ctx, c, ref, contracts.DeliveryObserve)
+	builder, err := d.Builder.Proposal(ctx, c, ref, contracts.DeliveryObserve, "")
 	if err != nil {
 		return contracts.DeliveryStageResult{}, err
 	}
@@ -136,10 +174,11 @@ func (d ClampDelivery) commit(ctx context.Context, step contracts.DeliveryStep, 
 	if builder.Artifact == nil || proof != c.Predecessor {
 		return contracts.DeliveryStageResult{}, contracts.Reject(contracts.CodeConflict, "proposal differs from the scheduled build result")
 	}
+	file, preimage := d.file()
 	proposal, err := candidate.ReadAppliedProposal(ctx, d.CandidateRoot, d.Enrollment, ref)
 	if err == nil {
-		if proposal.Scope.File != contracts.CheckFixturePath || proposal.OutputSHA256 != builder.Artifact.SHA256 ||
-			proposal.Scope.PreimageSHA256 != contracts.SHA256([]byte(clampBase)) || proposal.OutputSource != candidate.WorkerProposal {
+		if proposal.Scope.File != file || proposal.OutputSHA256 != builder.Artifact.SHA256 ||
+			proposal.Scope.PreimageSHA256 != preimage || proposal.OutputSource != candidate.WorkerProposal {
 			return contracts.DeliveryStageResult{}, contracts.Reject(contracts.CodeConflict, "applied commit differs from the approved native proposal")
 		}
 		return stageResult(c, contracts.DeliveryAccepted, proposal.CandidateRevision, proposal), nil
@@ -157,7 +196,7 @@ func (d ClampDelivery) commit(ctx context.Context, step contracts.DeliveryStep, 
 	scope := candidate.ProposalScope{SchemaVersion: contracts.Version, Launch: ref,
 		EnrollmentSHA256: prepared.Binding.EnrollmentSHA256, BaseRevision: c.BaseRevision,
 		WorkspaceSHA256: prepared.WorkspaceSHA256, BaseTree: prepared.Tree,
-		File: contracts.CheckFixturePath, PreimageSHA256: contracts.SHA256([]byte(clampBase))}
+		File: file, PreimageSHA256: preimage}
 	proposal, err = candidate.ApplyProposal(ctx, d.CandidateRoot, d.Enrollment, ref, scope, *builder.Artifact)
 	if err != nil {
 		return contracts.DeliveryStageResult{}, err
@@ -171,6 +210,14 @@ func clampCheck(p candidate.ProposalReceipt) contracts.CandidateCheck {
 		SourceSHA256: p.OutputSHA256, CheckSHA256: lima.CandidateCheckSHA256()}
 }
 
+func (d ClampDelivery) candidateCheck(p candidate.ProposalReceipt) contracts.CandidateCheck {
+	check := clampCheck(p)
+	if d.Task != nil {
+		check.File, check.CheckSHA256 = d.Task.File, d.Task.CheckSHA256
+	}
+	return check
+}
+
 func (d ClampDelivery) verifier() worker.Service {
 	return worker.Service{Root: d.Verifier.StateRoot, Runner: d.Verifier.Runner(),
 		CapacitySHA256: d.VerificationTarget.CapacitySHA256}
@@ -181,8 +228,9 @@ func (d ClampDelivery) readProposal(ctx context.Context, c contracts.DeliveryCal
 	if err != nil {
 		return p, err
 	}
+	file, preimage := d.file()
 	if p.CandidateRevision != c.Candidate || p.Scope.BaseRevision != c.BaseRevision ||
-		p.Scope.File != contracts.CheckFixturePath || p.Scope.PreimageSHA256 != contracts.SHA256([]byte(clampBase)) ||
+		p.Scope.File != file || p.Scope.PreimageSHA256 != preimage ||
 		p.OutputSource != candidate.WorkerProposal {
 		return p, contracts.Reject(contracts.CodeConflict, "candidate differs from this scoped supervised commit")
 	}
@@ -199,7 +247,7 @@ func (d ClampDelivery) verify(ctx context.Context, step contracts.DeliveryStep, 
 	if digest != c.Predecessor {
 		return contracts.DeliveryStageResult{}, contracts.Reject(contracts.CodeConflict, "candidate commit receipt changed before verification")
 	}
-	check := clampCheck(p)
+	check := d.candidateCheck(p)
 	verifyRef := deliveryLaunch(c, "verifier")
 	target := d.VerificationTarget
 	request := contracts.LaunchRequest{
@@ -229,7 +277,7 @@ func (d ClampDelivery) verify(ctx context.Context, step contracts.DeliveryStep, 
 		service.Runner = runner
 		var facts policy.Facts
 		service.Prepare = func(ctx context.Context, request contracts.LaunchRequest) error {
-			source, err := candidate.VerificationInput(ctx, d.CandidateRoot, d.Enrollment, request)
+			source, err := candidate.VerificationInputFor(ctx, d.CandidateRoot, d.Enrollment, request, d.Verifier.PythonCheck)
 			if err != nil {
 				return err
 			}
@@ -237,15 +285,18 @@ func (d ClampDelivery) verify(ctx context.Context, step contracts.DeliveryStep, 
 			if err != nil {
 				return err
 			}
-			facts, err = launchpolicy.InspectVerification(request, identity, time.Now().UTC())
+			facts, err = launchpolicy.InspectVerificationFor(request, identity, time.Now().UTC(), runner.ExpectedCandidateCheckSHA256())
 			runner.VerificationSource = source
 			return err
 		}
 		service.Authorize = func(ctx context.Context, _ contracts.LaunchRequest) (*contracts.LaunchAuthorization, error) {
-			// The reviewed local enrollment permits this fixed check on the
-			// exact candidate receipt produced by its only allowed write.
+			// The checked enrollment selects the verifier for this candidate.
+			grantID := "approved-clamp-verifier"
+			if d.Task != nil {
+				grantID = "approved-public-file-verifier"
+			}
 			return launchpolicy.AuthorizeFacts(ctx, policy.Grant{SchemaVersion: policy.Version,
-				GrantID: "approved-clamp-verifier", Binding: facts.Binding, Effect: facts.Effect,
+				GrantID: grantID, Binding: facts.Binding, Effect: facts.Effect,
 				NotBefore: c.IssuedAt, ExpiresAt: c.Deadline, MaxOutputBytes: 4096}, facts)
 		}
 		r, err = service.Start(ctx, request)
@@ -301,7 +352,7 @@ func (d ClampDelivery) review(ctx context.Context, step contracts.DeliveryStep, 
 	if err != nil {
 		return contracts.DeliveryStageResult{}, err
 	}
-	proof, err := verifiedCheck(verified, clampCheck(p))
+	proof, err := verifiedCheck(verified, d.candidateCheck(p))
 	if err != nil || proof.Verdict != "passed" {
 		return contracts.DeliveryStageResult{}, contracts.WithCause(contracts.CodeConflict, "review requires the exact passing candidate check", err)
 	}
