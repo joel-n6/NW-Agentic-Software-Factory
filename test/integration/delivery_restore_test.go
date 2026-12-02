@@ -21,6 +21,11 @@ import (
 )
 
 func TestColdDeliveryRestore(t *testing.T) {
+	t.Run("with-clarification", func(t *testing.T) { coldDeliveryRestore(t, true) })
+	t.Run("without-clarification", func(t *testing.T) { coldDeliveryRestore(t, false) })
+}
+
+func coldDeliveryRestore(t *testing.T, clarify bool) {
 	ctx, stop := context.WithTimeout(t.Context(), 90*time.Second)
 	defer stop()
 	work, err := filepath.EvalSymlinks(t.TempDir())
@@ -58,7 +63,7 @@ func TestColdDeliveryRestore(t *testing.T) {
 	enrollment.Delivery = &contracts.DeliveryTarget{ConfigSHA256: contracts.SHA256([]byte("offline restore fixture"))}
 	enrollment.TaskQueue = contracts.ExpectedDeliveryTaskQueue(enrollment.EvidenceRoot, enrollment.Scope, *enrollment.Delivery)
 	manifest := read[contracts.Manifest](t, target.Manifest)
-	manifest.DeliverCandidate, manifest.RequireClarification, manifest.DelaySeconds, manifest.BaseRevision = true, true, 0, enrollment.BaseRevision
+	manifest.DeliverCandidate, manifest.RequireClarification, manifest.DelaySeconds, manifest.BaseRevision = true, clarify, 0, enrollment.BaseRevision
 	write(t, target.Enrollment, enrollment)
 	write(t, target.Manifest, manifest)
 	root := filepath.Join(work, "candidates")
@@ -92,18 +97,21 @@ func TestColdDeliveryRestore(t *testing.T) {
 	admitted := decode[contracts.Admission](t, command(t, work, binary, args("submit")...))
 	receipt := read[contracts.EnrollmentReceipt](t, target.Receipt)
 	var waiting, saved contracts.Admission
-	until(t, ctx, 20*time.Second, "exact clarification to become available", func() bool {
-		waiting = decode[contracts.Admission](t, command(t, work, binary, args("status")...))
-		return waiting.State == "WAITING_CLARIFICATION" && waiting.Delivery != nil && waiting.Delivery.Question != nil
-	})
-	notes := "Synthetic owner continues the exact verified candidate."
-	if _, err := owner.SubmitClarification(ctx, receipt, manifest, waiting.Run.RunID, uint32(os.Geteuid()), contracts.OperatorClarification{
-		Reply: contracts.ClarificationReply{ID: "cold-test-reply", Action: contracts.ContinueCandidate,
-			QuestionSHA256: waiting.Delivery.QuestionSHA256, NotesSHA256: contracts.SHA256([]byte(notes))},
-		Notes: notes,
-	}); err != nil {
-		t.Fatal(err)
+	if clarify {
+		until(t, ctx, 20*time.Second, "exact clarification to become available", func() bool {
+			waiting = decode[contracts.Admission](t, command(t, work, binary, args("status")...))
+			return waiting.State == "WAITING_CLARIFICATION" && waiting.Delivery != nil && waiting.Delivery.Question != nil
+		})
+		notes := "Synthetic owner continues the exact verified candidate."
+		if _, err := owner.SubmitClarification(ctx, receipt, manifest, waiting.Run.RunID, uint32(os.Geteuid()), contracts.OperatorClarification{
+			Reply: contracts.ClarificationReply{ID: "cold-test-reply", Action: contracts.ContinueCandidate,
+				QuestionSHA256: waiting.Delivery.QuestionSHA256, NotesSHA256: contracts.SHA256([]byte(notes))},
+			Notes: notes,
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
+
 	until(t, ctx, 20*time.Second, "review input to become available", func() bool {
 		waiting = decode[contracts.Admission](t, command(t, work, binary, args("status")...))
 		return waiting.State == "WAITING_DECISION" && waiting.Delivery != nil
@@ -174,17 +182,49 @@ func TestColdDeliveryRestore(t *testing.T) {
 	reject(t, work, contracts.CodeEvidenceLost, binary, restore...)
 	put(evidenceFile, original)
 
-	records, err := filepath.Glob(filepath.Join(enrollment.EvidenceRoot, "*", "clarification-*", "evidence.json"))
-	if err != nil || len(records) != 1 {
-		t.Fatalf("expected one exact clarification evidence file: %v", err)
-	}
-	original, err = os.ReadFile(records[0])
+	approvalDigest, err := contracts.Digest(saved.Delivery.Call.Decision)
 	if err != nil {
 		t.Fatal(err)
 	}
-	put(records[0], append(original, []byte("changed")...))
+	approvalFiles, err := filepath.Glob(filepath.Join(enrollment.EvidenceRoot, "*", "review-"+approvalDigest, "evidence.json"))
+	if err != nil || len(approvalFiles) != 1 {
+		t.Fatalf("expected the selected final approval findings file: %v", err)
+	}
+	approvalFile := approvalFiles[0]
+	approval, err := os.ReadFile(approvalFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changedApproval := strings.Replace(string(approval), reviewNotes, "Changed findings with the old digest.", 1)
+	if changedApproval == string(approval) {
+		t.Fatal("did not alter the retained findings")
+	}
+	put(approvalFile, []byte(changedApproval))
 	reject(t, work, contracts.CodeEvidenceLost, binary, restore...)
-	put(records[0], original)
+	put(approvalFile, []byte(strings.Replace(string(approval), reviewNotes, "", 1)))
+	reject(t, work, contracts.CodeEvidenceLost, binary, restore...)
+	if err := os.Remove(approvalFile); err != nil {
+		t.Fatal(err)
+	}
+	reject(t, work, contracts.CodeEvidenceLost, binary, restore...)
+	put(approvalFile, approval)
+	if got := decode[contracts.Admission](t, command(t, work, binary, restore...)); !reflect.DeepEqual(got, saved) {
+		t.Fatal("verified approval did not recover the original result")
+	}
+
+	if clarify {
+		records, err := filepath.Glob(filepath.Join(enrollment.EvidenceRoot, "*", "clarification-*", "evidence.json"))
+		if err != nil || len(records) != 1 {
+			t.Fatalf("expected one exact clarification evidence file: %v", err)
+		}
+		original, err = os.ReadFile(records[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		put(records[0], append(original, []byte("changed")...))
+		reject(t, work, contracts.CodeEvidenceLost, binary, restore...)
+		put(records[0], original)
+	}
 
 	changed := saved
 	staged := *saved.Delivery

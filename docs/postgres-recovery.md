@@ -37,7 +37,8 @@ factory restore-check --enrollment "$enrollment" --receipt "$receipt" \
 
 The command verifies the enrollment and the exact child start and completed
 close in persisted Temporal history. It also requires the parent's recorded
-completion to match that child result. It checks the evidence contents and
+completion to match that child result. It checks the retained handoff,
+clarification when required, and the exact final approval and findings. It
 restores the reviewed Git bundle into a temporary independent object store,
 then compares its size, checksum and candidate tree with the recorded handoff.
 This requires the original source worktree with its pinned base and the
@@ -52,9 +53,10 @@ guest, model credential or active worker.
 
 Reproduce this path after a full restart of the disposable SQLite-backed
 Temporal server. The test uses synthetic builder and verifier activities,
-an actual Git proposal and snapshot, and retained clarification and handoff
-evidence. It refuses a tampered bundle, tampered evidence and a missing
-recorded child.
+an actual Git proposal and snapshot, and retained approval and handoff
+evidence. It exercises delivery with and without clarification, and refuses a
+tampered bundle, missing or changed approval findings, tampered evidence and
+a missing recorded child.
 
 ```sh
 go test -tags integration -run '^TestColdDeliveryRestore$' -count=1 -v ./test/integration

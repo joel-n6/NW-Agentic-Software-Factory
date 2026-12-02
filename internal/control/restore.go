@@ -7,6 +7,7 @@ import (
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/candidate"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/evidence"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/workflows"
 	commonpb "go.temporal.io/api/common/v1"
 	"go.temporal.io/api/enums/v1"
@@ -108,6 +109,13 @@ func (c *Controller) CheckRestore(ctx context.Context, r contracts.EnrollmentRec
 		return saved, err
 	}
 	if saved.Delivery != nil {
+		approval := saved.Delivery.Call.Decision
+		if approval == nil || approval.Action != contracts.DeliveryApprove {
+			return saved, contracts.Reject(contracts.CodeConflict, "restored handoff has no accepted approval decision")
+		}
+		if err := (evidence.Store{Root: c.enrollment.EvidenceRoot}).VerifyReview(ctx, saved, *approval); err != nil {
+			return saved, err
+		}
 		if err := verifyRestoredDeliveryBundle(ctx, c.enrollment, candidateRoot, *saved.Delivery); err != nil {
 			return saved, err
 		}
