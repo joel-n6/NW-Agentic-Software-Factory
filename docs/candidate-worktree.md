@@ -70,6 +70,42 @@ The returned directory contains `candidate.bundle` and `manifest.json`. The mani
 
 The bundle includes the history reachable from the selected commit. Keep it in the enrolled access scope. A reviewer can inspect the same code locally without the original checkout or network access. The snapshot command records no test verdict, review decision, draft PR or approval to share the bundle. The delivery workflow tracks those decisions separately. [Delivery milestone](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/40)
 
+## Apply one approved builder proposal
+
+Approve the write scope before collecting a proposal. Use a fresh prepared candidate at the enrolled base, with the permitted file already tracked as nonexecutable text. This example selects `percent.py` in a disposable repository that has that file at its enrolled base. `prepared.json` is the output of `candidate prepare`, and `launch.json` contains the builder launch reference.
+
+```bash
+python3 - "$lab/prepared.json" "$lab/proposal-scope.json" <<'PY'
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+prepared = json.loads(Path(sys.argv[1]).read_text())
+binding = prepared['binding']
+file = 'percent.py'
+base = prepared['candidate_revision']
+before = subprocess.check_output(['git', '-C', prepared['worktree'], 'show', f'{base}:{file}'])
+scope = dict(schema_version=1, launch=binding['launch'], enrollment_sha256=binding['enrollment_sha256'],
+             workspace_sha256=prepared['workspace_sha256'], base_revision=base,
+             base_tree_object_id=prepared['tree_object_id'], file=file,
+             preimage_sha256=hashlib.sha256(before).hexdigest())
+os.umask(0o077)
+with Path(sys.argv[2]).open('x') as approval:
+    json.dump(scope, approval)
+PY
+"$factory" candidate apply --root "$lab/attempts" --enrollment "$lab/enrollment.json" \
+  --ref "$lab/launch.json" --scope "$lab/proposal-scope.json" --proposal "$lab/result.txt"
+```
+
+`result.txt` contains the full replacement as nonempty UTF-8 text, at most 8 KiB. The proposal has no path, mode, or command fields. The local CLI labels those bytes `operator-supplied`. A supervised caller must verify the native worker receipt before giving its bytes to the importer as `supervised-worker`. The write approval is separate from the output digest.
+
+Apply checks the launch, prepared workspace, exact base commit and tree, and the permitted file's preimage in Git and the checkout. It accepts only a regular tracked `100644` file and uses an isolated Git index to create the commit. It verifies the exact parent, changed path, mode, and committed bytes before updating the local checkout. Keep other editors and Git operations out of the candidate during apply. A conflict or uncertain partial checkout needs operator reconciliation.
+
+The receipt records the approved scope and its digest, output digest and source, and exact committed candidate/tree. Repeating the same input returns the same receipt, including after an interrupted reply that left the exact candidate at HEAD. Altered inputs for that launch conflict. Pass the returned `candidate_revision` to `factory candidate snapshot` before independent verification and review. Apply confers neither verification evidence nor publication authority.
+
 ## Exercise the fixed edit in a disposable worker
 
 Use the pinned macOS arm64/Lima setup from the [worker runbook](worker-fixture.md). Give the experiment a fresh, private guest and host journal. Updates to the embedded guest recipe change the runner identity. Finish or reconcile occupied launches with their original binary and guest before switching binaries.
