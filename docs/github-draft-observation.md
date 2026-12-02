@@ -84,7 +84,7 @@ The output records the expected identities, actual matched check status and
 observed completion time when confirmed. It contains no evidence about push
 or pull-request execution safety, required approvals, or publisher authority.
 Live Actions policy inspection, required environment approvals, draft writes,
-write reconciliation and review feedback remain in F09.
+and review feedback remain in F09. Read-only reconciliation is available below.
 
 
 ## Preflight before creating a branch or draft
@@ -125,3 +125,61 @@ transport bounds and cannot authorize either write.
 · [Repository runner inventory](https://docs.github.com/en/rest/actions/self-hosted-runners#list-self-hosted-runners-for-a-repository)
 · [Organization runner groups](https://docs.github.com/en/rest/actions/self-hosted-runner-groups)
 · [Git references](https://docs.github.com/en/rest/git/refs#list-matching-references)
+
+## Read back a previously requested draft
+
+Use `factory draft-reconcile` only to look up an already requested draft.
+Before any dispatch, retain the independently reviewed intent and record the
+SHA-256 of its file bytes. The intent wraps the same `target` described above,
+with both draft IDs omitted. It supplies `schema_version: 1`, the App bot's
+numeric user ID as the decimal string `app_bot_id`, and a unique,
+precommitted 64-character lowercase
+hexadecimal `marker`. GitHub's numeric App bot user ID is distinct from an
+App's ID or installation ID. The draft body must have the exact marker once on
+its own line in this form.
+
+```text
+<!-- factory-draft-intent: <precommitted-marker> -->
+```
+
+If the response was retained, supply its number and ID as separate lookup
+arguments. Both commands below use the original intent file and checksum.
+If the response is missing, omit the two lookup arguments. The reconciler
+uses one bounded head-filtered inventory across all PR states and reads the
+sole result by number. It checks the exact returned number and ID, repository
+IDs, head and base refs and revisions, numeric bot identity and marker. It
+checks both current Git refs and rereads the PR. Each result is a point-in-time
+observation. A full or continued listing, no match, inaccessible data, or
+conflicting evidence keeps the effect unresolved. A confirmed ready, closed
+or merged pull request blocks draft continuation.
+
+```sh
+factory draft-reconcile --enrollment "$enrollment" --intent "$reviewed_intent" \
+  --intent-sha256 "$reviewed_intent_sha256"
+
+factory draft-reconcile --enrollment "$enrollment" --intent "$reviewed_intent" \
+  --intent-sha256 "$reviewed_intent_sha256" \
+  --draft-number "$returned_pr_number" --draft-id "$returned_pr_id"
+```
+
+The command performs at most six anonymous GETs under the same HTTPS limits.
+Both paths return the same `intent_binding_sha256`. An exact open draft
+reports `draft_observed`. The
+`observed_draft` field contains IDs read back from GitHub after a complete
+match. The output omits the remote body and marker. Anonymous visibility
+limits the readback to public data, including after the original deadline.
+
+The bot author, editable body marker and current refs correlate the draft
+as observed. The readback cannot establish the installation or credential,
+recover the original body, or identify which attempt sent a request. It
+cannot establish dispatch or clear an uncertain write for retry.
+[GitHub list, get and update pull requests](https://docs.github.com/en/rest/pulls/pulls?apiVersion=2026-03-10)
+
+For a future live qualification, enroll two disposable targets and verify the
+App installation on each. Restrict each short-lived installation token to the
+single selected repository ID and the minimum permissions for its effect. A
+branch push uses Contents write and a draft creation uses Pull requests write.
+Keep the App out of ruleset bypass lists. Independently verify the effective
+push and PR workflows and runner, token, secret and required-check policies
+before either write. Ordinary anonymous readback requires no App credential or
+organization administration. [GitHub installation access tokens](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/authenticating-as-a-github-app-installation#generating-an-installation-access-token)
