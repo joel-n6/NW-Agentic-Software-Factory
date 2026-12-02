@@ -12,18 +12,21 @@ import (
 // ClampDeliveryConfig enrolls one reviewed, public single-file fixture. The
 // native plan and exact OPA authorization remain per-launch approvals.
 type ClampDeliveryConfig struct {
-	SchemaVersion  int                    `json:"schema_version"`
-	CandidateRoot  string                 `json:"candidate_root"`
-	PlansRoot      string                 `json:"plans_root"`
-	Native         lima.WorkerConfig      `json:"native_worker"`
-	Verifier       lima.WorkerConfig      `json:"verifier_worker"`
-	NativeTarget   contracts.WorkerTarget `json:"native_target"`
-	VerifierTarget contracts.WorkerTarget `json:"verifier_target"`
+	SchemaVersion    int                    `json:"schema_version"`
+	SourceEnrollment contracts.Enrollment   `json:"source_enrollment"`
+	CandidateRoot    string                 `json:"candidate_root"`
+	PlansRoot        string                 `json:"plans_root"`
+	Native           lima.WorkerConfig      `json:"native_worker"`
+	Verifier         lima.WorkerConfig      `json:"verifier_worker"`
+	NativeTarget     contracts.WorkerTarget `json:"native_target"`
+	VerifierTarget   contracts.WorkerTarget `json:"verifier_target"`
 }
 
 func (v ClampDeliveryConfig) bind(e contracts.Enrollment) (contracts.Enrollment, error) {
-	wantScope := contracts.Scope{ProjectID: "project-test", RepositoryID: "project", SourceID: "fixture"}
-	if v.SchemaVersion != contracts.Version || e.Scope != wantScope || e.Worker != nil ||
+	if err := v.checkSource(e); err != nil {
+		return e, err
+	}
+	if v.SchemaVersion != contracts.Version ||
 		!v.Native.ReviewedGateway || v.Native.SyntheticGateway ||
 		v.Native.NativeProfileSHA256 != lima.ReviewedNativeProfileSHA256() ||
 		v.Verifier.NativeProfileSHA256 != "" || v.Verifier.SyntheticGateway || v.Verifier.ReviewedGateway ||
@@ -72,6 +75,34 @@ func (v ClampDeliveryConfig) bind(e contracts.Enrollment) (contracts.Enrollment,
 	e.Delivery = &target
 	e.TaskQueue = contracts.ExpectedDeliveryTaskQueue(e.EvidenceRoot, e.Scope, target)
 	return e, e.Validate(e.IssuedAt)
+}
+
+// checkSource compares the unchanged source identity used both at initial
+// enrollment and at restart. Only the derived delivery selection is omitted.
+func (v ClampDeliveryConfig) checkSource(enrollment contracts.Enrollment) error {
+	source := v.SourceEnrollment
+	if source.Worker != nil || source.Delivery != nil || source.Validate(source.IssuedAt) != nil {
+		return contracts.Reject(contracts.CodeInvalid, "delivery requires a reviewed ordinary source enrollment")
+	}
+	if err := enrollment.Validate(enrollment.IssuedAt); err != nil {
+		return err
+	}
+	if enrollment.Worker != nil {
+		return contracts.Reject(contracts.CodeConflict, "delivery source cannot select a different worker")
+	}
+	if enrollment.Delivery != nil {
+		enrollment.Delivery = nil
+		enrollment.TaskQueue = contracts.ExpectedTaskQueue(enrollment.EvidenceRoot)
+	}
+	want, err := contracts.Digest(source)
+	if err != nil {
+		return err
+	}
+	actual, err := contracts.Digest(enrollment)
+	if err != nil || want != actual {
+		return contracts.Reject(contracts.CodeConflict, "delivery source differs from the reviewed enrollment")
+	}
+	return nil
 }
 
 // BindClampDelivery validates the exact reviewed configuration and produces a
