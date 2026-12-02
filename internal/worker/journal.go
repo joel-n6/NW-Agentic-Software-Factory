@@ -172,10 +172,40 @@ func (j *journal) acquire(ctx context.Context, expected os.FileInfo) error {
 }
 
 func lockJournal(ctx context.Context, dir *os.Root, name string) (*os.File, error) {
-	f, err := dir.OpenFile(name, os.O_RDWR|os.O_CREATE|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0o600)
+	if !filepath.IsLocal(name) || filepath.Base(name) != name || name == "." {
+		return nil, journalError("invalid worker journal lock name", nil)
+	}
+	parent, err := dir.Open(".")
+	if err != nil {
+		return nil, journalError("cannot pin worker journal lock directory", err)
+	}
+	defer parent.Close()
+
+	// Anchor openat to the pinned directory so O_NOFOLLOW also rejects
+	// symlinks that point elsewhere within this journal.
+	const openFlags = unix.O_RDWR | unix.O_NOFOLLOW | unix.O_NONBLOCK | unix.O_CLOEXEC
+	// Concurrent O_CREAT opens without O_EXCL can fail with ENOENT on macOS.
+	// Let one caller create the lock, then open the existing inode.
+	flags := openFlags | unix.O_CREAT | unix.O_EXCL
+	var fd int
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, journalError("cannot open worker journal lock", err)
+		}
+		fd, err = unix.Openat(int(parent.Fd()), name, flags, 0o600)
+		if errors.Is(err, unix.EINTR) {
+			continue
+		}
+		if flags != openFlags && errors.Is(err, unix.EEXIST) {
+			flags = openFlags
+			continue
+		}
+		break
+	}
 	if err != nil {
 		return nil, journalError("cannot open worker journal lock", err)
 	}
+	f := os.NewFile(uintptr(fd), name)
 	if err := acquireJournalLock(ctx, f); err != nil {
 		f.Close()
 		return nil, err
