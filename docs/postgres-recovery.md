@@ -142,31 +142,37 @@ backup retention together according to how long a run must remain inspectable.
    writers. Use the [worker recovery procedure](worker-fixture.md) to account
    for running or uncertain launches. A stopped poller proves only that the
    poller stopped.
-2. Save the exact successful status JSON for each run you expect to recover.
-   Record the installation, enrollment and child identities, the backup
-   generation, component versions, and checksums of the inputs you
-   will compare during recovery. Keep that checkpoint independently of the
-   backup, under the installation owner's access control. Replacing both
-   the registry and its witness with an older matching pair can evade the
-   local integrity check.
+2. Save the exact status JSON for each run you expect to recover. For an
+   installed run waiting for owner approval, retain its original parent and
+   child histories as well as the reviewed candidate, approvals already
+   recorded, worker stop receipts and spend ledger. The rehearsal above
+   covers that wait after confirmed worker stops. Record the installation,
+   enrollment and child identities, backup generation, component versions
+   and the checksums needed for comparison. Keep the checkpoint
+   independently of the backup under the installation owner's access
+   control. Local checks can miss a coherent rollback of all copies.
 3. Copy the whole stopped PostgreSQL cluster using the physical procedure
    exercised above. Retain the matching state from the table below and
    preserve permissions and configuration paths. Keep provider credentials
    in their separate custody and backup process.
-4. Restore into an isolated environment and run the documented
-   `restore-check` against each expected success before starting any factory
-   poller. Compare with the independent checkpoint. Installed admission
-   refuses a repository copied to a new filesystem identity under its old
-   claim. Resolve that ownership mismatch separately.
-   Keep affected automation paused if history, ownership, effects or
-   required files cannot be confirmed.
+4. Restore into an isolated environment. Run the documented `restore-check`
+   against each expected success before starting any factory poller. For the
+   tested installed owner wait, verify the exact parent and child histories
+   against the independent checkpoint before restarting the original
+   pollers. Check the same candidate and its remaining decision window
+   through the owner socket before submitting a decision. Keep other
+   pending states, including active or uncertain workers, paused for
+   separate reconciliation. Installed admission refuses a copied repository
+   under a claim for its prior filesystem identity. Keep affected automation
+   paused whenever required history, ownership, effects or files cannot be
+   confirmed.
 
 | Keep with the recovery set | What it lets the owner verify |
 | --- | --- |
 | Installation ID, installed binaries, `writable-ownership.json`, and `writable-ownership.lock` | The same writable owner and enrollment. When restoring the lock witness, preserve its file contents as well as its permissions. |
 | Original source checkout and pinned base, enrollment config, active receipt and scoped bootstrap intent, and exact task manifest | The identity that Temporal admitted, including its namespace and run. A new checkout or epoch cannot stand in for missing lineage. |
 | Scoped evidence root, including approval and clarification records, plus the managed candidate snapshot store for deliveries | Evidence bytes and the Git bundle that the completed child recorded. A success or `handed-off` status records the decision; independently checking the files establishes availability. |
-| Applicable worker and capacity journals, guest launch evidence, and spend ledger and dispatch references | Outstanding execution, slot and spend reconciliation. PostgreSQL backups and terminal restore checks cover none of these external authorities. |
+| Applicable worker and capacity journals, guest launch evidence, spend ledger and dispatch references | Outstanding execution, slots and spend. The pending-review drill retains these records and checks that verified stop receipts and synthetic reservations stay unchanged. Recovering these stores independently is a separate operation. |
 
 ## Decide when evidence may be deleted
 
@@ -193,12 +199,12 @@ verify that missing history refuses a replacement.
 
 | Profile | Pinned or observed components and exercised boundary |
 | --- | --- |
-| Development and installed ownership | Go 1.27.4. Temporal CLI 1.10.1 with embedded Server 1.32.2 and SQLite. Observed on macOS 27.2.1 arm64 with Git 2.56.0. The installed regression covers local ownership, exact replay and queue separation. [Local fixture](fixture.md) |
-| Persistent recovery rehearsal | macOS arm64, Temporal Server and SQL Tool 1.32.2, CLI 1.10.1, PostgreSQL 18.7, and Python 3.11 or later for the drill. It exercises cold physical restore on one host with evidence retained, including the optional synthetic delivery. |
+| Development and installed ownership | Go 1.27.4. Temporal CLI 1.10.1 with embedded Server 1.32.2 and SQLite. Observed on macOS 27.2.1 arm64. The installed enrollment uses system Git 2.54.0 in the measured host. The installed regression covers local ownership, exact replay and queue separation. [Local fixture](fixture.md) |
+| Persistent recovery rehearsal | macOS arm64, Temporal Server and SQL Tool 1.32.2, CLI 1.10.1, PostgreSQL 18.7, and Python 3.11 or later for the drill. It exercises cold physical restore on one host with retained stores, including completed and installed pending-review synthetic delivery. |
 | Isolated native route | The exercised worker uses Lima 2.2.1 with VZ, the digest-pinned Ubuntu 24.04 arm64 guest image, and Codex 0.173.0. The live trial adds Agentgateway 1.8.0 in a separate Linux custodian and uses one reviewed OpenAI task. [Worker fixture](worker-fixture.md) · [Live route](model-gateway-fixture.md#first-live-gateway-result) |
 
 These are reproduction profiles for tested slices. A distributed alpha
 release still requires an exact source revision, artifact checksums,
 dependency inventory, and an end-to-end support statement. Recovery after
-losing all local state, upgrading persisted state, or restoring outstanding
-work remains separate qualification. [Release practices](engineering.md#dependencies-compatibility-and-releases)
+losing all local state, upgrading persisted state, or restoring a running
+or uncertain worker remains separate qualification. [Release practices](engineering.md#dependencies-compatibility-and-releases)
