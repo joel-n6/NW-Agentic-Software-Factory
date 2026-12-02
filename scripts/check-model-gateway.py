@@ -302,7 +302,9 @@ config:
 """, 1)
         config = config.replace('"accept":"text/event-stream"',
                                 '"accept":"text/event-stream","host":' + json.dumps(host_header))
-    for name, port in {**ports, "AUTHORIZE_PORT": authorizer}.items():
+    callback = f"127.0.0.1:{authorizer}" if isinstance(authorizer, int) else f"unix:{authorizer}"
+    config = config.replace("127.0.0.1:AUTHORIZE_PORT", callback)
+    for name, port in ports.items():
         config = config.replace(name, str(port))
     return config
 

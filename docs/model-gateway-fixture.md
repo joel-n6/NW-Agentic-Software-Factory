@@ -99,7 +99,22 @@ The preview uses a separately pinned `codex-reviewed-responses` launch and the o
 
 Use `--reviewed-provider` with the same command and without an export path to test the same measured launch and typed result against a local TLS stub. It captures the preview, then uses sealed route and TLS-policy files, the exact projection digest, a quote with explicit synthetic rates, and one launch-scoped bearer. The gateway's distinct upstream bearer stays on the host. The finished receipt preserves the exact bounded UTF-8 proposal and its hash in the private journal with the request and response IDs, model, stop proof, and observed usage if present. The worktree stays read-only. No provider access or repository write is granted by this fixture.
 
+The clamp route preserves the selected user task and the supported Responses stream lifecycle, including text updates, completion, observed model identity and usage. The outgoing request contains no harness-generated developer instructions, skills, tool declarations or environment context. This qualifies one text-only coding proposal. Transparent Codex behavior, native tool execution and general chat fidelity require separate evidence. The hosted synthetic fixture still checks full event streaming and tool argument deltas independently.
+
 An operator-attested external quote binds the reviewed route and TLS-policy SHA-256, pricing evidence, exact projected input, model, expiry, one dispatch, and a 512-token output cap including reasoning. Use the maximum applicable rates across context bands and cache-write rules. Rates are integer micro-USD per million tokens. The authorizer computes the rounded-up full input bound at the larger uncached or all-in cache-write rate, including any surcharge, plus the full output bound. The cap includes retained reservations for missing or unresolved usage. Real provider operation still needs verified live endpoint and egress enrollment, independently checked token limits and current pricing, and external result and cost reconciliation. The fixture authorizes neither live generation nor reimbursement.
+
+### Exercise the exact egress compartment
+
+Use the same disposable macOS arm64/Lima setup and add the official `agentgateway-linux-arm64` v1.8.0 binary. Verify its SHA-256 `a797d8d74f7536ba93b3622208e4e868f792f35999c9e1fa7ca4af09fab91e42` before running. The checker verifies the binary again on the host and inside the guest. The guest needs its bundled `ip`, `nft`, `setpriv` and systemd commands. [Agentgateway v1.8.0 release assets](https://github.com/agentgateway/agentgateway/releases/expanded_assets/v1.8.0)
+
+```sh
+python3 -I scripts/check-supervised-gateway.py "$lab/lima" "$gateway_bin" \
+  --reviewed-linux-gateway "$linux_gateway_bin"
+```
+
+The checker keeps the authoritative launch journal and pending authorizer on macOS. The same scoped SSH connection binds the worker's private Unix relay to the gateway and carries authorization callbacks back over a second owner-only Unix socket. The stock Linux gateway runs without privileges in its own network namespace. nftables permits one synthetic TLS peer `/32` and TCP port and replies to the designated local SSH ingress. There is no default route. The worker cannot read the callback socket or the peer credential. The checker measures the guest route and CA against the sealed host copies before dispatch and again after gateway restart.
+
+The separate TLS namespace records the expected Host, SNI, TLS version, projected request and trusted dispatch header. One case drops the admitted TLS connection before response headers. Verify the unchanged full reservation, absence of a provider result or observed usage, and no new dispatch after both the gateway and authorizer restart. An additional fresh request encounters the exhausted pool. The drill deletes both namespaces, the staged compartment and the scoped sockets. It supplies no external connection or live key. A reviewed real deployment still needs the exact provider IP route enforced in this compartment and a separately approved live quote and reconciliation.
 
 ### Prepare a future external transport release
 
