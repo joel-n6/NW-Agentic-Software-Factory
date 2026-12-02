@@ -30,7 +30,7 @@ func main() {
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
-		fmt.Fprintln(stdout, "Usage: factory <install|fixture|context|profile|candidate|operator|draft-preflight|draft-observe|validate|enroll|submit|status|cancel|reconcile|evidence|restore-check> [options]")
+		fmt.Fprintln(stdout, "Usage: factory <install|fixture|context|profile|candidate|operator|draft-preflight|draft-observe|doctor|validate|enroll|submit|status|cancel|reconcile|evidence|restore-check> [options]")
 		return 0
 	}
 	ctx, cancel := context.WithTimeout(ctx, commandTimeout)
@@ -97,6 +97,8 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 		flags.StringVar(&opts.ObjectFormat, "object-format", "", "Git object format: sha1 or sha256 (default: current checkout or sha256)")
 		flags.StringVar(&opts.ProjectMode, "project-mode", "shared", "Place repositories in a shared project or separate projects")
 		flags.IntVar(&opts.Port, "port", fixture.DefaultPort, "Loopback Temporal port")
+	case "doctor":
+		flags.StringVar(&enrollmentFile, "enrollment", "", "Path to the enrollment JSON")
 	case "validate", "enroll", "submit", "status", "cancel", "reconcile", "evidence", "restore-check":
 		if command == "restore-check" {
 			flags.StringVar(&checkpointFile, "checkpoint", "", "Saved successful status from an independent recovery record")
@@ -147,6 +149,17 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 	}
 	if command == "fixture" {
 		return fixture.Create(ctx, opts)
+	}
+
+	if command == "doctor" {
+		if enrollmentFile == "" {
+			return nil, contracts.Reject(contracts.CodeInvalid, "supply the enrollment path; see factory doctor --help")
+		}
+		enrollment, err := control.LoadEnrollment(enrollmentFile)
+		if err != nil {
+			return nil, err
+		}
+		return control.DoctorInstalled(ctx, enrollment, installation)
 	}
 
 	if enrollmentFile == "" || (command != "validate" && receiptFile == "") || (command != "enroll" && manifestFile == "") {

@@ -83,10 +83,23 @@ every Git checkout.
 install_root="$(cd "$run_dir" && pwd -P)/installation"
 mkdir -m 700 "$install_root"
 bin/factory install --root "$install_root" --factoryd "$PWD/bin/factoryd"
+"$install_root/bin/factory" doctor --enrollment "$fixture_dir/enrollment-a.json"
 "$install_root/bin/factory" enroll --enrollment "$fixture_dir/enrollment-a.json" \
   --receipt "$fixture_dir/receipt-a.json"
 "$install_root/bin/factoryd" --enrollment "$fixture_dir/enrollment-a.json"
 ```
+
+Start Temporal with the required retention before running `doctor`. The
+enrollment accepts `localhost:PORT`, `127.0.0.1:PORT`, or `[::1]:PORT`.
+For `localhost`, the controller tries both loopback addresses directly.
+The command reads the installed
+CLI and daemon pins, checks the daemon's host platform and protocol, verifies
+the registry witness and exact Git base, and describes the enrolled Temporal
+namespace and retention. It reports `unclaimed` or `matching-claim`. A
+competing owner fails with `conflict`. Doctor creates no claim, evidence
+directory, receipt, or workflow. Enrollment and polling remain separate steps.
+Release provenance and live worker/provider readiness have their own checks.
+[Worker doctor](worker-fixture.md#prepare-and-inspect)
 
 Use these same installed commands for enrollment and task operations across
 all projects. Each command locates the same registry through its installed
@@ -119,8 +132,9 @@ one host and one installation. Local ownership grants no permission to
 publish to GitHub or write to a task tracker.
 
 Run the installed ownership regression against disposable Git and Temporal
-state. It exercises a linked-worktree race, an independent same-commit clone,
-exact replay after restart, and a raw poller already serving its own task.
+state. It exercises doctor before enrollment, a linked-worktree race, an
+independent same-commit clone, exact replay after restart, and a raw poller
+already serving its own task.
 
 ```sh
 go test -tags integration -run '^TestInstalledOwnership$' -count=1 ./test/integration

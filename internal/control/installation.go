@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -33,10 +34,11 @@ const (
 const DaemonInstallationProtocol = "nw-agentic-software-factory/installation-daemon/v1"
 
 type Installation struct {
-	ID       string `json:"installation_id"`
-	Factory  string `json:"factory"`
-	FactoryD string `json:"factoryd"`
-	root     string
+	ID           string `json:"installation_id"`
+	Factory      string `json:"factory"`
+	FactoryD     string `json:"factoryd"`
+	root         string
+	activeSHA256 string
 }
 
 type repositoryIdentity struct {
@@ -92,7 +94,7 @@ func Install(ctx context.Context, root, daemon string) (Installation, error) {
 	if err != nil {
 		return result, err
 	}
-	err = verifyDaemon(binary, info.Size())
+	err = verifyDaemon(binary, info.Size(), false)
 	binary.Close()
 	if err != nil {
 		return result, err
@@ -145,11 +147,20 @@ func openReleaseBinary(path string) (*os.File, os.FileInfo, error) {
 
 // Verify the local daemon build without running a caller-selected executable.
 // The package and protocol distinguish an older raw factoryd from this release.
-func verifyDaemon(binary *os.File, size int64) error {
+func verifyDaemon(binary *os.File, size int64, checkHost bool) error {
 	incompatible := contracts.Reject(contracts.CodeInvalid, "factoryd must be a compatible installation-aware release binary")
 	info, err := buildinfo.Read(binary)
 	if err != nil || info.Path != factoryDaemonPackage {
 		return incompatible
+	}
+	if checkHost {
+		target := map[string]string{}
+		for _, setting := range info.Settings {
+			target[setting.Key] = setting.Value
+		}
+		if target["GOOS"] != runtime.GOOS || target["GOARCH"] != runtime.GOARCH {
+			return contracts.Reject(contracts.CodeInvalid, "installed factoryd targets a different host platform")
+		}
 	}
 	marker := []byte(DaemonInstallationProtocol)
 	const block = 64 << 10
@@ -191,7 +202,7 @@ func (i Installation) installBinary(root *os.Root, name, source string) error {
 		if err != nil {
 			return err
 		}
-		err = verifyDaemon(binary, n)
+		err = verifyDaemon(binary, n, false)
 		binary.Close()
 		if err != nil {
 			return err
@@ -224,21 +235,31 @@ func RunningInstallation(ctx context.Context, program string) (*Installation, er
 	if filepath.Base(bin) != "bin" {
 		return nil, unavailableOwnership()
 	}
-	i := &Installation{root: filepath.Dir(bin), ID: parts[1]}
-	f, err := readPrivateFile(exe, 0o500)
-	if err != nil {
+	i := &Installation{root: filepath.Dir(bin), ID: parts[1], activeSHA256: parts[2]}
+	if err := checkPinnedBinary(exe, false, parts[2]); err != nil {
 		return nil, err
-	}
-	digest := sha256.New()
-	n, err := io.Copy(digest, io.LimitReader(f, maxBinary+1))
-	f.Close()
-	if err != nil || n > maxBinary || hex.EncodeToString(digest.Sum(nil)) != parts[2] {
-		return nil, unavailableOwnership()
 	}
 	if err := i.withRegistry(ctx, func(_ *os.Root, _ *os.File, _ ownershipRegistry) error { return nil }); err != nil {
 		return nil, err
 	}
 	return i, nil
+}
+
+func checkPinnedBinary(path string, daemon bool, expected string) error {
+	f, err := readPrivateFile(path, 0o500)
+	if err != nil {
+		return unavailableOwnership()
+	}
+	defer f.Close()
+	digest := sha256.New()
+	n, err := io.Copy(digest, io.LimitReader(f, maxBinary+1))
+	if err != nil || n == 0 || n > maxBinary || hex.EncodeToString(digest.Sum(nil)) != expected {
+		return unavailableOwnership()
+	}
+	if daemon {
+		return verifyDaemon(f, n, true)
+	}
+	return nil
 }
 
 func privateInstallRoot(path string) (*os.Root, error) {
@@ -361,39 +382,53 @@ func unavailableOwnership() error {
 	return contracts.Reject(contracts.CodeMissingLineage, "installed writable ownership state is unavailable; reconcile the original installation")
 }
 
-func (i *Installation) own(ctx context.Context, e contracts.Enrollment, namespaceID string, allowNew bool) (bool, error) {
+func (i *Installation) measureOwner(ctx context.Context, e contracts.Enrollment, namespaceID string) (repositoryOwner, error) {
 	raw, err := gitWith(ctx, installedGit, e.RepositoryPath, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil {
-		return false, contracts.Reject(contracts.CodeInvalid, "cannot measure Git common directory")
+		return repositoryOwner{}, contracts.Reject(contracts.CodeInvalid, "cannot measure Git common directory")
 	}
 	common, err := filepath.EvalSymlinks(raw)
 	if err != nil || !filepath.IsAbs(common) || nested(i.root, common) || nested(common, i.root) ||
 		nested(i.root, e.EvidenceRoot) || nested(e.EvidenceRoot, i.root) {
-		return false, contracts.Reject(contracts.CodeInvalid, "installation, Git common directory and evidence roots must be separate")
+		return repositoryOwner{}, contracts.Reject(contracts.CodeInvalid, "installation, Git common directory and evidence roots must be separate")
 	}
 	info, err := os.Stat(common)
 	if err != nil || !info.IsDir() {
-		return false, contracts.Reject(contracts.CodeInvalid, "cannot inspect Git common directory")
+		return repositoryOwner{}, contracts.Reject(contracts.CodeInvalid, "cannot inspect Git common directory")
 	}
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	if !ok || stat.Ino == 0 {
-		return false, contracts.Reject(contracts.CodeInvalid, "cannot identify Git common directory")
+		return repositoryOwner{}, contracts.Reject(contracts.CodeInvalid, "cannot identify Git common directory")
 	}
 	digest, err := contracts.Digest(e)
 	if err != nil {
+		return repositoryOwner{}, err
+	}
+	return repositoryOwner{repositoryIdentity{common, uint64(stat.Dev), uint64(stat.Ino)}, e.Scope, e.EpochID, digest, namespaceID}, nil
+}
+
+func (r ownershipRegistry) matchesOwner(want repositoryOwner) (bool, error) {
+	for _, prior := range r.Owners {
+		if prior == want {
+			return true, nil
+		}
+		if prior.Scope == want.Scope || prior.Target.CommonDir == want.Target.CommonDir ||
+			(prior.Target.Device == want.Target.Device && prior.Target.Inode == want.Target.Inode) {
+			return false, contracts.Reject(contracts.CodeConflict, "Git target or scope belongs to a different installed enrollment; reconcile the original owner")
+		}
+	}
+	return false, nil
+}
+
+func (i *Installation) own(ctx context.Context, e contracts.Enrollment, namespaceID string, allowNew bool) (bool, error) {
+	want, err := i.measureOwner(ctx, e, namespaceID)
+	if err != nil {
 		return false, err
 	}
-	want := repositoryOwner{repositoryIdentity{common, uint64(stat.Dev), uint64(stat.Ino)}, e.Scope, e.EpochID, digest, namespaceID}
 	var created bool
 	err = i.withRegistry(ctx, func(root *os.Root, lock *os.File, r ownershipRegistry) error {
-		for _, prior := range r.Owners {
-			if prior == want {
-				return nil
-			}
-			if prior.Scope == want.Scope || prior.Target.CommonDir == common ||
-				(prior.Target.Device == want.Target.Device && prior.Target.Inode == want.Target.Inode) {
-				return contracts.Reject(contracts.CodeConflict, "Git target or scope belongs to a different installed enrollment; reconcile the original owner")
-			}
+		if match, err := r.matchesOwner(want); match || err != nil {
+			return err
 		}
 		if !allowNew {
 			return unavailableOwnership()
