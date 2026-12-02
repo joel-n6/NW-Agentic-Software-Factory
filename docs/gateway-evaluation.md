@@ -80,6 +80,8 @@ Start in F04 with a read-only query over versioned repository metadata: ownershi
 
 F29 can add Backstage's existing catalog relation API. F25 evaluates bounded multi-hop questions against lexical/reference lookup on public fixtures. Add a graph store only if measured retrieval quality or latency justifies its indexing, update, deletion, and access-control costs. Do not index all connected SaaS merely because a gateway makes it reachable. [Backstage relations](https://backstage.io/docs/features/software-catalog/descriptor-format/#common-to-all-kinds-relations) · [Catalog API](https://backstage.io/docs/features/software-catalog/software-catalog-api/)
 
+The [offline model gateway fixture](model-gateway-fixture.md) exercises one pinned native Responses route with synthetic credentials and an HTTP authorization hook.
+
 ## Priority and release boundaries
 
 | Priority | Work | Placement |
