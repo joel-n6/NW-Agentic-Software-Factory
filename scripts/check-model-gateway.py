@@ -380,7 +380,8 @@ def request(port, token, path=ROUTE, body=RAW_REQUEST, *, allow_truncated=False,
             if not allow_truncated:
                 raise
             rest = error.partial
-        assert len(first + rest) <= 65536
+        if len(first + rest) > 65536:
+            raise ValueError("gateway response exceeds the fixture bound")
         return response.status, response.headers, first + rest, time.monotonic() - first_at
     finally:
         client.close()
