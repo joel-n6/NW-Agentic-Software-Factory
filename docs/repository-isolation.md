@@ -1,6 +1,6 @@
 # Repository isolation and factory-first qualification
 
-**Requirements accepted; implementation and qualification pending.** [ADR-0009](adr/0009-isolated-repositories-and-factory-first.md) records the owner's direction: support multiple codebases without mixing their work; use the factory itself as the first real development target; use Cruuvo second, after the factory is proved. This document defines the accepted implementation contracts and required evidence; no runtime qualification has passed.
+**Requirements accepted; integrated qualification pending.** [ADR-0009](adr/0009-isolated-repositories-and-factory-first.md) records the owner's direction: support multiple codebases without mixing their work; use the factory itself as the first real development target; use Cruuvo second, after the factory is proved. This document defines the accepted implementation contracts, tested fixture behavior and remaining qualification.
 
 ## One installation, distinct repositories
 
@@ -51,6 +51,37 @@ Merge does not update the running factory. Build and qualify a versioned artifac
 The owner's selected second application is Cruuvo. Its code, private repository addresses, credentials, tracker mappings and product rules stay outside this public repository. The factory remains a separate development system; Cruuvo does not acquire a runtime dependency on it.
 
 F27 records passing factory self-development evidence before the second application enters a real run. Then validate that application's enrolled repository set, scoped profiles and acceptance checks. Factory success does not establish another application's toolchain or authority setup. This plan does not enroll or operate on Cruuvo now.
+
+## Tested fixture behavior
+
+The [Temporal integration](fixture.md#local-setup-measurements) runs two repositories with the same local task and submission IDs, both within one project and across projects. The pair admits once per repository, returns separate artifact locations with the same evidence filename, and rejects evidence requests made through the other enrollment.
+
+The [fixed candidate edit drill](candidate-worktree.md#exercise-the-fixed-edit-in-a-disposable-worker) uses two repositories with the same branch, file path and local launch identifiers. It stops one isolated edit while the peer completes, then confirms two distinct scopes can produce the same result bytes without mixing receipts or candidate imports. The original checkouts stay intact. The [detached-child drill](worker-fixture.md#validation-and-remaining-qualification) exercises both layouts against the actual worker. One saturated project leaves the other eligible while host space remains. A full host refuses further work, uncertainty retains a slot, and confirmed cleanup frees it while the peer's original invocation continues.
+
+## Prepared workers and delivery effects
+
+Use the [paired delivery fixture](delivery-fixture.md#reproduce-repository-isolation)
+with both project layouts to check gateway approvals, candidate verification
+and owner decisions through the normal enrolled workflow. It shares the local
+controller services and uses separate scopes, queues, private candidate roots
+and owner sockets. The effects and approvals are synthetic.
+
+In the [disposable worker lab](worker-fixture.md#prepare-and-inspect), build
+`factory` and `factory-worker` from the same revision. With the keyless
+`config.json` and binaries in that lab, run:
+
+```sh
+python3 -I scripts/check-prepared-scope.py "$lab"
+```
+
+Both prepared workers remain live while the driver checks their exact systemd
+workspace mounts and observes each worker's own ordinary home and cache
+writes. Each worker's mounted preflight reads its own writes and refuses the
+backing path under the masked journal. The receipts confirm the effective
+shell, extension, hook and MCP settings and their own terminal stop proofs.
+The harness enables no brokered tools in this profile. General writable native
+execution, publication, shared-service access and live provider qualification
+continue under their respective issues.
 
 ## Required evidence
 
