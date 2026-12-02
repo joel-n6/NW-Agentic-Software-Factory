@@ -58,3 +58,11 @@ func draftCommand(ctx context.Context, command string, args []string, help io.Wr
 	}
 	return github.Observe(ctx, e, target)
 }
+
+func draftFeedback(ctx context.Context, e contracts.Enrollment, handoff contracts.Admission, targetPath string) (github.Feedback, error) {
+	var target github.Target
+	if err := jsoninput.Load(targetPath, &target); err != nil {
+		return github.Feedback{}, err
+	}
+	return github.ObserveFeedback(ctx, e, handoff, target)
+}

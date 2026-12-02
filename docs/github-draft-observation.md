@@ -87,6 +87,37 @@ Live Actions policy inspection, required environment approvals, draft writes,
 and review feedback remain in F09. Read-only reconciliation is available below.
 
 
+
+## Inspect check feedback after a verified handoff
+
+Use `draft-feedback` when the open draft is supposed to contain a candidate
+from a completed factory delivery. Supply the saved successful status and
+managed snapshot from [restore-check](postgres-recovery.md#inspect-a-completed-delivery-after-restart).
+The command verifies the retained parent and child result, final approval and
+Git bundle before reading GitHub. The reviewed draft target must name that
+same candidate SHA as its head.
+
+```sh
+factory draft-feedback --enrollment "$enrollment" --receipt "$receipt" \
+  --manifest "$manifest" --checkpoint "$checkpoint" \
+  --candidate-root "$candidate_root" --target "$reviewed_target"
+```
+
+The receipt identifies the completed child and its handoff evidence digest.
+Read `state` and `next_action` for the operator's next inspection. A missing
+check or reported startup failure calls for checking configuration. A failed
+check calls for inspecting the failure and its origin. A stale check needs a
+freshness check. A moved base or head needs renewed target reconciliation.
+
+GitHub's `waiting` status reports a deployment protection rule. A required
+review, wait timer, or custom protection rule can account for it. The
+separate `action_required` conclusion calls for inspecting the requested
+action. Use GitHub to confirm any actual pending approval. [Check statuses](https://docs.github.com/en/pull-requests/reference/status-checks) · [Deployment protection rules](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments)
+
+These observations leave the successful handoff and its evidence intact.
+The allowed next action is inspection only. Publication, rerunning checks,
+and requesting changes after a draft each need separate authority.
+
 ## Preflight before creating a branch or draft
 
 Use the same independently reviewed target, omitting `draft_number` and
