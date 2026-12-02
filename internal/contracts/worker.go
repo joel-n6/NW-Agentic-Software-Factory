@@ -69,7 +69,8 @@ type LaunchRequest struct {
 	Prepared       *PreparedProfile `json:"prepared_profile,omitempty"`
 	PolicySHA256   string           `json:"policy_sha256,omitempty"`
 
-	Candidate *CandidateBinding `json:"candidate,omitempty"`
+	Candidate    *CandidateBinding `json:"candidate,omitempty"`
+	Verification *CandidateCheck   `json:"verification,omitempty"`
 }
 
 // CandidateBinding selects one prepared attempt at its exact enrolled base.
@@ -127,8 +128,13 @@ func (r LaunchRequest) Validate() error {
 	if r.Kind != KindCandidateEdit && r.Candidate != nil {
 		return Reject(CodeInvalid, "candidate binding requires the candidate edit fixture")
 	}
-	if r.PolicySHA256 != "" && (r.Kind != KindCodexSmoke || r.Prepared == nil || !IsDigest(r.PolicySHA256)) {
-		return Reject(CodeInvalid, "managed policy requires a prepared native smoke and an exact policy digest")
+	if r.Verification != nil && (r.Kind != KindFixture || r.FixtureSeconds != 0 ||
+		!r.Verification.valid(r.Ref) || !IsDigest(r.PolicySHA256)) {
+		return Reject(CodeInvalid, "candidate verification requires a scoped check, exact policy and deterministic worker")
+	}
+	if r.PolicySHA256 != "" && (!IsDigest(r.PolicySHA256) || (r.Verification == nil &&
+		(r.Kind != KindCodexSmoke || r.Prepared == nil))) {
+		return Reject(CodeInvalid, "managed policy requires an exact prepared profile or candidate check")
 	}
 	return nil
 }
@@ -224,7 +230,8 @@ type RunnerObservation struct {
 	StopProof     *StopProof         `json:"stop_proof,omitempty"`
 	Native        *NativeObservation `json:"native,omitempty"`
 
-	Candidate *CandidateObservation `json:"candidate,omitempty"`
+	Candidate    *CandidateObservation `json:"candidate,omitempty"`
+	Verification *CandidateCheckResult `json:"verification,omitempty"`
 }
 
 // CandidateObservation is independently checked by the guest root supervisor.
@@ -341,6 +348,9 @@ func (o RunnerObservation) Validate(in LaunchInvocation) error {
 		}
 	} else if r.Kind == KindCandidateEdit && (o.StopProof.Complete() || (o.ExitCode != nil && *o.ExitCode == 0)) {
 		return Reject(CodeUnknown, "candidate edit cleanup or result is unconfirmed")
+	}
+	if err := o.validateVerification(in); err != nil {
+		return err
 	}
 	return o.Output.validate(r.OutputLimit)
 }

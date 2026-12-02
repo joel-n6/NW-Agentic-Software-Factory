@@ -52,6 +52,19 @@ var nativeRecipe string
 //go:embed native.py
 var nativeResponder string
 
+//go:embed check.py
+var candidateCheckSource string
+
+var candidateCheckDefinition = struct {
+	Name             string
+	Inputs, Expected []int
+}{"clamp-percent-v1", []int{-11, 0, 37, 99, 100, 123}, []int{0, 0, 37, 99, 100, 100}}
+
+func CandidateCheckSHA256() string {
+	definition, _ := json.Marshal(candidateCheckDefinition)
+	return contracts.SHA256(definition)
+}
+
 // NativeProfileSHA256 identifies the closed local-response profile.
 func NativeProfileSHA256() string {
 	return NativeProfileFor(false)
@@ -77,6 +90,7 @@ type Runner struct {
 	SyntheticGateway    bool
 	Prepared            *PreparedPayload
 	CandidateInput      string
+	VerificationSource  string
 }
 
 // Identity is the observed host/guest tuple, excluding local paths and auth data.
@@ -148,6 +162,10 @@ func (r Runner) transport() (transport, error) {
 		}
 		recipe = "native_gateway=" + strconv.FormatBool(syntheticGateway) + "\n" +
 			"native_responder=$(cat <<'FACTORY_OFFLINE_PY'\n" + nativeResponder + "FACTORY_OFFLINE_PY\n)\n" + nativeRecipe + "\n" + recipe
+	} else {
+		inputs, _ := json.Marshal(candidateCheckDefinition.Inputs)
+		recipe = "candidate_check_inputs_b64=" + base64.StdEncoding.EncodeToString(inputs) + "\n" +
+			"candidate_check_recipe=$(cat <<'FACTORY_CHECK_PY'\n" + candidateCheckSource + "FACTORY_CHECK_PY\n)\n" + recipe
 	}
 	id := "lima-" + contracts.SHA256([]byte(home + "\x00" + r.Instance + "\x00" + binaryDigest + "\x00" + contracts.SHA256([]byte(recipe))))[:32]
 	return transport{path: path, home: home, instance: r.Instance, id: id, binaryDigest: binaryDigest,
@@ -308,6 +326,13 @@ func (r Runner) operation(ctx context.Context, operation string, launch contract
 		}
 		t.startInput = "candidate_payload=" + base64.StdEncoding.EncodeToString([]byte(r.CandidateInput)) + "\n"
 	}
+	if check := launch.Request.Verification; check != nil && operation == "start" {
+		source := r.VerificationSource
+		if contracts.SHA256([]byte(source)) != check.SourceSHA256 || !contracts.ValidCandidateCheckSource(source) {
+			return contracts.RunnerObservation{}, contracts.Reject(contracts.CodeConflict, "verification source differs from its approved fixture blob")
+		}
+		t.startInput = "candidate_check_payload=" + base64.StdEncoding.EncodeToString([]byte(source)) + "\n"
+	}
 	return t.operation(ctx, operation, launch)
 }
 
@@ -353,6 +378,16 @@ func (t transport) operation(ctx context.Context, operation string, launch contr
 			return contracts.RunnerObservation{}, contracts.Reject(contracts.CodeConflict, "candidate fixture does not use a native profile")
 		}
 		args = append(args, "candidate-edit")
+	}
+	if check := request.Verification; check != nil {
+		if t.nativeProfile != "" || check.CheckSHA256 != CandidateCheckSHA256() {
+			return contracts.RunnerObservation{}, contracts.Reject(contracts.CodeConflict, "verification requires the exact credential-free check recipe")
+		}
+		digest, err := contracts.Digest(check)
+		if err != nil {
+			return contracts.RunnerObservation{}, err
+		}
+		args = append(args, "candidate-check", digest, check.SourceSHA256, contracts.SHA256([]byte(candidateCheckSource)))
 	}
 	if p := request.Prepared; p != nil {
 		if _, ok := preparedFixtures[p.SubjectRevision]; !ok {
@@ -418,6 +453,18 @@ func observation(launch contracts.LaunchInvocation, values map[string]string, no
 	} else if values["candidate_workspace_absent"] != "" || values["candidate_result_sha256"] != "" || values["candidate_result_base64"] != "" {
 		return o, errors.New("guest returned incomplete candidate workspace evidence")
 	}
+	if encoded, present := values["candidate_check_output"]; present {
+		data, err := base64.StdEncoding.Strict().DecodeString(encoded)
+		if err != nil || len(data) > 128 {
+			return o, errors.New("guest returned malformed candidate observations")
+		}
+		verdict := "failed"
+		if matchesCandidateCheck(data) {
+			verdict = "passed"
+		}
+		o.Verification = &contracts.CandidateCheckResult{BindingSHA256: values["candidate_check_binding"],
+			Verdict: verdict, ObservedSHA256: contracts.SHA256(data)}
+	}
 	if launch.Request.Kind == contracts.KindCodexSmoke {
 		companion := values["companion_invocation_id"]
 		absent := values["companion_absent"]
@@ -468,6 +515,19 @@ func observation(launch contracts.LaunchInvocation, values map[string]string, no
 		return o, errors.New("guest returned invalid output state")
 	}
 	return o, o.Validate(launch)
+}
+
+func matchesCandidateCheck(data []byte) bool {
+	var observed []*int
+	if json.Unmarshal(data, &observed) != nil || len(observed) != len(candidateCheckDefinition.Expected) {
+		return false
+	}
+	for i, value := range observed {
+		if value == nil || *value != candidateCheckDefinition.Expected[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func nativeReadback(values map[string]string, gateway bool) (*contracts.NativeProfileReadback, error) {

@@ -36,16 +36,17 @@ var (
 // Binding ties this decision to a reviewed profile and a measured launch.
 // Its Git identity is an exact object ID resolved by the controller.
 type Binding struct {
-	Launch         contracts.LaunchRef `json:"launch"`
-	BaseRevision   string              `json:"base_revision"`
-	Role           string              `json:"role"`
-	ManifestSHA256 string              `json:"manifest_sha256"`
-	ContextSHA256  string              `json:"context_sha256"`
-	HarnessSHA256  string              `json:"harness_sha256"`
-	RequestSHA256  string              `json:"request_sha256"`
-	RecipeSHA256   string              `json:"recipe_sha256"`
-	RunnerID       string              `json:"runner_id"`
-	BootID         string              `json:"boot_id"`
+	Launch               contracts.LaunchRef `json:"launch"`
+	BaseRevision         string              `json:"base_revision"`
+	Role                 string              `json:"role"`
+	ManifestSHA256       string              `json:"manifest_sha256"`
+	ContextSHA256        string              `json:"context_sha256"`
+	HarnessSHA256        string              `json:"harness_sha256"`
+	RequestSHA256        string              `json:"request_sha256"`
+	RecipeSHA256         string              `json:"recipe_sha256"`
+	RunnerID             string              `json:"runner_id"`
+	BootID               string              `json:"boot_id"`
+	CandidateCheckSHA256 string              `json:"candidate_check_sha256,omitempty"`
 }
 
 // Effect reports the effective fixture boundaries, independently of prompt or
@@ -75,6 +76,14 @@ func SyntheticGatewayEffect() Effect {
 	effect.ModelRoute = "synthetic-host-gateway"
 	effect.Credentials = "dummy-launch-only"
 	return effect
+}
+
+func CandidateCheckEffect() Effect {
+	return Effect{
+		Kind: "candidate-check", WorktreeAccess: "read-only", Network: "loopback-only",
+		ModelRoute: "disabled", MCPRoute: "disabled", Credentials: "none",
+		RepositoryWrites: "denied", Publication: "denied",
+	}
 }
 
 // Grant is reviewed separately from the launch request and its measured facts.
@@ -237,10 +246,15 @@ func validFacts(facts Facts) bool {
 }
 
 func validBinding(b Binding) bool {
-	return b.Launch.Validate() == nil && gitObjectID.MatchString(b.BaseRevision) && slug.MatchString(b.Role) &&
-		contracts.IsDigest(b.ManifestSHA256) && contracts.IsDigest(b.ContextSHA256) && contracts.IsDigest(b.HarnessSHA256) &&
-		contracts.IsDigest(b.RequestSHA256) && contracts.IsDigest(b.RecipeSHA256) &&
-		slug.MatchString(b.RunnerID) && slug.MatchString(b.BootID)
+	if b.Launch.Validate() != nil || !gitObjectID.MatchString(b.BaseRevision) || !slug.MatchString(b.Role) ||
+		!contracts.IsDigest(b.RequestSHA256) || !contracts.IsDigest(b.RecipeSHA256) ||
+		!slug.MatchString(b.RunnerID) || !slug.MatchString(b.BootID) {
+		return false
+	}
+	if b.CandidateCheckSHA256 != "" {
+		return contracts.IsDigest(b.CandidateCheckSHA256) && b.ManifestSHA256 == "" && b.ContextSHA256 == "" && b.HarnessSHA256 == ""
+	}
+	return contracts.IsDigest(b.ManifestSHA256) && contracts.IsDigest(b.ContextSHA256) && contracts.IsDigest(b.HarnessSHA256)
 }
 
 func validEffect(effect Effect) bool {
