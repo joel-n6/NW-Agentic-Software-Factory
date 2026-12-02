@@ -16,5 +16,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
       - name: Check documentation and backlog
         run: make check
+      - name: Check whitespace
+        run: git show --format= --check --diff-merges=first-parent HEAD
