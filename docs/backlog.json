@@ -23,11 +23,14 @@
       "dependsOn": [
         "M1"
       ],
-      "acceptance": "Separate builder and reviewer role checks run against a fixture patch within bounded resources. They may run sequentially or be triggered manually at this phase. Phase 4 qualifies the integrated workflow. No worker holds credentials capable of publishing or closing work.",
+      "acceptance": "Separate builder and reviewer role checks run against a fixture patch within bounded resources. They may run sequentially or be triggered manually at this phase. Phase 4 qualifies the integrated workflow. No worker holds credentials capable of publishing or closing work. Gateway pilots are independently evaluated optional profiles; core worker/policy completion does not require a gateway. No shared multi-harness gateway claim is made at this phase.",
       "issueKeys": [
         "F03",
         "F04",
-        "F05"
+        "F21",
+        "F05",
+        "F22",
+        "F23"
       ]
     },
     {
@@ -67,11 +70,12 @@
       "dependsOn": [
         "M4"
       ],
-      "acceptance": "The same fixture runs on two hosts and all four advertised provider families for the full multi-provider release. A beta can ship with two qualified families and an accurate support matrix. More workers do not increase authority or evade limits.",
+      "acceptance": "The same fixture runs on two hosts and all four advertised provider families for the full multi-provider release. A beta can ship with two qualified families and an accurate support matrix. More workers do not increase authority or evade limits. Shared managed gateway claims additionally require F24; ordinary provider and host qualification do not depend on that optional profile.",
       "issueKeys": [
         "F12",
         "F13",
-        "F14"
+        "F14",
+        "F24"
       ]
     },
     {
@@ -80,11 +84,12 @@
       "dependsOn": [
         "M4"
       ],
-      "acceptance": "Each optional profile demonstrates its capability independently. The deterministic fixture and core release remain usable with none of the profile services, and the four-provider claim is gated only by Phase 5.",
+      "acceptance": "Each optional profile demonstrates its capability independently. The deterministic fixture and core release remain usable with none of the profile services, and the four-provider claim is gated only by Phase 5. The F25 context experiment records a measured go/no-go decision without imposing a graph store or blocking unrelated profiles.",
       "issueKeys": [
         "F15",
         "F16",
-        "F17"
+        "F17",
+        "F25"
       ]
     }
   ],
@@ -100,7 +105,8 @@
         "The sample and bootstrap use a disposable fixture; no private code, identity, or tracker is required.",
         "The first Go code follows the documented dependency direction, pins its toolchain and modules, and is checked by CI; consequential design choices have reviewed ADRs with accurate status."
       ],
-      "description": "Use the established NW Agentic Software Factory repository and Apache-2.0 license. Build the Go CLI, configuration validation, and fixture repository, and document the development distribution path. Document a local Temporal bootstrap and the boundary between evaluation and persistent operations. Follow the proposed package boundaries and ADR process; add formatting, vet, unit-test, import-boundary, dependency, and license checks with the first runtime code.\n\nAcceptance criteria\n\n- A clean clone can validate configuration and run the documented development Temporal environment.\n- The sample and bootstrap use a disposable fixture; no private code, identity, or tracker is required.\n- The first Go code follows the documented dependency direction, pins its toolchain and modules, and is checked by CI; consequential design choices have reviewed ADRs with accurate status."
+      "description": "Use the established NW Agentic Software Factory repository and Apache-2.0 license. Build the Go CLI, configuration validation, and fixture repository, and document the development distribution path. Document a local Temporal bootstrap and the boundary between evaluation and persistent operations. Follow the proposed package boundaries and ADR process; add formatting, vet, unit-test, import-boundary, dependency, and license checks with the first runtime code.\n\nAcceptance criteria\n\n- A clean clone can validate configuration and run the documented development Temporal environment.\n- The sample and bootstrap use a disposable fixture; no private code, identity, or tracker is required.\n- The first Go code follows the documented dependency direction, pins its toolchain and modules, and is checked by CI; consequential design choices have reviewed ADRs with accurate status.",
+      "priority": "high"
     },
     {
       "key": "F02",
@@ -115,7 +121,8 @@
         "Restart preserves the run and terminal result. CLI and filesystem evidence link task, run, attempt and a verifiable checksum.",
         "Completed-ID replay returns the matching result or rejects, never repeats the task. A conflicting payload rejects. Expired identity or missing lineage refuses automated restart, including when workflow history is absent."
       ],
-      "description": "Validate and admit a task manifest to Temporal, then run one deterministic fixture worker. Add CLI submit, status and evidence lookup with structured status, attempt IDs, and hashed filesystem artifacts. Use the workflow history for durable coordination without another scheduler or task store. Enforce explicit closed-ID reuse rejection, input-digest conflict detection, and an immutable-identity retry horizon bounded by verified retention. Missing or expired lineage cannot start a replacement without safe reconciliation.\n\nAcceptance criteria\n\n- A native task manifest admits and executes exactly one fixture task for a repeated submission identity.\n- Restart preserves the run and terminal result. CLI and filesystem evidence link task, run, attempt and a verifiable checksum.\n- Completed-ID replay returns the matching result or rejects, never repeats the task. A conflicting payload rejects. Expired identity or missing lineage refuses automated restart, including when workflow history is absent."
+      "description": "Validate and admit a task manifest to Temporal, then run one deterministic fixture worker. Add CLI submit, status and evidence lookup with structured status, attempt IDs, and hashed filesystem artifacts. Use the workflow history for durable coordination without another scheduler or task store. Enforce explicit closed-ID reuse rejection, input-digest conflict detection, and an immutable-identity retry horizon bounded by verified retention. Missing or expired lineage cannot start a replacement without safe reconciliation.\n\nAcceptance criteria\n\n- A native task manifest admits and executes exactly one fixture task for a repeated submission identity.\n- Restart preserves the run and terminal result. CLI and filesystem evidence link task, run, attempt and a verifiable checksum.\n- Completed-ID replay returns the matching result or rejects, never repeats the task. A conflicting payload rejects. Expired identity or missing lineage refuses automated restart, including when workflow history is absent.",
+      "priority": "high"
     },
     {
       "key": "F03",
@@ -129,7 +136,8 @@
         "The supervisor qualifies one real CLI route on macOS and a repeatable fake worker.",
         "Launch, heartbeat, bounded output, deadlines, cancellation request and structured results are covered by integration checks."
       ],
-      "description": "Add structured results, process supervision, deadlines, heartbeats, bounded output, and a local Lima isolation profile. Use a fake adapter in repeatable tests and qualify one real harness on one role and OS.\n\nAcceptance criteria\n\n- The supervisor qualifies one real CLI route on macOS and a repeatable fake worker.\n- Launch, heartbeat, bounded output, deadlines, cancellation request and structured results are covered by integration checks."
+      "description": "Add structured results, process supervision, deadlines, heartbeats, bounded output, and a local Lima isolation profile. Use a fake adapter in repeatable tests and qualify one real harness on one role and OS.\n\nAcceptance criteria\n\n- The supervisor qualifies one real CLI route on macOS and a repeatable fake worker.\n- Launch, heartbeat, bounded output, deadlines, cancellation request and structured results are covered by integration checks.",
+      "priority": "high"
     },
     {
       "key": "F04",
@@ -139,12 +147,32 @@
         "F01",
         "F02"
       ],
-      "scope": "Ship planner, builder, and reviewer manifests and SKILL.md support. Resolve project and catalog references to an exact Git revision. Test a denied external reference, stale source, and conflicting provenance.",
+      "scope": "Ship planner, builder, and reviewer manifests and SKILL.md support. Resolve project and catalog references to an exact Git revision. Test a denied external reference, stale source, and conflicting provenance. Resolve factory-owned and enrolled repository skills at exact source revisions and full bundle digests, with namespaced native names and no implicit shadowing. Start context queries over cited Git metadata with explicit missing, stale and denied results.",
       "acceptance": [
         "Planner, builder, and reviewer manifests resolve independently to role configuration and portable skills. Run role conformance sequentially or with manual triggering if needed.",
-        "The assembler emits a versioned digest and cited source refs, with denial and ambiguity tests."
+        "The assembler emits a versioned digest and cited source refs, with denial and ambiguity tests.",
+        "Factory and project packs resolve reproducibly; collisions, undeclared executable capabilities and candidate-PR instruction changes cannot expand authority or alter the current run.",
+        "Every context result and relation carries provenance and access checks. No graph database, private SaaS index, or APM installation is required; qualify APM separately including SHA-256 Git identities if selected."
       ],
-      "description": "Ship planner, builder, and reviewer manifests and SKILL.md support. Resolve project and catalog references to an exact Git revision. Test a denied external reference, stale source, and conflicting provenance.\n\nAcceptance criteria\n\n- Planner, builder, and reviewer manifests resolve independently to role configuration and portable skills. Run role conformance sequentially or with manual triggering if needed.\n- The assembler emits a versioned digest and cited source refs, with denial and ambiguity tests."
+      "description": "Ship planner, builder, and reviewer manifests and SKILL.md support. Resolve project and catalog references to an exact Git revision. Test a denied external reference, stale source, and conflicting provenance. Resolve factory-owned and enrolled repository skills at exact source revisions and full bundle digests, with namespaced native names and no implicit shadowing. Start context queries over cited Git metadata with explicit missing, stale and denied results.\n\nAcceptance criteria\n\n- Planner, builder, and reviewer manifests resolve independently to role configuration and portable skills. Run role conformance sequentially or with manual triggering if needed.\n- The assembler emits a versioned digest and cited source refs, with denial and ambiguity tests.\n- Factory and project packs resolve reproducibly; collisions, undeclared executable capabilities and candidate-PR instruction changes cannot expand authority or alter the current run.\n- Every context result and relation carries provenance and access checks. No graph database, private SaaS index, or APM installation is required; qualify APM separately including SHA-256 Git identities if selected.",
+      "priority": "high"
+    },
+    {
+      "key": "F21",
+      "title": "Resolve versioned harness profiles and two skill scopes",
+      "milestone": "M2",
+      "priority": "high",
+      "dependsOn": [
+        "F03",
+        "F04"
+      ],
+      "scope": "Build the thin profile resolver and first native configuration adapter. Record exact harness identity, skill/configuration/policy digests, required versus optional capabilities, and model/MCP route declarations. Materialize settings in an isolated worker home and suppress unreviewed repository/system configuration before launch; do not build a new coding harness.",
+      "acceptance": [
+        "A trusted fixture under F03 isolation launches one qualified harness from the reviewed profile and emits an effective configuration/capability receipt. Unknown required settings, conflicts and ambient auto-import reject launch before process start or credential exposure. A fixture startup hook and auto-discovered candidate skill cannot run. F05 qualifies enforcement before untrusted work.",
+        "The model route declares protocol, transport, auth mode, approved upstream and requested model. The MCP route declares allowed server/tool/schema and resource scope. Route authorization identifies the current attempt/launch, not just a project. Factory policy remains the ceiling across both skill scopes.",
+        "Profile revision changes affect future launches; prove rollback and rejection of unreviewed target-repository changes. Personal harness installs require explicit opt-in. No gateway service is needed to exercise the fake route."
+      ],
+      "description": "Build the thin profile resolver and first native configuration adapter. Record exact harness identity, skill/configuration/policy digests, required versus optional capabilities, and model/MCP route declarations. Materialize settings in an isolated worker home and suppress unreviewed repository/system configuration before launch; do not build a new coding harness.\n\nAcceptance criteria\n\n- A trusted fixture under F03 isolation launches one qualified harness from the reviewed profile and emits an effective configuration/capability receipt. Unknown required settings, conflicts and ambient auto-import reject launch before process start or credential exposure. A fixture startup hook and auto-discovered candidate skill cannot run. F05 qualifies enforcement before untrusted work.\n- The model route declares protocol, transport, auth mode, approved upstream and requested model. The MCP route declares allowed server/tool/schema and resource scope. Route authorization identifies the current attempt/launch, not just a project. Factory policy remains the ceiling across both skill scopes.\n- Profile revision changes affect future launches; prove rollback and rejection of unreviewed target-repository changes. Personal harness installs require explicit opt-in. No gateway service is needed to exercise the fake route."
     },
     {
       "key": "F05",
@@ -152,14 +180,53 @@
       "milestone": "M2",
       "dependsOn": [
         "F03",
-        "F04"
+        "F04",
+        "F21"
       ],
-      "scope": "Bundle a minimal OPA policy with explicit role, repo, tool, write scope, timeout and retry inputs. Enforce outside the model. Prove cross-project filesystem, environment, and tool requests are denied while a valid worker can finish. Phase 3 adds shared quotas.",
+      "scope": "Bundle a minimal OPA policy with explicit role, repo, tool, write scope, timeout and retry inputs. Enforce outside the model. Prove cross-project filesystem, environment, and tool requests are denied while a valid worker can finish. Phase 3 adds shared quotas. Enforce selected managed model/MCP routes without direct fallback. Inspect actual discovered native tools, plugins, local stdio servers and ambient configuration; gateway policy alone cannot enforce worker scope.",
       "acceptance": [
         "Policy denies a worker access outside its repository, filesystem, tool and egress scopes. Workers cannot publish or close work.",
-        "Runtime and workflow enforce time and retry limits. Unavailable provider usage is marked unknown and acted on under policy."
+        "Runtime and workflow enforce time and retry limits. Unavailable provider usage is marked unknown and acted on under policy.",
+        "A managed worker cannot bypass its approved routes via inherited config, unapproved stdio servers, plugins, shell network access or upstream credentials. Gateway failure never silently changes the installation profile. Prove unreviewed repository/system settings and startup hooks are blocked before executing code or exposing credentials, and that later candidate writes cannot activate them."
       ],
-      "description": "Bundle a minimal OPA policy with explicit role, repo, tool, write scope, timeout and retry inputs. Enforce outside the model. Prove cross-project filesystem, environment, and tool requests are denied while a valid worker can finish. Phase 3 adds shared quotas.\n\nAcceptance criteria\n\n- Policy denies a worker access outside its repository, filesystem, tool and egress scopes. Workers cannot publish or close work.\n- Runtime and workflow enforce time and retry limits. Unavailable provider usage is marked unknown and acted on under policy."
+      "description": "Bundle a minimal OPA policy with explicit role, repo, tool, write scope, timeout and retry inputs. Enforce outside the model. Prove cross-project filesystem, environment, and tool requests are denied while a valid worker can finish. Phase 3 adds shared quotas. Enforce selected managed model/MCP routes without direct fallback. Inspect actual discovered native tools, plugins, local stdio servers and ambient configuration; gateway policy alone cannot enforce worker scope.\n\nAcceptance criteria\n\n- Policy denies a worker access outside its repository, filesystem, tool and egress scopes. Workers cannot publish or close work.\n- Runtime and workflow enforce time and retry limits. Unavailable provider usage is marked unknown and acted on under policy.\n- A managed worker cannot bypass its approved routes via inherited config, unapproved stdio servers, plugins, shell network access or upstream credentials. Gateway failure never silently changes the installation profile. Prove unreviewed repository/system settings and startup hooks are blocked before executing code or exposing credentials, and that later candidate writes cannot activate them.",
+      "priority": "high"
+    },
+    {
+      "key": "F22",
+      "title": "Pilot the optional native-protocol model gateway",
+      "milestone": "M2",
+      "priority": "high",
+      "dependsOn": [
+        "F05",
+        "F21"
+      ],
+      "scope": "Evaluate a pinned open-source Agentgateway release as a separately scoped model proxy. Compare its required routes with direct synthetic requests and qualify one real API-key harness route. Keep LiteLLM core as fallback if essential native semantics fail. Do not add a mandatory gateway dependency to the core.",
+      "acceptance": [
+        "Record the exact engine/license/distribution and harness/model/protocol/auth tuple. Preserve native request and stream semantics, required headers, tool-call/result/error identity, termination, cache and usage fields; mark unknown usage and mutable model aliases honestly.",
+        "Explicitly deny unapproved HTTP methods and unmatched paths, arbitrary upstreams, unapproved models and worker endpoint overrides. Prove verified run/project/attempt attribution and separate upstream credentials; opaque forwarding is allowed only with independently proven required route/model enforcement.",
+        "Cover timeout, partial stream, 429, cancellation and route outage. Document retry ownership; no silent provider/model failover or direct bypass. Codex Responses HTTP and WebSocket, required auxiliary endpoints, and subscription forwarding have separate qualification outcomes.",
+        "A deterministic no-key fixture remains usable with no proxy installed. The pilot supports only the tested tuple; F24 gates a shared managed deployment claim."
+      ],
+      "description": "Evaluate a pinned open-source Agentgateway release as a separately scoped model proxy. Compare its required routes with direct synthetic requests and qualify one real API-key harness route. Keep LiteLLM core as fallback if essential native semantics fail. Do not add a mandatory gateway dependency to the core.\n\nAcceptance criteria\n\n- Record the exact engine/license/distribution and harness/model/protocol/auth tuple. Preserve native request and stream semantics, required headers, tool-call/result/error identity, termination, cache and usage fields; mark unknown usage and mutable model aliases honestly.\n- Explicitly deny unapproved HTTP methods and unmatched paths, arbitrary upstreams, unapproved models and worker endpoint overrides. Prove verified run/project/attempt attribution and separate upstream credentials; opaque forwarding is allowed only with independently proven required route/model enforcement.\n- Cover timeout, partial stream, 429, cancellation and route outage. Document retry ownership; no silent provider/model failover or direct bypass. Codex Responses HTTP and WebSocket, required auxiliary endpoints, and subscription forwarding have separate qualification outcomes.\n- A deterministic no-key fixture remains usable with no proxy installed. The pilot supports only the tested tuple; F24 gates a shared managed deployment claim."
+    },
+    {
+      "key": "F23",
+      "title": "Pilot the optional read-only MCP gateway",
+      "milestone": "M2",
+      "priority": "high",
+      "dependsOn": [
+        "F05",
+        "F21"
+      ],
+      "scope": "Evaluate the same pinned Agentgateway engine in a separate tool-proxy process with one synthetic read-only Streamable HTTP upstream and a fixed enrolled resource. Use reviewed tool manifests, scoped identities and explicit activation. Consider ContextForge if essential registry or enforcement needs cannot be met.",
+      "acceptance": [
+        "Discovery filters and every invocation enforce reviewed server/tool identity, authenticated caller and current role/project policy, including cached discovery. Pin and test client/gateway/upstream protocol versions and schema drift.",
+        "Reject wrong-audience, expired or revoked credentials and unapproved upstreams. Use separate upstream auth or a supported audience-bound exchange; never generic inbound-token passthrough. Redacted audit binds requests to trusted run/attempt identity; raw tool arguments/results are omitted by default.",
+        "Try another repository/resource, missing argument and malformed argument. The upstream has a fixed enrolled resource or an independently tested argument-aware boundary. Evaluate native route-level authorization or MCP expression guardrails before building one; recognize HTTP denial and MCP isError results. Tool-name allowlists and private-repo token scope alone cannot authorize a general resource selector.",
+        "Outage or denial fails closed. Local stdio/native tools remain separately controlled. Gateway-mediated tools cannot publish, merge or close Beads; mutating SaaS capabilities require later dedicated authority and reconciliation qualification. The core fixture needs no gateway."
+      ],
+      "description": "Evaluate the same pinned Agentgateway engine in a separate tool-proxy process with one synthetic read-only Streamable HTTP upstream and a fixed enrolled resource. Use reviewed tool manifests, scoped identities and explicit activation. Consider ContextForge if essential registry or enforcement needs cannot be met.\n\nAcceptance criteria\n\n- Discovery filters and every invocation enforce reviewed server/tool identity, authenticated caller and current role/project policy, including cached discovery. Pin and test client/gateway/upstream protocol versions and schema drift.\n- Reject wrong-audience, expired or revoked credentials and unapproved upstreams. Use separate upstream auth or a supported audience-bound exchange; never generic inbound-token passthrough. Redacted audit binds requests to trusted run/attempt identity; raw tool arguments/results are omitted by default.\n- Try another repository/resource, missing argument and malformed argument. The upstream has a fixed enrolled resource or an independently tested argument-aware boundary. Evaluate native route-level authorization or MCP expression guardrails before building one; recognize HTTP denial and MCP isError results. Tool-name allowlists and private-repo token scope alone cannot authorize a general resource selector.\n- Outage or denial fails closed. Local stdio/native tools remain separately controlled. Gateway-mediated tools cannot publish, merge or close Beads; mutating SaaS capabilities require later dedicated authority and reconciliation qualification. The core fixture needs no gateway."
     },
     {
       "key": "F06",
@@ -317,14 +384,16 @@
       "dependsOn": [
         "F03",
         "F05",
-        "F11"
+        "F11",
+        "F21"
       ],
-      "scope": "Use a common conformance suite for output, lifecycle, isolation, cancellation, model identity, usage, and credentials. A two-provider qualification is sufficient for beta and does not establish the four-provider promise.",
+      "scope": "Use a common conformance suite for output, lifecycle, isolation, cancellation, model identity, usage, and credentials. A two-provider qualification is sufficient for beta and does not establish the four-provider promise. Qualify a second native configuration adapter against the same profile, skill digests and declared capabilities. Harness-specific plugins, hooks, transports and auth modes remain explicit; installer success alone is not parity.",
       "acceptance": [
         "Two native provider families pass one common conformance suite. Evaluate an ACP path independently and record gaps.",
-        "Beta support claims name exact qualified routes and distinguish missing usage, changed runtime and absent controls."
+        "Beta support claims name exact qualified routes and distinguish missing usage, changed runtime and absent controls.",
+        "Two pinned harnesses resolve the same portable profile and record actual effective settings. Unsupported required capabilities reject launch; neither personal settings nor another active run are overwritten."
       ],
-      "description": "Use a common conformance suite for output, lifecycle, isolation, cancellation, model identity, usage, and credentials. A two-provider qualification is sufficient for beta and does not establish the four-provider promise.\n\nAcceptance criteria\n\n- Two native provider families pass one common conformance suite. Evaluate an ACP path independently and record gaps.\n- Beta support claims name exact qualified routes and distinguish missing usage, changed runtime and absent controls."
+      "description": "Use a common conformance suite for output, lifecycle, isolation, cancellation, model identity, usage, and credentials. A two-provider qualification is sufficient for beta and does not establish the four-provider promise. Qualify a second native configuration adapter against the same profile, skill digests and declared capabilities. Harness-specific plugins, hooks, transports and auth modes remain explicit; installer success alone is not parity.\n\nAcceptance criteria\n\n- Two native provider families pass one common conformance suite. Evaluate an ACP path independently and record gaps.\n- Beta support claims name exact qualified routes and distinguish missing usage, changed runtime and absent controls.\n- Two pinned harnesses resolve the same portable profile and record actual effective settings. Unsupported required capabilities reject launch; neither personal settings nor another active run are overwritten."
     },
     {
       "key": "F13",
@@ -359,6 +428,27 @@
       "description": "Record one passing pinned model and supported harness route each for Claude, OpenAI, Gemini, and xAI, including current authorized access and capability exceptions. Apply the same role and recovery smoke to each exact tuple.\n\nAcceptance criteria\n\n- Claude, OpenAI, Gemini and xAI each pass one exact supported model/harness tuple, with same lifecycle, scope, output and recovery smoke.\n- Support matrix records access requirements and any mode or model limitations. Full four-provider support claims remain gated pending all passes."
     },
     {
+      "key": "F24",
+      "title": "Qualify shared gateway profiles across harnesses and hosts",
+      "milestone": "M5",
+      "priority": "normal",
+      "dependsOn": [
+        "F12",
+        "F13",
+        "F20",
+        "F22",
+        "F23"
+      ],
+      "scope": "Qualify the optional managed model and MCP profiles on two pinned harnesses and two worker hosts. Use the same engine only where both profiles pass; independently configure secrets, administration, network scope, metrics and recovery. Add install/doctor support for approved worker environments.",
+      "acceptance": [
+        "Run both exact harness tuples on both supported hosts: Claude Code to Claude and Codex to OpenAI native model routes, plus the same allowed read-only MCP tool from both harnesses under the same service policy. Record transport/auth exceptions and actual supported model/provider identities. Gemini, xAI, subscription forwarding and open-weight routes earn separate support claims when tested.",
+        "Prove per-run/project attribution, quota accounting across proxy/harness retries, scope enforcement, TLS/authentication for remote use, and no direct bypass. Verify protocol denial/error payloads are classified correctly, not treated as success merely because HTTP is 200.",
+        "Exercise canary rollout, future-launch rollback, cached discovery, credential revocation, partial service outage and recovery. Isolation prevents model-side credentials from being used on the tool route or the reverse. Review advisories and pinned artifacts before enabling the profile. Attempt new calls with a stale launch identity and cached MCP session after cancellation or replacement. Document and test the revocation bound; do not claim already accepted upstream operations have been cancelled.",
+        "Core release and ordinary provider qualification remain independent of this optional profile. Shared managed-gateway claims wait for these checks; do not overwrite existing personal harness installations."
+      ],
+      "description": "Qualify the optional managed model and MCP profiles on two pinned harnesses and two worker hosts. Use the same engine only where both profiles pass; independently configure secrets, administration, network scope, metrics and recovery. Add install/doctor support for approved worker environments.\n\nAcceptance criteria\n\n- Run both exact harness tuples on both supported hosts: Claude Code to Claude and Codex to OpenAI native model routes, plus the same allowed read-only MCP tool from both harnesses under the same service policy. Record transport/auth exceptions and actual supported model/provider identities. Gemini, xAI, subscription forwarding and open-weight routes earn separate support claims when tested.\n- Prove per-run/project attribution, quota accounting across proxy/harness retries, scope enforcement, TLS/authentication for remote use, and no direct bypass. Verify protocol denial/error payloads are classified correctly, not treated as success merely because HTTP is 200.\n- Exercise canary rollout, future-launch rollback, cached discovery, credential revocation, partial service outage and recovery. Isolation prevents model-side credentials from being used on the tool route or the reverse. Review advisories and pinned artifacts before enabling the profile. Attempt new calls with a stale launch identity and cached MCP session after cancellation or replacement. Document and test the revocation bound; do not claim already accepted upstream operations have been cancelled.\n- Core release and ordinary provider qualification remain independent of this optional profile. Shared managed-gateway claims wait for these checks; do not overwrite existing personal harness installations."
+    },
+    {
       "key": "F15",
       "title": "Ship optional Linear planning and Backstage context",
       "milestone": "M6",
@@ -367,12 +457,13 @@
         "F07",
         "F11"
       ],
-      "scope": "Use a supported opt-in projector mode for Linear and Backstage-compatible Git descriptors. Verify a pinned source packet can be reconstructed on either profile, with access checks and no required migration or shared tracker.",
+      "scope": "Use a supported opt-in projector mode for Linear and Backstage-compatible Git descriptors. Verify a pinned source packet can be reconstructed on either profile, with access checks and no required migration or shared tracker. Reuse Backstage relation queries with per-source access and provenance. A graph database and universal SaaS indexing remain outside this integration.",
       "acceptance": [
         "Linear is an optional planning projection and never claims Beads work. Backstage consumes Git descriptors within provided permissions.",
-        "The native context packet remains reproducible without either service; optional profiles have independent setup and smoke tests."
+        "The native context packet remains reproducible without either service; optional profiles have independent setup and smoke tests.",
+        "Optional relation queries return only authorized nodes and edges with source revision/freshness; owner metadata never grants permission."
       ],
-      "description": "Use a supported opt-in projector mode for Linear and Backstage-compatible Git descriptors. Verify a pinned source packet can be reconstructed on either profile, with access checks and no required migration or shared tracker.\n\nAcceptance criteria\n\n- Linear is an optional planning projection and never claims Beads work. Backstage consumes Git descriptors within provided permissions.\n- The native context packet remains reproducible without either service; optional profiles have independent setup and smoke tests."
+      "description": "Use a supported opt-in projector mode for Linear and Backstage-compatible Git descriptors. Verify a pinned source packet can be reconstructed on either profile, with access checks and no required migration or shared tracker. Reuse Backstage relation queries with per-source access and provenance. A graph database and universal SaaS indexing remain outside this integration.\n\nAcceptance criteria\n\n- Linear is an optional planning projection and never claims Beads work. Backstage consumes Git descriptors within provided permissions.\n- The native context packet remains reproducible without either service; optional profiles have independent setup and smoke tests.\n- Optional relation queries return only authorized nodes and edges with source revision/freshness; owner metadata never grants permission."
     },
     {
       "key": "F16",
@@ -404,6 +495,22 @@
         "Do not require any optional service or four-provider evidence for core release. Each optional dependency failure limits its own claim."
       ],
       "description": "Publish opt-in setup and support evidence separately for planning, catalog and research. Each known gap limits only its own profile claim.\n\nAcceptance criteria\n\n- Planning, catalog and research profiles each have independent, reproducible setup and acceptance results.\n- Do not require any optional service or four-provider evidence for core release. Each optional dependency failure limits its own claim."
+    },
+    {
+      "key": "F25",
+      "title": "Evaluate bounded context relations against a retrieval baseline",
+      "milestone": "M6",
+      "priority": "low",
+      "dependsOn": [
+        "F04",
+        "F11"
+      ],
+      "scope": "Use a public multi-repository fixture to compare bounded relation queries with cited Git/lexical retrieval. Reuse existing descriptors and optional Backstage APIs before selecting any graph store. Publish measured value and maintenance/access-control costs. Reuse F16 methodology or fixtures when available; its optional services are not prerequisites.",
+      "acceptance": [
+        "Held-out questions compare answer correctness, cited provenance, stale/denied results, latency and operator effort against the simple baseline; every returned node and relation is authorized.",
+        "Keep the core independent of a graph database and private SaaS indexing. Record a go/no-go decision with evidence; propose a separate ADR and implementation issue only if a new graph store earns its complexity."
+      ],
+      "description": "Use a public multi-repository fixture to compare bounded relation queries with cited Git/lexical retrieval. Reuse existing descriptors and optional Backstage APIs before selecting any graph store. Publish measured value and maintenance/access-control costs. Reuse F16 methodology or fixtures when available; its optional services are not prerequisites.\n\nAcceptance criteria\n\n- Held-out questions compare answer correctness, cited provenance, stale/denied results, latency and operator effort against the simple baseline; every returned node and relation is authorized.\n- Keep the core independent of a graph database and private SaaS indexing. Record a go/no-go decision with evidence; propose a separate ADR and implementation issue only if a new graph store earns its complexity."
     }
   ]
 }

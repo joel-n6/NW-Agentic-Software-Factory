@@ -38,13 +38,17 @@ internal/
   context/                Cited context assembly and content digests
   policy/                 Policy inputs, evaluation, and verdict records
   evidence/               Artifact manifests, checksums, and evidence lookup
-  adapters/               Beads, GitHub, model/harness, artifact-store adapters
+  adapters/               Beads, GitHub, model/harness, gateway-config and artifact-store adapters
+  profiles/               Reviewed profile resolution and native configuration materialization
+profiles/                 Versioned role/model/tool capability manifests
+skills/factory/           Factory-owned skill packs, added with F04
 policies/                 Versioned Rego policies and policy tests
 schemas/                  External manifest/receipt schemas once needed
 examples/                 Public task manifests, role definitions, fake worker
 test/integration/         Disposable cross-component and fault tests
 test/e2e/                 Operator journeys and release qualification
 deploy/local/             Pinned evaluation/persistent profiles and runbooks
+deploy/gateways/          Optional independently scoped model and MCP profiles
 ```
 
 Package unit tests live beside their Go implementation. Fixture data belongs in package-local `testdata/` or the cross-component test that consumes it. Keep real-provider experiments separate from deterministic CI. Do not place secrets, user worktrees, local Dolt data, Temporal data, or generated evidence in the source tree.
@@ -59,3 +63,5 @@ Package unit tests live beside their Go implementation. Fixture data belongs in 
 - Add a public `pkg/` API or separate module only when an actual external consumer needs a supported compatibility contract.
 
 F01 must translate the relevant rules into import-boundary checks as code appears. The public package layout remains changeable through the [ADR process](adr/README.md); it is not a promise of a permanent API.
+
+Target repositories may keep project-owned packs under `.factory/skills/`, selected explicitly by the enrolled profile. These source paths are not assumed to be native harness discovery paths. F21 stages reviewed packs into each supported harness's isolated settings directory. No personal configuration or target repository is rewritten merely by enrolling it.
