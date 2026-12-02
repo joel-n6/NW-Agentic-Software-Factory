@@ -17,6 +17,19 @@ import (
 
 const invocationID = "0123456789abcdef0123456789abcdef"
 
+func TestCandidateVerifierJudgesObservedNumbers(t *testing.T) {
+	if !matchesCandidateCheck([]byte("[0,0,37,99,100,100]\n")) {
+		t.Fatal("the expected observations were denied")
+	}
+	for _, output := range []string{
+		"[0,0,37,99,99,99]", "[null,0,37,99,100,100]", "candidate check: passed", "[0,0,37,99,100,100] []",
+	} {
+		if matchesCandidateCheck([]byte(output)) {
+			t.Fatalf("incorrect or ambiguous observation was accepted: %q", output)
+		}
+	}
+}
+
 func TestEffectiveProfileReadbackRejectsMalformedWireAndRoute(t *testing.T) {
 	data := base64.StdEncoding.EncodeToString([]byte(`{"route":{"authority":"loopback"}}`))
 	duplicate := base64.StdEncoding.EncodeToString([]byte(`{"route":{"authority":"host-gateway","authority":"loopback"}}`))
