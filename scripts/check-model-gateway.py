@@ -196,21 +196,26 @@ def gateway(binary, directory, upstream, authorizer):
     subprocess.run(argv + ["--validate-only"], cwd=directory, env=local_environment(directory),
                    check=True, timeout=10, stdout=subprocess.DEVNULL)
     with (directory / "gateway.log").open("wb") as logs, local_process(argv, directory, logs, logs) as child:
-        for _ in range(80):
+        expected = {f"127.0.0.1:{port}" for port in ports.values()}
+        deadline = time.monotonic() + 4
+        while True:
             if child.poll() is not None:
-                raise RuntimeError("gateway exited before it listened")
-            with suppress(OSError):
-                with socket.create_connection(("127.0.0.1", ports["GATEWAY_PORT"]), timeout=0.2):
-                    break
+                raise RuntimeError("gateway exited before opening its listeners")
+            scan = subprocess.run(
+                ["/usr/sbin/lsof", "-nP", "-a", "-p", str(child.pid), "-iTCP", "-sTCP:LISTEN"],
+                env=local_environment(directory), capture_output=True, text=True, timeout=4,
+            )
+            # lsof exits 1 while the process has no matching socket.
+            if scan.returncode not in (0, 1):
+                raise RuntimeError("could not inspect gateway listeners")
+            actual = {line.split()[-2] for line in scan.stdout.splitlines() if line.endswith("(LISTEN)")}
+            if actual - expected:
+                raise RuntimeError(f"unexpected gateway listener: {sorted(actual - expected)}")
+            if actual == expected:
+                break
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"missing gateway listeners: {sorted(expected - actual)}")
             time.sleep(0.025)
-        else:
-            raise TimeoutError("gateway listener did not become ready")
-        listeners = subprocess.check_output(
-            ["/usr/sbin/lsof", "-nP", "-a", "-p", str(child.pid), "-iTCP", "-sTCP:LISTEN"],
-            env=local_environment(directory), text=True, timeout=4,
-        )
-        actual = {line.split()[-2] for line in listeners.splitlines() if line.endswith("(LISTEN)")}
-        assert actual == {f"127.0.0.1:{port}" for port in ports.values()}, actual
         yield ports["GATEWAY_PORT"]
 
 

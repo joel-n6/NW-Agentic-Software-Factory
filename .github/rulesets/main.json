@@ -28,7 +28,8 @@
         "required_status_checks": [
           {"context": "check", "integration_id": 15368},
           {"context": "Dependency review", "integration_id": 15368},
-          {"context": "Go checks", "integration_id": 15368}
+          {"context": "Go checks", "integration_id": 15368},
+          {"context": "Model gateway fixture", "integration_id": 15368}
         ],
         "strict_required_status_checks_policy": true
       }

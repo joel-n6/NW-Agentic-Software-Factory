@@ -6,7 +6,7 @@ This public repository uses GitHub's free security, review and community feature
 
 The `main` ruleset requires a pull request, passing trusted GitHub Actions checks, an up-to-date branch and resolved review conversations. It blocks branch deletion and force pushes and has no bypass actors. The [versioned ruleset](../.github/rulesets/main.json) records the intended configuration; editing it does not automatically change GitHub's active settings. Administrators follow the same contribution path; changing an administrative setting is not an ordinary merge procedure. Publish work on a topic branch, open a PR, inspect its exact candidate and checks, and merge through GitHub.
 
-Require the observed `check` documentation/test, `Dependency review` and `Go checks` contexts after their setup PR succeeds. Bind them to the GitHub Actions integration. Do not add an unobserved, renamed or selectively skipped check to the ruleset: a missing required check can block every contribution. Workflow changes must keep the required contexts available for all PRs to `main`, including forks. Required checks and branch protection do not prove a workflow change is trustworthy; maintainers review it before merge.
+Require the observed `check`, `Dependency review`, `Go checks` and `Model gateway fixture` contexts after their setup PR succeeds. Bind them to the GitHub Actions integration. Do not add an unobserved, renamed or selectively skipped check to the ruleset: a missing required check can block every contribution. Workflow changes must keep the required contexts available for all PRs to `main`, including forks. Required checks and branch protection do not prove a workflow change is trustworthy; maintainers review it before merge.
 
 The current solo-maintainer configuration requires zero GitHub approvals, because an author cannot approve their own PR. It still requires a PR, independent review under the engineering practices, passing checks and resolved conversations. F27 adds an eligible independent human reviewer and verifies the stronger protection before factory self-development. This initial setting does not pass F27.
 
@@ -29,6 +29,7 @@ GitHub's auto-merge option is available for a maintainer to enable on a particul
 | GitHub Actions | Read-only token by default, Actions cannot create or approve PRs, full commit-SHA action references required, first-time contributor workflow approval, and standard hosted runners. Avoid privileged execution of fork code. |
 | Documentation checks | Local links, ADR and backlog consistency, regression tests and Git whitespace checks. |
 | Go checks | Pinned toolchain, formatting, module integrity, import boundaries, vet, race tests, vulnerability/license checks and real-server restart/replay integration tests. |
+| Model gateway fixture | Standard hosted macOS arm64 runs the pinned gateway with synthetic upstreams. It verifies spend admission, native streaming, failure handling and restart. |
 
 Security findings are visible in the [repository Security tab](https://github.com/joel-n6/NW-Agentic-Software-Factory/security). A successful workflow run does not mean every alert has been resolved. Keep raw evidence, provider credentials and private target configuration outside this repository.
 
