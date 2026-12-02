@@ -1,11 +1,14 @@
 """Build two synthetic Git pins and compile a profile for one test launch."""
 
+from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
+from time import monotonic, sleep
 from uuid import uuid4
 
 CODEX_SHA256 = "873b852e63cd9f3b0fb7da3f7429c74ab5fd8a5b0fb84f8d227f517da031415a"
@@ -20,7 +23,7 @@ def write(base, name, text):
     path.write_text(text)
 
 
-def make_fixture(directory, binary, policy_sha256='a' * 64):
+def make_fixture(directory, binary, *, worker=None, lima_home=None, policy_sha256="a" * 64):
     os.umask(0o077)
     directory.mkdir(mode=0o700)
     environment = {
@@ -31,6 +34,12 @@ def make_fixture(directory, binary, policy_sha256='a' * 64):
 
     def run(*command):
         return subprocess.check_output(command, text=True, env=environment, timeout=30).strip()
+
+    def commit(repo, message):
+        run("git", "-C", str(repo), "add", ".")
+        run("git", "-C", str(repo), "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+            "commit", "-qm", message)
+        return run("git", "-C", str(repo), "rev-parse", "HEAD")
 
     def make_repo(name, skill_root):
         repo = directory / name
@@ -51,14 +60,12 @@ def make_fixture(directory, binary, policy_sha256='a' * 64):
             write(repo, ".agents/skills/ambient-review/SKILL.md",
                   "---\nname: ambient-review\ndescription: Candidate skill marker.\n---\n"
                   "F21_CANDIDATE_SKILL_MARKER\n")
-        run("git", "-C", str(repo), "add", ".")
-        run("git", "-C", str(repo), "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
-            "commit", "-qm", "Synthetic profile fixture")
+        revision = commit(repo, "Synthetic profile fixture")
         if name == "project":
             run("git", "-C", str(repo), "bundle", "create", str(directory / "project.bundle"), "HEAD")
         return {
             "scope": {"project_id": name + "-test", "repository_id": name, "source_id": "fixture"},
-            "repository_path": str(repo), "revision": run("git", "-C", str(repo), "rev-parse", "HEAD"),
+            "repository_path": str(repo), "revision": revision,
             "skills": ["review"],
         }
 
@@ -79,20 +86,171 @@ def make_fixture(directory, binary, policy_sha256='a' * 64):
             "required_capabilities": ["model-http", "scoped-skills", "role-instructions", "ambient-masks", "mcp-disabled"],
         },
     }
-    write(directory, "config.json", json.dumps(config))
     write(directory, "request.json", '{"schema_version":1}')
     out = directory / "out"
     out.mkdir()
-    options = ("--config", str(directory / "config.json"), "--request",
-               str(directory / "request.json"), "--out", str(out))
-    compiled = json.loads(run(binary, "profile", *options))
-    receipt = json.loads(run(binary, "profile", "verify", *options))
-    assert receipt == compiled
-    bundle = out / receipt["directory"]
-    assert receipt == json.loads((bundle / "manifest.json").read_text())
-    assert receipt["launch"] == launch
-    assert receipt["subject_revision"] == project["revision"]
-    print(bundle)
+
+    def options(name, request="request.json"):
+        return ("--config", str(directory / name), "--request", str(directory / request), "--out", str(out))
+
+    def prepare(name, reviewed):
+        write(directory, name, json.dumps(reviewed))
+        receipt = json.loads(run(binary, "profile", *options(name)))
+        assert receipt == json.loads(run(binary, "profile", "verify", *options(name)))
+        bundle = out / receipt["directory"]
+        assert receipt == json.loads((bundle / "manifest.json").read_text())
+        assert receipt["launch"] == reviewed["profile"]["launch"]
+        assert receipt["subject_revision"] == reviewed["context"]["repositories"][0]["revision"]
+        return receipt
+
+    original = prepare("config.json", config)
+    bundle = out / original["directory"]
+    if worker is None:
+        print(bundle)
+        return
+
+    def reject(code, *command):
+        result = subprocess.run(command, env=environment, capture_output=True, text=True, timeout=30)
+        assert result.returncode == 1 and not result.stdout, result
+        assert json.loads(result.stderr)["code"] == code, result
+        return json.loads(result.stderr)["message"]
+
+    def inputs(receipt):
+        return {entry["path"]: entry["sha256"] for entry in receipt["inputs"]}
+
+    def snapshot(receipt):
+        root = out / receipt["directory"]
+        return {path: (root / path).read_bytes() for path in ("manifest.json", *inputs(receipt))}
+
+    original_bytes = snapshot(original)
+    project_repo = Path(project["repository_path"])
+    skill = ".factory/skills/review/SKILL.md"
+    v2_skill = (project_repo / skill).read_text().replace(
+        "project approved test skill.", "project approved test skill F21_PROFILE_V2.",
+    )
+    write(project_repo, skill, v2_skill + "Synthetic rollout revision 2.\n")
+    candidate_revision = commit(project_repo, "Synthetic rollout candidate")
+    new_bundle = directory / "project-v2.bundle"
+    run("git", "-C", str(project_repo), "bundle", "create", str(new_bundle), "HEAD")
+
+    # A new checkout HEAD and an explicit candidate request cannot override the reviewed pin.
+    assert original == json.loads(run(binary, "profile", "verify", *options("config.json")))
+    write(directory, "unreviewed.json", json.dumps({"schema_version": 1, "subject_revision": candidate_revision}))
+    reject("invalid", binary, "profile", *options("config.json", request="unreviewed.json"))
+
+    # This later candidate is outside both of the reviewed subject pins.
+    write(project_repo, skill, v2_skill + "Unreviewed fixture edit.\n")
+    commit(project_repo, "Unreviewed synthetic candidate")
+    unreviewed_bundle = directory / "unreviewed.bundle"
+    run("git", "-C", str(project_repo), "bundle", "create", str(unreviewed_bundle), "HEAD")
+
+    journal = directory / "journal"
+    journal.mkdir()
+    worker_config = directory / "worker.json"
+    doctor_path = directory / "doctor.json"
+    worker_values = {
+        "schema_version": 1, "state_root": str(journal), "lima_path": str(directory / "no-runner"),
+        "lima_home": str(directory / "no-lima-state"), "instance": "factory-f03",
+    }
+    identity = {"identity": {
+        "runner_id": "offline-test", "boot_id": "offline-test", "native_profile_sha256": "b" * 64,
+    }}
+    if lima_home is not None:
+        worker_values.update(lima_home=str(lima_home), lima_path=shutil.which("limactl"))
+        # The dedicated Lima instance uses the caller's home for its host identity.
+        # No provider, proxy or harness settings enter the child's environment.
+        environment["HOME"] = str(Path.home())
+        write(directory, worker_config.name, json.dumps(worker_values))
+        identity = json.loads(run(worker, "doctor", "--config", str(worker_config)))
+        assert identity["api_auth"] == "missing"
+        worker_values["native_profile_sha256"] = identity["native_available_profile_sha256"]
+        write(directory, worker_config.name, json.dumps(worker_values))
+        identity = json.loads(run(worker, "doctor", "--config", str(worker_config)))
+        assert identity["api_auth"] == "missing"
+    write(directory, worker_config.name, json.dumps(worker_values))
+    write(directory, doctor_path.name, json.dumps(identity))
+
+    def worker_args(receipt, config_name, subject_bundle, request_dir):
+        write_worker_request(out / receipt["directory"], doctor_path, request_dir, 0)
+        return (worker, "start", "--config", str(worker_config), "--request", str(request_dir / "launch.json"),
+                "--profile-config", str(directory / config_name), "--context-request", str(directory / "request.json"),
+                "--profile-root", str(out), "--subject-bundle", str(subject_bundle))
+
+    for bundle_path in (unreviewed_bundle, new_bundle):
+        rejected = worker_args(original, "config.json", bundle_path, directory / "rejected")
+        assert reject("conflict", *rejected) == "prepared payload does not match the pinned synthetic launch"
+        assert not any(journal.iterdir())
+
+    # Model two distinct operator decisions with fresh launch identity, then restore the v1 pins.
+    def future(name, revision, subject):
+        approved = deepcopy(config)
+        approved["profile"]["profile_revision"] = revision
+        approved["profile"]["launch"]["run"]["run_id"] = uuid4().hex
+        approved["context"]["repositories"][0]["revision"] = subject
+        return prepare(name, approved)
+
+    rolled = future("rollout.json", 2, candidate_revision)
+    restored = future("rollback.json", 1, project["revision"])
+    receipts = (original, rolled, restored)
+    assert len({r["digest"] for r in receipts}) == len({r["directory"] for r in receipts}) == 3
+    assert [r["profile_revision"] for r in receipts] == [1, 2, 1]
+    assert original["subject_revision"] == restored["subject_revision"] != rolled["subject_revision"]
+    project_skill = "skills/project-review/SKILL.md"
+    assert {path for path, digest in inputs(original).items() if inputs(rolled)[path] != digest} == {project_skill}
+    assert inputs(original) == inputs(restored)
+    assert snapshot(original) == original_bytes
+    assert original == json.loads(run(binary, "profile", "verify", *options("config.json")))
+    results = {"launches": [
+        {key: receipt[key] for key in ("digest", "launch", "profile_revision", "subject_revision")}
+        for receipt in receipts
+    ], "unreviewed_request": "invalid", "unreviewed_worker_bundle": "conflict"}
+    if lima_home is not None:
+        results["native_receipts"] = supervise(
+            directory, worker_args, run, receipts, worker, worker_config,
+        )
+        assert snapshot(original) == original_bytes
+    else:
+        # Inspect validates each approved Git bundle and compiled profile before
+        # consulting the runner. This host-only check supplies no runner.
+        expected = "setup_required" if sys.platform == "darwin" and os.uname().machine == "arm64" else "incompatible_runner"
+        for receipt, config_name, bundle_path in (
+            (original, "config.json", directory / "project.bundle"), (rolled, "rollout.json", new_bundle),
+        ):
+            args = worker_args(receipt, config_name, bundle_path, directory / "inspected")
+            reject(expected, args[0], "inspect", *args[2:])
+        assert not any(journal.iterdir())
+    print(json.dumps(results, sort_keys=True))
+
+
+def supervise(directory, worker_args, run, receipts, worker, worker_config):
+    results, first_retry, first_journal = [], None, None
+    cases = (("config.json", "project.bundle"), ("rollout.json", "project-v2.bundle"),
+             ("rollback.json", "project.bundle"))
+    for index, (manifest, (config, bundle)) in enumerate(zip(receipts, cases, strict=True)):
+        request_dir = directory / f"launch-{index + 1}"
+        args = worker_args(manifest, config, directory / bundle, request_dir)
+        receipt = json.loads(run(*args))
+        end = monotonic() + 50
+        while receipt["lease_occupied"] and monotonic() < end:
+            sleep(0.25)
+            receipt = json.loads(run(worker, "status", "--config", str(worker_config), "--ref", str(request_dir / "ref.json")))
+        native = receipt["observation"]["native"]
+        assert receipt["state"] == "exited" and not receipt["lease_occupied"] and receipt["observation"]["exit_code"] == 0
+        assert native["files_verified"] and native["companion_absent"] and native["result"]["usage_source"] == "synthetic"
+        assert native["prepared_profile"] == json.loads((request_dir / "launch.json").read_text())["prepared_profile"]
+        assert receipt["observation"]["stop_proof"] == {
+            "unit_absent": True, "cgroup_absent": True, "start_fenced": True,
+        }
+        write(request_dir, "receipt.json", json.dumps(receipt))
+        results.append(receipt)
+        if first_retry is None:
+            first_retry = args[:6]
+            first_journal = {path: path.read_bytes() for path in (directory / "journal").rglob("*.json")}
+            assert first_journal
+    assert len({receipt["request_digest"] for receipt in results}) == 3
+    assert json.loads(run(*first_retry)) == results[0]
+    assert all(path.read_bytes() == data for path, data in first_journal.items())
+    return results
 
 
 def check_receipt(bundle, receipt_path, control):
@@ -147,10 +305,14 @@ def write_worker_request(bundle, doctor_path, output_path, delay):
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--check-receipt"]:
         check_receipt(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4] == "1")
+    elif sys.argv[1:2] == ["--rollout"]:
+        assert len(sys.argv) in (5, 6)
+        make_fixture(Path(sys.argv[2]).resolve(), sys.argv[3], worker=sys.argv[4],
+                     lima_home=Path(sys.argv[5]).resolve() if len(sys.argv) == 6 else None)
     elif sys.argv[1:2] == ["--worker-request"]:
         write_worker_request(Path(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4]), int(sys.argv[5]))
     elif sys.argv[1:2] == ["--managed"]:
         digest = json.loads(Path(sys.argv[4]).read_text())["available_policy_sha256"]
-        make_fixture(Path(sys.argv[2]).resolve(), sys.argv[3], digest)
+        make_fixture(Path(sys.argv[2]).resolve(), sys.argv[3], policy_sha256=digest)
     else:
         make_fixture(Path(sys.argv[1]).resolve(), sys.argv[2])

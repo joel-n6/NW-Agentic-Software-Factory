@@ -111,7 +111,7 @@ The native fixture uses a separate 1 MiB per-file guest limit for Codex state, i
 
 ## Supervise a prepared profile
 
-The same worker can run a staged F21 profile for the fixed synthetic subject. Use the native worker configuration above, then prepare the fixture and generate a fresh launch request.
+The same worker can run a staged F21 profile from one of two pinned synthetic subject revisions. Use the native worker configuration above, then prepare the fixture and generate a fresh launch request.
 
 ```bash
 go build -o .factory-local/bin/factory ./cmd/factory
@@ -126,11 +126,17 @@ python3 -I scripts/check-native-profile-fixture.py --worker-request \
   --profile-root "$fixture/out" --subject-bundle "$fixture/project.bundle"
 ```
 
-The worker recompiles the reviewed pins and verifies the staged profile before taking a step lease. It accepts only the exact synthetic Git bundle, with SHA-256 `dd27d6ecab3d145dd84c4bc4e27d6f6a851efd19a07ae9ee94d27437f7148e8a`. The same single-ref bundle was independently generated with Apple Git 2.54.0 and Git 2.56.0. A different pack is refused even if it names the same commit.
+The worker recompiles the reviewed pins and verifies the staged profile before taking a step lease. The original revision's exact Git bundle has SHA-256 `dd27d6ecab3d145dd84c4bc4e27d6f6a851efd19a07ae9ee94d27437f7148e8a`. The same single-ref bundle was independently generated with Apple Git 2.54.0 and Git 2.56.0. A different pack is refused for that revision even if it names the same commit. The [profile rollout check](native-profiles.md#check-rollout-and-rollback-locally) demonstrates the second approved subject and a return to revision 1.
 
 The guest verifies the mounted profile files and the checkout revision before starting Codex. It reads a known checkout file and the `HEAD` of the separate Git metadata directory. A benign empty-file creation check must be refused for both of those directories under the worker mount and their original guest paths. The only transport override is the Responses base URL for the paired loopback responder in the private network. The receipt records the bound manifest, config digest, revision, and `files_verified` from those checks. Initial status can be uncertain while the unit verifies inputs.
 
 Repeat status until the main unit and the responder have both stopped, or use `cancel` while a delayed fixture is running. Exact duplicate starts use the existing journal and can omit the preparation flags. The fixture accepts only the fixed synthetic role, skills, checkout, and read-only layout. Live inference and isolation for ordinary candidate code remain separate.
+
+### Check the prepared unit's storage mask
+
+The prepared unit receives its pinned checkout, separate Git metadata, and approved context through its own mounts. It masks the administrative journal directory. Before starting Codex, the unit matches the exact mask in its own kernel mount table, checks the masked directory's permissions, confirms the subject and context reads and tests write denial on the checkout and Git mounts. The launch's original backing files must reject ordinary read and write opens. A passing prepared receipt carries `files_verified: true` and the expected synthetic artifact.
+
+An independent control used a readable synthetic file outside the journal. The baseline unit read it as the unprivileged worker. The second unit kept the same base isolation settings, added a mask, and received permission denied. The journal's permissions were unchanged. A separate context query returned the subject's cited source and denied the enrolled sibling's source without a citation or content. This evidence covers ordinary access through the prepared fixture's mounts and the context read-grant boundary. Concurrent workers and other filesystem surfaces remain separate F05 and F26 work.
 
 ## Retry and stop guarantees
 

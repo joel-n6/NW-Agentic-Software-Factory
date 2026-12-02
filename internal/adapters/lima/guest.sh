@@ -44,7 +44,7 @@ profile=${8:-}
 prepared_manifest=${9:-} prepared_revision=${10:-} prepared_config=${11:-}
 if [[ $# = 11 ]]; then
   [[ -n $profile && $prepared_manifest =~ ^[0-9a-f]{64}$ && $prepared_config =~ ^[0-9a-f]{64}$ ]]
-  [[ $prepared_revision = 1bce7fdb35185a5454b6f4a83fd168768298213c7bec66e0773ffa957268e37d ]]
+  [[ $prepared_revision =~ ^[0-9a-f]+$ && ${#prepared_revision} -le 128 ]]
 fi
 [[ $operation =~ ^(start|observe|stop)$ && $unit =~ ^factory-[a-f0-9]{64}\.service$ ]]
 [[ $expected_boot =~ ^[a-f0-9-]{36}$ && $digest =~ ^[a-f0-9]{64}$ ]]
@@ -250,7 +250,8 @@ if [[ $operation = start && $new = true ]]; then
         "$prepared_manifest" "$prepared_revision" "$prepared_config" "$record/work")
       writable="/run/factory-work/home /run/factory-work/codex-home"
       native_options+=(
-        -p "ReadOnlyPaths=/run/factory-work/git $record/work/repo $record/work/git"
+        -p 'ReadOnlyPaths=/run/factory-work/git'
+        -p "InaccessiblePaths=$state_root"
         -p "BindReadOnlyPaths=$record/work/git:/run/factory-work/git"
         -p "BindReadOnlyPaths=$record/approved/instructions.md:/run/factory-work/instructions.md"
         -p "BindReadOnlyPaths=$record/approved/skills:/run/factory-work/home/.agents/skills"

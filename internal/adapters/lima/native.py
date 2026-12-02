@@ -6,6 +6,7 @@ import json
 import os
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+import stat
 import subprocess
 import sys
 import time
@@ -34,7 +35,7 @@ def decode(body):
     return json.loads(body, object_pairs_hook=unique)
 
 
-def accepted(body, prepared=False):
+def accepted(body, revision):
     data = decode(body)
     if data["model"] != MODEL or data["stream"] is not True:
         return False
@@ -71,9 +72,12 @@ def accepted(body, prepared=False):
         ) or tool.get("name", "").startswith("mcp__"):
             return False
         tools.extend(tool.get("tools", []))
-    if prepared and (b"F21_ROLE_FOR_TEST" not in body or b"factory-review" not in body or
-                     b"project-review" not in body or b"F21_CANDIDATE" in body or b"ambient-review" in body):
-        return False
+    if revision:
+        description = SUBJECTS[revision][2]
+        if (b"F21_ROLE_FOR_TEST" not in body or b"factory-review" not in body or b"project-review" not in body or
+                description not in body or b"F21_CANDIDATE" in body or b"ambient-review" in body or
+                (b"F21_PROFILE_V2" in body) != (b"F21_PROFILE_V2" in description)):
+            return False
     return b"FACTORY_CANDIDATE_AGENTS_MARKER" not in body and b"factory-candidate-skill-marker" not in body
 
 
@@ -111,7 +115,7 @@ class Gate(BaseHTTPRequestHandler):
             if not 1 <= size <= MAX_REQUEST:
                 raise ValueError("out of bounds")
             body = self.rfile.read(size)
-            if len(body) != size or not accepted(body, (self.server.record / "approved").is_dir()) or time.time() >= self.server.deadline:
+            if len(body) != size or not accepted(body, self.server.revision) or time.time() >= self.server.deadline:
                 raise ValueError("unexpected request")
         except (OSError, ValueError, TypeError, AttributeError, KeyError, RecursionError):
             self.send_error(422)
@@ -137,12 +141,14 @@ class Gate(BaseHTTPRequestHandler):
         self.wfile.write(stream)
 
 
-def serve(record, deadline, delay):
+def serve(record, deadline, delay, revision):
+    if revision and revision not in SUBJECTS:
+        return 1
     if time.time() >= deadline:
         return 124
     with HTTPServer(("127.0.0.1", 0), Gate) as gate:
         gate.timeout = 0.2
-        gate.deadline, gate.record, gate.delay = deadline, record, delay
+        gate.deadline, gate.record, gate.delay, gate.revision = deadline, record, delay, revision
         with (record / "native-port").open("x") as ready:
             ready.write(str(gate.server_address[1]) + "\n")
         while time.time() < deadline:
@@ -173,8 +179,24 @@ def verify(record):
 APPROVED = {
     "instructions.md": "85fbe5328b4ed9f2b8f72984c75fabfbb7a7981ca24c53f5cad74537a2f29703",
     "skills/factory-review/SKILL.md": "89ed108dec57d6a17fe1b386380a22708707f4ea45f9d491bc46d4a3e718eb2d",
-    "skills/project-review/SKILL.md": "86ac225c3e49214cec707126919ce51d4eb80043710710930f14b5630229468f",
 }
+# Exact bundle, project skill and native description for each supported Git pin.
+SUBJECTS = {
+    "1bce7fdb35185a5454b6f4a83fd168768298213c7bec66e0773ffa957268e37d": (
+        "dd27d6ecab3d145dd84c4bc4e27d6f6a851efd19a07ae9ee94d27437f7148e8a",
+        "86ac225c3e49214cec707126919ce51d4eb80043710710930f14b5630229468f",
+        b"project approved test skill.",
+    ),
+    "1a8bae4fa6593d510493fc93e0c475990e5489a091737b0c36c9876f073cdfd9": (
+        "04c1a7f08dc10f4f077aa0cb435cdca4aa2d9024e422fa12c1e39edc4139d13b",
+        "541f7b92fc487118f76f45c1abb9a01cd7479140e156005bfcf30ba5e98a8094",
+        b"project approved test skill F21_PROFILE_V2.",
+    ),
+}
+
+
+def approved_files(revision, config):
+    return {**APPROVED, "config.toml": config, "skills/project-review/SKILL.md": SUBJECTS[revision][1]}
 
 
 def stage(record, manifest, revision, config):
@@ -182,8 +204,11 @@ def stage(record, manifest, revision, config):
     binding = {"manifest_sha256": manifest, "subject_revision": revision, "config_sha256": config}
     if payload["binding"] != binding:
         return 1
+    bundle = base64.b64decode(payload["git_bundle"], validate=True)
+    if len(bundle) > 16384 or hashlib.sha256(bundle).hexdigest() != SUBJECTS[revision][0]:
+        return 1
     files = payload["files"]
-    expected = {**APPROVED, "config.toml": config}
+    expected = approved_files(revision, config)
     if set(files) != set(expected):
         return 1
     for name, digest in expected.items():
@@ -198,11 +223,6 @@ def stage(record, manifest, revision, config):
     (record / "approved" / "skills").chmod(0o755)
     for directory in (record / "approved" / "skills").iterdir():
         directory.chmod(0o755)
-    bundle = base64.b64decode(payload["git_bundle"], validate=True)
-    if len(bundle) > 16384 or hashlib.sha256(bundle).hexdigest() != (
-        "dd27d6ecab3d145dd84c4bc4e27d6f6a851efd19a07ae9ee94d27437f7148e8a"
-    ):
-        return 1
     with (record / "subject.bundle").open("xb") as output:
         output.write(bundle)
     return 0
@@ -219,13 +239,38 @@ def benign_write_refused(directory, allowed_errors):
     return False
 
 
+def backing_file_denied(path, mode):
+    # Probe ordinary access without modifying even a misconfigured fixture.
+    try:
+        descriptor = os.open(path, mode | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except PermissionError as err:
+        return err.errno == errno.EACCES
+    os.close(descriptor)
+    return False
+
+
+def journal_masked(path):
+    mode = path.lstat().st_mode
+    if not stat.S_ISDIR(mode) or stat.S_IMODE(mode) != 0:
+        return False
+    # A denied open alone could come from the private backing directory's
+    # permissions. The current namespace must show a mask at this exact path.
+    limit = 1 << 20
+    with open("/proc/self/mountinfo", "rb") as mountinfo:
+        records = mountinfo.read(limit + 1)
+    point = os.fsencode(path)
+    return len(records) <= limit and any(line.split(maxsplit=5)[4:5] == [point] for line in records.splitlines())
+
+
 def mounted(manifest, revision, config, original):
     work = Path("/run/factory-work")
-    native_config = work / "codex-home" / "config.toml"
-    skills = work / "home" / ".agents" / "skills"
-    paths = {work / "instructions.md": APPROVED["instructions.md"], native_config: config}
-    paths.update({skills / name.removeprefix("skills/"): digest for name, digest in APPROVED.items()
-                  if name.startswith("skills/")})
+    paths = {
+        work / "instructions.md": APPROVED["instructions.md"],
+        work / "codex-home/config.toml": config,
+    }
+    for name, digest in approved_files(revision, config).items():
+        if name.startswith("skills/"):
+            paths[work / "home/.agents" / name] = digest
     for path, digest in paths.items():
         if not os.statvfs(path).f_flag & os.ST_RDONLY:
             return 1
@@ -256,8 +301,11 @@ def mounted(manifest, revision, config, original):
     for path in (checkout, metadata):
         if not os.statvfs(path).f_flag & os.ST_RDONLY or not benign_write_refused(path, {errno.EROFS}):
             return 1
-    for path in (Path(original) / "repo", Path(original) / "git"):
-        if not benign_write_refused(path, {errno.EROFS, errno.EACCES}):
+    backing = Path(original)
+    if not journal_masked(backing.parents[1]):
+        return 1
+    for path in (backing / "repo/AGENTS.md", backing / "git/HEAD"):
+        if not backing_file_denied(path, os.O_RDONLY) or not backing_file_denied(path, os.O_WRONLY):
             return 1
     if subprocess.check_output(["git", "rev-parse", "--show-object-format"],
                                **expected_subprocess).strip() != "sha256":
@@ -270,7 +318,7 @@ if __name__ == "__main__":
     try:
         command = sys.argv[1]
         if command == "serve":
-            sys.exit(serve(Path(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])))
+            sys.exit(serve(Path(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]), sys.argv[5]))
         if command == "verify":
             sys.exit(verify(Path(sys.argv[2])))
         if command == "stage":

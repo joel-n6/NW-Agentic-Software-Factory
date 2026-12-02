@@ -40,7 +40,6 @@ wire_api = "responses"
 supports_websockets = false
 request_max_retries = 0
 stream_max_retries = 0
-unbounded_connection_retries = false
 
 [features]
 unbounded_connection_retries = false
@@ -106,7 +105,7 @@ native_start_gate() {
     -p 'ProtectHome=yes' -p 'ProtectSystem=strict' -p 'ProtectControlGroups=yes' -p "ReadWritePaths=$record" \
     -p 'NoNewPrivileges=yes' -p 'LimitCORE=0' -p 'LimitFSIZE=1048576' -p 'TasksMax=4' \
     -p 'StandardOutput=null' -p 'StandardError=null' \
-    /usr/bin/python3 -I -B "$record/responder.py" serve "$record" "$deadline" "$span" >&2 || unknown
+    /usr/bin/python3 -I -B "$record/responder.py" serve "$record" "$deadline" "$span" "$prepared_revision" >&2 || unknown
   for ((i=0; i<40; i++)); do
     [[ -s $record/native-port ]] && break
     sleep 0.05

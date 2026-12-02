@@ -1,4 +1,4 @@
-.PHONY: check check-go check-go-deps check-integration
+.PHONY: check check-go check-go-deps check-integration check-profile-rollout
 check:
 	python3 scripts/check_docs.py
 	python3 -m unittest discover -s tests -p 'test_*.py'
@@ -23,3 +23,11 @@ check-go-deps:
 
 check-integration:
 	go test -tags integration -count=1 -timeout 180s -v ./test/integration/...
+
+check-profile-rollout:
+	@set -eu; \
+		tmp="$$(mktemp -d)"; \
+		trap 'rm -rf -- "$$tmp"' EXIT; \
+		go build -o "$$tmp/" ./cmd/factory ./cmd/factory-worker; \
+		python3 -I scripts/check-native-profile-fixture.py --rollout \
+			"$$tmp/fixture" "$$tmp/factory" "$$tmp/factory-worker"

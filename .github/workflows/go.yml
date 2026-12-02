@@ -27,6 +27,8 @@ jobs:
           cache: false
       - name: Check format, packages, and tests
         run: make check-go
+      - name: Exercise host-only native profile rollout
+        run: make check-profile-rollout
       - name: Check known vulnerabilities and dependency licenses
         run: make check-go-deps
       - name: Install pinned Temporal CLI for integration tests
