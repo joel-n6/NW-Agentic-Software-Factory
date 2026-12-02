@@ -53,10 +53,17 @@ class Compartment:
 
 @contextmanager
 def supervised_linux(work, builder_guest, lima_home, binary, relay, auth_port, helper, native, events, projection,
-                     custodian=None):
+                     custodian=None, approved=None):
     routed = custodian is not None
+    if approved is not None and not routed:
+        raise ValueError("an approved release requires a separate credential custodian")
     guest, gateway_home, origin_port = custodian if routed else (builder_guest, lima_home, None)
     instance = "gateway" if routed else "factory-f03"
+    if routed:
+        # Verify the recipient before any upstream credential is staged.
+        assert builder_guest("cat", "/proc/sys/kernel/random/boot_id") != guest("cat", "/proc/sys/kernel/random/boot_id")
+        guest("sh", "-c", "test ! -e /run/host-services/ssh-auth.sock && test ! -e /opt/factory/bin/codex && "
+              "test ! -e /home/factoryworker && ! findmnt -rn -t virtiofs,9p,fuse.sshfs")
     with binary.open("rb") as stream:
         if hashlib.file_digest(stream, "sha256").hexdigest() != LINUX_SHA256:
             raise ValueError("use the pinned Linux arm64 Agentgateway binary")
@@ -69,25 +76,37 @@ def supervised_linux(work, builder_guest, lima_home, binary, relay, auth_port, h
         (work / "issuer.pem").write_bytes((peer / "issuer.pem").read_bytes())
     backend = f"192.168.5.2:{origin_port}" if routed else "198.18.101.6:18443"
     authorizer_socket = f"{ROOT}/bridge/authorize.sock"
-    route = helper["render_gateway"]({"GATEWAY_PORT": 18191}, backend, authorizer_socket,
-        model=native["MODEL"], management=False, correlation=True,
-        upstream_peer=(f"{ROOT}/issuer.pem", helper["TLS_HOSTNAME"]), text_only=True,
-        output_tokens=native["PROVIDER_OUTPUT_LIMIT"], public_prompt=native["CLAMP_PROMPT"],
-        credential_file=f"{ROOT}/upstream.token", host_header=helper["TLS_HOSTNAME"])
-    route = route.replace("bindAddress: 127.0.0.1", "bindAddress: 198.18.101.2")
-    (work / "route.yaml").write_text(route)
-    (work / "route.yaml").chmod(0o400)
-    (work / "issuer.pem").chmod(0o400)
+    quote_certificate = work / ("roots.pem" if approved is not None else "issuer.pem")
+    if approved is not None:
+        route = (work / "route.yaml").read_text()
+        token = (work / "upstream.token").read_bytes()
+        if (hashlib.sha256(route.encode()).hexdigest() != approved["host_route_sha256"] or
+                hashlib.sha256(quote_certificate.read_bytes()).hexdigest() != approved["tls_peer_policy_sha256"] or
+                hashlib.sha256(token).hexdigest() != approved["upstream_credential_sha256"]):
+            raise ValueError("approved gateway files changed before staging")
+    else:
+        token = b"dummy-upstream-only\n"
+        route = helper["render_gateway"]({"GATEWAY_PORT": 18191}, backend, authorizer_socket,
+            model=native["MODEL"], management=False, correlation=True,
+            upstream_peer=(f"{ROOT}/issuer.pem", helper["TLS_HOSTNAME"]), text_only=True,
+            output_tokens=native["PROVIDER_OUTPUT_LIMIT"], public_prompt=native["CLAMP_PROMPT"],
+            credential_file=f"{ROOT}/upstream.token", host_header=helper["TLS_HOSTNAME"])
+        route = route.replace("bindAddress: 127.0.0.1", "bindAddress: 198.18.101.2")
+        (work / "route.yaml").write_text(route)
+        (work / "route.yaml").chmod(0o400)
+        quote_certificate.chmod(0o400)
     data = BytesIO()
     with tarfile.open(fileobj=data, mode="w") as archive:
         archive.add(binary, arcname="agentgateway")
-        archive.add(work / "issuer.pem", arcname="issuer.pem")
+        archive.add(quote_certificate, arcname="issuer.pem")
         if not routed:
             archive.add(repo / "scripts/checked-linux-origin.py", arcname="origin.py")
             for name in ("server.pem", "server.key"):
                 archive.add(peer / name, arcname=name)
-        for name, value in (("expected.json", projection), ("route.yaml", route.encode()),
-                            ("upstream.token", b"dummy-upstream-only\n"), ("peer-sse", events)):
+        entries = [("route.yaml", route.encode()), ("upstream.token", token)]
+        if not routed:
+            entries.extend((("expected.json", projection), ("peer-sse", events)))
+        for name, value in entries:
             file = tarfile.TarInfo(name)
             file.mode, file.size = 0o600, len(value)
             archive.addfile(file, BytesIO(value))
@@ -104,9 +123,13 @@ def supervised_linux(work, builder_guest, lima_home, binary, relay, auth_port, h
         raise RuntimeError("refuse an existing gateway network")
     guest("sh", "-c", "set -C; umask 077; cat > /tmp/factory-f22-transfer.tar", data=data.getvalue())
     try:
-        setup = ("setup-routed", uid, "192.168.5.2", str(origin_port)) if routed else ("setup", uid)
+        if approved is not None:
+            setup = ("setup-external", uid, approved["peer"], "443")
+        else:
+            setup = ("setup-routed", uid, "192.168.5.2", str(origin_port)) if routed else ("setup", uid)
         guest("/bin/bash", "-c", 'exec /bin/bash -s -- "$@" 3< /tmp/factory-f22-transfer.tar', "fixture", *setup, data=script)
-        gateway_port = helper["free_port"]()
+        guest("rm", "-f", "/tmp/factory-f22-transfer.tar")
+        gateway_port = approved["listen"] if approved is not None else helper["free_port"]()
         options = ["-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "ExitOnForwardFailure=yes", "-NT"]
         command = ["/usr/bin/ssh", "-F", str(gateway_home / instance / "ssh.config"), *options,
                    "-L", f"127.0.0.1:{gateway_port}:198.18.101.2:18191",
@@ -137,9 +160,10 @@ def supervised_linux(work, builder_guest, lima_home, binary, relay, auth_port, h
                 builder_guest("runuser", "-u", "factoryworker", "--", "test", "!", "-r", path)
             if routed:
                 builder_guest("test", "!", "-e", ROOT)
-                assert builder_guest("cat", "/proc/sys/kernel/random/boot_id") != guest("cat", "/proc/sys/kernel/random/boot_id")
-            compartment = Compartment(guest, script,
-                {name: hashlib.sha256((work / name).read_bytes()).hexdigest() for name in ("route.yaml", "issuer.pem")}, routed)
+            seals = {"route.yaml": hashlib.sha256(route.encode()).hexdigest(),
+                     "issuer.pem": hashlib.sha256(quote_certificate.read_bytes()).hexdigest(),
+                     "upstream.token": hashlib.sha256(token).hexdigest()}
+            compartment = Compartment(guest, script, seals, routed)
             compartment.verify()
             try:
                 yield gateway_port, compartment

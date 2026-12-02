@@ -8,12 +8,17 @@ launch=factory-f22-origin.service
 engine=factory-f22-agentgateway.service
 
 case "${1:-}" in
-setup|setup-routed)
+setup|setup-routed|setup-external)
     routed=false
-    if [[ $1 = setup-routed ]]; then
+    if [[ $1 != setup ]]; then
         routed=true
-        # Only the dedicated VZ fixture's private host alias is eligible.
-        [[ $3 = 192.168.5.2 && $4 =~ ^[0-9]{4,5}$ && $4 -ge 1024 && $4 -le 65535 ]]
+        if [[ $1 = setup-routed ]]; then
+            # Only the dedicated VZ fixture's private host alias is eligible.
+            [[ $3 = 192.168.5.2 && $4 =~ ^[0-9]{4,5}$ && $4 -ge 1024 && $4 -le 65535 ]]
+        else
+            [[ $4 = 443 ]]
+            /usr/bin/python3 -I -c 'import ipaddress, sys; a = ipaddress.IPv4Address(sys.argv[1]); sys.exit(not (a.is_global and not a.is_multicast and not a.is_reserved and str(a) == sys.argv[1]))' "$3"
+        fi
         [[ ! -e /opt/factory/bin/codex && ! -e /home/factoryworker ]]
         [[ $(ip -4 route show default) = 'default via 192.168.5.2 dev eth0 '* ]]
         ! nft list table ip factory_f22_routed >/dev/null 2>&1
