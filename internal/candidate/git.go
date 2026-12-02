@@ -80,6 +80,10 @@ func materialize(ctx context.Context, source repository, attempt *os.Root, workt
 }
 
 func inspect(ctx context.Context, worktree string, b binding) (Result, error) {
+	return inspectWithStatus(ctx, worktree, b, "")
+}
+
+func inspectWithStatus(ctx context.Context, worktree string, b binding, wantStatus string) (Result, error) {
 	metadata := filepath.Join(worktree, ".git")
 	canonical, err := filepath.EvalSymlinks(worktree)
 	if err != nil || canonical != worktree {
@@ -123,8 +127,8 @@ func inspect(ctx context.Context, worktree string, b binding) (Result, error) {
 		return Result{}, err
 	}
 	dirty, err := gitOutput(ctx, worktree, 64<<10, "status", "--porcelain=v1", "-z", "--untracked-files=all")
-	if err != nil || len(dirty) != 0 {
-		return Result{}, contracts.WithCause(contracts.CodeConflict, "candidate readback requires a clean committed checkout", err)
+	if err != nil || string(dirty) != wantStatus {
+		return Result{}, contracts.WithCause(contracts.CodeConflict, "candidate checkout has unexpected staged or working tree changes", err)
 	}
 	tree, err := gitText(ctx, worktree, "rev-parse", "--verify", revision+"^{tree}")
 	if err != nil || !objectID(tree) {
@@ -133,7 +137,7 @@ func inspect(ctx context.Context, worktree string, b binding) (Result, error) {
 	if head, err := gitText(ctx, worktree, "rev-parse", "--verify", "HEAD^{commit}"); err != nil || head != revision {
 		return Result{}, contracts.WithCause(contracts.CodeConflict, "candidate head changed during verification", err)
 	}
-	return Result{Binding: b, Worktree: worktree, Candidate: revision, Tree: tree}, nil
+	return resultAt(worktree, b, revision, tree), nil
 }
 
 func verifyTree(ctx context.Context, repo, revision string) error {

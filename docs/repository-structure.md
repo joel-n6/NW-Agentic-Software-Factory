@@ -14,12 +14,12 @@ AGENTS.md                 Instructions for agents working in this repository
 cmd/factory/              Operator CLI for the local fixture
 cmd/factoryd/             Temporal poller for the local fixture
 cmd/factory-beads/        Operator CLI for qualified read-only Beads intake
-cmd/factory-worker/       Offline worker doctor, launch, status, and cancellation
+cmd/factory-worker/       Offline worker lifecycle and guarded fixture result import
 cmd/factory-spend-authz/  Loopback admission controller for the optional model gateway pilot
 internal/
   spend/                  One-use request grants and durable local spend reservations
   worker/                 Private launch journal and identity-bound supervision
-  candidate/              Trusted local checkout preparation and revision readback
+  candidate/              Trusted local checkout preparation, fixture import, and revision readback
   adapters/lima/          Pinned guest transport and systemd lifecycle evidence
   adapters/beads/         Qualified read-only task-source inspection
   activities/             Typed evidence and supervised process operations

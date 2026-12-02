@@ -68,6 +68,15 @@ func TestIndependentCandidateWorktrees(t *testing.T) {
 			if prepared[0].Worktree == prepared[1].Worktree || prepared[0].Binding == prepared[1].Binding {
 				t.Fatal("local launch ID collision mixed worktrees")
 			}
+			request := contracts.LaunchRequest{Kind: contracts.KindCandidateEdit, Ref: ref[0], Candidate: &contracts.CandidateBinding{
+				EnrollmentSHA256: prepared[0].Binding.EnrollmentSHA256, BaseRevision: enrolled[0].BaseRevision,
+				WorkspaceSHA256: prepared[0].WorkspaceSHA256,
+			}}
+			if input, err := WorkerInput(ctx, root, enrolled[0], request); err != nil || input != contracts.CandidateFixtureBase {
+				t.Fatalf("cannot stage the exact prepared fixture input: %q %v", input, err)
+			}
+			_, err = WorkerInput(ctx, root, enrolled[1], request)
+			assertCode(t, err, contracts.CodeConflict)
 			path := filepath.Join(prepared[0].Worktree, "candidate.txt")
 			if err := os.WriteFile(path, []byte("Operator-authorized candidate change\n"), 0600); err != nil {
 				t.Fatal(err)
@@ -75,6 +84,8 @@ func TestIndependentCandidateWorktrees(t *testing.T) {
 			if _, err := Inspect(ctx, root, enrolled[0], ref[0]); err == nil {
 				t.Fatal("dirty candidate produced a committed identity")
 			}
+			_, err = WorkerInput(ctx, root, enrolled[0], request)
+			assertCode(t, err, contracts.CodeConflict)
 			replay, err := prepareAt(ctx, root, enrolled[0], ref[0], enrolled[0].ExpiresAt.Add(time.Second))
 			if err != nil || replay != prepared[0] {
 				t.Fatalf("late repeat did not recover the original preparation: %+v %v", replay, err)

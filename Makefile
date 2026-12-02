@@ -13,7 +13,7 @@ check-go:
 	@for script in scripts/worker-lab.sh internal/adapters/lima/guest.sh internal/adapters/lima/native.sh scripts/check-native-profile.sh scripts/install-lab-codex.sh; do \
 		bash -n "$$script" || exit 1; \
 	done
-	python3 -m py_compile internal/adapters/lima/native.py scripts/check-native-profile-fixture.py scripts/check-native-profile-guest.py
+	python3 -m py_compile internal/adapters/lima/native.py scripts/check-native-profile-fixture.py scripts/check-native-profile-guest.py scripts/check-worker-candidate-fixture.py
 	go vet ./...
 	go test -race ./...
 

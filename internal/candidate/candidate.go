@@ -30,10 +30,11 @@ type binding struct {
 
 // Result identifies the prepared base or a verified current commit and tree.
 type Result struct {
-	Binding   binding `json:"binding"`
-	Worktree  string  `json:"worktree"`
-	Candidate string  `json:"candidate_revision"`
-	Tree      string  `json:"tree_object_id"`
+	Binding         binding `json:"binding"`
+	Worktree        string  `json:"worktree"`
+	WorkspaceSHA256 string  `json:"workspace_sha256"`
+	Candidate       string  `json:"candidate_revision"`
+	Tree            string  `json:"tree_object_id"`
 }
 
 type preparation struct {
@@ -154,7 +155,11 @@ func readPrepared(root *os.Root, canonical, key string, wanted binding) (Result,
 	if err := syncDirectory(dir); err != nil {
 		return Result{}, storageError("cannot confirm candidate preparation durability", err)
 	}
-	return Result{Binding: intent, Worktree: filepath.Join(canonical, key, "repo"), Candidate: intent.BaseRevision, Tree: ready.Tree}, nil
+	return resultAt(filepath.Join(canonical, key, "repo"), intent, intent.BaseRevision, ready.Tree), nil
+}
+
+func resultAt(worktree string, b binding, revision, tree string) Result {
+	return Result{Binding: b, Worktree: worktree, WorkspaceSHA256: contracts.SHA256([]byte(worktree)), Candidate: revision, Tree: tree}
 }
 
 func bind(enrollment contracts.Enrollment, launch contracts.LaunchRef) (binding, string, error) {

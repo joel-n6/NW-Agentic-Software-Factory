@@ -238,6 +238,8 @@
       "title": "Qualify concurrent repository isolation",
       "milestone": "M2",
       "priority": "high",
+      "implementationStatus": "in_progress",
+      "evidence": "docs/candidate-worktree.md",
       "dependsOn": [
         "F02",
         "F05",
