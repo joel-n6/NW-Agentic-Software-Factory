@@ -657,7 +657,7 @@ def correlate_gateway(work, results):
 
 
 def check(lima_home, gateway_binary, recovery_check=False, text_only=False, projected_sha=None, preview_export=None,
-          linux_gateway=None, custodian_home=None, delivery_check=False, paired_delivery=None):
+          linux_gateway=None, custodian_home=None, delivery_check=False, paired_delivery=None, installed=False):
     require(os.uname().sysname == "Darwin" and os.uname().machine == "arm64")
     if (not lima_home.is_absolute() or not gateway_binary.is_absolute()
             or lima_home != lima_home.resolve() or lima_home == Path.home() / ".lima"
@@ -681,6 +681,19 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
     with TemporaryDirectory(prefix="factory-supervised-gw-", dir="/tmp") as temp:
         work = Path(temp)
         build_worker(work, with_delivery=delivery_check)
+        installation = None
+        if installed:
+            require(paired_delivery)
+            root = (work / "installation").resolve()
+            root.mkdir(mode=0o700)
+            installation = json.loads(run(work / "factory", "install", "--root", root,
+                                          "--factoryd", (work / "factoryd").resolve()))
+            for name in ("factory", "factoryd"):
+                # Reuse the existing fixture paths. Both projects resolve to
+                # the trusted installed copies returned by the real installer.
+                built = work / name
+                built.rename(work / (name + "-uninstalled"))
+                built.symlink_to(Path(installation[name]))
         journal = work / "journal"
         journal.mkdir(mode=0o700)
         config = {"schema_version": 1, "state_root": str(journal), "lima_path": lima,
@@ -817,6 +830,12 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
                         results, delivery_report = probe["exercise_pair"](
                             REPO, work, config, workflow_port, save, run, builder,
                             read_reservations, guest, paired_delivery)
+                        if installation:
+                            for path in (work / "receipt.json", work / "peer" / "receipt.json"):
+                                receipt = json.loads(path.read_text())
+                                require(receipt["state"] == "ACTIVE" and
+                                        receipt["installation_id"] == installation["installation_id"])
+                            delivery_report["installed_ownership"] = True
                     else:
                         flow = probe["DeliveryFixture"](REPO, work, config, workflow_port, save, run)
                         results, delivery_report = flow.exercise(lambda p: builder(flow, p), read_reservations, guest)
@@ -853,15 +872,15 @@ if __name__ == "__main__":
     option = sys.argv[3:] or [""]
     if (len(sys.argv) not in (3, 4, 5, 6) or
             (len(option) == 3 and option[0] != "--reviewed-routed-gateway") or
-            (len(option) == 2 and option[0] not in ("--preview-public-clamp", "--reviewed-linux-gateway", "--paired-delivery")) or
-            (option[0] == "--paired-delivery" and (len(option) != 2 or option[1] not in ("shared", "separate"))) or
+            (len(option) == 2 and option[0] not in ("--preview-public-clamp", "--reviewed-linux-gateway", "--paired-delivery", "--installed-paired-delivery")) or
+            (option[0] in ("--paired-delivery", "--installed-paired-delivery") and (len(option) != 2 or option[1] not in ("shared", "separate"))) or
             (len(option) == 1 and option[0] not in ("", "--recovery", "--text-only", "--reviewed-provider", "--delivery"))):
-        raise SystemExit("Usage: python3 -I scripts/check-supervised-gateway.py ABS_LIMA_HOME ABS_AGENTGATEWAY [--recovery|--text-only|--reviewed-provider|--delivery|--paired-delivery shared|separate|--preview-public-clamp ABS_EXPORT|--reviewed-linux-gateway ABS_LINUX_BIN|--reviewed-routed-gateway ABS_LINUX_BIN ABS_GATEWAY_HOME]")
+        raise SystemExit("Usage: python3 -I scripts/check-supervised-gateway.py ABS_LIMA_HOME ABS_AGENTGATEWAY [--recovery|--text-only|--reviewed-provider|--delivery|--paired-delivery shared|separate|--installed-paired-delivery shared|separate|--preview-public-clamp ABS_EXPORT|--reviewed-linux-gateway ABS_LINUX_BIN|--reviewed-routed-gateway ABS_LINUX_BIN ABS_GATEWAY_HOME]")
     fixture_args = tuple(map(Path, sys.argv[1:3]))
     if option[0] == "--preview-public-clamp":
         receipt = check(*fixture_args, text_only=True, projected_sha="preview", preview_export=option[1])
     elif option[0] in ("--reviewed-provider", "--reviewed-linux-gateway", "--reviewed-routed-gateway",
-                       "--delivery", "--paired-delivery"):
+                       "--delivery", "--paired-delivery", "--installed-paired-delivery"):
         with TemporaryDirectory(prefix="factory-price-preview-") as directory:
             export = str(Path(directory).resolve() / "preview.json")
             preflight = check(*fixture_args, text_only=True, projected_sha="preview", preview_export=export)
@@ -871,10 +890,11 @@ if __name__ == "__main__":
             if linux is not None and (not linux.is_absolute() or linux != linux.resolve()):
                 raise SystemExit("use the canonical Linux binary path")
             custodian = Path(option[2]) if option[0] == "--reviewed-routed-gateway" else None
-            paired = option[1] if option[0] == "--paired-delivery" else None
+            installed = option[0] == "--installed-paired-delivery"
+            paired = option[1] if option[0] == "--paired-delivery" or installed else None
             receipt = check(*fixture_args, text_only=True, projected_sha=projected_sha,
                             linux_gateway=linux, custodian_home=custodian,
-                            delivery_check=option[0] == "--delivery" or bool(paired), paired_delivery=paired)
+                            delivery_check=option[0] == "--delivery" or bool(paired), paired_delivery=paired, installed=installed)
     else:
         receipt = check(*fixture_args, recovery_check=option[0] == "--recovery", text_only=option[0] == "--text-only")
     print(json.dumps(receipt, sort_keys=True))
