@@ -28,7 +28,8 @@ type CandidateCheck struct {
 
 func (c CandidateCheck) valid(ref LaunchRef) bool {
 	return c.Builder.Validate() == nil && c.Builder.Scope == ref.Scope && c.Builder.Run == ref.Run &&
-		c.Builder.StepID == "builder" && ref.StepID == "verifier" &&
+		((c.Builder.StepID == "builder" && ref.StepID == "verifier") ||
+			(c.Builder.StepID == "builder-repair" && ref.StepID == "verifier-repair" && c.Builder.AttemptID == ref.AttemptID)) &&
 		IsDigest(c.EnrollmentSHA256) && opaque(c.BaseRevision, 128) &&
 		opaque(c.CandidateRevision, 128) && opaque(c.TreeObjectID, 128) &&
 		IsDigest(c.SourceSHA256) && IsDigest(c.CheckSHA256)

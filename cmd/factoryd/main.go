@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -22,6 +23,8 @@ func main() {
 	flags := flag.NewFlagSet("factoryd", flag.ContinueOnError)
 	path := flags.String("enrollment", "", "trusted fixture enrollment JSON")
 	workerConfig := flags.String("worker-config", "", "operator configuration for the enrolled deterministic worker")
+	deliveryConfig := flags.String("delivery-config", "", "reviewed clamp delivery configuration")
+	bindDelivery := flags.Bool("bind-delivery", false, "print a fresh delivery-bound enrollment and exit")
 	operatorSocket := flags.String("operator-socket", "", "absolute owner-only socket path for an enrolled operator")
 	operatorReceipt := flags.String("operator-receipt", "", "existing verified receipt for the socket's enrollment")
 	if err := flags.Parse(os.Args[1:]); err != nil {
@@ -30,7 +33,7 @@ func main() {
 		}
 		os.Exit(2)
 	}
-	if *path == "" || flags.NArg() != 0 {
+	if *path == "" || flags.NArg() != 0 || (*bindDelivery && (*deliveryConfig == "" || *operatorSocket != "")) || (*workerConfig != "" && *deliveryConfig != "") {
 		fmt.Fprintln(os.Stderr, "factoryd requires --enrollment PATH and no positional arguments")
 		os.Exit(2)
 	}
@@ -38,16 +41,29 @@ func main() {
 		fmt.Fprintln(os.Stderr, "factoryd requires --operator-socket and --operator-receipt together")
 		os.Exit(2)
 	}
-	if err := run(*path, *workerConfig, *operatorSocket, *operatorReceipt); err != nil {
+	if err := run(*path, *workerConfig, *deliveryConfig, *bindDelivery, *operatorSocket, *operatorReceipt); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func run(path, workerConfig, socket, receiptPath string) error {
+func run(path, workerConfig, deliveryConfig string, bindDelivery bool, socket, receiptPath string) error {
 	e, err := control.LoadEnrollment(path)
 	if err != nil {
 		return err
+	}
+	var delivery control.ClampDeliveryConfig
+	if deliveryConfig != "" {
+		if err := jsoninput.Load(deliveryConfig, &delivery); err != nil {
+			return err
+		}
+		if bindDelivery {
+			bound, err := control.BindClampDelivery(e, delivery)
+			if err != nil {
+				return err
+			}
+			return json.NewEncoder(os.Stdout).Encode(bound)
+		}
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -59,6 +75,9 @@ func run(path, workerConfig, socket, receiptPath string) error {
 	}
 	defer c.Close()
 	serve := c.Serve
+	if deliveryConfig != "" {
+		serve = func(ctx context.Context) error { return c.ServeClampDelivery(ctx, delivery) }
+	}
 	if workerConfig != "" {
 		var cfg lima.WorkerConfig
 		if err := jsoninput.Load(workerConfig, &cfg); err != nil {
@@ -79,9 +98,15 @@ func run(path, workerConfig, socket, receiptPath string) error {
 	if err != nil {
 		return err
 	}
-	server, err := operator.Bind(ctx, socket, func(call context.Context, _ uint32, request operator.Request) (contracts.Admission, error) {
+	server, err := operator.Bind(ctx, socket, func(call context.Context, uid uint32, request operator.Request) (contracts.Admission, error) {
 		if request.Operation == operator.Status {
 			return c.OperatorStatus(call, receipt, request.Manifest, request.RunID)
+		}
+		if request.Review != nil {
+			return c.SubmitOperatorReview(call, receipt, request.Manifest, request.RunID, uid, *request.Review)
+		}
+		if request.Manifest.DeliverCandidate {
+			return c.SignalOperatorDelivery(call, receipt, request.Manifest, request.RunID, request.Operation)
 		}
 		return c.SignalOperatorProcess(call, receipt, request.Manifest, request.RunID, request.Operation == operator.Cancel)
 	})

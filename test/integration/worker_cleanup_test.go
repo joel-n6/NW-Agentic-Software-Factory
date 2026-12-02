@@ -46,6 +46,13 @@ func TestLimaFixtureChildCleanup(t *testing.T) {
 	if limaHome == "" && limaBinary == "" {
 		t.Skip("set FACTORY_TEST_LIMA_HOME and FACTORY_TEST_LIMA_PATH for the disposable guest acceptance check")
 	}
+	for _, mode := range []string{"shared", "separate"} {
+		t.Run(mode, func(t *testing.T) { fixtureChildCleanup(t, limaHome, limaBinary, mode) })
+	}
+}
+
+func fixtureChildCleanup(t *testing.T, limaHome, limaBinary, mode string) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 55*time.Second)
 	defer cancel()
 	dir := t.TempDir()
@@ -62,8 +69,13 @@ func TestLimaFixtureChildCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	limits := worker.CapacityLimits{SchemaVersion: contracts.Version, Host: 2,
-		Projects: []worker.ProjectCapacity{{ProjectID: "cleanup-fixture", Limit: 2}}}
+	projectA, projectB := "cleanup-fixture", "cleanup-fixture"
+	projects := []worker.ProjectCapacity{{ProjectID: projectA, Limit: 2}}
+	if mode == "separate" {
+		projectA, projectB = "cleanup-fixture-a", "cleanup-fixture-b"
+		projects = []worker.ProjectCapacity{{ProjectID: projectA, Limit: 1}, {ProjectID: projectB, Limit: 1}}
+	}
+	limits := worker.CapacityLimits{SchemaVersion: contracts.Version, Host: 2, Projects: projects}
 	cfg.CapacitySHA256, err = limits.Digest()
 	if err != nil {
 		t.Fatal(err)
@@ -80,13 +92,13 @@ func TestLimaFixtureChildCleanup(t *testing.T) {
 
 	// The guest retains old launch fences between repeated test invocations.
 	runID := rand.Text()
-	newRequest := func(label string) contracts.LaunchRequest {
+	newRequest := func(label, project string) contracts.LaunchRequest {
 		now := time.Now().UTC().Truncate(time.Second)
 		return contracts.LaunchRequest{
 			SchemaVersion: contracts.Version, Kind: contracts.KindFixture,
 			Ref: contracts.LaunchRef{
-				Scope:  contracts.Scope{ProjectID: "cleanup-fixture", RepositoryID: label, SourceID: "synthetic"},
-				Run:    contracts.RunRef{WorkflowID: "cleanup-" + label, RunID: runID},
+				Scope:  contracts.Scope{ProjectID: project, RepositoryID: label, SourceID: "synthetic"},
+				Run:    contracts.RunRef{WorkflowID: "cleanup", RunID: runID},
 				StepID: "fixed-sleep", AttemptID: "attempt-1", LaunchID: "launch-1",
 			},
 			RunnerID: identity.RunnerID, BootID: identity.BootID, IssuedAt: now, Deadline: now.Add(90 * time.Second),
@@ -112,8 +124,29 @@ func TestLimaFixtureChildCleanup(t *testing.T) {
 		return got
 	}
 
-	firstReq, peerReq := newRequest("repo-a"), newRequest("repo-b")
-	first, peer := start(firstReq), start(peerReq)
+	firstReq, peerReq := newRequest("repo-a", projectA), newRequest("repo-b", projectB)
+	thirdReq := newRequest("repo-c", projectA)
+	thirdRequest, thirdRef := filepath.Join(dir, "third-request.json"), filepath.Join(dir, "third-ref.json")
+	write(t, thirdRequest, thirdReq)
+	write(t, thirdRef, thirdReq.Ref)
+	assertFull := func(dimension string) {
+		t.Helper()
+		data, err := invoke(ctx, dir, binary, "start", "--config", configPath, "--request", thirdRequest)
+		if err == nil {
+			t.Fatal("expected capacity refusal")
+		}
+		got := decode[contracts.Error](t, data)
+		if got.Code != contracts.CodeCapacity || got.Message != dimension+" worker capacity is full" {
+			t.Fatalf("expected %s capacity refusal, got %+v", dimension, got)
+		}
+		reject(t, dir, contracts.CodeMissingLineage, binary, "status", "--config", configPath, "--ref", thirdRef)
+	}
+	first := start(firstReq)
+	if mode == "separate" {
+		assertFull("project")
+	}
+	peer := start(peerReq)
+	assertFull("host")
 	firstHelper, peerHelper := observeSleep(t, ctx, cfg, first.UnitName), observeSleep(t, ctx, cfg, peer.UnitName)
 	if first.UnitName == peer.UnitName || firstHelper.PID == peerHelper.PID {
 		t.Fatal("fixture and peer did not have distinct units and helpers")
@@ -129,10 +162,6 @@ func TestLimaFixtureChildCleanup(t *testing.T) {
 		t.Fatalf("unconfirmed cancellation did not retain capacity: %+v %v", pending, err)
 	}
 
-	thirdReq := newRequest("repo-c")
-	thirdRequest, thirdRef := filepath.Join(dir, "third-request.json"), filepath.Join(dir, "third-ref.json")
-	write(t, thirdRequest, thirdReq)
-	write(t, thirdRef, thirdReq.Ref)
 	// A new CLI process has no access to the Go error shim. It still must
 	// read the persisted uncertainty from the original host journal.
 	reject(t, dir, contracts.CodeUnknown, binary, "start", "--config", configPath, "--request", thirdRequest)
@@ -178,7 +207,8 @@ func TestLimaFixtureChildCleanup(t *testing.T) {
 	if third.UnitName == first.UnitName || third.UnitName == peer.UnitName {
 		t.Fatal("capacity credit reused an existing unit")
 	}
-	t.Logf("selected %s and sleep PID/session %d/%d removed; peer %s and sleep PID/session %d/%d retained",
+	t.Logf("%s project layout with colliding local IDs: host capacity and unknown hold enforced, selected %s and sleep PID/session %d/%d removed; peer %s and sleep PID/session %d/%d retained",
+		mode,
 		first.UnitName, firstHelper.PID, firstHelper.Session, peer.UnitName, peerHelper.PID, peerHelper.Session)
 }
 
@@ -262,4 +292,81 @@ done < "$group/cgroup.procs"
 		return fixtureHelper{}, fmt.Errorf("decode fixed helper identity: %w", err)
 	}
 	return member, nil
+}
+
+// TestLimaGuestReboot intentionally restarts the entire disposable instance.
+func TestLimaGuestReboot(t *testing.T) {
+	if os.Getenv("FACTORY_TEST_LIMA_REBOOT") != "1" {
+		t.Skip("enable the reboot test on a dedicated, idle fixture guest")
+	}
+	cfg := lima.WorkerConfig{
+		SchemaVersion: contracts.Version, StateRoot: filepath.Join(t.TempDir(), "journal"), Instance: "factory-f03",
+		LimaPath: os.Getenv("FACTORY_TEST_LIMA_PATH"), LimaHome: os.Getenv("FACTORY_TEST_LIMA_HOME"),
+	}
+	if err := os.Mkdir(cfg.StateRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	limits := worker.CapacityLimits{SchemaVersion: contracts.Version, Host: 1, Projects: []worker.ProjectCapacity{
+		{ProjectID: "boot-a", Limit: 1}, {ProjectID: "boot-b", Limit: 1},
+	}}
+	if err := worker.EnrollCapacity(ctx, cfg.StateRoot, limits); err != nil {
+		t.Fatal(err)
+	}
+	pin, err := limits.Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := cfg.Runner()
+	service := worker.Service{Root: cfg.StateRoot, Runner: runner, CapacitySHA256: pin}
+	identity, err := runner.Identity(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	request := contracts.LaunchRequest{
+		SchemaVersion: contracts.Version, Kind: contracts.KindFixture, RunnerID: identity.RunnerID, BootID: identity.BootID,
+		Ref: contracts.LaunchRef{Scope: contracts.Scope{ProjectID: "boot-a", RepositoryID: "repo", SourceID: "fixture"},
+			Run: contracts.RunRef{WorkflowID: "reboot", RunID: rand.Text()}, StepID: "worker", AttemptID: "first", LaunchID: "launch"},
+		IssuedAt: now, Deadline: now.Add(90 * time.Second), FixtureSeconds: 60, OutputLimit: 4096,
+	}
+	before, err := service.Start(ctx, request)
+	if err != nil || before.State != contracts.LaunchRunning || !before.LeaseOccupied {
+		t.Fatalf("original fixture did not acquire its slot: %+v %v", before, err)
+	}
+	for _, operation := range []string{"stop", "start"} {
+		cmd := exec.CommandContext(ctx, cfg.LimaPath, "--tty=false", operation, cfg.Instance)
+		cmd.Env = []string{"HOME=" + os.Getenv("HOME"), "LIMA_HOME=" + cfg.LimaHome, "PATH=/usr/bin:/bin:/usr/sbin:/sbin"}
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("Lima %s: %v: %s", operation, err, output)
+		}
+	}
+	current, err := runner.Identity(ctx)
+	if err != nil || current.RunnerID != identity.RunnerID || current.BootID == identity.BootID {
+		t.Fatalf("guest reboot did not retain runner identity and change boot identity: %v", err)
+	}
+	checkRetained := func(receipt contracts.LaunchReceipt, err error) {
+		t.Helper()
+		if err != nil || receipt.State != contracts.LaunchUnknown || !receipt.LeaseOccupied ||
+			receipt.RequestDigest != before.RequestDigest || receipt.UnitName != before.UnitName {
+			t.Fatalf("lost the original occupied launch: %+v %v", receipt, err)
+		}
+	}
+	checkRetained(service.Observe(ctx, request.Ref))
+	checkRetained(service.Start(ctx, request))
+	request.Ref.Scope.ProjectID, request.BootID = "boot-b", current.BootID
+	request.IssuedAt = time.Now().UTC().Truncate(time.Second)
+	request.Deadline = request.IssuedAt.Add(90 * time.Second)
+	_, err = service.Start(ctx, request)
+	var denied *contracts.Error
+	if !errors.As(err, &denied) || denied.Code != contracts.CodeUnknown {
+		t.Fatalf("new launch could use quarantined capacity: %v", err)
+	}
+	_, err = service.Observe(ctx, request.Ref)
+	if !errors.As(err, &denied) || denied.Code != contracts.CodeMissingLineage {
+		t.Fatalf("found a second launch record after capacity refusal: %v", err)
+	}
 }

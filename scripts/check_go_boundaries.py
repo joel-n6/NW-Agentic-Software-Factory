@@ -74,7 +74,7 @@ def allowed_imports(package):
     if package == OPERATOR or package.startswith(f"{OPERATOR}/"):
         return OPERATOR_IMPORTS
     if package == LAUNCH_POLICY:
-        return {CONTRACTS, LIMA, POLICY, PROFILES, "context", "time"}
+        return {CONTRACTS, LIMA, POLICY, PROFILES, "context", "io", "os", "path/filepath", "syscall", "time"}
     if package == CONTRACTS or package.startswith(f"{CONTRACTS}/"):
         return CONTRACT_IMPORTS
     if package == WORKFLOWS or package.startswith(f"{WORKFLOWS}/"):

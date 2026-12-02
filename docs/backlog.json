@@ -211,7 +211,7 @@
       ],
       "description": "Embed OPA in the Go controller. Bind policy decisions to trusted project, repository, role, execution, tool, route and write facts, and enforce the result outside the model. Persist single-host capacity reservations across restarts without an extra service. A selected gateway profile requires its exact routes and refuses fallback. Qualify the core controls with a credential-free fixture. F22 and F30 qualify their actual paid-route credentials and egress boundaries.\n\nAcceptance criteria\n\n- Deny out-of-scope files, tools, egress, credentials, evidence and effect targets through the actual runner and controller. Legitimate work can finish. Workers lack publisher, task mutation and Temporal/storage administration access.\n- Enforce configured local project and host concurrency under racing submissions, bounded execution and retry counts. Hold capacity conservatively for unconfirmed launches. Mark unknown usage honestly and apply the selected budget policy.\n- Test inherited settings, native plugins and local tool discovery, startup hooks, shell egress and candidate writes against the actual enforced profile. Reject disallowed settings before process start or credential exposure. Test selected-route refusal and lack of bypass with a synthetic route; live enforcement requires evidence from the selected route qualification.",
       "priority": "high",
-      "implementationStatus": "in_progress",
+      "implementationStatus": "implemented_keyless",
       "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/20",
       "evidence": "docs/worker-fixture.md"
     },
@@ -229,7 +229,7 @@
         "After supervisor or controller restart and a runner partition, refuse stale generation and launch receipts. Hold the affected capacity slot until stop is confirmed. Recovery and cancellation remain bound to the affected workspace and credentials."
       ],
       "description": "Give each actual process launch a durable ID and journal before spawning. Reattach on Activity retry or surface uncertainty. Fence stale attempts and quarantine unresolved launches before reuse. Exercise native admission with no external task source.\n\nAcceptance criteria\n\n- Test lost completion, Activity timeout, late success, detached descendant and unconfirmed stop. A yet-unconfirmed process cannot trigger a replacement launch. Verify or quarantine its stop, artifacts and effect state before reuse.\n- After supervisor or controller restart and a runner partition, refuse stale generation and launch receipts. Hold the affected capacity slot until stop is confirmed. Recovery and cancellation remain bound to the affected workspace and credentials.",
-      "implementationStatus": "in_progress",
+      "implementationStatus": "implemented_keyless",
       "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/23",
       "evidence": "docs/worker-fixture.md"
     },
@@ -239,7 +239,8 @@
       "milestone": "M2",
       "priority": "high",
       "implementationStatus": "in_progress",
-      "evidence": "docs/candidate-worktree.md",
+      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/47",
+      "evidence": "docs/repository-isolation.md",
       "dependsOn": [
         "F02",
         "F05",
@@ -366,7 +367,10 @@
         "Export a Git bundle containing the candidate commit and verify its commit and base identities against the evidence manifest. Keep handoff, draft, observed merge and external task state distinct.",
         "Exercise post-draft failed, missing, stale and approval-pending checks. Distinguish execution setup problems from candidate failures and show the allowed next action."
       ],
-      "description": "Implement the delivery loop with native admission, bounded builder execution, a separate verifier and reviewer, and exact-commit evidence. Add idempotent candidate-bound clarification and repair through local control. Export a verified Git bundle, and exercise optional draft publication and check feedback through a fixture adapter.\n\nAcceptance criteria\n\n- Independent verification runs target code using trusted check definitions in isolation with no ambient, model provider, publication or tracker credentials. The reviewer receives a read-only snapshot of the same candidate commit. Candidate changes cannot weaken the checks that accept those changes.\n- Test verification and review failures, authenticated local clarification and requested changes, and bounded repair. New commits invalidate affected evidence and receive fresh checks and review. Duplicates, stale input and uncertain launches cannot advance the run.\n- Export a Git bundle containing the candidate commit and verify its commit and base identities against the evidence manifest. Keep handoff, draft, observed merge and external task state distinct.\n- Exercise post-draft failed, missing, stale and approval-pending checks. Distinguish execution setup problems from candidate failures and show the allowed next action."
+      "description": "Implement the delivery loop with native admission, bounded builder execution, a separate verifier and reviewer, and exact-commit evidence. Add idempotent candidate-bound clarification and repair through local control. Export a verified Git bundle, and exercise optional draft publication and check feedback through a fixture adapter.\n\nAcceptance criteria\n\n- Independent verification runs target code using trusted check definitions in isolation with no ambient, model provider, publication or tracker credentials. The reviewer receives a read-only snapshot of the same candidate commit. Candidate changes cannot weaken the checks that accept those changes.\n- Test verification and review failures, authenticated local clarification and requested changes, and bounded repair. New commits invalidate affected evidence and receive fresh checks and review. Duplicates, stale input and uncertain launches cannot advance the run.\n- Export a Git bundle containing the candidate commit and verify its commit and base identities against the evidence manifest. Keep handoff, draft, observed merge and external task state distinct.\n- Exercise post-draft failed, missing, stale and approval-pending checks. Distinguish execution setup problems from candidate failures and show the allowed next action.",
+      "implementationStatus": "in_progress",
+      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/40",
+      "evidence": "docs/delivery-fixture.md"
     },
     {
       "key": "F09",

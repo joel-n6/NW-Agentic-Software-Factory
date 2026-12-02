@@ -204,6 +204,10 @@ func recovery(t *testing.T, repo, factory, factoryd, mode string) {
 	checkpointA, checkpointB := filepath.Join(root, "checkpoint-a.json"), filepath.Join(root, "checkpoint-b.json")
 	write(t, checkpointA, finishedA)
 	write(t, checkpointB, finishedB)
+	checkpointForeignResult := filepath.Join(root, "checkpoint-foreign-result.json")
+	withDelivery := finishedA
+	withDelivery.Delivery = &contracts.DeliveryProgress{}
+	write(t, checkpointForeignResult, withDelivery)
 	restoreArgs := func(target fixture.Target, checkpoint string) []string {
 		return append(manifestArgs("restore-check", target, target.Manifest), "--checkpoint", checkpoint)
 	}
@@ -226,6 +230,7 @@ func recovery(t *testing.T, repo, factory, factoryd, mode string) {
 			}
 		}
 		reject(t, root, contracts.CodeConflict, factory, restoreArgs(a, checkpointB)...)
+		reject(t, root, contracts.CodeConflict, factory, restoreArgs(a, checkpointForeignResult)...)
 		controller = start(t, ctx, root, factoryd, "--enrollment", a.Enrollment)
 	}
 	restartServer(false)
@@ -266,6 +271,12 @@ func recovery(t *testing.T, repo, factory, factoryd, mode string) {
 		t.Logf("repository=%s task=%s workflow=%s run=%s artifact_sha256=%s", doc.Scope.RepositoryID, doc.TaskID,
 			doc.Run.WorkflowID, doc.Run.RunID, item.finished.Artifact.SHA256)
 	}
+	if finishedA.Artifact.RelativePath == finishedB.Artifact.RelativePath ||
+		filepath.Base(finishedA.Artifact.RelativePath) != filepath.Base(finishedB.Artifact.RelativePath) {
+		t.Fatal("colliding artifact filenames did not have distinct scoped storage")
+	}
+	reject(t, root, contracts.CodeConflict, factory, manifestArgs("evidence", a, b.Manifest)...)
+	reject(t, root, contracts.CodeConflict, factory, manifestArgs("evidence", b, a.Manifest)...)
 
 	if mode == "separate" {
 		return // History deletion behavior does not vary with project grouping.

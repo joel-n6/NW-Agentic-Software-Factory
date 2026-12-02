@@ -49,3 +49,30 @@ FACTORY_TEST_LIMA_PATH=/abs/limactl \
 The test builds the three binaries, starts its own loopback Temporal server, and uses two disposable repositories in one project with matching local task and submission IDs. Each has a separate enrolled socket. It checks foreign scope and run refusals, stops one daemon while its isolated worker is active, restarts, recovers a stale socket after a crash, reconciles the same invocation, and confirms exact cancellation while its peer continues.
 
 On a disposable Linux guest, run `go test -run '^TestOtherLocalUID$' -v ./internal/operator` as root to verify the private socket denies a connection from a separate unprivileged UID.
+
+## Review a delivery candidate
+
+Start the enrolled delivery poller with its reviewed `--delivery-config`, `--operator-socket` and `--operator-receipt`. Read the exact child through `factory operator status`. The review input identifies the base, candidate, approved file, observed behavioral check and the bundle digest. Restore that bundle independently and inspect its diff before recording findings.
+
+Save the following shape as a private review file. Copy the values identifying the run, candidate and evidence from the same status response. Choose a fresh decision ID for each distinct decision.
+
+```json
+{
+  "decision": {
+    "decision_id": "review-one",
+    "action": "approve",
+    "run": {"workflow_id": "<workflow-id>", "run_id": "<child-run-id>"},
+    "request_sha256": "<admitted-request-digest>",
+    "candidate_revision": "<reviewed-full-commit>",
+    "evidence_sha256": "<review-input-digest>"
+  },
+  "findings": "<what the reviewer checked and concluded about this exact change>"
+}
+```
+
+```sh
+factory operator approve --socket "$operator_socket" --manifest "$manifest" \
+  --run-id "$child_run_id" --review "$review_file"
+```
+
+Use `request-changes` in the command and the decision to request the remaining repair attempt. A failed behavioral check also permits a repair request with its own evidence digest. Approval requires review notes. The CLI hashes the exact UTF-8 text. The daemon stores the submitted notes and the kernel-observed owner UID under the enrolled evidence scope before seeking an exact, durable decision from Temporal. Rejected proposals can leave a submission record. Temporal records acceptance and the findings digest. The fixture’s guest workers receive no review notes. The simulated owner demonstrates the local authority binding, while a reviewed live milestone still requires substantive independent findings.

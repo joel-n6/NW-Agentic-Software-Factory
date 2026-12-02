@@ -336,3 +336,61 @@ func verifyProposalCommit(ctx context.Context, checkout string, receipt Proposal
 	}
 	return checkProposalFile(ctx, checkout, revision, receipt.Scope.File, receipt.OutputSHA256)
 }
+
+// ReadAppliedProposal verifies the published result without applying a new
+// proposal. The exact expected parent, file, tree and HEAD are read back.
+func ReadAppliedProposal(ctx context.Context, path string, e contracts.Enrollment, ref contracts.LaunchRef) (ProposalReceipt, error) {
+	ctx, stop := context.WithTimeout(ctx, workspaceTimeout)
+	defer stop()
+	wanted, key, err := bind(e, ref)
+	if err != nil {
+		return ProposalReceipt{}, err
+	}
+	root, canonical, err := openRoot(path)
+	if err != nil {
+		return ProposalReceipt{}, err
+	}
+	defer root.Close()
+	attempt, err := openPrivate(root, key)
+	if err != nil {
+		return ProposalReceipt{}, storageError("cannot read proposal lineage", err)
+	}
+	defer attempt.Close()
+	var planned, result ProposalReceipt
+	if err := readRecord(attempt, proposalIntent, &planned); err != nil {
+		return ProposalReceipt{}, storageError("cannot read exact proposal intent", err)
+	}
+	if err := readRecord(attempt, proposalResult, &result); err != nil {
+		return ProposalReceipt{}, storageError("cannot read applied proposal receipt", err)
+	}
+	scope := result.Scope
+	scopeDigest, _ := contracts.Digest(scope)
+	prepared, err := readPrepared(root, canonical, key, wanted)
+	if err != nil {
+		return ProposalReceipt{}, err
+	}
+	if planned != result || scopeDigest != result.ScopeSHA256 || scope.Launch != ref ||
+		scope.EnrollmentSHA256 != wanted.EnrollmentSHA256 || scope.BaseRevision != wanted.BaseRevision ||
+		scope.WorkspaceSHA256 != prepared.WorkspaceSHA256 || scope.BaseTree != prepared.Tree ||
+		!proposalPath(scope.File) || !objectID(result.CandidateRevision) || !objectID(result.Tree) ||
+		!contracts.IsDigest(result.OutputSHA256) || !contracts.IsDigest(scope.PreimageSHA256) {
+		return ProposalReceipt{}, contracts.Reject(contracts.CodeConflict, "applied proposal differs from the prepared checkout")
+	}
+	current, err := inspect(ctx, prepared.Worktree, prepared.Binding)
+	if err != nil || current.Candidate != result.CandidateRevision || current.Tree != result.Tree {
+		return ProposalReceipt{}, contracts.WithCause(contracts.CodeConflict, "current candidate differs from the applied proposal", err)
+	}
+	if err := verifyProposalCommit(ctx, current.Worktree, result); err != nil {
+		return ProposalReceipt{}, err
+	}
+	return result, nil
+}
+
+// VerifyProposalPreimage checks the public task's immutable Git input. It
+// reads the pinned base rather than any working-tree text.
+func VerifyProposalPreimage(ctx context.Context, prepared Result, name, expected string) error {
+	if !proposalPath(name) || !contracts.IsDigest(expected) {
+		return contracts.Reject(contracts.CodeInvalid, "invalid approved proposal preimage")
+	}
+	return checkProposalFile(ctx, prepared.Worktree, prepared.Binding.BaseRevision, name, expected)
+}
