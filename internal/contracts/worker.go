@@ -336,10 +336,13 @@ type ProviderResult struct {
 }
 
 type ProviderUsage struct {
-	InputTokens  int `json:"input_tokens"`
-	OutputTokens int `json:"output_tokens"`
+	InputTokens     int  `json:"input_tokens"`
+	OutputTokens    int  `json:"output_tokens"`
+	CachedTokens    *int `json:"cached_tokens,omitempty"`
+	ReasoningTokens *int `json:"reasoning_tokens,omitempty"`
 }
 
+var providerModel = regexp.MustCompile(`^` + regexp.QuoteMeta(CodexSmokeModel) + `(-[0-9]{4}-[0-9]{2}-[0-9]{2})?$`)
 var providerCorrelation = regexp.MustCompile(`^(req|resp)_[A-Za-z0-9_-]{1,120}$`)
 
 func (o RunnerObservation) Validate(in LaunchInvocation) error {
@@ -424,10 +427,12 @@ func (o RunnerObservation) validateNative(in LaunchInvocation) error {
 	if p := n.ProviderResult; p != nil {
 		if in.Request.Kind != KindReviewedCodex || n.Result != nil || n.EffectiveProfile == nil || n.EffectiveProfile.Route.Authority != "host-gateway" ||
 			o.State != LaunchExited || o.ExitCode == nil || *o.ExitCode != 0 || !n.CompanionAbsent || n.CompanionInvocationID == "" ||
-			len(p.Artifact) < 1 || len(p.Artifact) > ReviewedArtifactLimit || !utf8.Valid(p.Artifact) || p.ArtifactSHA256 != SHA256(p.Artifact) || p.Model != CodexSmokeModel ||
+			len(p.Artifact) < 1 || len(p.Artifact) > ReviewedArtifactLimit || !utf8.Valid(p.Artifact) || p.ArtifactSHA256 != SHA256(p.Artifact) || !providerModel.MatchString(p.Model) ||
 			!strings.HasPrefix(p.RequestID, "req_") || !providerCorrelation.MatchString(p.RequestID) ||
 			!strings.HasPrefix(p.ResponseID, "resp_") || !providerCorrelation.MatchString(p.ResponseID) ||
-			(p.Usage != nil && (p.Usage.InputTokens < 0 || p.Usage.InputTokens > 2_000_000 || p.Usage.OutputTokens < 0 || p.Usage.OutputTokens > ReviewedOutputTokenLimit)) {
+			(p.Usage != nil && (p.Usage.InputTokens < 0 || p.Usage.InputTokens > 2_000_000 || p.Usage.OutputTokens < 0 || p.Usage.OutputTokens > ReviewedOutputTokenLimit ||
+				(p.Usage.CachedTokens != nil && (*p.Usage.CachedTokens < 0 || *p.Usage.CachedTokens > p.Usage.InputTokens)) ||
+				(p.Usage.ReasoningTokens != nil && (*p.Usage.ReasoningTokens < 0 || *p.Usage.ReasoningTokens > p.Usage.OutputTokens)))) {
 			return Reject(CodeConflict, "unverified provider completion or usage")
 		}
 	}

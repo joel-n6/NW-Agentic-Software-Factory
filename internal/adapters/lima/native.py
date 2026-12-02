@@ -197,6 +197,8 @@ class Gate(BaseHTTPRequestHandler):
                 return None
             stream = upstream.read(MAX_REQUEST + 1)
             if self.server.reviewed:
+                if upstream.headers.get_content_type() != "text/event-stream":
+                    raise ValueError("unexpected provider response type")
                 result = provider_response(stream, upstream.headers.get_all("X-Request-Id"))
                 with (self.server.record / "provider.json").open("x") as record:
                     json.dump(result, record)
@@ -239,8 +241,25 @@ def provider_response(stream, request_ids):
         raise ValueError("invalid provider correlation")
     accepted_events = {"response.created", "response.in_progress", "response.output_item.added",
                        "response.output_item.done", "response.content_part.added", "response.content_part.done",
-                       "response.output_text.delta", "response.output_text.done", "response.completed"}
-    events = [decode(line[6:]) for line in stream.splitlines() if line.startswith(b"data: ")]
+                       "response.output_text.delta", "response.output_text.done", "response.completed",
+                       "response.reasoning_text.delta", "response.reasoning_text.done",
+                       "response.reasoning_summary_part.added", "response.reasoning_summary_part.done",
+                       "response.reasoning_summary_text.delta", "response.reasoning_summary_text.done"}
+    events = []
+    for frame in stream.replace(b"\r\n", b"\n").split(b"\n\n"):
+        lines = [line for line in frame.split(b"\n") if line and not line.startswith(b":")]
+        if not lines:
+            continue
+        payloads = [line[6:] for line in lines if line.startswith(b"data: ")]
+        names = [line[7:] for line in lines if line.startswith(b"event: ")]
+        if len(payloads) != 1 or len(names) > 1 or len(payloads) + len(names) != len(lines):
+            raise ValueError("malformed provider event frame")
+        event = decode(payloads[0])
+        if names and names[0] != event["type"].encode("ascii"):
+            raise ValueError("provider event name mismatch")
+        if type(event.get("sequence_number")) is not int or event["sequence_number"] != len(events):
+            raise ValueError("provider event sequence mismatch")
+        events.append(event)
     # Fail closed on an unsupported event or terminal state. Buffered transport
     # never relays a new effect or an unverified terminal result to the harness.
     if (not events or events[0]["type"] != "response.created" or events[-1]["type"] != "response.completed"
@@ -251,10 +270,12 @@ def provider_response(stream, request_ids):
         if "item" in event and event["item"]["type"] not in ("message", "reasoning"):
             raise ValueError("unsupported provider output item")
     completed = events[-1]["response"]
-    response_id = completed["id"]
+    response_id, model = completed["id"], completed["model"]
     if (not re.fullmatch(r"resp_[A-Za-z0-9_-]{1,120}", response_id)
-            or response_id != events[0]["response"]["id"]
-            or completed["status"] != "completed" or completed["model"] != MODEL):
+            or response_id != events[0]["response"]["id"] or model != events[0]["response"]["model"]
+            or completed["status"] != "completed"
+            or not re.fullmatch(re.escape(MODEL) + r"(?:-[0-9]{4}-[0-9]{2}-[0-9]{2})?", model)):
+
         raise ValueError("unverified provider completion")
     text = []
     for item in completed["output"]:
@@ -266,9 +287,9 @@ def provider_response(stream, request_ids):
             if part["type"] != "output_text":
                 raise ValueError("unsupported provider result content")
             text.append(part["text"])
-    if not text or any(not isinstance(part, str) for part in text):
+    if len(text) != 1 or not isinstance(text[0], str):
         raise ValueError("missing reviewed proposal text")
-    artifact = "".join(text)
+    artifact = text[0]
     raw = artifact.encode("utf-8")
     if (not 1 <= len(raw) <= ARTIFACT_LIMIT or not artifact.endswith("\n") or "```" in artifact
             or any(ord(ch) < 32 and ch not in "\n\t" for ch in artifact) or "\x7f" in artifact):
@@ -284,6 +305,16 @@ def provider_response(stream, request_ids):
                 or total_tokens != input_tokens + output_tokens):
             raise ValueError("provider usage exceeds the reviewed envelope")
         result.update(native_provider_input=input_tokens, native_provider_output=output_tokens)
+        for key, details_field, detail_field, cap in (
+            ("native_provider_cached", "input_tokens_details", "cached_tokens", input_tokens),
+            ("native_provider_reasoning", "output_tokens_details", "reasoning_tokens", output_tokens),
+        ):
+            details = usage.get(details_field) or {}
+            if detail_field in details:
+                count = details[detail_field]
+                if type(count) is not int or not 0 <= count <= cap:
+                    raise ValueError("provider usage detail contradicts its total")
+                result[key] = count
     return result
 
 

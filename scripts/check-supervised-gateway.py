@@ -15,6 +15,7 @@ import select
 import shlex
 import shutil
 import socket
+import ssl
 import stat
 import subprocess
 import sys
@@ -171,6 +172,38 @@ def read_pool(directory):
     return json.loads((directory / "reservations.json").read_text())
 
 
+FIXTURE_SNAPSHOT = "gpt-6.2-sol-2026-11-20"
+FIXTURE_PROPOSAL = "def clamp_percent(value):\n    return max(0, min(100, value))\n"
+
+
+def reviewed_fixture_sse():
+    raw = native_fixture["response"](gateway=True, observed_model=FIXTURE_SNAPSHOT, reply=FIXTURE_PROPOSAL)
+    created, message_done, completed = [json.loads(line[6:]) for line in raw.splitlines() if line.startswith(b"data: ")]
+    message = message_done["item"]
+    part = message["content"][0]
+    reasoning = {"type": "reasoning", "id": "rs_factory_fixture", "summary": []}
+    message_done["output_index"] = 1
+    common = {"item_id": message["id"], "output_index": 1, "content_index": 0}
+    completed["response"]["output"].insert(0, reasoning)
+    completed["response"]["usage"]["input_tokens_details"]["cached_tokens"] = 1
+    completed["response"]["usage"]["output_tokens_details"]["reasoning_tokens"] = 2
+    events = [
+        created, {"type": "response.in_progress", "response": created["response"]},
+        {"type": "response.output_item.added", "output_index": 0, "item": reasoning},
+        {"type": "response.output_item.done", "output_index": 0, "item": reasoning},
+        {"type": "response.output_item.added", "output_index": 1,
+         "item": {**message, "status": "in_progress", "content": []}},
+        {"type": "response.content_part.added", **common, "part": {**part, "text": ""}},
+        {"type": "response.output_text.delta", **common, "delta": FIXTURE_PROPOSAL},
+        {"type": "response.output_text.done", **common, "text": FIXTURE_PROPOSAL},
+        {"type": "response.content_part.done", **common, "part": part},
+        message_done, completed,
+    ]
+    return b"".join(f"event: {event['type']}\ndata: ".encode() +
+                    json.dumps({**event, "sequence_number": n}, separators=(",", ":")).encode() + b"\n\n"
+                    for n, event in enumerate(events))
+
+
 class Upstream(gateway_fixture["FixtureHandler"]):
     def do_POST(self):
         data = self.read_body()
@@ -183,12 +216,18 @@ class Upstream(gateway_fixture["FixtureHandler"]):
             expected.update(max_output_tokens=64, service_tier="default", store=False)
         actual = native_fixture["decode"](data)
         if (self.path != "/v1/responses" or canonical_body(actual) != canonical_body(expected)
+                or (state["text_only"] and (not isinstance(self.connection, ssl.SSLSocket) or self.connection.version() != "TLSv1.3"))
+                or (state["reviewed_provider"] and (self.headers.get_all("Host") != [gateway_fixture["TLS_HOSTNAME"]]
+                    or self.connection.factory_server_name != gateway_fixture["TLS_HOSTNAME"]))
                 or self.headers.get_all("Authorization") != ["Bearer dummy-upstream-only"]
                 or self.headers.get_all("X-Client-Request-Id") != [state["review_request"]["callback_id"]]
                 or set(map(str.lower, self.headers)) != gateway_fixture["UPSTREAM_HEADERS"] | {"x-client-request-id"}):
             self.reply(400)
             return
         state["matched"] = True
+        if state["reviewed_provider"]:
+            state["upstream_transport"] = {"tls_version": self.connection.version(),
+                                           "sni": self.connection.factory_server_name, "host": self.headers["Host"]}
         if state["text_only"]:
             state["projected_bytes"] = len(data)
             state["projected_sha256"] = hashlib.sha256(data).hexdigest()
@@ -205,10 +244,8 @@ class Upstream(gateway_fixture["FixtureHandler"]):
         if state["mode"] == "outage":
             self.reply(503, Retry_After="7", X_Request_Id=state["provider_request_id"])
         else:
-            model = native_fixture["MODEL"] if state["reviewed_provider"] else native_fixture["GATEWAY_RESPONSE_MODEL"]
-            reply = ("def clamp_percent(value):\n    return max(0, min(100, value))\n"
-                     if state["reviewed_provider"] else native_fixture["REPLY"])
-            self.reply(200, native_fixture["response"](gateway=True, observed_model=model, reply=reply), Content_Type="text/event-stream",
+            stream = reviewed_fixture_sse() if state["reviewed_provider"] else native_fixture["response"](gateway=True)
+            self.reply(200, stream, Content_Type="text/event-stream",
                        X_Request_Id=state["provider_request_id"])
 
 
@@ -310,9 +347,7 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
     request = directory / "launch.json"
     ref = directory / "ref.json"
     launch = json.loads(request.read_text())
-    if projected_sha:
-        launch["kind"] = "codex-reviewed-responses"
-        save(request, launch)
+    assert (launch["kind"] == "codex-reviewed-responses") == bool(projected_sha)
     args = ("--request", request, "--profile-config", profile / "config.json",
             "--context-request", profile / "request.json", "--profile-root", profile / "out",
             "--subject-bundle", profile / "project.bundle")
@@ -464,11 +499,11 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
                 if projected_sha:
                     result = native["provider_result"]
                     assert "result" not in native and result["request_id"] == state["provider_request_id"]
-                    assert result["model"] == native_fixture["MODEL"] and result["response_id"] == native_fixture["RESPONSE_ID"]
+                    assert result["model"] == FIXTURE_SNAPSHOT and result["response_id"] == native_fixture["RESPONSE_ID"]
                     artifact = base64.b64decode(result["artifact"], validate=True)
                     assert artifact == b"def clamp_percent(value):\n    return max(0, min(100, value))\n"
                     assert hashlib.sha256(artifact).hexdigest() == result["artifact_sha256"]
-                    assert result["usage"] == {"input_tokens": 12, "output_tokens": 4}
+                    assert result["usage"] == {"input_tokens": 12, "output_tokens": 4, "cached_tokens": 1, "reasoning_tokens": 2}
                 else:
                     usage = native["result"]
                     assert "provider_result" not in native and usage["usage_source"] == "synthetic"
@@ -517,6 +552,8 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
                 "review": state.get("review_request"), "pool_reservations": len(after["reservations"]),
                 "compiled_model_route": manifest["model_route"], "selected_effect": facts["effect"],
                 "synthetic_provider_request_id": state.get("provider_request_id")}
+        if projected_sha:
+            result["upstream_transport"] = state.get("upstream_transport")
         if text_only:
             projection = state.get("projection")
             result["projected_request"] = {
@@ -568,7 +605,7 @@ def correlate_gateway(work, results):
         }
         if result["case"] == "success":
             reviewed_provider = result["selected_effect"]["model_route"] == "reviewed-provider-responses"
-            model = native_fixture["MODEL"] if reviewed_provider else native_fixture["GATEWAY_RESPONSE_MODEL"]
+            model = FIXTURE_SNAPSHOT if reviewed_provider else native_fixture["GATEWAY_RESPONSE_MODEL"]
             expected = {"gen_ai.response.model": model,
                         "gen_ai.usage.input_tokens": 12, "gen_ai.usage.output_tokens": 4}
             assert all(row.get(key) == value for key, value in expected.items()), {key: row.get(key) for key in expected}
@@ -640,15 +677,21 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
             pool_dir.mkdir(mode=0o700)
             pool = json.loads(run(work / "factory-spend-authz", "init", "--state", pool_dir,
                                   "--limit-micro-usd", "2"))
+            credential = None
+            if projected_sha:
+                credential = work / "provider-token"
+                credential.write_text("dummy-upstream-only\n")
+                credential.chmod(0o400)
             tls = gateway_fixture["upstream_tls"](work) if text_only else None
             peer = (work / "issuer.pem", gateway_fixture["TLS_HOSTNAME"]) if text_only else None
             with gateway_fixture["serve"](Upstream, tls=tls, state=state) as upstream:
                 auth_port = gateway_fixture["free_port"]()
                 with gateway_fixture["gateway"](gateway_binary, work, upstream.server_port, auth_port,
                                                 model=native_fixture["MODEL"], management=False, correlation=True,
-                                                upstream_peer=peer, text_only=text_only,
+                                                upstream_peer=peer, text_only=text_only, credential_file=credential,
                                                 output_tokens=native_fixture["PROVIDER_OUTPUT_LIMIT"] if projected_sha else 64,
-                                                public_prompt=native_fixture["CLAMP_PROMPT"] if projected_sha else None) as port:
+                                                public_prompt=native_fixture["CLAMP_PROMPT"] if projected_sha else None,
+                                                host_header=gateway_fixture["TLS_HOSTNAME"] if projected_sha else None) as port:
                     if projected_sha:
                         (work / "route.yaml").chmod(0o400)
                         (work / "issuer.pem").chmod(0o400)

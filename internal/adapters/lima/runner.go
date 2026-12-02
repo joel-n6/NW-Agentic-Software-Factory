@@ -543,6 +543,16 @@ func observation(launch contracts.LaunchInvocation, values map[string]string, no
 					return o, errors.New("incomplete provider usage")
 				}
 				result.Usage = &contracts.ProviderUsage{InputTokens: i, OutputTokens: u}
+				for key, target := range map[string]**int{"native_provider_cached": &result.Usage.CachedTokens,
+					"native_provider_reasoning": &result.Usage.ReasoningTokens} {
+					if reported := values[key]; reported != "" {
+						count, err := strconv.Atoi(reported)
+						if err != nil {
+							return o, errors.New("malformed provider usage detail")
+						}
+						*target = &count
+					}
+				}
 			}
 			o.Native.ProviderResult = result
 		}
