@@ -16,6 +16,7 @@ BEADS = f"{MODULE}/internal/adapters/beads"
 WORKER = f"{MODULE}/internal/worker"
 CANDIDATE = f"{MODULE}/internal/candidate"
 LIMA = f"{MODULE}/internal/adapters/lima"
+SPEND = f"{MODULE}/internal/spend"
 
 # Explicit allowlists prevent an accidental dependency on an SDK, process,
 # filesystem, or networking package. Time types and durations are allowed.
@@ -58,6 +59,10 @@ LIMA_IMPORTS = CONTRACT_IMPORTS | {
     CONTRACTS, "context", "embed", "encoding/base64", "io", "os", "os/exec",
     "path/filepath", "runtime", "strconv", "syscall",
 }
+SPEND_IMPORTS = CONTRACT_IMPORTS | {
+    CONTRACTS, JSONINPUT, "context", "crypto/rand", "crypto/subtle", "encoding/base64",
+    "io", "io/fs", "mime", "net/http", "os", "path/filepath", "syscall", "golang.org/x/sys/unix",
+}
 
 
 def allowed_imports(package):
@@ -83,6 +88,8 @@ def allowed_imports(package):
         return CANDIDATE_IMPORTS
     if package == LIMA or package.startswith(f"{LIMA}/"):
         return LIMA_IMPORTS
+    if package == SPEND or package.startswith(f"{SPEND}/"):
+        return SPEND_IMPORTS
     return None
 
 

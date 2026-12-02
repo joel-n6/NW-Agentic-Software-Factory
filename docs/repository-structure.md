@@ -15,7 +15,9 @@ cmd/factory/              Operator CLI for the local fixture
 cmd/factoryd/             Temporal poller for the local fixture
 cmd/factory-beads/        Operator CLI for qualified read-only Beads intake
 cmd/factory-worker/       Offline worker doctor, launch, status, and cancellation
+cmd/factory-spend-authz/  Loopback admission controller for the optional model gateway pilot
 internal/
+  spend/                  One-use request grants and durable local spend reservations
   worker/                 Private launch journal and identity-bound supervision
   candidate/              Trusted local checkout preparation and revision readback
   adapters/lima/          Pinned guest transport and systemd lifecycle evidence
@@ -40,6 +42,7 @@ docs/
   context.md              Pinned role/context command and its qualification
   worker-fixture.md       Isolated offline process experiment and limits
   candidate-worktree.md   Operator-owned local candidate checkout exercise
+  model-gateway-fixture.md  Reproduce native Responses routing and spend admission offline
   managed-launch.md       Operator grant, inspection and authorization evidence
   component-decisions.md  Reuse choices, licenses, and primary sources
   implementation-plan.md  Phase outcomes and stable backlog keys
