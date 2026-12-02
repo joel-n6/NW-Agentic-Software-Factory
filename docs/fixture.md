@@ -2,7 +2,7 @@
 
 The factory accepts a versioned task manifest for a disposable Git repository. Temporal records the submission and runs a deterministic task that waits briefly, then writes a checksummed result. The two sample repositories share the same local task ID, submission ID, and Git commit. Their repository and source identities keep their runs separate.
 
-This is the F01/F02 evaluation path. It runs on loopback under one trusted operator, without provider accounts, repository credentials, or a tracker. Use the separate [isolated worker fixture](worker-fixture.md) to evaluate supervised process execution. F11 covers the persistent PostgreSQL profile, authorization, and backup and restore. F27 covers factory self-development. [F01](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/6) · [F02](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/7) · [Implementation plan](implementation-plan.md)
+This is the F01/F02 evaluation path. It runs on loopback under one trusted operator, without provider accounts, repository credentials, or a tracker. Use the separate [isolated worker fixture](worker-fixture.md) to evaluate supervised process execution. The [local owner socket](operator.md) adds scoped task inspection and worker control. F11 covers the persistent PostgreSQL profile, authorization, and backup and restore. F27 covers factory self-development. [F01](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/6) · [F02](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/7) · [Implementation plan](implementation-plan.md)
 
 ## Start the fixture
 

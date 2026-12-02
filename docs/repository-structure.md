@@ -12,7 +12,7 @@ SECURITY.md               Private reporting procedure
 AGENTS.md                 Instructions for agents working in this repository
 .github/                  Issue/PR templates and unprivileged CI
 cmd/factory/              Operator CLI for the local fixture
-cmd/factoryd/             Temporal poller for the local fixture
+cmd/factoryd/             Temporal poller and optional local operator socket
 cmd/factory-beads/        Operator CLI for qualified read-only Beads intake
 cmd/factory-worker/       Offline worker lifecycle and guarded fixture result import
 cmd/factory-spend-authz/  Loopback admission controller for the optional model gateway pilot
@@ -28,6 +28,7 @@ internal/
   jsoninput/              Bounded strict JSON input shared by commands and profiles
   contracts/              Versioned enrollment, task and evidence contracts
   control/                Enrollment validation and scoped Temporal operations
+  operator/               Owner-checked Unix protocol for existing admissions
   control/launchpolicy/   Host-side authorization of a prepared synthetic run
   policy/                 Embedded OPA rule, measured inputs and decisions
   evidence/               Scoped artifact writes, checksums and lookup
@@ -39,6 +40,7 @@ deploy/local/versions.env Pinned Temporal development server versions
 docs/
   architecture.md         Accepted design and failure semantics
   fixture.md              Local fixture installation and recovery
+  operator.md             Local owner socket setup and supported commands
   context.md              Pinned role/context command and its qualification
   worker-fixture.md       Isolated offline process experiment and limits
   candidate-worktree.md   Operator-owned local candidate checkout exercise

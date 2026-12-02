@@ -1,0 +1,182 @@
+// Package operator exposes the enrollment-local owner control protocol.
+package operator
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/jsoninput"
+)
+
+const (
+	endpoint  = "/v1/operate"
+	maxWire   = 16 << 10
+	Status    = "status"
+	Cancel    = "cancel"
+	Reconcile = "reconcile"
+)
+
+// Request targets an existing admitted child. The connection selects the
+// operator and the server selects the enrollment and receipt.
+type Request struct {
+	SchemaVersion int                `json:"schema_version"`
+	Operation     string             `json:"operation"`
+	RunID         string             `json:"run_id"`
+	Manifest      contracts.Manifest `json:"manifest"`
+}
+
+func (r Request) Validate() error {
+	if r.SchemaVersion != contracts.Version || (r.Operation != Status && r.Operation != Cancel && r.Operation != Reconcile) ||
+		len(r.RunID) == 0 || len(r.RunID) > 128 || strings.IndexFunc(r.RunID, func(c rune) bool { return c < 33 || c > 126 }) >= 0 {
+		return contracts.Reject(contracts.CodeInvalid, "operator request requires a supported action and exact child run")
+	}
+	return nil
+}
+
+type response struct {
+	SchemaVersion int                  `json:"schema_version"`
+	Admission     *contracts.Admission `json:"admission,omitempty"`
+	Error         *failure             `json:"error,omitempty"`
+}
+
+type failure struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+// Handler receives the effective user ID returned by the socket kernel API.
+// The client cannot supply this value in its request.
+type Handler func(context.Context, uint32, Request) (contracts.Admission, error)
+
+type peerKey struct{}
+
+type peer struct {
+	uid   uint32
+	valid bool
+}
+
+func handle(owner uint32, operation Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p, _ := r.Context().Value(peerKey{}).(peer)
+		if !p.valid || p.uid != owner {
+			writeResponse(w, http.StatusForbidden, nil, &failure{"forbidden", "operator socket requires its owner"})
+			return
+		}
+		if r.Method != http.MethodPost || r.RequestURI != endpoint || r.Header.Get("Content-Type") != "application/json" ||
+			r.Header.Get("Content-Encoding") != "" || r.ContentLength > maxWire {
+			writeResponse(w, http.StatusBadRequest, nil, &failure{contracts.CodeInvalid, "unsupported operator request"})
+			return
+		}
+		var request Request
+		data, err := io.ReadAll(io.LimitReader(r.Body, maxWire+1))
+		if err != nil || len(data) > maxWire || jsoninput.Decode(data, &request) != nil || request.Validate() != nil {
+			writeResponse(w, http.StatusBadRequest, nil, &failure{contracts.CodeInvalid, "invalid bounded operator request"})
+			return
+		}
+		ctx, stop := context.WithTimeout(r.Context(), 8*time.Second)
+		defer stop()
+		value, err := operation(ctx, p.uid, request)
+		if err != nil {
+			writeResponse(w, http.StatusConflict, nil, safeFailure(err))
+			return
+		}
+		writeResponse(w, http.StatusOK, &value, nil)
+	})
+}
+
+func safeFailure(err error) *failure {
+	var coded *contracts.Error
+	if errors.As(err, &coded) {
+		switch coded.Code {
+		case contracts.CodeInvalid:
+			return &failure{coded.Code, "request is invalid for the enrolled task"}
+		case contracts.CodeConflict:
+			return &failure{coded.Code, "request differs from enrolled task or child identity"}
+		case contracts.CodeMissingLineage:
+			return &failure{coded.Code, "existing task lineage is unavailable"}
+		}
+	}
+	return &failure{contracts.CodeUnknown, "operator outcome is unconfirmed"}
+}
+
+func writeResponse(w http.ResponseWriter, status int, value *contracts.Admission, failure *failure) {
+	data, err := json.Marshal(response{SchemaVersion: contracts.Version, Admission: value, Error: failure})
+	if err != nil || len(data) > maxWire {
+		status = http.StatusInternalServerError
+		data = []byte(`{"schema_version":1,"error":{"code":"unknown","message":"operator response is unavailable"}}`)
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_, _ = w.Write(data)
+}
+
+// Call performs one bounded operation over a direct Unix-domain connection.
+func Call(ctx context.Context, socket string, action Request) (contracts.Admission, error) {
+	if err := action.Validate(); err != nil {
+		return contracts.Admission{}, err
+	}
+	if !filepath.IsAbs(socket) {
+		return contracts.Admission{}, contracts.Reject(contracts.CodeInvalid, "operator socket path must be absolute")
+	}
+	digest, err := contracts.Digest(action.Manifest)
+	if err != nil {
+		return contracts.Admission{}, contracts.Reject(contracts.CodeInvalid, "operator task cannot be encoded")
+	}
+	data, err := json.Marshal(action)
+	if err != nil || len(data) > maxWire {
+		return contracts.Admission{}, contracts.Reject(contracts.CodeInvalid, "operator request exceeds its wire limit")
+	}
+	transport := &http.Transport{DisableKeepAlives: true, MaxResponseHeaderBytes: 4096,
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			conn, err := (&net.Dialer{Timeout: 2 * time.Second}).DialContext(ctx, "unix", socket)
+			if err != nil {
+				return nil, err
+			}
+			p := identify(conn)
+			if !p.valid || p.uid != uint32(os.Geteuid()) {
+				_ = conn.Close()
+				return nil, errors.New("operator socket is outside the effective user")
+			}
+			return conn, nil
+		}}
+	defer transport.CloseIdleConnections()
+	client := http.Client{Transport: transport, Timeout: 12 * time.Second,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://operator"+endpoint, bytes.NewReader(data))
+	if err != nil {
+		return contracts.Admission{}, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	out, err := client.Do(req)
+	if err != nil {
+		return contracts.Admission{}, contracts.Reject(contracts.CodeUnknown, "cannot reach operator socket")
+	}
+	defer out.Body.Close()
+	var result response
+	body, err := io.ReadAll(io.LimitReader(out.Body, maxWire+1))
+	if err != nil || len(body) > maxWire || jsoninput.Decode(body, &result) != nil || result.SchemaVersion != contracts.Version {
+		return contracts.Admission{}, contracts.Reject(contracts.CodeUnknown, "invalid operator response")
+	}
+	if out.StatusCode != http.StatusOK && result.Admission == nil && result.Error != nil {
+		return contracts.Admission{}, contracts.Reject(result.Error.Code, result.Error.Message)
+	}
+	if out.StatusCode != http.StatusOK || result.Admission == nil || result.Error != nil || result.Admission.Run.RunID != action.RunID ||
+		result.Admission.SchemaVersion != contracts.Version || result.Admission.Scope != action.Manifest.Scope ||
+		result.Admission.EpochID != action.Manifest.EpochID || result.Admission.TaskID != action.Manifest.TaskID ||
+		result.Admission.SubmissionID != action.Manifest.SubmissionID || result.Admission.RequestDigest != digest ||
+		result.Admission.Run.WorkflowID != action.Manifest.WorkflowID() {
+		return contracts.Admission{}, contracts.Reject(contracts.CodeUnknown, "operator response did not match the requested child")
+	}
+	return *result.Admission, nil
+}
