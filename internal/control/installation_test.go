@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -134,5 +137,37 @@ func TestInstallRejectsUnrelatedExecutableBeforeWritingState(t *testing.T) {
 	files, err := os.ReadDir(root)
 	if err != nil || len(files) != 0 {
 		t.Fatalf("incompatible daemon initialized private state: %v, %v", files, err)
+	}
+}
+
+func TestInstallRejectsCrossPlatformDaemonBeforeWritingState(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := "linux"
+	if runtime.GOOS == target {
+		target = "darwin"
+	}
+	daemon := filepath.Join(t.TempDir(), "factoryd")
+	// Build the real command and check its metadata without executing it.
+	build := exec.CommandContext(t.Context(), "go", "build", "-buildvcs=false", "-o", daemon, "./cmd/factoryd")
+	build.Dir = "../.."
+	build.Env = append(os.Environ(), "GOOS="+target, "GOARCH="+runtime.GOARCH, "CGO_ENABLED=0")
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("cross-compile factoryd for %s/%s: %v\n%s", target, runtime.GOARCH, err, output)
+	}
+
+	_, err = Install(t.Context(), root, daemon)
+	expectCode(t, err, contracts.CodeInvalid)
+	if !strings.Contains(err.Error(), "targets a different host platform") {
+		t.Fatalf("installer did not report the platform mismatch: %v", err)
+	}
+	files, err := os.ReadDir(root)
+	if err != nil || len(files) != 0 {
+		t.Fatalf("cross-platform daemon initialized private state: %v, %v", files, err)
 	}
 }
