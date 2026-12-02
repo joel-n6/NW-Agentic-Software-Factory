@@ -1,8 +1,8 @@
 # ADR-0012: Installation-wide writable repository ownership
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-02
-Decision authority: Pending maintainer review
+Decision authority: Joel Nelson approved one installation-wide ownership registry for the single-host alpha on December 2, 2026.
 
 ## Context
 

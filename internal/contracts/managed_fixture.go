@@ -59,7 +59,7 @@ type ProcessResult struct {
 
 func (in FixtureInput) ProcessCall(run RunRef, now time.Time) ProcessCall {
 	target := *in.Enrollment.Worker
-	return ProcessCall{Target: target, TaskQueue: in.Enrollment.TaskQueue, Request: LaunchRequest{
+	return ProcessCall{Target: target, TaskQueue: in.Enrollment.PollQueue(in.InstallationID), Request: LaunchRequest{
 		SchemaVersion: Version, Kind: KindFixture, RunnerID: target.RunnerID, BootID: target.BootID,
 		Ref:      LaunchRef{Scope: in.Manifest.Scope, Run: run, StepID: ProcessStep, AttemptID: ProcessAttempt, LaunchID: ProcessLaunch},
 		IssuedAt: now, Deadline: now.Add(ProcessWindow), OutputLimit: ProcessOutputLimit, FixtureSeconds: in.Manifest.DelaySeconds,

@@ -49,6 +49,13 @@ verification enrollment and review evidence against the other. Both legitimate
 owners can still verify and hand off their own bundles. The gateway responses,
 approvals and spend reservations are synthetic.
 
+Use `--installed-paired-delivery shared` or
+`--installed-paired-delivery separate` to exercise the same handoffs through
+one private installation. The driver calls `factory install` once, invokes
+both generated commands, and checks that both active receipts carry the
+same installation ID. Each enrollment uses its own installed Temporal
+queue. [Installation setup](fixture.md#evaluate-installed-repository-ownership)
+
 ## Follow an admitted run
 
 The evaluation driver uses these same commands. The delivery configuration

@@ -216,6 +216,7 @@ type bootstrapClient struct {
 	t               *testing.T
 	enrollment      contracts.Enrollment
 	namespaceID     string
+	installationID  string
 	starts          int
 	describedRunIDs []string
 	histories       int
@@ -260,7 +261,7 @@ func (s *bootstrapClient) GetWorkflowHistory(_ context.Context, workflowID, runI
 		historyEnrollment.BaseRevision = "unrelated-revision"
 	}
 	payload, err := converter.GetDefaultDataConverter().ToPayloads(workflows.EnrollmentInput{
-		Enrollment: historyEnrollment, NamespaceID: s.namespaceID,
+		Enrollment: historyEnrollment, NamespaceID: s.namespaceID, InstallationID: s.installationID,
 	})
 	if err != nil {
 		s.t.Fatal(err)
