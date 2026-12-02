@@ -26,6 +26,17 @@ owned() {
        $(cat "$root/owner") = "$owner" ]]
 }
 require_owner() { owned || fail 'gateway runtime belongs to another activation'; }
+lease_seconds() {
+    local expiry
+    read -r expiry < "$root/expiry" || return 1
+    [[ $expiry =~ ^[1-9][0-9]{0,10}$ && $expiry -gt $EPOCHSECONDS ]] || return 1
+    printf '%s\n' "$((expiry - EPOCHSECONDS))"
+}
+require_timer() {
+    [[ $(systemctl show --property=Triggers --value "$lease.timer") = "$lease.service" ]] &&
+        systemctl is-active --quiet "$lease.timer" || fail 'gateway lease timer is not active'
+    lease_seconds || fail 'gateway lease has expired'
+}
 absent_unit() {
     [[ $(systemctl show --property=LoadState --value "$1") = not-found ]]
 }
@@ -40,6 +51,9 @@ owned_namespace() {
 clean_owned() {
     owned || return 0
     local failed=0 tables initial
+    # Retire the file before waiting for service/network cleanup. The
+    # independently bounded service also limits any credential in process RAM.
+    rm -f -- "$root/upstream.token" || failed=1
     for unit in "$engine" "$launch"; do
         if [[ -f $root/"$unit" ]] && ! absent_unit "$unit"; then
             systemctl stop "$unit" || failed=1
@@ -72,15 +86,20 @@ clean_owned() {
             failed=1
         fi
     fi
-    # Retire the bearer even when network cleanup cannot be confirmed. Retain
-    # the ownership record and cleanup flags so a new owner cannot proceed.
-    rm -f -- "$root/upstream.token" || failed=1
+    # Keep the owner record on any incomplete cleanup. A timed service racing
+    # normal cleanup must recheck that owner after taking the lock.
     ((failed == 0)) || return 1
+    if [[ $1 != expire ]] && ! absent_unit "$lease.timer"; then
+        systemctl stop "$lease.timer" || return 1
+    fi
     rm -rf --one-file-system -- "$root"
 }
 owner=${2:-}
 [[ $owner =~ ^[a-f0-9]{64}$ ]] || fail 'invalid gateway activation identity'
-measure_runtime
+lease="factory-f22-lease-$owner"
+# Cleanup must still retire the exact owned file if a trusted administrator
+# has changed mount flags or enabled swap since the activation began.
+case "${1:-}" in cleanup|expire) ;; *) measure_runtime;; esac
 umask 077
 lock=$root.lock
 [[ ! -L $lock && ( ! -e $lock || $(stat -c '%u:%a:%F' "$lock") = '0:600:regular empty file' ) ]] ||
@@ -127,15 +146,19 @@ provision-asset)
 setup|setup-routed|setup-external)
     require_swap_off
     verify_asset || fail 'gateway binary requires verified provisioning'
+    expiry=${4:-}
+    [[ $expiry =~ ^[1-9][0-9]{0,10}$ && $expiry -gt $EPOCHSECONDS &&
+       $((expiry - EPOCHSECONDS)) -le 600 && -n ${BASH_EXECUTION_STRING:-} ]] ||
+        fail 'gateway lease must end within the next ten minutes'
     routed=false
     if [[ $1 != setup ]]; then
         routed=true
         if [[ $1 = setup-routed ]]; then
             # Only the dedicated VZ fixture's private host alias is eligible.
-            [[ $4 = 192.168.5.2 && $5 =~ ^[0-9]{4,5}$ && $5 -ge 1024 && $5 -le 65535 ]]
+            [[ $5 = 192.168.5.2 && $6 =~ ^[0-9]{4,5}$ && $6 -ge 1024 && $6 -le 65535 ]]
         else
-            [[ $5 = 443 ]]
-            /usr/bin/python3 -I -c 'import ipaddress, sys; a = ipaddress.IPv4Address(sys.argv[1]); sys.exit(not (a.is_global and not a.is_multicast and not a.is_reserved and str(a) == sys.argv[1]))' "$4"
+            [[ $6 = 443 ]]
+            /usr/bin/python3 -I -c 'import ipaddress, sys; a = ipaddress.IPv4Address(sys.argv[1]); sys.exit(not (a.is_global and not a.is_multicast and not a.is_reserved and str(a) == sys.argv[1]))' "$5"
         fi
         [[ ! -e /opt/factory/bin/codex && ! -e /home/factoryworker ]]
         [[ $(ip -4 route show default) = 'default via 192.168.5.2 dev eth0 '* ]]
@@ -158,9 +181,19 @@ setup|setup-routed|setup-external)
     absent_unit "$engine" && absent_unit "$launch" || fail 'existing gateway service unit'
     mkdir -m 0711 -- "$root"
     printf '%s\n' "$owner" > "$root/owner"
-    trap 'status=$?; if ((status != 0)); then clean_owned; fi' EXIT
+    trap 'status=$?; if ((status != 0)); then clean_owned cleanup; fi' EXIT
     [[ $(findmnt -rn -T "$root" -o TARGET,FSTYPE) = '/run tmpfs' ]]
-    tar --extract --no-same-owner --no-same-permissions -f - -C "$root"
+    printf '%s\n' "$expiry" > "$root/expiry"
+    remaining=$(lease_seconds)
+    calendar=$(date -u -d "@$expiry" '+%Y-%m-%d %H:%M:%S UTC')
+    systemd-run --quiet --collect --unit="$lease" --expand-environment=no --property=Type=oneshot \
+        --timer-property=RemainAfterElapse=no --timer-property=AccuracySec=1ms \
+        --on-calendar="$calendar" --on-active="${remaining}s" \
+        /bin/bash -c "$BASH_EXECUTION_STRING" factory-gateway expire "$owner"
+    remaining=$(require_timer)
+    # A blocked or partial host transfer cannot keep the lease lock occupied
+    # indefinitely. No credential bytes are read before the timer is active.
+    timeout --kill-after=1 "${remaining}s" tar --extract --no-same-owner --no-same-permissions -f - -C "$root"
     cd "$root"
     chmod 0444 issuer.pem route.yaml
     chown nobody:nogroup upstream.token
@@ -185,8 +218,8 @@ setup|setup-routed|setup-external)
     ip -n "$gateway" link set f22front up
     ip -n "$gateway" link set lo up
     if "$routed"; then
-        destination=$4
-        destination_port=$5
+        destination=$5
+        destination_port=$6
         destination_interface=f22front
         ip -n "$gateway" route add "$destination/32" via 198.18.101.1 dev f22front
         sysctl -n net.ipv4.ip_forward > prior-forwarding
@@ -238,12 +271,14 @@ RULES
             --property="WorkingDirectory=$root" /usr/sbin/ip netns exec "$peer" \
             /usr/bin/python3 -I "$root/origin.py"
     fi
+    require_timer >/dev/null
     touch ready
     ;;
 verify)
     require_swap_off
     require_owner
     verify_asset || fail 'gateway binary changed after provisioning'
+    require_timer >/dev/null
     [[ -f $root/ready && $(findmnt -rn -T "$root/upstream.token" -o TARGET,FSTYPE) = '/run tmpfs' ]]
     ;;
 start)
@@ -252,16 +287,21 @@ start)
     verify_asset || fail 'gateway binary changed after provisioning'
     cd "$root"
     [[ -f ready ]] && absent_unit "$engine" || fail 'gateway setup is incomplete or already running'
+    require_timer >/dev/null
     test -S bridge/authorize.sock
     chown root:nogroup bridge
     chmod 0710 bridge
     chown nobody:nogroup bridge/authorize.sock
     chmod 0600 bridge/authorize.sock
+    remaining=$(require_timer)
+    read -r expiry < expiry
     touch "$engine"
     systemd-run --quiet --unit "$engine" --property="StandardOutput=append:$root/gateway.log" \
         --property="StandardError=append:$root/gateway.log" --property="WorkingDirectory=$root" --property=LimitCORE=0 \
+        --property="RuntimeMaxSec=${remaining}s" --property=TimeoutStopSec=3s --property=Restart=no \
         /usr/sbin/ip netns exec "$gateway" /usr/bin/setpriv --reuid nobody --regid nogroup \
         --clear-groups --no-new-privs --bounding-set=-all /usr/bin/env -i PATH=/usr/bin:/bin \
+        /bin/bash -c '((EPOCHSECONDS < $1)) || exit 1; shift; exec "$@"' sentinel "$expiry" \
         "$asset" -f "$root/route.yaml"
     for _ in $(seq 1 40); do
         machine=$(ip netns exec "$gateway" ss -H -lnt)
@@ -278,6 +318,10 @@ stop-engine)
     [[ -f $root/$engine ]]
     systemctl stop "$engine"
     ;;
-cleanup) clean_owned;;
+logs)
+    if ! owned; then exit 3; fi
+    cat -- "$root/gateway.log"
+    ;;
+cleanup|expire) clean_owned "$1";;
 *) exit 2;;
 esac

@@ -204,6 +204,7 @@ def activate(args):
     pool, review = private_directory(args.pool), private_directory(args.review_dir)
     require(not os.path.lexists(directory / "terminal-receipt.json"), "remove the stale terminal receipt before approval")
     release, enrollment, _, expiry = verified_release(directory, args.release_sha256, args.enrollment, args.enrollment_sha256)
+    guest_expiry = int(expiry.timestamp())
     lima = release["lima"]
     require(subprocess.check_output([lima, "--version"], timeout=5).strip() == b"limactl version 2.2.1", "unexpected Lima release")
     builder_home, gateway_home = Path(release["builder_home"]), Path(release["gateway_home"])
@@ -233,10 +234,11 @@ def activate(args):
             builder("chown", uid, bridge)
             with LINUX["supervised_linux"](directory, builder, builder_home, Path(release["gateway"]), RELAY,
                     release["callback"], GATEWAY, NATIVE, None, None,
-                    custodian=(gateway, gateway_home, None), approved=release) as (port, compartment):
+                    custodian=(gateway, gateway_home, None), approved=release,
+                    lease_expiry=guest_expiry) as (port, compartment):
                 print(json.dumps({"address": f"127.0.0.1:{port}", "review_socket": str(review / "review.sock"),
                                   "expires_at": expiry.isoformat(), "release_sha256": args.release_sha256}), flush=True)
-                while datetime.now(timezone.utc) < expiry:
+                while time.time() < guest_expiry:
                     require(auth.poll() is None, "approved authorization process ended early")
                     terminal = terminal_receipt(directory, enrollment)
                     if terminal is not None:
@@ -244,7 +246,8 @@ def activate(args):
                     time.sleep(0.2)
                 else:
                     terminal = None
-                compartment.verify()
+                if time.time() < guest_expiry:
+                    compartment.verify()
         finally:
             builder("rm", "-f", RELAY)
             builder("rmdir", bridge)

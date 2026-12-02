@@ -34,11 +34,12 @@ def relay_uid(guest):
 
 
 class Compartment:
-    def __init__(self, guest, command, seals, routed):
+    def __init__(self, guest, command, seals, routed, lease_expiry):
         self.guest = guest
         self.command = command
         self.seals = seals
         self.routed = routed
+        self.lease_expiry = lease_expiry
 
     def verify(self):
         self.command("verify")
@@ -65,7 +66,14 @@ class Compartment:
                          provider_request_id=result["provider_request_id"], upstream_transport=result["transport"])
 
     def logs(self):
-        return self.guest("cat", f"{ROOT}/gateway.log")
+        try:
+            return self.command("logs")
+        except subprocess.CalledProcessError as error:
+            # An expired owner may have been retired before the host reads
+            # its trace. The original trace remains unavailable.
+            if error.returncode == 3 and time.time() >= self.lease_expiry:
+                return b""
+            raise
 
     def restart(self):
         self.command("stop-engine")
@@ -75,10 +83,15 @@ class Compartment:
 
 @contextmanager
 def supervised_linux(work, builder_guest, lima_home, binary, relay, auth_port, helper, native, events, projection,
-                     custodian=None, approved=None):
+                     custodian=None, approved=None, lease_expiry=None):
     routed = custodian is not None
-    if approved is not None and not routed:
-        raise ValueError("an approved release requires a separate credential custodian")
+    if approved is not None:
+        require(routed, "an approved release requires a separate credential custodian")
+        require(type(lease_expiry) is int, "an approved release requires its absolute expiry")
+    if lease_expiry is None:
+        lease_expiry = int(time.time()) + 300
+    require(type(lease_expiry) is int and 0 < lease_expiry - int(time.time()) <= 600,
+            "guest lease must end within the next ten minutes")
     guest, gateway_home, origin_port = custodian if routed else (builder_guest, lima_home, None)
     instance = "gateway" if routed else "factory-f03"
     if routed:
@@ -151,13 +164,14 @@ def supervised_linux(work, builder_guest, lima_home, binary, relay, auth_port, h
             file.mode, file.size = 0o600, len(value)
             archive.addfile(file, BytesIO(value))
     if approved is not None:
-        setup = ("setup-external", uid, approved["peer"], "443")
+        setup = ("setup-external", uid, str(lease_expiry), approved["peer"], "443")
     else:
-        setup = ("setup-routed", uid, "192.168.5.2", str(origin_port)) if routed else ("setup", uid)
+        setup = ("setup-routed", uid, str(lease_expiry), "192.168.5.2", str(origin_port)) if routed else (
+            "setup", uid, str(lease_expiry))
     seals = {"route.yaml": hashlib.sha256(route.encode()).hexdigest(),
              "issuer.pem": hashlib.sha256(quote_certificate.read_bytes()).hexdigest(),
              "upstream.token": hashlib.sha256(token).hexdigest()}
-    compartment = Compartment(guest, guest_command, seals, routed)
+    compartment = Compartment(guest, guest_command, seals, routed, lease_expiry)
     try:
         guest_command(*setup, data=data.getvalue())
         data.close()
@@ -200,7 +214,7 @@ def supervised_linux(work, builder_guest, lima_home, binary, relay, auth_port, h
             try:
                 yield gateway_port, compartment
             finally:
-                (work / "gateway.log").write_bytes(guest("cat", f"{ROOT}/gateway.log"))
+                (work / "gateway.log").write_bytes(compartment.logs())
     finally:
         data.close()
         # The guest checks this activation's receipt before any mutation.

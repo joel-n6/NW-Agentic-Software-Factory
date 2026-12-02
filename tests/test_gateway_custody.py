@@ -2,7 +2,9 @@
 
 from pathlib import Path
 import runpy
+import subprocess
 from tempfile import TemporaryDirectory
+import time
 import unittest
 
 custody = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/check-supervised-linux-gateway.py"))
@@ -49,11 +51,36 @@ class GatewayCustodyTest(unittest.TestCase):
             with self.subTest(uid=bad), self.assertRaisesRegex(ValueError, "unprivileged"):
                 custody["relay_uid"](lambda *args, **kwargs: bad)
 
+    def test_approved_route_requires_an_absolute_bounded_lease_before_guest_contact(self):
+        def untouched(*args, **kwargs):
+            self.fail("invalid approved lease contacted a guest")
+
+        now = int(time.time())
+        for expiry in (None, now - 1, now + 601, True):
+            with self.subTest(expiry=expiry), self.assertRaisesRegex(ValueError, "expiry|ten minutes"):
+                with custody["supervised_linux"](
+                    Path("/unused"), untouched, None, None, "relay", None,
+                    {}, {}, None, None, custodian=(untouched, None, None), approved={}, lease_expiry=expiry,
+                ):
+                    self.fail("an invalid release activated")
+
+    def test_only_gone_owner_at_lease_expiry_allows_missing_trace(self):
+        def missing(operation):
+            self.assertEqual(operation, "logs")
+            raise subprocess.CalledProcessError(3, "original guest owner")
+
+        now = int(time.time())
+        expired = custody["Compartment"](None, missing, {}, True, now - 1)
+        self.assertEqual(expired.logs(), b"")
+        active = custody["Compartment"](None, missing, {}, True, now + 15)
+        with self.assertRaises(subprocess.CalledProcessError):
+            active.logs()
+
     def test_changed_guest_seal_refuses_under_optimization(self):
         effects = []
         gateway = custody["Compartment"](
             lambda *args: b"foreign-digest route.yaml\n", effects.append,
-            {"route.yaml": "reviewed-digest"}, True,
+            {"route.yaml": "reviewed-digest"}, True, int(time.time()) + 20,
         )
         with self.assertRaisesRegex(ValueError, "seal changed"):
             gateway.verify()
