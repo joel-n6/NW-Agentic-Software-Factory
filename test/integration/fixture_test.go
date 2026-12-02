@@ -58,10 +58,22 @@ func recovery(t *testing.T, repo, factory, factoryd, mode string) {
 	root := t.TempDir()
 	port := freePort(t)
 	address := net.JoinHostPort("127.0.0.1", port)
-	startServer := func() *process {
-		return start(t, ctx, repo, filepath.Join(repo, "scripts", "start-temporal.sh"), filepath.Join(root, "temporal"), port)
+	stateDir := filepath.Join(root, "temporal")
+	startServer := func(forDeletion bool) *process {
+		if !forDeletion {
+			return start(t, ctx, repo, filepath.Join(repo, "scripts", "start-temporal.sh"), stateDir, port)
+		}
+		// The normal launcher has already checked the CLI version and created
+		// this private SQLite state. For fault injection only, flush transfer
+		// queue acknowledgements every second, without jitter. Temporal still
+		// requires the close task to be acknowledged before deleting history.
+		return start(t, ctx, stateDir, "temporal", "--disable-config-env", "--disable-config-file", "server", "start-dev",
+			"--ip", "127.0.0.1", "--port", port, "--headless", "--db-filename", filepath.Join(stateDir, "temporal.sqlite"),
+			"--dynamic-config-value", "history.transferProcessorEnsureCloseBeforeDelete=true",
+			"--dynamic-config-value", `history.transferProcessorUpdateAckInterval="1s"`,
+			"--dynamic-config-value", "history.transferProcessorUpdateAckIntervalJitterCoefficient=0")
 	}
-	server := startServer()
+	server := startServer(false)
 	c := dial(t, ctx, address)
 
 	pair := decode[fixture.Pair](t, command(t, root, factory, "fixture", "--dir", filepath.Join(root, "targets"),
@@ -188,13 +200,16 @@ func recovery(t *testing.T, repo, factory, factoryd, mode string) {
 		t.Fatal("completed duplicate did not return the same child and artifact")
 	}
 
-	// Close both processes before restarting the same SQLite-backed server.
-	controller.stop(t, syscall.SIGTERM)
-	c.Close()
-	server.stop(t, syscall.SIGTERM)
-	server = startServer()
-	c = dial(t, ctx, address)
-	controller = start(t, ctx, root, factoryd, "--enrollment", a.Enrollment)
+	// Restart the controller and server with the same SQLite-backed state.
+	restartServer := func(forDeletion bool) {
+		controller.stop(t, syscall.SIGTERM)
+		c.Close()
+		server.stop(t, syscall.SIGTERM)
+		server = startServer(forDeletion)
+		c = dial(t, ctx, address)
+		controller = start(t, ctx, root, factoryd, "--enrollment", a.Enrollment)
+	}
+	restartServer(false)
 	replayer := worker.NewWorkflowReplayer()
 	replayer.RegisterWorkflowWithOptions(workflows.Admission, workflow.RegisterOptions{Name: workflows.AdmissionWorkflow})
 	replayer.RegisterWorkflowWithOptions(workflows.Fixture, workflow.RegisterOptions{Name: workflows.FixtureWorkflow})
@@ -236,6 +251,7 @@ func recovery(t *testing.T, repo, factory, factoryd, mode string) {
 	if mode == "separate" {
 		return // History deletion behavior does not vary with project grouping.
 	}
+	restartServer(true)
 	removeHistory(t, ctx, c, finishedA.Run)
 	reject(t, root, contracts.CodeMissingLineage, factory, manifestArgs("submit", a, a.Manifest)...)
 	if events := history(t, ctx, c, contracts.RunRef{WorkflowID: ra.WorkflowID, RunID: ra.RunID}); count(events, enumspb.EVENT_TYPE_START_CHILD_WORKFLOW_EXECUTION_INITIATED) != 1 {
@@ -447,6 +463,7 @@ func isMissing(err error) bool {
 
 func removeHistory(t *testing.T, ctx context.Context, c client.Client, ref contracts.RunRef) {
 	t.Helper()
+	started := time.Now()
 	execution := &commonpb.WorkflowExecution{WorkflowId: ref.WorkflowID, RunId: ref.RunID}
 	_, err := c.WorkflowService().DeleteWorkflowExecution(ctx, &workflowservicepb.DeleteWorkflowExecutionRequest{
 		Namespace: namespace, WorkflowExecution: execution,
@@ -454,12 +471,13 @@ func removeHistory(t *testing.T, ctx context.Context, c client.Client, ref contr
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Deletion is asynchronous and may wait for the transfer queue's 30s
-	// acknowledgement update before reaping a closed execution.
-	until(t, ctx, 50*time.Second, "workflow history deletion", func() bool {
+	// A successful DeleteWorkflowExecution response only schedules deletion.
+	// Inject the fault by verifying the exact history is gone before submitting.
+	until(t, ctx, 25*time.Second, "workflow history deletion", func() bool {
 		_, err := c.WorkflowService().GetWorkflowExecutionHistory(ctx, &workflowservicepb.GetWorkflowExecutionHistoryRequest{
 			Namespace: namespace, Execution: execution,
 		})
 		return isMissing(err)
 	})
+	t.Logf("verified exact history absent after %s", time.Since(started).Round(time.Millisecond))
 }
