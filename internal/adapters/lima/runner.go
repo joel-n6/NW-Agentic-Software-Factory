@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/jsoninput"
 )
 
 const limaVersion = "2.2.1"
@@ -435,10 +436,16 @@ func observation(launch contracts.LaunchInvocation, values map[string]string, no
 				ConfigSHA256: values["prepared_config"],
 			}
 			o.Native.FilesVerified = verified == "true"
+			readback, err := nativeReadback(values, launch.Request.ProfileSHA256 == NativeProfileFor(true))
+			if err != nil {
+				return o, err
+			}
+			o.Native.EffectiveProfile = readback
 		}
 		if artifact := values["native_artifact_sha256"]; artifact != "" {
-			if artifact != contracts.SHA256([]byte("FACTORY_SMOKE_OK")) {
-				return o, errors.New("guest returned an unexpected synthetic artifact")
+			if artifact != contracts.SHA256([]byte("FACTORY_SMOKE_OK")) ||
+				(o.Native.Prepared != nil && o.Native.EffectiveProfile == nil) {
+				return o, errors.New("guest returned an unexpected synthetic artifact or missing effective profile")
 			}
 			o.Native.Result = &contracts.NativeResult{ArtifactSHA256: artifact, Model: contracts.CodexSmokeModel, UsageSource: "synthetic", InputTokens: 12, OutputTokens: 4}
 		}
@@ -461,6 +468,42 @@ func observation(launch contracts.LaunchInvocation, values map[string]string, no
 		return o, errors.New("guest returned invalid output state")
 	}
 	return o, o.Validate(launch)
+}
+
+func nativeReadback(values map[string]string, gateway bool) (*contracts.NativeProfileReadback, error) {
+	for key := range values {
+		if index, ok := strings.CutPrefix(key, "prepared_inventory_"); ok &&
+			(len(index) != 1 || index[0] < '0' || index[0] > '7') {
+			return nil, errors.New("guest effective profile contained an unexpected chunk")
+		}
+	}
+	var encoded strings.Builder
+	ended := false
+	for part := range 8 {
+		piece := values["prepared_inventory_"+strconv.Itoa(part)]
+		if piece == "" {
+			ended = true
+			continue
+		}
+		if ended || len(piece) > 200 {
+			return nil, errors.New("guest effective profile exceeded its wire bounds")
+		}
+		encoded.WriteString(piece)
+		ended = len(piece) < 200
+	}
+	if encoded.Len() == 0 {
+		return nil, nil
+	}
+	raw, err := base64.StdEncoding.Strict().DecodeString(encoded.String())
+	if err != nil {
+		return nil, errors.New("guest effective profile was malformed")
+	}
+	var readback contracts.NativeProfileReadback
+	if err := jsoninput.Decode(raw, &readback); err != nil ||
+		(readback.Route.Authority == "host-gateway") != gateway {
+		return nil, errors.New("guest effective profile did not match the selected transport")
+	}
+	return &readback, nil
 }
 
 func (t transport) guest(ctx context.Context, args ...string) (map[string]string, error) {

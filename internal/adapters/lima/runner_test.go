@@ -17,6 +17,31 @@ import (
 
 const invocationID = "0123456789abcdef0123456789abcdef"
 
+func TestEffectiveProfileReadbackRejectsMalformedWireAndRoute(t *testing.T) {
+	data := base64.StdEncoding.EncodeToString([]byte(`{"route":{"authority":"loopback"}}`))
+	duplicate := base64.StdEncoding.EncodeToString([]byte(`{"route":{"authority":"host-gateway","authority":"loopback"}}`))
+	for _, check := range []struct {
+		name    string
+		values  map[string]string
+		gateway bool
+		valid   bool
+	}{
+		{"loopback", map[string]string{"prepared_inventory_0": data}, false, true},
+		{"crossed route", map[string]string{"prepared_inventory_0": data}, true, false},
+		{"sparse chunks", map[string]string{"prepared_inventory_1": data}, false, false},
+		{"excess chunk", map[string]string{"prepared_inventory_0": data, "prepared_inventory_8": data}, false, false},
+		{"ambiguous authority", map[string]string{"prepared_inventory_0": duplicate}, false, false},
+		{"bad encoding", map[string]string{"prepared_inventory_0": "!"}, false, false},
+	} {
+		t.Run(check.name, func(t *testing.T) {
+			readback, err := nativeReadback(check.values, check.gateway)
+			if (err == nil && readback != nil) != check.valid {
+				t.Fatalf("unexpected readback acceptance: %#v, %v", readback, err)
+			}
+		})
+	}
+}
+
 func launchFixture(t *testing.T) contracts.LaunchInvocation {
 	t.Helper()
 	now := time.Now().UTC()

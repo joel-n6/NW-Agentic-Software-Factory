@@ -5,7 +5,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 from pathlib import Path
-import selectors
+import runpy
 import socket
 import subprocess
 import sys
@@ -87,111 +87,6 @@ def mounted_input(name):
     return mount_targets[top] / relative if relative else mount_targets[top]
 
 
-def read_inventory():
-    with (workspace / "state" / "protocol.stderr").open("wb") as errors, subprocess.Popen(
-        [str(binary), "app-server", "--strict-config", "--stdio"], cwd=cwd, env=environment,
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors, bufsize=0,
-    ) as process, selectors.DefaultSelector() as poll:
-        poll.register(process.stdout, selectors.EVENT_READ)
-        buffered = b""
-
-        def send(message):
-            process.stdin.write(json.dumps(message).encode() + b"\n")
-
-        def request(request_id, method, params):
-            nonlocal buffered
-            send({"id": request_id, "method": method, "params": params})
-            deadline = time.monotonic() + 7
-            while time.monotonic() < deadline:
-                line, newline, remainder = buffered.partition(b"\n")
-                if newline:
-                    item = json.loads(line)
-                    buffered = remainder
-                    if item.get("id") == request_id:
-                        if "error" in item:
-                            raise ValueError(f"{method}: {item['error']}")
-                        return item["result"]
-                elif poll.select(deadline - time.monotonic()):
-                    received = os.read(process.stdout.fileno(), 65536)
-                    if not received:
-                        raise ValueError(f"{method}: app server exited before response")
-                    buffered += received
-                    if len(buffered) > 1024 * 1024:
-                        raise ValueError(f"{method}: oversized response")
-            raise TimeoutError(method)
-
-        try:
-            request(1, "initialize", {
-                "clientInfo": {"name": "factory_profile_fixture", "version": "1.0.0"},
-                "capabilities": {"experimentalApi": True},
-            })
-            send({"method": "initialized"})
-            return {
-                "config": request(2, "config/read", {"cwd": cwd, "includeLayers": True}),
-                "skills": request(3, "skills/list", {"cwds": [cwd], "forceReload": True}),
-                "hooks": request(4, "hooks/list", {"cwds": [cwd]}),
-                "mcp": request(5, "mcpServerStatus/list", {"detail": "toolsAndAuthOnly"}),
-                "thread": request(6, "thread/start", {"cwd": cwd, "ephemeral": True}),
-            }
-        finally:
-            process.terminate()
-            try:
-                process.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait()
-
-
-def check_inventory(results, control):
-    config_result = results["config"]
-    config = config_result["config"]
-    assert config["model"] == "gpt-6.2-sol"
-    assert config["model_provider"] == "factory_openai"
-    assert config["approval_policy"] == "never"
-    assert config["sandbox_mode"] == "read-only"
-    assert config["project_doc_max_bytes"] == 0
-    assert config["model_instructions_file"] == str(workspace / "instructions.md")
-    assert config["forced_login_method"] == "api"
-    assert config["mcp_servers"] == {}
-    assert config["skills"]["include_instructions"] is True
-    assert config["skills"]["bundled"]["enabled"] is False
-    for feature in ("unbounded_connection_retries", "shell_tool", "shell_snapshot", "shell_snapshot_v2", "hooks",
-                    "plugins", "apps", "enable_mcp_apps", "memories"):
-        assert config["features"][feature] is False, feature
-    provider = config["model_providers"]["factory_openai"]
-    assert provider["base_url"] == "https://api.openai.com/v1"
-    assert provider["wire_api"] == "responses"
-    assert provider["env_key"] == "CODEX_API_KEY"
-    assert provider["supports_websockets"] is False
-    assert provider["request_max_retries"] == provider["stream_max_retries"] == 0
-    assert config_result["origins"]["model"]["name"]["file"] == str(
-        workspace / "codex-home" / "config.toml"
-    )
-    layers = {layer["name"]["type"]: layer for layer in config_result["layers"]}
-    assert layers["project"]["disabledReason"]
-    assert layers["project"]["config"] == {}
-    if control:
-        assert layers["system"]["config"]["model"] == "system-model"
-    else:
-        assert layers["system"]["config"] == {}
-    skill_data, = results["skills"]["data"]
-    assert not skill_data["errors"]
-    skills = sorted(skill_data["skills"], key=lambda skill: skill["name"])
-    assert [skill["name"] for skill in skills] == ["factory-review", "project-review"]
-    for skill in skills:
-        assert skill["enabled"] is True and skill["scope"] == "user"
-        assert skill["path"] == str(workspace / "home" / ".agents" / "skills" / skill["name"] / "SKILL.md")
-    hook_data, = results["hooks"]["data"]
-    assert hook_data["hooks"] == hook_data["warnings"] == hook_data["errors"] == []
-    assert results["mcp"] == {"data": [], "nextCursor": None}
-    thread = results["thread"]
-    assert thread["model"] == "gpt-6.2-sol"
-    assert thread["modelProvider"] == "factory_openai"
-    assert thread["sandbox"] == {"type": "readOnly", "networkAccess": False}
-    assert thread["instructionSources"] == []
-    return [skill["name"] for skill in skills]
-
-
 def check_fixture_turn(exec_options):
     # The only streamed provider response is this synthetic local message.
     # The transient unit has its own network namespace. This server has no
@@ -250,7 +145,7 @@ def check_fixture_turn(exec_options):
     assert any(event.get("item", {}).get("type") == "agent_message" and
                event["item"]["text"] == expected_reply for event in events)
     assert not (workspace / "state" / "unexpected-hook").exists()
-    return len(request_results)
+    return f"http://127.0.0.1:{port}/v1"
 
 
 
@@ -271,9 +166,10 @@ def probe(control):
         ["git", "rev-parse", "--show-object-format"], cwd=cwd, env=environment, text=True, timeout=4,
     ).strip()
     assert object_format == "sha256"
-    results = read_inventory()
-    skills = check_inventory(results, control)
-    calls = 0 if control else check_fixture_turn(manifest["layout"]["required_exec_options"])
+    inventory = runpy.run_path(str(workspace / "native-recipe.py"))
+    results = inventory["read_inventory"](binary, cwd, environment)
+    effective = inventory["check_inventory"](results, workspace, cwd, manifest["model_route"]["upstream"], control)
+    upstream = None if control else check_fixture_turn(manifest["layout"]["required_exec_options"])
     print(json.dumps({
         "schema_version": 1,
         "test": "unmasked-system-control" if control else "masked-native-profile",
@@ -286,10 +182,15 @@ def probe(control):
             "sha256": harness_sha256,
         },
         "compiled_model_route_readback": manifest["model_route"],
-        "skill_aliases": skills, "hooks": 0, "mcp_servers": 0,
+        "observed_fixture_route": None if not upstream else {
+            "upstream": upstream, "protocol": "openai-responses", "transport": "http",
+            "auth_mode": "synthetic-bearer", "authority": "loopback", "model": effective["model"],
+        },
+        "effective_configuration": effective,
+        "skill_aliases": effective["skill_aliases"], "hooks": 0, "mcp_servers": 0,
         "candidate_instruction_sources": results["thread"]["instructionSources"],
         "ambient_system_layer": "synthetic-control-observed" if control else "masked",
-        "local_fixture_requests": calls, "provider_inference": "not-exercised",
+        "local_fixture_requests": int(bool(upstream)), "provider_inference": "not-exercised",
     }, sort_keys=True))
 
 

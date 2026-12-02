@@ -151,13 +151,19 @@ report_gate() {
   printf 'profile_sha256=%s\ncompanion_unit=%s\ncompanion_invocation_id=%s\ncompanion_absent=%s\n' \
     "$profile" "$gate_unit" "$gate_invocation" "$1"
   if [[ -n $prepared_manifest ]]; then
-    local verified=false
+    local verified=false inventory='' part
     if [[ -f $record/stderr ]] &&
        grep -Fxqm1 "FACTORY_PREPARED_VERIFIED $prepared_manifest:$prepared_revision:$prepared_config" "$record/stderr"; then
       verified=true
+      inventory=$(sed -n '2s/^FACTORY_EFFECTIVE_PROFILE //p;2q' "$record/stderr")
     fi
     printf 'prepared_manifest=%s\nprepared_revision=%s\nprepared_config=%s\nprepared_verified=%s\n' \
       "$prepared_manifest" "$prepared_revision" "$prepared_config" "$verified"
+    if [[ $inventory =~ ^[A-Za-z0-9+/=]{1,1600}$ ]]; then
+      for ((part=0; part*200<${#inventory}; part++)); do
+        printf 'prepared_inventory_%s=%s\n' "$part" "${inventory:part*200:200}"
+      done
+    fi
   fi
 }
 

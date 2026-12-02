@@ -5,6 +5,7 @@ import hashlib
 import http.client
 import json
 import os
+import selectors
 import socket
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -12,8 +13,10 @@ import stat
 import subprocess
 import sys
 import time
+import tomllib
 
 MODEL = "gpt-6.2-sol"
+HARNESS_SHA256 = "873b852e63cd9f3b0fb7da3f7429c74ab5fd8a5b0fb84f8d227f517da031415a"
 GATEWAY_RESPONSE_MODEL = "factory-fixture-model"
 PROMPT = "Reply with FACTORY_SMOKE_OK and nothing else."
 REPLY = "FACTORY_SMOKE_OK"
@@ -316,7 +319,123 @@ def journal_masked(path):
     return len(records) <= limit and any(line.split(maxsplit=5)[4:5] == [point] for line in records.splitlines())
 
 
-def mounted(manifest, revision, config, original):
+def read_inventory(binary, cwd, environment, extra=()):
+    with subprocess.Popen(
+        [str(binary), "app-server", "--strict-config", "--stdio", *extra], cwd=cwd, env=environment,
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0,
+    ) as process, selectors.DefaultSelector() as poll:
+        poll.register(process.stdout, selectors.EVENT_READ)
+        buffered = b""
+
+        def send(message):
+            process.stdin.write(json.dumps(message).encode() + b"\n")
+
+        def request(request_id, method, params):
+            nonlocal buffered
+            send({"id": request_id, "method": method, "params": params})
+            deadline = time.monotonic() + 7
+            while time.monotonic() < deadline:
+                line, newline, remainder = buffered.partition(b"\n")
+                if newline:
+                    item = json.loads(line)
+                    buffered = remainder
+                    if item.get("id") == request_id:
+                        if "error" in item:
+                            raise ValueError(f"{method}: {item['error']}")
+                        return item["result"]
+                elif poll.select(deadline - time.monotonic()):
+                    received = os.read(process.stdout.fileno(), 65536)
+                    if not received:
+                        raise ValueError(f"{method}: app server exited before response")
+                    buffered += received
+                    if len(buffered) > 1024 * 1024:
+                        raise ValueError(f"{method}: oversized response")
+            raise TimeoutError(method)
+
+        try:
+            request(1, "initialize", {
+                "clientInfo": {"name": "factory_profile_fixture", "version": "1.0.0"},
+                "capabilities": {"experimentalApi": True},
+            })
+            send({"method": "initialized"})
+            return {
+                "config": request(2, "config/read", {"cwd": cwd, "includeLayers": True}),
+                "skills": request(3, "skills/list", {"cwds": [cwd], "forceReload": True}),
+                "hooks": request(4, "hooks/list", {"cwds": [cwd]}),
+                "mcp": request(5, "mcpServerStatus/list", {"detail": "toolsAndAuthOnly"}),
+                "thread": request(6, "thread/start", {"cwd": cwd, "ephemeral": True}),
+            }
+        finally:
+            process.terminate()
+            try:
+                process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+
+
+def check_inventory(results, workspace, cwd, upstream, control=False):
+    config_result = results["config"]
+    config = config_result["config"]
+    assert config["model"] == "gpt-6.2-sol"
+    assert config["model_provider"] == "factory_openai"
+    assert config["approval_policy"] == "never"
+    assert config["sandbox_mode"] == "read-only"
+    assert config["project_doc_max_bytes"] == 0
+    assert config["model_instructions_file"] == str(workspace / "instructions.md")
+    assert config["forced_login_method"] == "api"
+    assert config["mcp_servers"] == {}
+    assert config["skills"]["include_instructions"] is True
+    assert config["skills"]["bundled"]["enabled"] is False
+    for feature in ("unbounded_connection_retries", "shell_tool", "shell_snapshot", "shell_snapshot_v2", "hooks",
+                    "plugins", "apps", "enable_mcp_apps", "memories"):
+        assert config["features"][feature] is False, feature
+    provider = config["model_providers"]["factory_openai"]
+    assert provider["base_url"] == upstream
+    assert provider["wire_api"] == "responses"
+    assert provider["env_key"] == "CODEX_API_KEY"
+    assert provider["supports_websockets"] is False
+    assert provider["request_max_retries"] == provider["stream_max_retries"] == 0
+    assert config_result["origins"]["model"]["name"]["file"] == str(
+        workspace / "codex-home" / "config.toml"
+    )
+    layers = {layer["name"]["type"]: layer for layer in config_result["layers"]}
+    assert layers["project"]["disabledReason"]
+    assert layers["project"]["config"] == {}
+    if control:
+        assert layers["system"]["config"]["model"] == "system-model"
+    else:
+        assert layers["system"]["config"] == {}
+    skill_data, = results["skills"]["data"]
+    assert not skill_data["errors"]
+    skills = sorted(skill_data["skills"], key=lambda skill: skill["name"])
+    assert [skill["name"] for skill in skills] == ["factory-review", "project-review"]
+    for skill in skills:
+        assert skill["enabled"] is True and skill["scope"] == "user"
+        assert skill["path"] == str(workspace / "home" / ".agents" / "skills" / skill["name"] / "SKILL.md")
+    hook_data, = results["hooks"]["data"]
+    assert hook_data["hooks"] == hook_data["warnings"] == hook_data["errors"] == []
+    assert results["mcp"] == {"data": [], "nextCursor": None}
+    thread = results["thread"]
+    assert thread["model"] == "gpt-6.2-sol"
+    assert thread["modelProvider"] == "factory_openai"
+    assert thread["sandbox"] == {"type": "readOnly", "networkAccess": False}
+    assert thread["instructionSources"] == []
+    return {
+        "skill_aliases": [skill["name"] for skill in skills],
+        "model": config["model"], "approval_policy": config["approval_policy"],
+        "sandbox": config["sandbox_mode"], "network_access": thread["sandbox"]["networkAccess"],
+        "hooks_disabled": not config["features"]["hooks"], "shell_disabled": not config["features"]["shell_tool"],
+        "extensions_disabled": not any(config["features"][f] for f in ("plugins","apps","enable_mcp_apps")),
+        "request_retries": provider["request_max_retries"], "stream_retries": provider["stream_max_retries"],
+        "unbounded_connection_retries": config["features"]["unbounded_connection_retries"],
+        "mcp": {"mode": "disabled", "servers": [], "tools": [], "schemas": [], "resources": []},
+    }
+
+
+def mounted(manifest, revision, config, original, port, transport):
+    if not port.isdecimal() or not 1 <= int(port) <= 65535 or transport not in ("loopback", "host-gateway"):
+        return 1
     work = Path("/run/factory-work")
     paths = {
         work / "instructions.md": APPROVED["instructions.md"],
@@ -365,6 +484,29 @@ def mounted(manifest, revision, config, original):
                                **expected_subprocess).strip() != "sha256":
         return 1
     print(f"FACTORY_PREPARED_VERIFIED {manifest}:{revision}:{config}", file=sys.stderr)
+    endpoint = f"http://127.0.0.1:{port}/v1"
+    environment = {"PATH": "/usr/bin:/bin", "LC_ALL": "C", "HOME": str(work / "home"),
+                   "CODEX_HOME": str(work / "codex-home")}
+    override = ("-c", f'model_providers.factory_openai.base_url="{endpoint}"')
+    binary = Path("/opt/factory/bin/codex")
+    with binary.open("rb") as stream:
+        harness = hashlib.file_digest(stream, "sha256").hexdigest()
+    if harness != HARNESS_SHA256:
+        return 1
+    with (work / "codex-home/config.toml").open("rb") as stream:
+        compiled_url = tomllib.load(stream)["model_providers"]["factory_openai"]["base_url"]
+    result = read_inventory(binary, str(checkout), environment, override)
+    readback = check_inventory(result, work, str(checkout), endpoint)
+    readback.update(manifest_sha256=manifest, config_sha256=config,
+                    harness_version=result["thread"]["thread"]["cliVersion"], harness_sha256=harness,
+                    declared_upstream=compiled_url,
+                    route={"transport": "http", "protocol": "openai-responses", "upstream": endpoint,
+                           "auth_mode": "synthetic-bearer", "authority": transport})
+    raw = json.dumps(readback, sort_keys=True, separators=(",", ":")).encode()
+    encoded = base64.b64encode(raw).decode()
+    if len(encoded) > 1600:
+        return 1
+    print("FACTORY_EFFECTIVE_PROFILE " + encoded, file=sys.stderr, flush=True)
     return 0
 
 
@@ -381,6 +523,6 @@ if __name__ == "__main__":
             sys.exit(stage(Path(sys.argv[2]), *sys.argv[3:]))
         if command == "mounted":
             sys.exit(mounted(*sys.argv[2:]))
-    except (OSError, ValueError, TypeError, KeyError, IndexError, subprocess.SubprocessError):
+    except (OSError, ValueError, TypeError, KeyError, IndexError, AssertionError, subprocess.SubprocessError):
         sys.exit(1)
     sys.exit(2)
