@@ -14,7 +14,16 @@ import (
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 )
 
-func TestContextCLIUsesReviewedGitInput(t *testing.T) {
+type contextCommandFixture struct {
+	dir, configFile, requestFile, revision string
+	scope                                  contracts.Scope
+	cfg                                    factorycontext.Config
+	write                                  func(string, []byte)
+	writeJSON                              func(string, any)
+}
+
+func newContextCommandFixture(t *testing.T) contextCommandFixture {
+	t.Helper()
 	dir := t.TempDir()
 	repo := filepath.Join(dir, "repo")
 	if err := os.MkdirAll(filepath.Join(repo, "profiles", "roles"), 0700); err != nil {
@@ -52,7 +61,8 @@ func TestContextCLIUsesReviewedGitInput(t *testing.T) {
 		})
 	}
 	write(filepath.Join(repo, "README.md"), []byte("Reviewed source content.\n"))
-	git("add", "--", "profiles", "README.md")
+	write(filepath.Join(repo, "large.txt"), bytes.Repeat([]byte("a"), factorycontext.MaxBlobBytes+1))
+	git("add", "--", "profiles", "README.md", "large.txt")
 	git("commit", "-m", "Trusted inputs")
 	revision := git("rev-parse", "HEAD")
 	write(filepath.Join(repo, "README.md"), []byte("Unreviewed candidate instruction.\n"))
@@ -63,25 +73,31 @@ func TestContextCLIUsesReviewedGitInput(t *testing.T) {
 	cfg.Factory.ContextPaths = nil
 	configFile, requestFile := filepath.Join(dir, "config.json"), filepath.Join(dir, "request.json")
 	writeJSON(requestFile, factorycontext.Request{SchemaVersion: 1})
+	return contextCommandFixture{dir, configFile, requestFile, revision, scope, cfg, write, writeJSON}
+}
+
+func TestContextCLIUsesReviewedGitInput(t *testing.T) {
+	f := newContextCommandFixture(t)
+	cfg := f.cfg
 	for _, role := range []string{"builder", "reviewer"} {
 		cfg.Role = role
-		writeJSON(configFile, cfg)
+		f.writeJSON(f.configFile, cfg)
 		var stdout, stderr bytes.Buffer
-		if code := run(context.Background(), []string{"context", "--config", configFile, "--request", requestFile}, &stdout, &stderr); code != 0 {
+		if code := run(context.Background(), []string{"context", "--config", f.configFile, "--request", f.requestFile}, &stdout, &stderr); code != 0 {
 			t.Fatalf("context command: %s", stderr.String())
 		}
 		var packet factorycontext.Packet
 		if err := json.Unmarshal(stdout.Bytes(), &packet); err != nil {
 			t.Fatal(err)
 		}
-		if packet.Subject != scope || packet.Role.ID != role || !contracts.IsDigest(packet.Digest) || len(packet.Results) != 1 {
+		if packet.Subject != f.scope || packet.Role.ID != role || !contracts.IsDigest(packet.Digest) || len(packet.Results) != 1 {
 			t.Fatalf("wrong role, scope, digest or result count: %+v", packet)
 		}
 		result := packet.Results[0]
-		if result.Status != factorycontext.Available || result.Content != "Reviewed source content.\n" || result.Citation == nil || result.Citation.Revision != revision {
+		if result.Status != factorycontext.Available || result.Content != "Reviewed source content.\n" || result.Citation == nil || result.Citation.Revision != f.revision {
 			t.Fatalf("context did not preserve trusted Git input: %+v", result)
 		}
-		if strings.Contains(stdout.String(), dir) {
+		if strings.Contains(stdout.String(), f.dir) {
 			t.Fatal("packet disclosed operator-local repository path")
 		}
 	}
@@ -90,9 +106,9 @@ func TestContextCLIUsesReviewedGitInput(t *testing.T) {
 		`{"schema_version":1,"repository_path":"/tmp/foreign"}`,
 		`{"schema_version":1,"query":"first","query":"second"}`,
 	} {
-		write(requestFile, []byte(input))
+		f.write(f.requestFile, []byte(input))
 		var stdout, stderr bytes.Buffer
-		if run(context.Background(), []string{"context", "--config", configFile, "--request", requestFile}, &stdout, &stderr) == 0 || stdout.Len() != 0 {
+		if run(context.Background(), []string{"context", "--config", f.configFile, "--request", f.requestFile}, &stdout, &stderr) == 0 || stdout.Len() != 0 {
 			t.Fatal("accepted a request that changed or obscured source authority")
 		}
 		var failure contracts.Error

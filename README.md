@@ -12,6 +12,7 @@ Start here:
 
 - [Run the local fixture](docs/fixture.md) to submit a task, restart the controller, and read the result.
 - [Run the isolated worker fixture](docs/worker-fixture.md) to inspect launches, retries, and confirmed stops.
+- [Prepare a native Codex profile](docs/native-profiles.md) for a scoped launch using reviewed Git inputs.
 - [Assemble pinned roles and context](docs/context.md) without a model or external service.
 - [Inspect ready beads and exact issues](docs/beads-intake.md) on the qualified local Dolt profile.
 - [Architecture](docs/architecture.md) explains task ownership, recovery, permissions, and publishing.

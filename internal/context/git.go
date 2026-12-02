@@ -23,6 +23,28 @@ type gitReader struct {
 	found bool
 }
 
+// VerifySubjectRevision resolves the enrolled launch target even when no
+// optional context or project skills have required opening its repository.
+func VerifySubjectRevision(ctx context.Context, cfg Config) (string, error) {
+	for _, pin := range cfg.Repositories {
+		if pin.Scope != cfg.Subject {
+			continue
+		}
+		if err := validatePin(pin); err != nil {
+			return "", err
+		}
+		reader, err := openGit(ctx, pin)
+		if err != nil {
+			return "", err
+		}
+		if reader.found {
+			return pin.Revision, nil
+		}
+		return "", contracts.Reject(contracts.CodeInvalid, "launch subject commit is unavailable")
+	}
+	return "", contracts.Reject(contracts.CodeInvalid, "launch subject has no enrolled repository")
+}
+
 func openGit(ctx context.Context, pin Pin) (gitReader, error) {
 	repo, err := filepath.EvalSymlinks(pin.RepositoryPath)
 	if errors.Is(err, os.ErrNotExist) {

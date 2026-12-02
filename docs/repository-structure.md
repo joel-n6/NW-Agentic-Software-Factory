@@ -20,6 +20,7 @@ internal/
   adapters/lima/          Pinned guest transport and systemd lifecycle evidence
   adapters/beads/         Qualified read-only task-source inspection
   activities/             Typed bridge to filesystem evidence
+  profiles/               Compiles pinned Codex settings and scoped skill files
   context/                Pinned role/skill resolution and cited Git retrieval
   jsoninput/              Bounded strict JSON input shared by commands and profiles
   contracts/              Versioned enrollment, task and evidence contracts
@@ -54,7 +55,6 @@ Add these paths when their capabilities land.
 internal/
   policy/                 Policy inputs, evaluation, and verdict records
   adapters/               Beads read intake and planned GitHub, harness, gateway and artifact adapters
-  profiles/               Reviewed profile resolution and native configuration materialization
 profiles/                 Further model/tool capability manifests
 policies/                 Versioned Rego policies and policy tests
 schemas/                  External manifest/receipt schemas once needed
