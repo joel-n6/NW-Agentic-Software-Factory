@@ -9,9 +9,9 @@ import (
 
 const (
 	Version            = 1
-	CodexVersion       = "0.173.0"
-	CodexSHA256        = "873b852e63cd9f3b0fb7da3f7429c74ab5fd8a5b0fb84f8d227f517da031415a"
-	CodexModel         = "gpt-6.2-sol"
+	CodexVersion       = contracts.CodexSmokeVersion
+	CodexSHA256        = contracts.CodexSmokeSHA256
+	CodexModel         = contracts.CodexSmokeModel
 	ModelResponsesHTTP = "openai-responses-http"
 	MCPDisabled        = "disabled"
 

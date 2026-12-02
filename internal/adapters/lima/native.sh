@@ -135,11 +135,15 @@ provider=factory_fixture
 token=factory-synthetic-credential-only
 repo_check=(--skip-git-repo-check)
 if [[ $# = 6 || $# = 7 ]]; then
-  /usr/bin/python3 -I -B /run/factory-work/verify-profile.py mounted "$3" "$4" "$5" "$6"
+  transport=loopback
+  if [[ $# = 7 ]]; then
+    [[ $7 = synthetic-gateway ]]
+    transport=host-gateway
+  fi
+  /usr/bin/python3 -I -B /run/factory-work/verify-profile.py mounted "$3" "$4" "$5" "$6" "$port" "$transport"
   provider=factory_openai
   repo_check=()
   if [[ $# = 7 ]]; then
-    [[ $7 = synthetic-gateway ]]
     record=${6%/work}
     read -r token < "/run/credentials/${record##*/}.service/gateway-token"
     [[ $token =~ ^[A-Za-z0-9_-]{43}$ ]]

@@ -1,16 +1,20 @@
 package contracts
 
 import (
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
 
 const (
-	KindFixture     = "deterministic-fixture"
-	KindCodexSmoke  = "codex-smoke-offline"
-	CodexSmokeModel = "gpt-6.2-sol"
-	MaxLaunchOutput = 64 * 1024
-	MaxLaunchWindow = 10 * time.Minute
+	KindFixture       = "deterministic-fixture"
+	KindCodexSmoke    = "codex-smoke-offline"
+	CodexSmokeModel   = "gpt-6.2-sol"
+	CodexSmokeVersion = "0.173.0"
+	CodexSmokeSHA256  = "873b852e63cd9f3b0fb7da3f7429c74ab5fd8a5b0fb84f8d227f517da031415a"
+	MaxLaunchOutput   = 64 * 1024
+	MaxLaunchWindow   = 10 * time.Minute
 
 	KindCandidateEdit      = "candidate-edit-fixture"
 	CandidateFixtureBase   = "# Disposable factory fixture\n"
@@ -233,13 +237,53 @@ type CandidateObservation struct {
 // NativeObservation identifies the keyless fixture's companion responder. The
 // primary StopProof applies to both units and their cgroups for this kind.
 type NativeObservation struct {
-	Prepared              *PreparedProfile `json:"prepared_profile,omitempty"`
-	FilesVerified         bool             `json:"files_verified,omitempty"`
-	ProfileSHA256         string           `json:"profile_sha256"`
-	CompanionUnit         string           `json:"companion_unit"`
-	CompanionInvocationID string           `json:"companion_invocation_id,omitempty"`
-	CompanionAbsent       bool             `json:"companion_absent"`
-	Result                *NativeResult    `json:"result,omitempty"`
+	Prepared              *PreparedProfile       `json:"prepared_profile,omitempty"`
+	FilesVerified         bool                   `json:"files_verified,omitempty"`
+	EffectiveProfile      *NativeProfileReadback `json:"effective_profile,omitempty"`
+	ProfileSHA256         string                 `json:"profile_sha256"`
+	CompanionUnit         string                 `json:"companion_unit"`
+	CompanionInvocationID string                 `json:"companion_invocation_id,omitempty"`
+	CompanionAbsent       bool                   `json:"companion_absent"`
+	Result                *NativeResult          `json:"result,omitempty"`
+}
+
+// NativeProfileReadback records only allowlisted observations from the exact
+// isolated fixture. The compiled endpoint is kept separate from the route used.
+type NativeProfileReadback struct {
+	ManifestSHA256             string            `json:"manifest_sha256"`
+	ConfigSHA256               string            `json:"config_sha256"`
+	HarnessVersion             string            `json:"harness_version"`
+	HarnessSHA256              string            `json:"harness_sha256"`
+	DeclaredUpstream           string            `json:"declared_upstream"`
+	Model                      string            `json:"model"`
+	ApprovalPolicy             string            `json:"approval_policy"`
+	Sandbox                    string            `json:"sandbox"`
+	SkillAliases               []string          `json:"skill_aliases"`
+	NetworkAccess              *bool             `json:"network_access"`
+	HooksDisabled              bool              `json:"hooks_disabled"`
+	ShellDisabled              bool              `json:"shell_disabled"`
+	ExtensionsDisabled         bool              `json:"extensions_disabled"`
+	RequestRetries             *int              `json:"request_retries"`
+	StreamRetries              *int              `json:"stream_retries"`
+	UnboundedConnectionRetries *bool             `json:"unbounded_connection_retries"`
+	Route                      NativeEffectRoute `json:"route"`
+	MCP                        NativeMCPDenyAll  `json:"mcp"`
+}
+
+type NativeEffectRoute struct {
+	Protocol  string `json:"protocol"`
+	Transport string `json:"transport"`
+	Upstream  string `json:"upstream"`
+	AuthMode  string `json:"auth_mode"`
+	Authority string `json:"authority"`
+}
+
+type NativeMCPDenyAll struct {
+	Mode      string   `json:"mode"`
+	Servers   []string `json:"servers"`
+	Tools     []string `json:"tools"`
+	Schemas   []string `json:"schemas"`
+	Resources []string `json:"resources"`
 }
 
 // NativeResult contains synthetic fixture evidence. Its counts are never
@@ -324,12 +368,34 @@ func (o RunnerObservation) validateNative(in LaunchInvocation) error {
 		(in.Request.Prepared != nil && (o.State == LaunchRunning || n.Result != nil) && !n.FilesVerified) {
 		return Reject(CodeConflict, "prepared native evidence does not match the verified launched files")
 	}
+	if e := n.EffectiveProfile; e != nil && (!n.FilesVerified || e.ManifestSHA256 != n.Prepared.ManifestSHA256 ||
+		e.ConfigSHA256 != n.Prepared.ConfigSHA256 || !e.valid()) {
+		return Reject(CodeConflict, "effective native profile does not match the verified fixture")
+	}
 	if r := n.Result; r != nil && (o.State != LaunchExited || o.ExitCode == nil || *o.ExitCode != 0 ||
 		!n.CompanionAbsent || n.CompanionInvocationID == "" || !IsDigest(r.ArtifactSHA256) || r.Model != CodexSmokeModel ||
 		r.UsageSource != "synthetic" || r.InputTokens < 1 || r.InputTokens > 65536 || r.OutputTokens < 1 || r.OutputTokens > 256) {
 		return Reject(CodeInvalid, "native result requires completed synthetic evidence")
 	}
 	return nil
+}
+
+var nativePort = regexp.MustCompile(`^[1-9][0-9]{0,4}$`)
+
+func (e NativeProfileReadback) valid() bool {
+	portText, ok := strings.CutPrefix(e.Route.Upstream, "http://127.0.0.1:")
+	portText, suffix := strings.CutSuffix(portText, "/v1")
+	return ok && suffix && nativePort.MatchString(portText) && (len(portText) < 5 || portText <= "65535") &&
+		e.HarnessVersion == CodexSmokeVersion && e.HarnessSHA256 == CodexSmokeSHA256 && e.Model == CodexSmokeModel &&
+		e.DeclaredUpstream == "https://api.openai.com/v1" && e.ApprovalPolicy == "never" && e.Sandbox == "read-only" &&
+		slices.Equal(e.SkillAliases, []string{"factory-review", "project-review"}) &&
+		e.NetworkAccess != nil && !*e.NetworkAccess && e.HooksDisabled && e.ShellDisabled && e.ExtensionsDisabled &&
+		e.RequestRetries != nil && *e.RequestRetries == 0 && e.StreamRetries != nil && *e.StreamRetries == 0 &&
+		e.UnboundedConnectionRetries != nil && !*e.UnboundedConnectionRetries &&
+		e.Route.Protocol == "openai-responses" && e.Route.Transport == "http" && e.Route.AuthMode == "synthetic-bearer" &&
+		(e.Route.Authority == "loopback" || e.Route.Authority == "host-gateway") &&
+		e.MCP.Mode == "disabled" && e.MCP.Servers != nil && e.MCP.Tools != nil && e.MCP.Schemas != nil && e.MCP.Resources != nil &&
+		len(e.MCP.Servers)+len(e.MCP.Tools)+len(e.MCP.Schemas)+len(e.MCP.Resources) == 0
 }
 
 func (o OutputSummary) validate(limit int) error {

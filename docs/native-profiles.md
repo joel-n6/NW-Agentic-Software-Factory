@@ -89,13 +89,15 @@ python3 -I scripts/check-native-profile-fixture.py --rollout \
 LIMA_HOME="$lab/lima" limactl stop factory-f03
 ```
 
-The worker accepts two reviewed synthetic revisions. The guest checks the Git bundle, complete mounted skill bytes and exact read-only checkout. The loopback responder requires the revision-specific project skill description in the actual Codex turn. Each native receipt binds its manifest and checkout and includes proof of both units and cgroups stopping before the lease releases. A repeat of the original request returns its unchanged terminal receipt after rollback.
+The worker accepts two reviewed synthetic revisions. Each fresh launch has an exact managed grant and a persisted OPA decision. The guest checks the Git bundle, complete mounted skill bytes and exact read-only checkout. The loopback responder requires the revision-specific project skill description in the actual Codex turn. Each native receipt binds its manifest and checkout and includes proof of both units and cgroups stopping before the lease releases. A repeat of the original request returns its unchanged terminal receipt after rollback.
 
 The experiment uses one fixed prompt and keyless transport. The native fixture uses this exact role, two approved skill packs and the two pinned Git bundles. The old profile and runner identities remain tied to the original recipe binary. Drain or reconcile launches with that binary and its existing configuration before enrolling a new recipe. This test covers profile changes within the same enrolled recipe.
 
 ## Runtime evidence
 
 The manifest lists the read-only mounts, masked paths, clean homes and native command options a runner needs to apply. `native_qualification: unverified` means the operator has a compiled bundle. Before dispatch, the supervisor must verify the selected base revision, harness and file hashes, set up the isolated home, apply the mount layout, and check the effective native settings. The provider route, policy enforcement and candidate isolation each need runtime evidence. Follow [the profile implementation issue](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/17).
+
+For a prepared synthetic launch, the worker reads Codex's effective settings inside the checked namespace before starting the turn or passing the synthetic bearer. The receipt records the mounted config and manifest hashes, observed harness identity, skill inventory, settings and retry limits. It records the compiled HTTPS endpoint separately from the effective loopback Responses HTTP route and its synthetic authentication. Disabled MCP has empty server, tool, schema and resource permissions. The managed decision binds the same launch and compiled inputs. Live routes and enabled MCP are separate qualifications.
 
 ## Run the native fixture
 

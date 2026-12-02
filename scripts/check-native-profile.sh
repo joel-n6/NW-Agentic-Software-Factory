@@ -12,6 +12,7 @@ guest() {
   install -m 0444 "$root/config.toml" "$asset/config.toml"
   install -m 0444 "$root/instructions.md" "$asset/instructions.md"
   install -m 0444 "$root/check-native-profile-guest.py" "$work/check-native-profile-guest.py"
+  install -m 0444 "$root/native-recipe.py" "$work/native-recipe.py"
   local scope
   for scope in factory project; do
     install -d -m 0755 "$asset/skills/$scope-review"
@@ -33,6 +34,8 @@ guest() {
   if [[ ${F21_CONTROL:-0} = 1 ]]; then
     control=(unmasked-system)
   fi
+  if [[ ! -e /run/factory-work ]]; then install -d -m 0700 -o root -g root /run/factory-work; fi
+  [[ -d /run/factory-work && ! -L /run/factory-work && $(stat -c '%u:%g:%a' /run/factory-work) = 0:0:700 ]]
   unit="factory-f21-effective-${root##*.}.service"
   local binds
   binds=$(/usr/bin/python3 -I "$work/check-native-profile-guest.py" --mounts "$root" "${F21_CONTROL:-0}")
@@ -127,6 +130,7 @@ for control in 0 1; do
   for file in check-native-profile.sh check-native-profile-guest.py; do
     enter sudo -n tee "$root/$file" < "$scripts/$file" >/dev/null
   done
+  enter sudo -n tee "$root/native-recipe.py" < "$scripts/../internal/adapters/lima/native.py" >/dev/null
   enter sudo -n env "F21_CONTROL=$control" /bin/bash "$root/check-native-profile.sh" --guest "$root"     > "$private/readback.json"
   cleanup_guest
   root=
