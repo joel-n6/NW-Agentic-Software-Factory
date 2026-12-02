@@ -208,3 +208,53 @@ release still requires an exact source revision, artifact checksums,
 dependency inventory, and an end-to-end support statement. Recovery after
 losing all local state, upgrading persisted state, or restoring a running
 or uncertain worker remains separate qualification. [Release practices](engineering.md#dependencies-compatibility-and-releases)
+
+### Rebuild and verify the local bootstrap
+
+Two clean checkouts of protected revision
+`c6889d88c9f3aca3f632dee06552c9a3bf632ec079d3e963bfd305a7e9f27a48`
+produced matching binary hashes on macOS arm64 with Go 1.27.4, separate Go
+build caches, and a shared verified module cache. From a clean checkout of
+the revision under review, use the pinned Go distribution and a populated
+module cache. Build outside the checkout.
+
+```sh
+set -eu
+umask 077
+test "$(go version)" = 'go version go1.27.4 darwin/arm64'
+test -z "$(git status --porcelain --untracked-files=all)"
+revision="$(git rev-parse HEAD)"
+out="$(mktemp -d)"
+out="$(cd "$out" && pwd -P)"
+mkdir "$out/bin" "$out/cache" "$out/installation"
+printf '%s\n' "$revision" > "$out/REVISION"
+
+export GOENV=off GOWORK=off GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off
+export GOOS=darwin GOARCH=arm64 GOARM64=v8.0 CGO_ENABLED=0 GOCACHE="$out/cache"
+go mod verify
+go build -trimpath -buildvcs=true -mod=readonly -o "$out/bin/" \
+  ./cmd/factory ./cmd/factoryd ./cmd/factory-worker ./cmd/factory-beads ./cmd/factory-spend-authz
+(cd "$out/bin" && shasum -a 256 factory factoryd factory-worker factory-beads factory-spend-authz) > "$out/SHA256SUMS"
+for name in factory factoryd factory-worker factory-beads factory-spend-authz; do
+  go version -m -json "$out/bin/$name" > "$out/$name.build.json"
+  go version -m "$out/bin/$name" | awk -v want="vcs.revision=$revision" '
+    $1 == "build" && $2 == want { revision = 1 }
+    $1 == "build" && $2 == "vcs.modified=false" { clean = 1 }
+    END { exit !(revision && clean) }
+  '
+done
+
+"$out/bin/factory" install --root "$out/installation" --factoryd "$out/bin/factoryd"
+for name in factory factoryd; do
+  cmp "$out/bin/$name" "$out/installation/bin/$name"
+done
+```
+
+Repeat the build from a second clean checkout of the same revision and compare
+the two `SHA256SUMS` files. The same-revision check precedes installation.
+The installer copies the controller and poller. The Lima supervisor, optional
+Beads intake and optional gateway spend guard remain separate host binaries.
+
+The local checksums and embedded Go module metadata describe the payloads
+built here. A distributed release requires a complete SBOM and signed build
+provenance bound to the shipped digests. [Release practices](engineering.md#dependencies-compatibility-and-releases)
