@@ -35,6 +35,11 @@ are fixed.
 
 ## Verify and install
 
+For a hosted candidate, verify the signed build and inventory against the
+reviewed revision before unpacking the archive. For a local reproduction,
+compare the archive checksum with the independently rebuilt copy.
+[Hosted candidate verification](release-candidate-attestations.md)
+
 ```bash
 cd "$lab/distribution"
 shasum -a 256 -c nw-agentic-software-factory-darwin-arm64.tar.gz.sha256
@@ -60,3 +65,23 @@ roles and skills.
 Archive checksums identify bytes for an independent comparison. Distributed
 builds need separately generated SBOM and build provenance associated with the
 same archive digest. [Release practices](engineering.md#dependencies-compatibility-and-releases)
+
+## Exercise the installed archive
+
+From a checkout of the same reviewed revision, run the following check with
+Python 3.12 or newer and Temporal CLI 1.10.1 (embedded Server 1.32.2). Set
+`expected_sha256` to the archive digest you verified above. The check runs
+the archived executables from a fresh directory with an empty home and system
+Git. It starts a disposable loopback Temporal service, enrolls two repositories
+in separate projects, runs the same local task ID in both, and checks each
+result against its enrollment. It then stops the service and both pollers.
+
+```sh
+python3 -I scripts/check-distribution-install.py --archive "$lab/distribution/nw-agentic-software-factory-darwin-arm64.tar.gz" \
+  --sha256 "$expected_sha256" --temporal "$(command -v temporal)"
+```
+
+The JSON receipt reports the archive digest, installation verification and
+the count of independently completed project runs. Live model use, persistent
+recovery and factory self-development have separate qualification gates.
+[Implementation plan](implementation-plan.md)
