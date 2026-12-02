@@ -126,6 +126,20 @@ This mode uses locally generated dummy credentials and refuses a priced quote. T
 reviewed release still permits only the original public clamp projection. Keep the task
 description and preimage public. The native harness remains read-only with tools disabled.
 
+For the separate Luna tuple, use `--public-task-luna` with the same launcher and
+local synthetic upstream. Set `public_task_model: "gpt-6-luna"` in the worker
+configuration, set `profile.model` to `"gpt-6-luna"` when compiling, and set
+`public_task.model` in the launch to the same value. Use the new profile SHA-256
+from `doctor` and a new exact worker grant, launch and spend projection. The
+fixture compares the effective native configuration, the raw request's model,
+the projected upstream request, the returned model, and the terminal evidence.
+Leaving the setting out preserves the existing Sol public-task selection.
+A model switch needs its own grant and launch. The keyless
+`--public-task-luna-delivery` run exercises model selection in the installed
+candidate and repair workflow.
+This tuple still uses the dummy credential and synthetic pricing. The paid
+release remains scoped to the separately approved clamp task.
+
 ### Exercise the exact egress compartment
 
 Use the same disposable macOS arm64/Lima setup and add the official `agentgateway-linux-arm64` v1.8.0 binary. Verify its SHA-256 `a797d8d74f7536ba93b3622208e4e868f792f35999c9e1fa7ca4af09fab91e42` before running. The checker verifies the binary again on the host and inside the guest. The guest needs its bundled `ip`, `nft`, `setpriv` and systemd commands. [Agentgateway v1.8.0 release assets](https://github.com/agentgateway/agentgateway/releases/expanded_assets/v1.8.0)

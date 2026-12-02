@@ -56,7 +56,7 @@ func (e PendingEnrollment) validate() error {
 	if (e.Quote == nil) != (e.ReviewedFiles == nil) {
 		return errors.New("reviewed quote requires sealed route and TLS policy files")
 	}
-	if task := e.PublicTask; task != nil && (e.PreviewOnly || e.Quote != nil || e.Terms.Model != contracts.CodexSmokeModel ||
+	if task := e.PublicTask; task != nil && (e.PreviewOnly || e.Quote != nil || !contracts.ValidPublicTaskModel(task.Binding.Model) || e.Terms.Model != task.Binding.EffectiveModel() ||
 		!contracts.IsDigest(task.Binding.TaskSHA256) || !contracts.IsDigest(task.Binding.PromptSHA256) ||
 		!contracts.IsDigest(task.RequestSHA256)) {
 		return errors.New("public task projection requires an exact synthetic binding and cannot authorize a priced route")
@@ -227,7 +227,7 @@ func (a *PendingAuthorizer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if task := a.enrollment.PublicTask; task != nil {
-		projected, err := projectedRequestDigestFor(body, task.Binding.PromptSHA256, true)
+		projected, err := projectedRequestDigestFor(body, grant.Model, task.Binding.PromptSHA256, true)
 		if err != nil || projected != task.RequestSHA256 {
 			w.WriteHeader(http.StatusForbidden)
 			return

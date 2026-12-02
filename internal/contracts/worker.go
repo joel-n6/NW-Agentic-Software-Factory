@@ -361,6 +361,14 @@ type ProviderUsage struct {
 }
 
 var providerModel = regexp.MustCompile(`^` + regexp.QuoteMeta(CodexSmokeModel) + `(-[0-9]{4}-[0-9]{2}-[0-9]{2})?$`)
+
+func matchesProviderModel(expected, observed string) bool {
+	if expected == PublicTaskLunaModel {
+		return observed == expected
+	}
+	return expected == CodexSmokeModel && providerModel.MatchString(observed)
+}
+
 var providerCorrelation = regexp.MustCompile(`^(req|resp)_[A-Za-z0-9_-]{1,120}$`)
 
 func (o RunnerObservation) Validate(in LaunchInvocation) error {
@@ -438,14 +446,15 @@ func (o RunnerObservation) validateNative(in LaunchInvocation) error {
 		(in.Request.Prepared != nil && (o.State == LaunchRunning || n.Result != nil) && !n.FilesVerified) {
 		return Reject(CodeConflict, "prepared native evidence does not match the verified launched files")
 	}
+	model := in.Request.NativeModel()
 	if e := n.EffectiveProfile; e != nil && (!n.FilesVerified || e.ManifestSHA256 != n.Prepared.ManifestSHA256 ||
-		e.ConfigSHA256 != n.Prepared.ConfigSHA256 || !e.valid()) {
+		e.ConfigSHA256 != n.Prepared.ConfigSHA256 || !e.valid(model)) {
 		return Reject(CodeConflict, "effective native profile does not match the verified fixture")
 	}
 	if p := n.ProviderResult; p != nil {
 		if !IsProposalKind(in.Request.Kind) || n.Result != nil || n.EffectiveProfile == nil || n.EffectiveProfile.Route.Authority != "host-gateway" ||
 			o.State != LaunchExited || o.ExitCode == nil || *o.ExitCode != 0 || !n.CompanionAbsent || n.CompanionInvocationID == "" ||
-			len(p.Artifact) < 1 || len(p.Artifact) > ReviewedArtifactLimit || !utf8.Valid(p.Artifact) || p.ArtifactSHA256 != SHA256(p.Artifact) || !providerModel.MatchString(p.Model) ||
+			len(p.Artifact) < 1 || len(p.Artifact) > ReviewedArtifactLimit || !utf8.Valid(p.Artifact) || p.ArtifactSHA256 != SHA256(p.Artifact) || !matchesProviderModel(model, p.Model) ||
 			!strings.HasPrefix(p.RequestID, "req_") || !providerCorrelation.MatchString(p.RequestID) ||
 			!strings.HasPrefix(p.ResponseID, "resp_") || !providerCorrelation.MatchString(p.ResponseID) ||
 			(p.Usage != nil && (p.Usage.InputTokens < 0 || p.Usage.InputTokens > 2_000_000 || p.Usage.OutputTokens < 0 || p.Usage.OutputTokens > ReviewedOutputTokenLimit ||
@@ -464,11 +473,11 @@ func (o RunnerObservation) validateNative(in LaunchInvocation) error {
 
 var nativePort = regexp.MustCompile(`^[1-9][0-9]{0,4}$`)
 
-func (e NativeProfileReadback) valid() bool {
+func (e NativeProfileReadback) valid(model string) bool {
 	portText, ok := strings.CutPrefix(e.Route.Upstream, "http://127.0.0.1:")
 	portText, suffix := strings.CutSuffix(portText, "/v1")
 	return ok && suffix && nativePort.MatchString(portText) && (len(portText) < 5 || portText <= "65535") &&
-		e.HarnessVersion == CodexSmokeVersion && e.HarnessSHA256 == CodexSmokeSHA256 && e.Model == CodexSmokeModel &&
+		e.HarnessVersion == CodexSmokeVersion && e.HarnessSHA256 == CodexSmokeSHA256 && e.Model == model &&
 		e.DeclaredUpstream == "https://api.openai.com/v1" && e.ApprovalPolicy == "never" && e.Sandbox == "read-only" &&
 		slices.Equal(e.SkillAliases, []string{"factory-review", "project-review"}) &&
 		e.NetworkAccess != nil && !*e.NetworkAccess && e.HooksDisabled && e.ShellDisabled && e.ExtensionsDisabled &&

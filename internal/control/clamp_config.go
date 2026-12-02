@@ -98,7 +98,7 @@ func (v ClampDeliveryConfig) taskTarget() (contracts.DeliveryTarget, error) {
 		return contracts.DeliveryTarget{}, err
 	}
 	if !v.Native.PublicTaskGateway || v.Native.ReviewedGateway ||
-		v.Native.NativeProfileSHA256 != lima.PublicTaskNativeProfileSHA256() ||
+		v.Native.NativeProfileSHA256 != v.Native.Runner().ExpectedNativeProfileSHA256() ||
 		v.Verifier.PythonCheck == nil || v.Verifier.PythonCheck.File != v.Task.File {
 		return contracts.DeliveryTarget{}, contracts.Reject(contracts.CodeConflict, "public task requires its isolated synthetic builder and file verifier")
 	}

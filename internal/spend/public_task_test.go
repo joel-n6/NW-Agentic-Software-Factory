@@ -13,16 +13,23 @@ import (
 )
 
 func TestPublicTaskProjectionRequiresExactLiveWorkerIntentAndKeylessTerms(t *testing.T) {
+	for _, model := range []string{"", contracts.PublicTaskLunaModel} {
+		t.Run("model-"+model, func(t *testing.T) { testPublicTaskProjection(t, model) })
+	}
+}
+
+func testPublicTaskProjection(t *testing.T, model string) {
+	t.Helper()
 	root, pool := testPool(t, 3)
 	g, key := testGrant(pool, 1, 1)
-	g.Model = contracts.CodexSmokeModel
+	g.Model = (contracts.PublicTaskInput{Model: model}).EffectiveModel()
 	svc, launch, enrollment := pendingWorker(t, g, pendingRunner{})
 	input := contracts.PublicTaskInput{Task: contracts.PublicFileTask{
 		SchemaVersion: contracts.Version, File: "hours.py", Instructions: "Report whole hours rounded upward.",
 		PreimageSHA256: contracts.SHA256([]byte("print(1)\n")), CheckSHA256: contracts.SHA256([]byte("check definition")),
-	}, Preimage: "print(1)\n"}
+	}, Preimage: "print(1)\n", Model: model}
 	launch.Kind = contracts.KindPublicTaskCodex
-	launch.ProfileSHA256 = lima.PublicTaskNativeProfileSHA256()
+	launch.ProfileSHA256 = lima.PublicTaskNativeProfileFor(model)
 	launch.PublicTask = &input
 	in, err := launch.Invocation()
 	if err != nil {
@@ -65,7 +72,7 @@ func TestPublicTaskProjectionRequiresExactLiveWorkerIntentAndKeylessTerms(t *tes
 		if err != nil {
 			t.Fatal(err)
 		}
-		return `{"model":"gpt-6.2-sol","stream":true,"input":[{"id":null,"role":"developer","type":"additional_tools",` +
+		return `{"model":"` + g.Model + `","stream":true,"input":[{"id":null,"role":"developer","type":"additional_tools",` +
 			`"tools":[{"type":"namespace"}]},{"id":null,"type":"message","role":"user","content":[{"type":"input_text","text":` +
 			string(prompt) + `}]}],"tool_choice":"auto","parallel_tool_calls":true,"reasoning":{},"store":false,"include":[],"prompt_cache_key":"volatile","text":{},"client_metadata":{}}`
 	}
@@ -86,6 +93,17 @@ func TestPublicTaskProjectionRequiresExactLiveWorkerIntentAndKeylessTerms(t *tes
 	foreign.PublicTask = &otherProjection
 	if status := check(makeHandler(foreign), request(t.Context(), key, exact)); status != http.StatusConflict {
 		t.Fatalf("different approved task got %d", status)
+	}
+	wrongModel := enrollment
+	wrongModel.Terms.Model = contracts.PublicTaskLunaModel
+	if model == contracts.PublicTaskLunaModel {
+		wrongModel.Terms.Model = contracts.CodexSmokeModel
+	}
+	if wrongModel.validate() == nil {
+		t.Fatal("different spend model passed enrollment")
+	}
+	if status := check(h, request(t.Context(), key, strings.Replace(exact, g.Model, wrongModel.Terms.Model, 1))); status != http.StatusForbidden {
+		t.Fatalf("different gateway model got %d", status)
 	}
 	legacy := enrollment
 	legacy.PublicTask = nil

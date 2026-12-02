@@ -118,7 +118,7 @@ func run(ctx context.Context, args []string) error {
 		if *reviewed || *preview {
 			profile = lima.ReviewedNativeProfileSHA256()
 		} else if *publicTask {
-			profile = lima.PublicTaskNativeProfileSHA256()
+			profile = lima.PublicTaskNativeProfileFor(enrollment.PublicTask.Binding.Model)
 		}
 		handler, err := spend.NewPendingAuthorizer(ctx, *state, enrollment, profile, spend.ReviewWindow)
 		if err != nil {

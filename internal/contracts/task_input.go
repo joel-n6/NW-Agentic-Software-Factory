@@ -8,6 +8,8 @@ import (
 
 const maxPublicTaskPreimage = 8 * 1024
 
+const PublicTaskLunaModel = "gpt-6-luna"
+
 // PublicTaskPromptPrefix identifies the single reviewed task message among
 // other native harness inputs. The whole message still requires a digest match.
 const PublicTaskPromptPrefix = "Propose one change to the public file "
@@ -18,6 +20,7 @@ type PublicTaskInput struct {
 	Task     PublicFileTask    `json:"task"`
 	Preimage string            `json:"preimage"`
 	Repair   *PublicTaskRepair `json:"repair,omitempty"`
+	Model    string            `json:"model,omitempty"`
 }
 
 const (
@@ -47,6 +50,9 @@ func validPublicTaskFile(text, digest string) bool {
 }
 
 func (i PublicTaskInput) Validate() error {
+	if !ValidPublicTaskModel(i.Model) {
+		return Reject(CodeInvalid, "public task model must match an explicitly supported fixture model")
+	}
 	if err := i.Task.Validate(); err != nil {
 		return err
 	}
@@ -59,6 +65,23 @@ func (i PublicTaskInput) Validate() error {
 		return Reject(CodeConflict, "public task repair requires the exact previous candidate and evidence")
 	}
 	return nil
+}
+
+// ValidPublicTaskModel accepts the historical omitted Sol selection and the
+// separately selected and measured Luna model.
+func ValidPublicTaskModel(model string) bool {
+	return model == "" || model == PublicTaskLunaModel
+}
+
+func (i PublicTaskInput) EffectiveModel() string {
+	return resolvedPublicTaskModel(i.Model)
+}
+
+func resolvedPublicTaskModel(model string) string {
+	if model == "" {
+		return CodexSmokeModel
+	}
+	return model
 }
 
 // Prompt returns the exact user message eligible for the text-only projection.
@@ -82,6 +105,11 @@ func (i PublicTaskInput) Prompt() string {
 type PublicTaskBinding struct {
 	TaskSHA256   string `json:"task_sha256"`
 	PromptSHA256 string `json:"prompt_sha256"`
+	Model        string `json:"model,omitempty"`
+}
+
+func (b PublicTaskBinding) EffectiveModel() string {
+	return resolvedPublicTaskModel(b.Model)
 }
 
 func (i PublicTaskInput) Binding() (PublicTaskBinding, error) {
@@ -92,5 +120,13 @@ func (i PublicTaskInput) Binding() (PublicTaskBinding, error) {
 	if err != nil {
 		return PublicTaskBinding{}, err
 	}
-	return PublicTaskBinding{TaskSHA256: task, PromptSHA256: SHA256([]byte(i.Prompt()))}, nil
+	return PublicTaskBinding{TaskSHA256: task, PromptSHA256: SHA256([]byte(i.Prompt())), Model: i.Model}, nil
+}
+
+// NativeModel is the expected effective model of a validated native request.
+func (r LaunchRequest) NativeModel() string {
+	if r.PublicTask == nil {
+		return CodexSmokeModel
+	}
+	return r.PublicTask.EffectiveModel()
 }

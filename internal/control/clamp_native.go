@@ -171,7 +171,7 @@ func (n clampNative) readPlan(ctx context.Context, call contracts.DeliveryCall, 
 		}
 	} else {
 		digest, _ := contracts.Digest(*n.task)
-		if r.Kind != contracts.KindPublicTaskCodex || r.PublicTask == nil || r.PublicTask.Task != *n.task ||
+		if r.Kind != contracts.KindPublicTaskCodex || r.PublicTask == nil || r.PublicTask.Task != *n.task || r.PublicTask.Model != n.config.PublicTaskModel ||
 			stage.File != n.task.File || stage.TaskSHA256 != digest {
 			return plan, contracts.Reject(contracts.CodeConflict, "native request differs from the enrolled public task")
 		}

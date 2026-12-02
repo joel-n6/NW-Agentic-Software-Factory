@@ -80,7 +80,8 @@ func Inspect(request contracts.LaunchRequest, manifest profiles.Manifest, identi
 	}
 	if !contracts.IsNativeKind(request.Kind) || (request.Kind == contracts.KindReviewedCodex) != identity.ReviewedGateway ||
 		(request.Kind == contracts.KindPublicTaskCodex) != identity.PublicTaskGateway ||
-		request.Prepared == nil ||
+		request.Prepared == nil || (request.PublicTask != nil && request.PublicTask.Model != identity.PublicTaskModel) ||
+		manifest.ModelRoute.Model != request.NativeModel() || !lima.PreparedModelMatches(request.Prepared.ConfigSHA256, request.NativeModel()) ||
 		request.PolicySHA256 != policy.Digest() || manifest.PolicySHA256 != request.PolicySHA256 ||
 		manifest.Launch != request.Ref || manifest.Digest != request.Prepared.ManifestSHA256 ||
 		manifest.SubjectRevision != request.Prepared.SubjectRevision || manifest.MCPRoute != profiles.MCPDisabled ||

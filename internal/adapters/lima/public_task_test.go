@@ -53,6 +53,9 @@ func TestPublicTaskTransportPreservesLegacyRecoveryIdentity(t *testing.T) {
 	if err != nil || public.id == legacy.id || public.recipe == legacy.recipe || public.nativeProfile == legacy.nativeProfile {
 		t.Fatalf("public task did not use a distinct measured adapter: %v", err)
 	}
+	if public.nativeProfile != "bc36cc4235ed0997e4088b74d4d307a9e58ae091d8946ef1f08ed6f5a2f0cbf7" {
+		t.Fatal("existing Sol public task profile changed")
+	}
 	if err := runner.ValidateLaunchTransport(manual); err != nil {
 		t.Fatal(err)
 	}
@@ -60,4 +63,30 @@ func TestPublicTaskTransportPreservesLegacyRecoveryIdentity(t *testing.T) {
 	if err := runner.ValidateLaunchTransport(manual); err == nil {
 		t.Fatal("public task route accepted legacy live request")
 	}
+
+	luna := launchFixture(t).Request
+	luna.Kind, luna.ProfileSHA256 = contracts.KindPublicTaskCodex, PublicTaskNativeProfileFor(contracts.PublicTaskLunaModel)
+	luna.PolicySHA256 = digest
+	luna.Prepared = &contracts.PreparedProfile{ManifestSHA256: digest, SubjectRevision: "base", ConfigSHA256: lunaFixtureConfig}
+	luna.PublicTask = &contracts.PublicTaskInput{Model: contracts.PublicTaskLunaModel}
+	if err := runner.ValidateLaunchTransport(luna); err == nil {
+		t.Fatal("a Sol public task transport accepted Luna")
+	}
+	runner.PublicTaskModel, runner.NativeProfileSHA256 = contracts.PublicTaskLunaModel, luna.ProfileSHA256
+	lunaTransport, err := runner.transport()
+	if err != nil || lunaTransport.id == public.id || lunaTransport.nativeProfile == public.nativeProfile {
+		t.Fatalf("Luna did not use a distinct measured transport: %v", err)
+	}
+	if err := runner.ValidateLaunchTransport(luna); err != nil {
+		t.Fatal(err)
+	}
+	if !PreparedModelMatches(lunaFixtureConfig, contracts.PublicTaskLunaModel) ||
+		PreparedModelMatches(fixtureConfig, contracts.PublicTaskLunaModel) {
+		t.Fatal("Luna accepted the wrong compiled model")
+	}
+	runner.PublicTaskGateway, runner.ReviewedGateway = false, true
+	if _, err := runner.transport(); err == nil {
+		t.Fatal("paid clamp configuration accepted a Luna selection")
+	}
+
 }

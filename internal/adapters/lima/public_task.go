@@ -1,6 +1,7 @@
 package lima
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
@@ -9,7 +10,11 @@ import (
 // Keep the legacy recipe byte-for-byte so the same binary can reconcile old
 // launches. This separately selected variant supplies one reviewed prompt to
 // both Codex and its sole local response relay through the root-owned script.
-func publicTaskNativeRecipes() (string, string) {
+func publicTaskModelValid(enabled bool, model string) bool {
+	return contracts.ValidPublicTaskModel(model) && (enabled || model == "")
+}
+
+func publicTaskNativeRecipes(model string) (string, string) {
 	const prepare = "native_prepare_compiled() {\n"
 	const readPrompt = "def unique(pairs):\n"
 	if strings.Count(nativeRecipe, prepare) != 1 || strings.Count(nativeResponder, readPrompt) != 1 {
@@ -20,10 +25,25 @@ func publicTaskNativeRecipes() (string, string) {
 `, 1)
 	responder := strings.Replace(nativeResponder, readPrompt,
 		"CLAMP_PROMPT = base64.b64decode(PUBLIC_TASK_PROMPT, validate=True).decode('utf-8')\n\n\n"+readPrompt, 1)
+	if model == contracts.PublicTaskLunaModel {
+		if strings.Count(shell, "--model "+contracts.CodexSmokeModel) != 1 ||
+			strings.Count(responder, strconv.Quote(contracts.CodexSmokeModel)) != 3 {
+			panic("public task model anchors changed")
+		}
+		shell = strings.Replace(shell, "--model "+contracts.CodexSmokeModel, "--model "+model, 1)
+		responder = strings.ReplaceAll(responder, strconv.Quote(contracts.CodexSmokeModel), strconv.Quote(model))
+	}
 	return shell, responder
 }
 
 func PublicTaskNativeProfileSHA256() string {
-	shell, responder := publicTaskNativeRecipes()
+	return PublicTaskNativeProfileFor("")
+}
+
+func PublicTaskNativeProfileFor(model string) string {
+	if !contracts.ValidPublicTaskModel(model) {
+		return ""
+	}
+	shell, responder := publicTaskNativeRecipes(model)
 	return contracts.SHA256([]byte(shell + "\x00" + responder + "\x00public-task-host-gateway-v1"))
 }

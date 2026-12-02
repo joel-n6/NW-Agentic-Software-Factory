@@ -23,7 +23,7 @@ def write(base, name, text):
     path.write_text(text)
 
 
-def make_fixture(directory, binary, *, worker=None, lima_home=None, policy_sha256="a" * 64):
+def make_fixture(directory, binary, *, worker=None, lima_home=None, policy_sha256="a" * 64, model="gpt-6.2-sol"):
     os.umask(0o077)
     directory.mkdir(mode=0o700)
     environment = {
@@ -109,7 +109,7 @@ def make_fixture(directory, binary, *, worker=None, lima_home=None, policy_sha25
                     "factory": factory, "repositories": [project]},
         "profile": {
             "schema_version": 1, "profile_revision": 1, "launch": launch, "harness_version": "0.173.0",
-            "harness_sha256": CODEX_SHA256, "policy_sha256": policy_sha256, "model": "gpt-6.2-sol",
+            "harness_sha256": CODEX_SHA256, "policy_sha256": policy_sha256, "model": model,
             "model_route": "openai-responses-http", "mcp_route": "disabled",
             "required_capabilities": ["model-http", "scoped-skills", "role-instructions", "ambient-masks", "mcp-disabled"],
         },
@@ -353,6 +353,9 @@ if __name__ == "__main__":
         write_worker_request(Path(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4]), int(sys.argv[5]))
     elif sys.argv[1:2] == ["--managed"]:
         digest = json.loads(Path(sys.argv[4]).read_text())["available_policy_sha256"]
-        make_fixture(Path(sys.argv[2]).resolve(), sys.argv[3], policy_sha256=digest)
+        model = sys.argv[5] if len(sys.argv) == 6 else "gpt-6.2-sol"
+        if len(sys.argv) not in (5, 6) or model not in ("gpt-6.2-sol", "gpt-6-luna"):
+            raise SystemExit("unsupported managed fixture model")
+        make_fixture(Path(sys.argv[2]).resolve(), sys.argv[3], policy_sha256=digest, model=model)
     else:
         make_fixture(Path(sys.argv[1]).resolve(), sys.argv[2])

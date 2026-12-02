@@ -76,6 +76,7 @@ class DeliveryFixture:
         ver = {k: v for k, v in cfg.items() if k != "native_profile_sha256"}
         ver.update(reviewed_gateway=False, synthetic_gateway=False)
         ver.pop("public_task_gateway", None)
+        ver.pop("public_task_model", None)
         if self.public_task:
             ver["python_check"] = public_check_definition()
         ver_file = save(work / "verifier.json", ver)
@@ -391,6 +392,17 @@ class DeliveryFixture:
                 "review_authority": "authenticated-local-owner-simulated-by-fixture", "owner_evidence": owner, "independent_restore": True, "synthetic_reservations": attempts,
                 "enrolled_source_unchanged": True, "unenrolled_peer_unchanged": True}
         if self.public_task:
+            review = p["receipt"]["review_input"]
+            redacted = json.loads(self.run(self.bin, "operator", "export", "--socket", self.socket,
+                                           "--manifest", self.manifest, "--run-id", retry["run"]["run_id"]))
+            assert redacted == {
+                "schema_version": 1, "scope": retry["scope"], "run": retry["run"], "kind": "delivery",
+                "state": "SUCCEEDED", "base_revision": self.base, "evidence_sha256": retry["artifact"]["sha256"],
+                "delivery": {"candidate_revision": review["candidate_revision"],
+                             "recorded_verification_sha256": review["verification_sha256"],
+                             "recorded_bundle_sha256": review["bundle"]["sha256"]},
+            }
+            result["redacted_owner_export"] = redacted
             checkpoint = self.save(self.work / "completed-delivery.json", retry)
             self.stop_poller()
             restored = json.loads(self.run(self.bin, "restore-check", *self.args, "--checkpoint", checkpoint,

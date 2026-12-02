@@ -64,7 +64,7 @@ func PrepareDeliveryPlan(ctx context.Context, enrollment contracts.Enrollment, c
 	if err != nil {
 		return DeliveryPlanPreparation{}, err
 	}
-	task := contracts.PublicTaskInput{Task: *cfg.Task, Preimage: string(preimage)}
+	task := contracts.PublicTaskInput{Task: *cfg.Task, Preimage: string(preimage), Model: cfg.Native.PublicTaskModel}
 	if call.Attempt == 2 {
 		delivery := ClampDelivery{Enrollment: enrollment, CandidateRoot: cfg.CandidateRoot, Task: cfg.Task,
 			Verifier: cfg.Verifier, VerificationTarget: cfg.VerifierTarget}
@@ -86,6 +86,9 @@ func PrepareDeliveryPlan(ctx context.Context, enrollment contracts.Enrollment, c
 	var template profiles.FileConfig
 	if err := jsoninput.Load(input.Config, &template); err != nil {
 		return DeliveryPlanPreparation{}, err
+	}
+	if template.Profile.Model != task.EffectiveModel() {
+		return DeliveryPlanPreparation{}, contracts.Reject(contracts.CodeConflict, "profile model differs from the enrolled task model")
 	}
 	// The native runner opens the same reviewed diagnostic checkout for each
 	// task. Only its logical subject and launch identity are rebound.

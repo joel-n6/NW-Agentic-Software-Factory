@@ -97,7 +97,7 @@ func ReviewPublicTask(input contracts.PublicTaskInput) (PublicTaskProjection, er
 	if err != nil {
 		return PublicTaskProjection{}, err
 	}
-	request, err := textProjectionDigest([]map[string]any{{"type": "message", "role": "user",
+	request, err := textProjectionDigest(input.EffectiveModel(), []map[string]any{{"type": "message", "role": "user",
 		"content": []map[string]string{{"type": "input_text", "text": input.Prompt()}}}})
 	if err != nil {
 		return PublicTaskProjection{}, err
@@ -106,10 +106,10 @@ func ReviewPublicTask(input contracts.PublicTaskInput) (PublicTaskProjection, er
 }
 
 func projectedRequestDigest(raw []byte) (string, error) {
-	return projectedRequestDigestFor(raw, contracts.SHA256([]byte(contracts.ReviewedClampPrompt)), false)
+	return projectedRequestDigestFor(raw, contracts.CodexSmokeModel, contracts.SHA256([]byte(contracts.ReviewedClampPrompt)), false)
 }
 
-func projectedRequestDigestFor(raw []byte, promptSHA256 string, publicTaskMessage bool) (string, error) {
+func projectedRequestDigestFor(raw []byte, model, promptSHA256 string, publicTaskMessage bool) (string, error) {
 	var envelope map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &envelope); err != nil {
 		return "", err
@@ -178,15 +178,15 @@ func projectedRequestDigestFor(raw []byte, promptSHA256 string, publicTaskMessag
 	if declarations != 1 || len(messages) != 1 || inputTextBytes < 1 || inputTextBytes > 16_384 {
 		return "", errors.New("reviewed text fixture input exceeds limits")
 	}
-	return textProjectionDigest(messages)
+	return textProjectionDigest(model, messages)
 }
 
-func textProjectionDigest(messages []map[string]any) (string, error) {
+func textProjectionDigest(model string, messages []map[string]any) (string, error) {
 	var output bytes.Buffer
 	encoder := json.NewEncoder(&output)
 	encoder.SetEscapeHTML(false)
 	if err := encoder.Encode(map[string]any{
-		"model": contracts.CodexSmokeModel, "stream": true, "input": messages, "tools": []string{},
+		"model": model, "stream": true, "input": messages, "tools": []string{},
 		"tool_choice": "none", "parallel_tool_calls": false, "max_output_tokens": contracts.ReviewedOutputTokenLimit,
 		"service_tier": "default", "store": false,
 	}); err != nil {

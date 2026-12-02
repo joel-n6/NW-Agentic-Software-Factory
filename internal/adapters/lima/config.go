@@ -17,6 +17,7 @@ type WorkerConfig struct {
 	NativeProfileSHA256 string                    `json:"native_profile_sha256,omitempty"`
 	SyntheticGateway    bool                      `json:"synthetic_gateway,omitempty"`
 	ReviewedGateway     bool                      `json:"reviewed_gateway,omitempty"`
+	PublicTaskModel     string                    `json:"public_task_model,omitempty"`
 	PublicTaskGateway   bool                      `json:"public_task_gateway,omitempty"`
 	CapacitySHA256      string                    `json:"capacity_sha256,omitempty"`
 	PythonCheck         *contracts.PythonCLICheck `json:"python_check,omitempty"`
@@ -29,6 +30,9 @@ func (c WorkerConfig) Validate() error {
 	}
 	if !gatewayModesValid(c.SyntheticGateway, c.ReviewedGateway, c.PublicTaskGateway) {
 		return contracts.Reject(contracts.CodeInvalid, "select exactly one native gateway mode")
+	}
+	if !publicTaskModelValid(c.PublicTaskGateway, c.PublicTaskModel) {
+		return contracts.Reject(contracts.CodeInvalid, "public task model requires its explicit synthetic gateway")
 	}
 	if c.CapacitySHA256 != "" && !contracts.IsDigest(c.CapacitySHA256) {
 		return contracts.Reject(contracts.CodeInvalid, "worker capacity requires an exact SHA-256 pin")
@@ -46,7 +50,7 @@ func (c WorkerConfig) Validate() error {
 
 func (c WorkerConfig) Runner() *Runner {
 	return &Runner{LimaPath: c.LimaPath, LimaHome: c.LimaHome, Instance: c.Instance,
-		NativeProfileSHA256: c.NativeProfileSHA256, SyntheticGateway: c.SyntheticGateway, ReviewedGateway: c.ReviewedGateway, PublicTaskGateway: c.PublicTaskGateway, PythonCheck: c.PythonCheck}
+		NativeProfileSHA256: c.NativeProfileSHA256, SyntheticGateway: c.SyntheticGateway, ReviewedGateway: c.ReviewedGateway, PublicTaskGateway: c.PublicTaskGateway, PublicTaskModel: c.PublicTaskModel, PythonCheck: c.PythonCheck}
 }
 
 func SeparateStateRoots(state, limaHome string) error {
