@@ -119,12 +119,12 @@ assert (worktree / ".git").is_dir() and not selected.is_symlink() and selected.r
 def import_args(request, enrollment, storage=attempts):
     return ("import-candidate", "--request", request, "--candidate-root", storage, "--candidate-enrollment", enrollment)
 
-def refuse_import(request, enrollment, storage=attempts):
+def refuse_import(request, enrollment, storage=attempts, code="conflict"):
     failure = subprocess.run(
         [worker, "import-candidate", "--config", config, *import_args(request, enrollment, storage)[1:]],
         capture_output=True, timeout=35, env=environment,
     )
-    assert failure.returncode == 1 and json.loads(failure.stderr)["code"] == "conflict", failure.stderr
+    assert failure.returncode == 1 and json.loads(failure.stderr)["code"] == code, failure.stderr
 
 refuse_import(request_file, targets["a"][0])
 refuse_import(targets["a"][3], targets["a"][0])
@@ -141,6 +141,21 @@ selected.write_bytes(local_edit)
 refuse_import(request_file, enrolled)
 assert selected.read_bytes() == local_edit
 selected.write_bytes(BASE)
+
+peer = Path(targets["a"][2]["worktree"])
+selected.unlink()
+selected.symlink_to(peer / "README.md")
+refuse_import(request_file, enrolled)
+assert selected.is_symlink() and (peer / "README.md").read_bytes() == BASE
+selected.unlink()
+selected.write_bytes(BASE)
+displaced = worktree.with_name("original-checkout")
+worktree.rename(displaced)
+worktree.symlink_to(peer, target_is_directory=True)
+refuse_import(request_file, enrolled, code="unknown")
+assert worktree.is_symlink() and (peer / "README.md").read_bytes() == BASE
+worktree.unlink()
+displaced.rename(worktree)
 
 commit = ["git", "-C", worktree, "-c", "core.hooksPath=/dev/null", "-c", "user.name=Fixture",
           "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit"]

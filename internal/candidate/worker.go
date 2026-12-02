@@ -139,6 +139,16 @@ func importWorkerFile(ctx context.Context, attempt *os.Root, prepared Result, ar
 		}
 		return result, nil
 	}
+	staging, err := attempt.Open(".")
+	if err != nil {
+		return WorkerImport{}, storageError("cannot pin the candidate staging directory", err)
+	}
+	defer staging.Close()
+	checkout, err := repo.Open(".")
+	if err != nil {
+		return WorkerImport{}, storageError("cannot pin the candidate checkout for replacement", err)
+	}
+	defer checkout.Close()
 	temp := ".candidate-result-" + rand.Text()
 	f, err := attempt.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_EXCL|unix.O_NOFOLLOW, original.Mode().Perm())
 	if err != nil {
@@ -154,17 +164,19 @@ func importWorkerFile(ctx context.Context, attempt *os.Root, prepared Result, ar
 		return WorkerImport{}, contracts.WithCause(contracts.CodeConflict, "candidate baseline changed during import", err)
 	}
 	linked, pathErr := attempt.Lstat("repo")
-	opened, openErr := repo.Stat(".")
+	opened, openErr := checkout.Stat()
 	if pathErr != nil || openErr != nil || !os.SameFile(linked, opened) {
 		return WorkerImport{}, contracts.WithCause(contracts.CodeConflict, "candidate checkout changed during import", errors.Join(pathErr, openErr))
 	}
 	if err := ctx.Err(); err != nil {
 		return WorkerImport{}, storageError("candidate import was interrupted before replacement", err)
 	}
-	if err := attempt.Rename(temp, "repo/"+name); err != nil {
+	// Use the already opened directories and leaf names so rename never
+	// resolves a substituted checkout path or follows the target file.
+	if err := unix.Renameat(int(staging.Fd()), temp, int(checkout.Fd()), name); err != nil {
 		return WorkerImport{}, storageError("cannot replace the checked candidate file", err)
 	}
-	if err := syncDirectory(repo); err != nil {
+	if err := errors.Join(checkout.Sync(), staging.Sync()); err != nil {
 		return WorkerImport{}, storageError("candidate import durability is unconfirmed", err)
 	}
 	return result, nil
