@@ -27,6 +27,23 @@ The operator binds the launch identity, bearer digest, request size and digest, 
 
 The pilot has no settlement command. Missing or corrupt state stops authorization. Restoring an older, internally valid ledger can hide later reservations. Keep a restored pool offline until independent records account for all dispatches. Opening a new pool is a separate budget allocation.
 
+## Review the exact pending callback
+
+The keyless pending mode waits for the original HTTP authorization callback while a trusted local reviewer inspects its raw bytes. Use an owner-only enrollment file with `host_route_sha256` and `terms`. Choose a free loopback port for the authorization callback and set it in the reviewed gateway configuration. Set the first value to the SHA-256 of those measured configuration bytes. Supply the same trusted fields as a reviewed spend grant in `terms`, leaving `request_sha256` and `request_bytes` unset. The enrolled launch, model, token digest, price basis, ceiling and validity window remain fixed. The reviewer supplies only the exact pending request identity.
+
+```bash
+review_dir=$(mktemp -d /tmp/factory-review.XXXXXXXX)
+chmod 700 "$review_dir"
+factory-spend-authz serve-pending --state "$pool_dir" \
+  --enrollment "$enrollment" --review-dir "$review_dir" --listen "$callback_address"
+```
+
+Verify the printed loopback address matches the callback address in the measured gateway configuration. The same process prints a private Unix socket path under `review_dir`. A trusted local reviewer can read `GET /pending` on that socket. The response contains `request` and the exact `body_base64` bytes. Review the bytes against the enrolled route and cost basis, check their digest, and send the unchanged `request` object to `POST /approve` with `Content-Type: application/json`. Approval binds the route digest, launch, callback ID, exact body hash, size and deadline. A successful POST means the decision was accepted. Only the original callback can reserve and receive the gateway permit.
+
+The total callback window is 1.2 seconds, further limited by the request context and enrollment expiry. The ledger checks both deadlines before and after the durable write. If persistence crosses a deadline, the reservation stays held and the request is denied. This suits a bounded automatic reviewer working under owner authority. Test any longer interactive design separately. The socket grants review authority to processes running as its host owner. Use a trusted host account and keep both the socket and its directory outside worker mounts. The route digest binds the operator's measured configuration. Deploy that exact pinned configuration with the verified gateway as the only caller.
+
+Scope and bearer fences survive restart and count toward a limit of 48 pending records per pool. The ledger stores hashes and outstanding reservations. Raw bytes are available on the owner socket only while awaiting a decision. The authorizer drops its reference when the callback returns. Close the process to remove its socket. After a crash, remove only its stale socket after verifying the original process has stopped. Preserve the ledger and its fences. Drain the pool before upgrading and run one compatible authorizer version across it. Do not reclaim a fence or reservation to retry an expired or uncertain callback.
+
 ## Limits observed with this pin
 
 Additional local checks showed that a one-request in-memory bucket denied a second call and reopened on gateway restart. A 10-token bucket let the first mock response report 26 total tokens, then blocked the next call. The outbound token override limits the requested output. A mock response reporting 65 output tokens still reached the client. Agentgateway's database-backed virtual-key budgets also account after a response and can miss usage the provider does not report. [Rate limits](https://agentgateway.dev/docs/standalone/latest/documentation/configuration/resiliency/rate-limits/) · [Budget and spend limits](https://agentgateway.dev/docs/standalone/latest/documentation/llm/cost-controls/budget-limits/)

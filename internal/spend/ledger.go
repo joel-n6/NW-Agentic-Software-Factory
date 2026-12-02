@@ -23,6 +23,7 @@ import (
 const (
 	version         = 1
 	maxReservations = 96
+	maxPending      = 48
 	ledgerName      = "reservations.json"
 	lockName        = "reservations.lock"
 )
@@ -54,8 +55,9 @@ type reservation struct {
 }
 
 type ledger struct {
-	Pool         Pool          `json:"pool"`
-	Reservations []reservation `json:"reservations"`
+	Pool         Pool           `json:"pool"`
+	Reservations []reservation  `json:"reservations"`
+	Pending      []pendingFence `json:"pending,omitempty"`
 }
 
 // Init fences the path before writing the first ledger. A failed or interrupted
@@ -120,7 +122,7 @@ func withLedger(ctx context.Context, path string, pool Pool, operation func(*os.
 	}
 	defer f.Close()
 	if err := decodePrivate(f, &current); err != nil || !pool.valid() || current.Pool != pool || current.Reservations == nil ||
-		len(current.Reservations) > maxReservations {
+		len(current.Reservations) > maxReservations || len(current.Pending) > maxPending {
 		return ErrUnavailable
 	}
 	left := pool.LimitMicroUSD
@@ -134,22 +136,46 @@ func withLedger(ctx context.Context, path string, pool Pool, operation func(*os.
 		left -= old.AmountMicroUSD
 		seenLaunches[old.LaunchSHA256], seenCredentials[old.CredentialSHA256] = true, true
 	}
+	pendingLaunches, pendingCredentials := map[string]bool{}, map[string]bool{}
+	for _, row := range current.Pending {
+		if !row.valid() || pendingLaunches[row.LaunchSHA256] || pendingCredentials[row.CredentialSHA256] {
+			return ErrUnavailable
+		}
+		pendingLaunches[row.LaunchSHA256], pendingCredentials[row.CredentialSHA256] = true, true
+	}
 	if ctx.Err() != nil {
 		return ErrUnavailable
 	}
 	return operation(root, current, left)
 }
 
-func (g Grant) reserve(ctx context.Context, path string, now func() time.Time, launchDigest, grantDigest string) error {
+func (g Grant) reserve(ctx context.Context, path string, now func() time.Time, launchDigest, grantDigest string, pending *pendingFence) error {
+	expiresAt := g.ExpiresAt
+	if pending != nil && pending.ExpiresAt.Before(expiresAt) {
+		expiresAt = pending.ExpiresAt
+	}
 	return withLedger(ctx, path, g.Pool, func(root *os.Root, current ledger, left int64) error {
 		observed := now().UTC()
-		if observed.Before(g.NotBefore) || !observed.Before(g.ExpiresAt) {
+		if observed.Before(g.NotBefore) || !observed.Before(expiresAt) {
 			return ErrUnavailable
 		}
 		for _, old := range current.Reservations {
 			if old.LaunchSHA256 == launchDigest || old.CredentialSHA256 == g.CredentialSHA256 {
 				return ErrConsumed
 			}
+		}
+		found := false
+		for _, row := range current.Pending {
+			if row.LaunchSHA256 != launchDigest && row.CredentialSHA256 != g.CredentialSHA256 {
+				continue
+			}
+			if pending == nil || *pending != row {
+				return ErrConsumed
+			}
+			found = true
+		}
+		if pending != nil && !found {
+			return ErrUnavailable
 		}
 		if g.WorstCaseMicroUSD > left || len(current.Reservations) == maxReservations {
 			return ErrExhausted
@@ -161,9 +187,9 @@ func (g Grant) reserve(ctx context.Context, path string, now func() time.Time, l
 		if err := publish(root, current, false); err != nil {
 			return ErrUnavailable
 		}
-		// The lock wait or durable write may outlast the grant. Keep the
-		// reservation and withhold permission when the window has closed.
-		if observed := now().UTC(); observed.Before(g.NotBefore) || !observed.Before(g.ExpiresAt) {
+		// The lock wait or durable write may outlast either deadline.
+		// Keep the reservation and withhold permission when the window closes.
+		if observed := now().UTC(); observed.Before(g.NotBefore) || !observed.Before(expiresAt) {
 			return ErrUnavailable
 		}
 		return nil
