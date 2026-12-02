@@ -44,30 +44,45 @@ var (
 //go:embed guest.sh
 var guestRecipe string
 
+//go:embed native.sh
+var nativeRecipe string
+
+//go:embed native.py
+var nativeResponder string
+
+// NativeProfileSHA256 identifies the closed, credential-free profile supported
+// by this binary. It is an operator opt-in and never resolved from a workspace.
+func NativeProfileSHA256() string {
+	return contracts.SHA256([]byte(nativeRecipe + "\x00" + nativeResponder))
+}
+
 // Runner connects only to the named guest in the supplied private Lima state.
 // This backend accepts the deterministic fixture route only.
 type Runner struct {
-	LimaPath string
-	LimaHome string
-	Instance string
+	LimaPath            string
+	LimaHome            string
+	Instance            string
+	NativeProfileSHA256 string
 }
 
 // Identity is the observed host/guest tuple, excluding local paths and auth data.
 type Identity struct {
-	RunnerID       string `json:"runner_id"`
-	BootID         string `json:"boot_id"`
-	LimaVersion    string `json:"lima_version"`
-	LimaSHA256     string `json:"lima_sha256"`
-	RecipeSHA256   string `json:"recipe_sha256"`
-	GuestVersion   string `json:"guest_version"`
-	GuestKernel    string `json:"guest_kernel"`
-	SystemdVersion string `json:"systemd_version"`
-	GitVersion     string `json:"git_version"`
-	CodexVersion   string `json:"codex_version,omitempty"`
+	RunnerID            string `json:"runner_id"`
+	BootID              string `json:"boot_id"`
+	LimaVersion         string `json:"lima_version"`
+	LimaSHA256          string `json:"lima_sha256"`
+	RecipeSHA256        string `json:"recipe_sha256"`
+	GuestVersion        string `json:"guest_version"`
+	GuestKernel         string `json:"guest_kernel"`
+	SystemdVersion      string `json:"systemd_version"`
+	GitVersion          string `json:"git_version"`
+	CodexVersion        string `json:"codex_version,omitempty"`
+	NativeProfileSHA256 string `json:"native_profile_sha256,omitempty"`
 }
 
 type transport struct {
 	path, home, instance, id, binaryDigest string
+	nativeProfile, recipe                  string
 	env                                    []string
 }
 
@@ -109,8 +124,16 @@ func (r Runner) transport() (transport, error) {
 			return transport{}, contracts.Reject(contracts.CodeInvalid, "dedicated Lima state must not inherit local template defaults or overrides")
 		}
 	}
-	id := "lima-" + contracts.SHA256([]byte(home + "\x00" + r.Instance + "\x00" + binaryDigest + "\x00" + contracts.SHA256([]byte(guestRecipe))))[:32]
+	recipe := guestRecipe
+	if r.NativeProfileSHA256 != "" {
+		if r.NativeProfileSHA256 != NativeProfileSHA256() {
+			return transport{}, contracts.Reject(contracts.CodeInvalid, "native smoke profile digest does not match this worker")
+		}
+		recipe = "native_responder=$(cat <<'FACTORY_OFFLINE_PY'\n" + nativeResponder + "FACTORY_OFFLINE_PY\n)\n" + nativeRecipe + "\n" + recipe
+	}
+	id := "lima-" + contracts.SHA256([]byte(home + "\x00" + r.Instance + "\x00" + binaryDigest + "\x00" + contracts.SHA256([]byte(recipe))))[:32]
 	return transport{path: path, home: home, instance: r.Instance, id: id, binaryDigest: binaryDigest,
+		nativeProfile: r.NativeProfileSHA256, recipe: recipe,
 		env: []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "HOME=" + hostHome, "LIMA_HOME=" + home}}, nil
 }
 
@@ -198,16 +221,23 @@ func (t transport) identity(ctx context.Context) (Identity, error) {
 		len(c.Mounts)+len(c.Networks)+len(c.PortForwards)+len(c.CopyToHost)+len(c.Env) != 0 {
 		return Identity{}, contracts.Reject(contracts.CodeInvalid, "guest settings differ from the isolated F03 profile")
 	}
-	values, err := t.guest(ctx, "doctor")
+	args := []string{"doctor"}
+	if t.nativeProfile != "" {
+		args = append(args, t.nativeProfile)
+	}
+	values, err := t.guest(ctx, args...)
 	if err != nil {
+		if t.nativeProfile != "" {
+			return Identity{}, contracts.WithCause(codeSetupRequired, "native smoke preflight failed; verify the prepared Lima guest, pinned Codex, Python 3 and clean system settings", err)
+		}
 		return Identity{}, contracts.WithCause(codeSetupRequired, "guest user, cgroup, mount, or SSH preflight failed; verify the disposable VM setup", err)
 	}
 	if !bootPattern.MatchString(values["boot_id"]) || values["guest"] != "ubuntu-24.04" || values["systemd"] != "255" ||
-		values["kernel"] == "" || values["git"] == "" {
+		values["kernel"] == "" || values["git"] == "" || values["native_profile_sha256"] != t.nativeProfile {
 		return Identity{}, contracts.Reject(codeIncompatibleRunner, "guest did not report the prepared Ubuntu/systemd tuple")
 	}
-	return Identity{RunnerID: t.id, BootID: values["boot_id"], LimaVersion: limaVersion, LimaSHA256: t.binaryDigest, RecipeSHA256: contracts.SHA256([]byte(guestRecipe)), GuestVersion: values["guest"],
-		GuestKernel: values["kernel"], SystemdVersion: values["systemd"], GitVersion: values["git"], CodexVersion: values["codex"]}, nil
+	return Identity{RunnerID: t.id, BootID: values["boot_id"], LimaVersion: limaVersion, LimaSHA256: t.binaryDigest, RecipeSHA256: contracts.SHA256([]byte(t.recipe)), GuestVersion: values["guest"],
+		GuestKernel: values["kernel"], SystemdVersion: values["systemd"], GitVersion: values["git"], CodexVersion: values["codex"], NativeProfileSHA256: t.nativeProfile}, nil
 }
 
 func (r Runner) Start(ctx context.Context, launch contracts.LaunchInvocation) (contracts.RunnerObservation, error) {
@@ -236,7 +266,7 @@ func (t transport) operation(ctx context.Context, operation string, launch contr
 	if t.id != request.RunnerID {
 		return contracts.RunnerObservation{}, contracts.Reject(contracts.CodeConflict, "Lima runner identity differs from the launch")
 	}
-	if request.Kind != contracts.KindFixture || !unitPattern.MatchString(launch.UnitName) ||
+	if (request.Kind == contracts.KindCodexSmoke && request.ProfileSHA256 != t.nativeProfile) || !unitPattern.MatchString(launch.UnitName) ||
 		!bootPattern.MatchString(request.BootID) || !contracts.IsDigest(launch.RequestDigest) ||
 		request.FixtureSeconds < 0 || request.FixtureSeconds > 60 || request.OutputLimit < 1 || request.OutputLimit > 65536 ||
 		request.Deadline.Unix() < 0 {
@@ -255,8 +285,12 @@ func (t transport) operation(ctx context.Context, operation string, launch contr
 			return contracts.RunnerObservation{}, contracts.Reject(contracts.CodeConflict, "live runner boot differs from the launch")
 		}
 	}
-	values, err := t.guest(ctx, operation, launch.UnitName, request.BootID, launch.RequestDigest,
-		strconv.FormatInt(request.Deadline.Unix(), 10), strconv.Itoa(request.FixtureSeconds), strconv.Itoa(request.OutputLimit))
+	args := []string{operation, launch.UnitName, request.BootID, launch.RequestDigest,
+		strconv.FormatInt(request.Deadline.Unix(), 10), strconv.Itoa(request.FixtureSeconds), strconv.Itoa(request.OutputLimit)}
+	if request.Kind == contracts.KindCodexSmoke {
+		args = append(args, t.nativeProfile)
+	}
+	values, err := t.guest(ctx, args...)
 	if err != nil {
 		return contracts.RunnerObservation{}, err
 	}
@@ -304,6 +338,21 @@ func observation(launch contracts.LaunchInvocation, values map[string]string, no
 		return o, errors.New("guest returned an invalid lifecycle state")
 	}
 	o.State = values["state"]
+	if launch.Request.Kind == contracts.KindCodexSmoke {
+		companion := values["companion_invocation_id"]
+		absent := values["companion_absent"]
+		if (companion != "" && !invocationPattern.MatchString(companion)) || (absent != "true" && absent != "false") {
+			return o, errors.New("guest returned ambiguous native companion evidence")
+		}
+		o.Native = &contracts.NativeObservation{ProfileSHA256: values["profile_sha256"], CompanionUnit: values["companion_unit"],
+			CompanionInvocationID: companion, CompanionAbsent: absent == "true"}
+		if artifact := values["native_artifact_sha256"]; artifact != "" {
+			if artifact != contracts.SHA256([]byte("FACTORY_SMOKE_OK")) {
+				return o, errors.New("guest returned an unexpected synthetic artifact")
+			}
+			o.Native.Result = &contracts.NativeResult{ArtifactSHA256: artifact, Model: contracts.CodexSmokeModel, UsageSource: "synthetic", InputTokens: 12, OutputTokens: 4}
+		}
+	}
 	switch values["output"] {
 	case "captured":
 		out, e1 := strconv.Atoi(values["stdout_bytes"])
@@ -321,13 +370,13 @@ func observation(launch contracts.LaunchInvocation, values map[string]string, no
 	default:
 		return o, errors.New("guest returned invalid output state")
 	}
-	return o, nil
+	return o, o.Validate(launch)
 }
 
 func (t transport) guest(ctx context.Context, args ...string) (map[string]string, error) {
 	// Only the fixed recipe and strictly validated ASCII argv reach remote sh.
 	prefix := []string{"shell", "--workdir", "/", t.instance, "sudo", "-n", "/bin/bash", "-s", "--"}
-	out, err := t.command(ctx, guestRecipe, append(prefix, args...)...)
+	out, err := t.command(ctx, t.recipe, append(prefix, args...)...)
 	if err != nil {
 		return nil, err
 	}

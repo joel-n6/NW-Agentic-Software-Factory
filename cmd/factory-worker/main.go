@@ -20,11 +20,12 @@ import (
 )
 
 type config struct {
-	SchemaVersion int    `json:"schema_version"`
-	StateRoot     string `json:"state_root"`
-	LimaPath      string `json:"lima_path"`
-	LimaHome      string `json:"lima_home"`
-	Instance      string `json:"instance"`
+	SchemaVersion       int    `json:"schema_version"`
+	StateRoot           string `json:"state_root"`
+	LimaPath            string `json:"lima_path"`
+	LimaHome            string `json:"lima_home"`
+	Instance            string `json:"instance"`
+	NativeProfileSHA256 string `json:"native_profile_sha256,omitempty"`
 }
 
 func main() {
@@ -104,7 +105,7 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 	if err := separateStateRoots(cfg.StateRoot, cfg.LimaHome); err != nil {
 		return nil, err
 	}
-	runner := &lima.Runner{LimaPath: cfg.LimaPath, LimaHome: cfg.LimaHome, Instance: cfg.Instance}
+	runner := &lima.Runner{LimaPath: cfg.LimaPath, LimaHome: cfg.LimaHome, Instance: cfg.Instance, NativeProfileSHA256: cfg.NativeProfileSHA256}
 	if command == "doctor" {
 		if err := worker.ValidateRoot(cfg.StateRoot); err != nil {
 			return nil, err
@@ -114,12 +115,13 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 			return nil, err
 		}
 		return struct {
-			SchemaVersion int           `json:"schema_version"`
-			FixtureReady  bool          `json:"fixture_ready"`
-			Identity      lima.Identity `json:"identity"`
-			APIAuth       string        `json:"api_auth"`
-			LiveRoute     string        `json:"live_route"`
-		}{contracts.Version, true, identity, apiAuthStatus(), "unqualified"}, nil
+			SchemaVersion                int           `json:"schema_version"`
+			FixtureReady                 bool          `json:"fixture_ready"`
+			Identity                     lima.Identity `json:"identity"`
+			NativeAvailableProfileSHA256 string        `json:"native_available_profile_sha256"`
+			APIAuth                      string        `json:"api_auth"`
+			LiveRoute                    string        `json:"live_route"`
+		}{contracts.Version, true, identity, lima.NativeProfileSHA256(), apiAuthStatus(), "unqualified"}, nil
 	}
 	service := worker.Service{Root: cfg.StateRoot, Runner: runner}
 	if command == "start" {

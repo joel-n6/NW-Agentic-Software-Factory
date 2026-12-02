@@ -1,9 +1,14 @@
 package contracts
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 const (
 	KindFixture     = "deterministic-fixture"
+	KindCodexSmoke  = "codex-smoke-offline"
+	CodexSmokeModel = "gpt-6.2-sol"
 	MaxLaunchOutput = 64 * 1024
 	MaxLaunchWindow = 10 * time.Minute
 
@@ -52,13 +57,14 @@ type LaunchRequest struct {
 	Deadline       time.Time `json:"deadline"`
 	OutputLimit    int       `json:"output_limit"`
 	FixtureSeconds int       `json:"fixture_seconds"`
+	ProfileSHA256  string    `json:"profile_sha256,omitempty"`
 }
 
 func (r LaunchRequest) Validate() error {
 	if err := r.Ref.Validate(); err != nil {
 		return err
 	}
-	if r.SchemaVersion != Version || r.Kind != KindFixture || !slug.MatchString(r.RunnerID) ||
+	if r.SchemaVersion != Version || !slug.MatchString(r.RunnerID) ||
 		!slug.MatchString(r.BootID) {
 		return Reject(CodeInvalid, "unsupported launch contract, kind, or runner identity")
 	}
@@ -69,6 +75,18 @@ func (r LaunchRequest) Validate() error {
 	if r.OutputLimit < 1 || r.OutputLimit > MaxLaunchOutput || r.FixtureSeconds < 0 || r.FixtureSeconds > MaxDelay {
 		return Reject(CodeInvalid, "fixture duration and combined output must fit their launch limits")
 	}
+	switch r.Kind {
+	case KindFixture:
+		if r.ProfileSHA256 != "" {
+			return Reject(CodeInvalid, "deterministic fixture does not select a native profile")
+		}
+	case KindCodexSmoke:
+		if !IsDigest(r.ProfileSHA256) {
+			return Reject(CodeInvalid, "native smoke requires an exact profile digest")
+		}
+	default:
+		return Reject(CodeInvalid, "unsupported launch kind")
+	}
 	return nil
 }
 
@@ -78,6 +96,10 @@ type LaunchInvocation struct {
 	Request       LaunchRequest `json:"request"`
 	RequestDigest string        `json:"request_digest"`
 	UnitName      string        `json:"unit_name"`
+}
+
+func (in LaunchInvocation) CompanionUnit() string {
+	return strings.TrimSuffix(in.UnitName, ".service") + "-gate.service"
 }
 
 func (r LaunchRequest) Invocation() (LaunchInvocation, error) {
@@ -121,18 +143,39 @@ func (p *StopProof) Complete() bool {
 // RunnerObservation is evidence returned by the trusted runner. Exit and missing
 // liveness do not by themselves prove the guest cgroup is gone.
 type RunnerObservation struct {
-	Ref           LaunchRef     `json:"ref"`
-	RequestDigest string        `json:"request_digest"`
-	RunnerID      string        `json:"runner_id"`
-	BootID        string        `json:"boot_id"`
-	UnitName      string        `json:"unit_name"`
-	InvocationID  string        `json:"invocation_id,omitempty"`
-	State         string        `json:"state"`
-	ObservedAt    time.Time     `json:"observed_at"`
-	HeartbeatAt   *time.Time    `json:"heartbeat_at,omitempty"`
-	ExitCode      *int          `json:"exit_code,omitempty"`
-	Output        OutputSummary `json:"output"`
-	StopProof     *StopProof    `json:"stop_proof,omitempty"`
+	Ref           LaunchRef          `json:"ref"`
+	RequestDigest string             `json:"request_digest"`
+	RunnerID      string             `json:"runner_id"`
+	BootID        string             `json:"boot_id"`
+	UnitName      string             `json:"unit_name"`
+	InvocationID  string             `json:"invocation_id,omitempty"`
+	State         string             `json:"state"`
+	ObservedAt    time.Time          `json:"observed_at"`
+	HeartbeatAt   *time.Time         `json:"heartbeat_at,omitempty"`
+	ExitCode      *int               `json:"exit_code,omitempty"`
+	Output        OutputSummary      `json:"output"`
+	StopProof     *StopProof         `json:"stop_proof,omitempty"`
+	Native        *NativeObservation `json:"native,omitempty"`
+}
+
+// NativeObservation identifies the keyless fixture's companion responder. The
+// primary StopProof applies to both units and their cgroups for this kind.
+type NativeObservation struct {
+	ProfileSHA256         string        `json:"profile_sha256"`
+	CompanionUnit         string        `json:"companion_unit"`
+	CompanionInvocationID string        `json:"companion_invocation_id,omitempty"`
+	CompanionAbsent       bool          `json:"companion_absent"`
+	Result                *NativeResult `json:"result,omitempty"`
+}
+
+// NativeResult contains synthetic fixture evidence. Its counts are never
+// attributable to a provider or an inference budget.
+type NativeResult struct {
+	ArtifactSHA256 string `json:"artifact_sha256"`
+	Model          string `json:"model"`
+	UsageSource    string `json:"usage_source"`
+	InputTokens    int    `json:"input_tokens"`
+	OutputTokens   int    `json:"output_tokens"`
 }
 
 func (o RunnerObservation) Validate(in LaunchInvocation) error {
@@ -169,7 +212,35 @@ func (o RunnerObservation) Validate(in LaunchInvocation) error {
 		*o.ExitCode < 0 || *o.ExitCode > 255) {
 		return Reject(CodeInvalid, "invalid exit status")
 	}
+	if err := o.validateNative(in); err != nil {
+		return err
+	}
 	return o.Output.validate(r.OutputLimit)
+}
+
+func (o RunnerObservation) validateNative(in LaunchInvocation) error {
+	n := o.Native
+	if in.Request.Kind != KindCodexSmoke {
+		if n != nil {
+			return Reject(CodeConflict, "deterministic fixture returned native evidence")
+		}
+		return nil
+	}
+	if n == nil && o.State == LaunchUnknown {
+		return nil
+	}
+	if n == nil || n.ProfileSHA256 != in.Request.ProfileSHA256 || n.CompanionUnit != in.CompanionUnit() ||
+		(n.CompanionInvocationID != "" && !slug.MatchString(n.CompanionInvocationID)) ||
+		(o.State == LaunchRunning && n.CompanionInvocationID == "") ||
+		(n.CompanionAbsent != o.StopProof.Complete()) {
+		return Reject(CodeConflict, "native companion evidence does not match the launch or stop proof")
+	}
+	if r := n.Result; r != nil && (o.State != LaunchExited || o.ExitCode == nil || *o.ExitCode != 0 ||
+		!n.CompanionAbsent || n.CompanionInvocationID == "" || !IsDigest(r.ArtifactSHA256) || r.Model != CodexSmokeModel ||
+		r.UsageSource != "synthetic" || r.InputTokens < 1 || r.InputTokens > 65536 || r.OutputTokens < 1 || r.OutputTokens > 256) {
+		return Reject(CodeInvalid, "native result requires completed synthetic evidence")
+	}
+	return nil
 }
 
 func (o OutputSummary) validate(limit int) error {

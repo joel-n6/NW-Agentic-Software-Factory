@@ -208,6 +208,51 @@ func TestCancellationWaitsForCurrentProofAndIsDurable(t *testing.T) {
 	}
 }
 
+func TestNativeCancellationRequiresSameCompanionAndAggregateProof(t *testing.T) {
+	request := fixture()
+	request.Kind = contracts.KindCodexSmoke
+	request.ProfileSHA256 = contracts.SHA256([]byte("profile"))
+	root := privateRoot(t)
+	native := func(in contracts.LaunchInvocation, state string) contracts.RunnerObservation {
+		o := observed(in, state)
+		o.Native = &contracts.NativeObservation{ProfileSHA256: request.ProfileSHA256,
+			CompanionUnit: in.CompanionUnit(), CompanionInvocationID: "gate-invocation-1"}
+		return o
+	}
+	first := Service{Root: root, Runner: testRunner{start: func(_ context.Context, in contracts.LaunchInvocation) (contracts.RunnerObservation, error) {
+		return native(in, contracts.LaunchRunning), nil
+	}, stop: func(context.Context, contracts.LaunchInvocation) (contracts.RunnerObservation, error) {
+		return contracts.RunnerObservation{}, errors.New("stop reply lost")
+	}}}
+	mustStart(t, first, request)
+	if r, err := first.Stop(t.Context(), request.Ref); err != nil || r.State != contracts.LaunchCancelPending || !r.LeaseOccupied {
+		t.Fatalf("lost stop cleared the lease: %+v %v", r, err)
+	}
+	for _, variant := range []string{"missing companion", "foreign companion", "gate present", "exact"} {
+		svc := Service{Root: root, Runner: testRunner{observe: func(_ context.Context, in contracts.LaunchInvocation) (contracts.RunnerObservation, error) {
+			o := native(in, contracts.LaunchStopped)
+			o.StopProof, o.Native.CompanionAbsent = stopProof(), true
+			switch variant {
+			case "missing companion":
+				o.Native.CompanionInvocationID = ""
+			case "foreign companion":
+				o.Native.CompanionInvocationID = "gate-invocation-2"
+			case "gate present":
+				o.Native.CompanionAbsent = false
+			}
+			return o, nil
+		}}}
+		r := mustObserve(t, svc, request.Ref)
+		if variant == "exact" {
+			if r.LeaseOccupied || r.State != contracts.LaunchStopped {
+				t.Fatalf("exact compound proof did not release: %+v", r)
+			}
+		} else if !r.LeaseOccupied || r.State != contracts.LaunchCancelPending || r.Observation.Native.CompanionInvocationID != "gate-invocation-1" {
+			t.Fatalf("%s changed the sealed process pair: %+v", variant, r)
+		}
+	}
+}
+
 func TestDeadlineAndOutputLimitDoNotImplyStop(t *testing.T) {
 	root, request := privateRoot(t), fixture()
 	after := func() time.Time { return request.Deadline.Add(time.Second) }

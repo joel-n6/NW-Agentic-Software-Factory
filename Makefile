@@ -10,7 +10,10 @@ check-go:
 	go mod tidy -diff
 	go mod verify
 	python3 scripts/check_go_boundaries.py
-	bash -n scripts/worker-lab.sh internal/adapters/lima/guest.sh
+	bash -n scripts/worker-lab.sh
+	bash -n internal/adapters/lima/guest.sh
+	bash -n internal/adapters/lima/native.sh
+	python3 -c 'import ast, pathlib; ast.parse(pathlib.Path("internal/adapters/lima/native.py").read_text())'
 	go vet ./...
 	go test -race ./...
 

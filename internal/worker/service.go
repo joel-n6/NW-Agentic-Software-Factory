@@ -206,5 +206,7 @@ func (s Service) advanceClock(r *contracts.LaunchReceipt) time.Time {
 func staleObservation(previous *contracts.RunnerObservation, current contracts.RunnerObservation) bool {
 	return previous != nil && (current.ObservedAt.Before(previous.ObservedAt) ||
 		(previous.InvocationID != "" && current.State != contracts.LaunchUnknown && current.InvocationID != previous.InvocationID) ||
+		(previous.Native != nil && previous.Native.CompanionInvocationID != "" && current.State != contracts.LaunchUnknown &&
+			(current.Native == nil || current.Native.CompanionInvocationID != previous.Native.CompanionInvocationID)) ||
 		(previous.State == contracts.LaunchExited && current.State == contracts.LaunchRunning))
 }
