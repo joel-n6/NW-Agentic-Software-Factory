@@ -452,10 +452,12 @@ func (c *Controller) Status(ctx context.Context, r contracts.EnrollmentReceipt, 
 	if result.Error != nil {
 		return contracts.Admission{}, result.Error
 	}
-	a := result.Admission
+	return c.readAdmission(ctx, r, m, result.Admission)
+}
+
+func (c *Controller) readAdmission(ctx context.Context, r contracts.EnrollmentReceipt, m contracts.Manifest, a contracts.Admission) (contracts.Admission, error) {
 	digest, _ := contracts.Digest(m)
-	if a.SchemaVersion != contracts.Version || a.Scope != m.Scope || a.EpochID != m.EpochID || a.TaskID != m.TaskID ||
-		a.SubmissionID != m.SubmissionID || a.RequestDigest != digest || a.Run.WorkflowID != m.WorkflowID() {
+	if !matchesAdmission(m, a, digest) {
 		return a, contracts.Reject(contracts.CodeConflict, "status does not match the requested task and scope")
 	}
 	if a.Run.RunID != "" {
@@ -492,6 +494,11 @@ func (c *Controller) Status(ctx context.Context, r contracts.EnrollmentReceipt, 
 		return a, contracts.Reject(contracts.CodeMissingLineage, "confirmed state has no pinned child run")
 	}
 	return a, nil
+}
+
+func matchesAdmission(m contracts.Manifest, a contracts.Admission, digest string) bool {
+	return a.SchemaVersion == contracts.Version && a.Scope == m.Scope && a.EpochID == m.EpochID && a.TaskID == m.TaskID &&
+		a.SubmissionID == m.SubmissionID && a.RequestDigest == digest && a.Run.WorkflowID == m.WorkflowID()
 }
 
 func (c *Controller) readProcess(ctx context.Context, input contracts.FixtureInput, a *contracts.Admission) error {

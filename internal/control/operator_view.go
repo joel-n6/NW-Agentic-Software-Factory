@@ -1,0 +1,167 @@
+package control
+
+import (
+	"context"
+	"time"
+
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/workflows"
+)
+
+// OperatorWork reads the existing admission ledger and validates each selected
+// child exactly as status does. Unavailable child proof cannot grant an action.
+func (c *Controller) OperatorWork(ctx context.Context, r contracts.EnrollmentReceipt, after string) (contracts.OperatorWorkPage, error) {
+	if !contracts.ValidOperatorCursor(after) {
+		return contracts.OperatorWorkPage{}, contracts.Reject(contracts.CodeInvalid, "invalid operator page cursor")
+	}
+	if err := c.VerifyOperatorReceipt(ctx, r); err != nil {
+		return contracts.OperatorWorkPage{}, err
+	}
+	value, err := c.client.QueryWorkflow(ctx, r.WorkflowID, r.RunID, workflows.AdmissionListQuery, after)
+	if err != nil {
+		return contracts.OperatorWorkPage{}, lineageError(err)
+	}
+	var result workflows.AdmissionListResult
+	if err := value.Get(&result); err != nil || result.Items == nil || len(result.Items) > contracts.OperatorPageSize {
+		return contracts.OperatorWorkPage{}, contracts.Reject(contracts.CodeUnknown, "invalid admission page readback")
+	}
+	page := contracts.OperatorWorkPage{SchemaVersion: contracts.Version, Scope: c.enrollment.Scope, EpochID: c.enrollment.EpochID,
+		Items: make([]contracts.OperatorWork, 0, len(result.Items)), NextAfter: result.NextAfter}
+	for _, row := range result.Items {
+		m, recorded := row.Manifest, row.Admission
+		digest, err := contracts.Digest(m)
+		if err != nil || m.Validate(c.enrollment, m.IssuedAt) != nil || !matchesAdmission(m, recorded, digest) {
+			return contracts.OperatorWorkPage{}, contracts.Reject(contracts.CodeConflict, "admission page differs from enrollment")
+		}
+		current, err := c.readAdmission(ctx, r, m, recorded)
+		if err != nil {
+			page.Items = append(page.Items, operatorWork(m, contracts.Admission{Run: recorded.Run, State: "UNKNOWN",
+				RequestDigest: recorded.RequestDigest, Reason: "the recorded child is unavailable or its lineage could not be verified"}, c.now()))
+			continue
+		}
+		item := operatorWork(m, current, c.now())
+		if current.State == "WAITING_DECISION" && current.Delivery != nil && current.Delivery.Receipt != nil {
+			var deadline time.Time
+			stage := current.Delivery.Receipt
+			value, err := c.client.QueryWorkflow(ctx, current.Run.WorkflowID, current.Run.RunID,
+				workflows.DeliveryDecisionDeadlineQuery, stage.CallSHA256, stage.EvidenceSHA256)
+			if err != nil || value.Get(&deadline) != nil || deadline.IsZero() || deadline.After(c.enrollment.ExpiresAt) {
+				item.Reason = "the current owner decision window could not be confirmed"
+				item.PermittedNextActions = []string{}
+			} else {
+				deadline = deadline.UTC()
+				item.Deadline = &deadline
+				if !c.now().Before(deadline) {
+					item.Reason = "the owner decision window expired"
+					item.PermittedNextActions = []string{}
+				}
+			}
+		}
+		page.Items = append(page.Items, item)
+	}
+	if err := ctx.Err(); err != nil {
+		return contracts.OperatorWorkPage{}, err
+	}
+	if !page.CheckCursor(after) {
+		return contracts.OperatorWorkPage{}, contracts.Reject(contracts.CodeConflict, "admission page is not ordered and bounded")
+	}
+	return page, nil
+}
+
+func operatorWork(m contracts.Manifest, a contracts.Admission, now time.Time) contracts.OperatorWork {
+	w := contracts.OperatorWork{TaskID: m.TaskID, SubmissionID: m.SubmissionID, Run: a.Run,
+		IssuedAt: m.IssuedAt, RequestSHA256: a.RequestDigest, PermittedNextActions: []string{}}
+	if a.Artifact != nil && contracts.IsDigest(a.Artifact.SHA256) {
+		w.ArtifactSHA256 = a.Artifact.SHA256
+	}
+	switch a.State {
+	case "ADMITTED", "STARTING":
+		w.State, w.Reason = "queued", "admitted and awaiting confirmed start"
+	case "RUNNING":
+		w.State, w.Reason = "running", "the admitted workflow is active"
+	case "CANCEL_REQUESTED":
+		w.State, w.Reason = "stopping", "cancellation was requested; stop proof is pending"
+	case "FINALIZING":
+		w.State, w.Reason = "running", "the admitted workflow is recording the reviewed handoff"
+	case "WAITING_CLARIFICATION":
+		w.State, w.Reason = "waiting-for-input", "the verified candidate needs an owner clarification"
+	case "WAITING_DECISION":
+		w.State, w.Reason = "waiting-for-review", "the exact candidate and evidence await an owner decision"
+	case "UNKNOWN":
+		w.State, w.Reason = "quarantined", "the current outcome could not be proved"
+	case "FAILED":
+		w.State, w.Reason = "failed", "the admitted workflow ended without a successful outcome"
+	case "STOPPED":
+		w.State, w.Reason = "stopped", "the workflow confirmed the stop"
+	case "SUCCEEDED":
+		w.State, w.Reason = "succeeded", "the workflow accepted its output"
+	default:
+		w.State, w.Reason = "quarantined", "the workflow reported an unsupported state"
+		return w
+	}
+	if a.Reason != "" {
+		w.Reason = a.Reason
+	}
+	if p := a.Process; p != nil {
+		w.Deadline = &p.Call.Request.Deadline
+		if p.Receipt != nil {
+			w.EvidenceSHA256, _ = contracts.Digest(p.Receipt)
+		}
+		switch a.State {
+		case "STARTING", "RUNNING":
+			if now.Before(p.Call.Request.Deadline) {
+				w.PermittedNextActions = []string{"cancel"}
+			}
+		case "UNKNOWN", "CANCEL_REQUESTED":
+			w.PermittedNextActions = []string{"reconcile"}
+		}
+	}
+	if d := a.Delivery; d != nil {
+		projectDeliveryWork(&w, d, now)
+	}
+	return w
+}
+
+func projectDeliveryWork(w *contracts.OperatorWork, d *contracts.DeliveryProgress, now time.Time) {
+	w.CandidateRevision = d.Call.Candidate
+	if d.Receipt != nil {
+		if d.Receipt.Candidate != "" {
+			w.CandidateRevision = d.Receipt.Candidate
+		}
+		w.EvidenceSHA256 = d.Receipt.EvidenceSHA256
+	}
+	switch d.State {
+	case "WAITING_CLARIFICATION":
+		if d.Question == nil {
+			return
+		}
+		w.QuestionSHA256, w.Deadline = d.QuestionSHA256, &d.Question.ExpiresAt
+		if now.Before(d.Question.ExpiresAt) {
+			w.PermittedNextActions = []string{"clarify", "cancel"}
+		} else {
+			w.Reason = "the clarification window expired"
+		}
+	case "RUNNING":
+		w.Deadline = &d.Call.Deadline
+		if d.Call.Stage == contracts.DeliveryVerify {
+			w.State, w.Reason = "waiting-for-checks", "the isolated verifier is checking the exact candidate"
+		}
+		if now.Before(d.Call.Deadline) {
+			w.PermittedNextActions = []string{"cancel"}
+		}
+	case "WAITING_DECISION":
+		if d.Receipt != nil && d.Receipt.Outcome == contracts.DeliveryAccepted && d.Receipt.Review != nil {
+			w.PermittedNextActions = append(w.PermittedNextActions, "approve")
+		} else {
+			w.Reason = "the behavioral check did not pass"
+		}
+		if d.Call.Attempt == 1 {
+			w.PermittedNextActions = append(w.PermittedNextActions, "request-changes")
+		}
+		w.PermittedNextActions = append(w.PermittedNextActions, "cancel")
+	case "UNKNOWN", "CANCEL_REQUESTED":
+		w.PermittedNextActions = []string{"reconcile"}
+	case "SUCCEEDED":
+		w.State, w.Reason = "handed-off", "Temporal recorded the reviewed handoff. Use evidence or restore-check to verify retained artifacts."
+	}
+}

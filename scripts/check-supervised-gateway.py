@@ -584,6 +584,13 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
         require("dummy-upstream-only" not in log and native_fixture["PROMPT"] not in log)
         if "reviewed" in state:
             require(state["reviewed"].decode() not in log)
+        if mode == "success" and projected_sha:
+            release = runpy.run_path(str(REPO / "scripts/reviewed-provider-release.py"))
+            trace = release["terminal_trace"](
+                work, {"authorizer": str(work / "factory-spend-authz"), "model": native_fixture["MODEL"],
+                       "observed_model": FIXTURE_SNAPSHOT}, native["provider_result"], pool_dir, envelope)
+            require(trace["observed"] and trace["dispatch_id"] == state["review_request"]["callback_id"])
+            require(read_pool(pool_dir) == after)
         manifest = json.loads((Path(bundle) / "manifest.json").read_text())
         result = {"case": mode, "receipt": receipt, "gateway_status": status, "upstream_requests": state["received"],
                 "review": state.get("review_request"), "pool_reservations": len(after["reservations"]),

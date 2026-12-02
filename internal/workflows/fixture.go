@@ -17,6 +17,7 @@ const (
 	FixtureWorkflow       = "factory.fixture.v1"
 	SubmitUpdate          = "submit"
 	StatusQuery           = "status"
+	AdmissionListQuery    = "admissions"
 	WriteEvidenceActivity = "factory.write-evidence.v1"
 )
 
@@ -26,6 +27,16 @@ type EnrollmentInput struct {
 	Enrollment     contracts.Enrollment `json:"enrollment"`
 	NamespaceID    string               `json:"namespace_id"`
 	InstallationID string               `json:"installation_id,omitempty"`
+}
+
+type AdmissionListItem struct {
+	Manifest  contracts.Manifest  `json:"manifest"`
+	Admission contracts.Admission `json:"admission"`
+}
+
+type AdmissionListResult struct {
+	Items     []AdmissionListItem `json:"items"`
+	NextAfter string              `json:"next_after,omitempty"`
 }
 
 type StatusResult struct {
@@ -53,6 +64,7 @@ func Admission(ctx workflow.Context, in EnrollmentInput) error {
 		return rejected(err)
 	}
 	records := make(map[string]*contracts.Admission)
+	manifests := make(map[string]contracts.Manifest)
 	inFlight := 0
 	lookup := func(m contracts.Manifest) (contracts.Admission, error) {
 		if err := m.Validate(e, m.IssuedAt); err != nil {
@@ -81,6 +93,22 @@ func Admission(ctx workflow.Context, in EnrollmentInput) error {
 			return StatusResult{}, err
 		}
 		return StatusResult{Admission: a}, nil
+	}); err != nil {
+		return err
+	}
+	if err := workflow.SetQueryHandler(ctx, AdmissionListQuery, func(after string) (AdmissionListResult, error) {
+		page := AdmissionListResult{Items: make([]AdmissionListItem, 0, contracts.OperatorPageSize)}
+		for _, id := range workflow.DeterministicKeys(records) {
+			if id <= after {
+				continue
+			}
+			if len(page.Items) == contracts.OperatorPageSize {
+				page.NextAfter = page.Items[len(page.Items)-1].Admission.SubmissionID
+				break
+			}
+			page.Items = append(page.Items, AdmissionListItem{Manifest: manifests[id], Admission: *records[id]})
+		}
+		return page, nil
 	}); err != nil {
 		return err
 	}
@@ -120,6 +148,7 @@ func Admission(ctx workflow.Context, in EnrollmentInput) error {
 			r.AttemptID = contracts.DeliveryAttemptID
 		}
 		records[m.SubmissionID] = r
+		manifests[m.SubmissionID] = m
 		inFlight++
 		options := workflow.ChildWorkflowOptions{
 			WorkflowID: r.Run.WorkflowID, TaskQueue: e.PollQueue(in.InstallationID),
