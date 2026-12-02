@@ -386,16 +386,22 @@ func VerifyProposalPreimage(ctx context.Context, prepared Result, name, expected
 // VerifyEnrolledProposalPreimage checks the sealed input before candidate state
 // exists. Applying a proposal also checks the exact prepared checkout.
 func VerifyEnrolledProposalPreimage(ctx context.Context, e contracts.Enrollment, task contracts.PublicFileTask) error {
+	_, err := ReadEnrolledProposalPreimage(ctx, e, task)
+	return err
+}
+
+// ReadEnrolledProposalPreimage returns only the reviewed public blob from the pinned base.
+func ReadEnrolledProposalPreimage(ctx context.Context, e contracts.Enrollment, task contracts.PublicFileTask) ([]byte, error) {
 	if err := task.Validate(); err != nil {
-		return err
+		return nil, err
 	}
 	ctx, stop := context.WithTimeout(ctx, workspaceTimeout)
 	defer stop()
 	source, err := sourceRepo(ctx, e.RepositoryPath, e.BaseRevision)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return checkProposalFile(ctx, source.path, e.BaseRevision, task.File, task.PreimageSHA256)
+	return readProposalBlob(ctx, source.path, e.BaseRevision, task.File, task.PreimageSHA256)
 }
 
 // ReadAppliedProposalText reads the exact immutable blob of a verified proposal.

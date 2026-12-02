@@ -78,10 +78,11 @@ In another terminal, use `submit` and `evidence` with that enrollment and
 receipt. Use the [local operator socket](operator.md) for exact-run
 status, cancellation and reconciliation.
 The task manifest selects `"deliver_candidate": true` and zero fixture
-delay. The only supported input is the pinned public clamp task. The submission
-message cannot change the approved provider prompt, target, file or check.
+delay. The separate reviewed-provider route uses the pinned public clamp task. The submission
+message cannot change the approved provider prompt, target, file or check. The
+synthetic single-file route below takes its task from reviewed delivery configuration.
 
-For each builder launch, the trusted operator prepares its exact native profile
+For each clamp builder launch, the trusted operator prepares its exact native profile
 and grant using [managed inspection](managed-launch.md) and the approved
 reviewed-route setup from the model gateway fixture. Keep the plan in the
 private plans directory under the SHA-256 of its canonical launch reference,
@@ -170,6 +171,43 @@ socket's exact repair and clarification path to advance the second attempt.
 The final review binds the checked candidate and independently reopened Git
 bundle. The run compares cold readback to the exact admitted handoff after
 stopping the poller.
+
+For an already admitted public-file task, use the owner's socket to prepare the
+current builder attempt. Supply the reviewed delivery configuration, the
+existing manifest and exact child run ID. The profile template, context
+selection and subject bundle select the independently approved synthetic
+runtime checkout. The enrolled task's real file is read from its exact base
+commit and projected as public text. The synthetic runtime checkout contains
+neither the task's repository nor the private verifier cases.
+
+```bash
+attempt=(
+  "$factory" delivery prepare-attempt --enrollment "$enrollment"
+  --delivery-config "$config" --manifest "$manifest" --socket "$socket"
+  --run-id "$run_id" --profile-template "$template"
+  --context-request "$context_request" --profile-root "$private_profile_root"
+  --subject-bundle "$subject_bundle"
+)
+"${attempt[@]}" > "$prepared"
+```
+
+Keep the output private. It contains the exact worker request and measured
+policy facts for operator review. Use its `request.public_task` with
+`factory-spend-authz public-task-projection` when preparing the separately
+authorized synthetic route. After reviewing the facts, write a private grant
+with the exact binding, effect, validity interval and output limit. Have the
+reviewed route and callback ready before installing the plan.
+
+```bash
+"${attempt[@]}" --grant "$reviewed_grant"
+```
+
+The command verifies the grant and installs a private plan for the current
+builder attempt. The existing workflow may consume that plan immediately.
+Model dispatch remains subject to the separate one-use gateway callback
+approval. A repair plan also binds the retained prior candidate and its exact
+evidence. The command derives those bytes from the first attempt, keeping review
+notes and verifier expectations out of the new model request.
 
 The enrollment pins the task for every attempt. For the one supported
 repair, the controller reopens the previous candidate and verifies its

@@ -430,15 +430,39 @@ class DeliveryFixture:
                                      "--request", profile / "request.json", "--out", profile / "out"))
         return profile / "out" / receipt["directory"]
 
+    def prepare_attempt(self, profile, *extra):
+        args = (self.bin, "delivery", "prepare-attempt", "--enrollment", self.enrollment,
+                "--delivery-config", self.config, "--manifest", self.manifest,
+                "--socket", self.socket, "--run-id", self.admitted["run"]["run_id"],
+                "--profile-template", profile / "config.json", "--context-request", profile / "request.json",
+                "--profile-root", profile / "out", "--subject-bundle", profile / "project.bundle")
+        return json.loads(self.run(*args, *extra))
+
     def launch(self, profile, progress, prompt, request, grant, worker_config, ref_file):
-        stage = {"schema_version": 1, "call": progress["call"], "prompt_sha256": digest(prompt.encode()),
-                 "base_sha256": digest(self.baseline.encode()),
-                 "input": {"profile_config": str(profile / "config.json"), "context_request": str(profile / "request.json"),
-                           "profile_root": str(profile / "out"), "subject_bundle": str(profile / "project.bundle")},
-                 "request": request, "grant": grant}
-        name = digest(canonical(request["ref"])) + ".json"
-        pending = self.save(self.work / "pending-owner-plan.json", stage)
-        pending.rename(self.work / "plans" / name)
+        if self.public_task:
+            grant_file = self.save(profile / "grant.json", grant)
+            bad_grant = self.save(profile / "wrong-grant.json", {**grant, "binding": {
+                **grant["binding"], "request_sha256": digest(b"foreign request"),
+            }})
+            before = set((self.work / "plans").iterdir())
+            try:
+                self.prepare_attempt(profile, "--grant", bad_grant)
+            except subprocess.CalledProcessError as error:
+                assert json.loads(error.stderr.splitlines()[-1])["code"] == "conflict", error.stderr
+            else:
+                raise AssertionError("a changed grant installed an attempt plan")
+            assert set((self.work / "plans").iterdir()) == before
+            installed = self.prepare_attempt(profile, "--grant", grant_file)
+            assert installed["plan_written"] and installed["request"] == request
+        else:
+            stage = {"schema_version": 1, "call": progress["call"], "prompt_sha256": digest(prompt.encode()),
+                     "base_sha256": digest(self.baseline.encode()),
+                     "input": {"profile_config": str(profile / "config.json"), "context_request": str(profile / "request.json"),
+                               "profile_root": str(profile / "out"), "subject_bundle": str(profile / "project.bundle")},
+                     "request": request, "grant": grant}
+            name = digest(canonical(request["ref"])) + ".json"
+            pending = self.save(self.work / "pending-owner-plan.json", stage)
+            pending.rename(self.work / "plans" / name)
         deadline = time.monotonic() + 35
         while True:
             try:

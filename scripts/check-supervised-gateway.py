@@ -384,25 +384,41 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
     fixture = REPO / "scripts/check-native-profile-fixture.py"
     bundle = run(sys.executable, "-I", fixture, "--managed", profile, work / "factory",
                  doctor).decode().strip()
-    if delivery:
-        bundle = delivery.bind_profile(profile, progress)
-    profile_fixture["write_worker_request"](Path(bundle), doctor, directory, 10 if wrong_profile else 0)
     request = directory / "launch.json"
     ref = directory / "ref.json"
-    launch = json.loads(request.read_text())
-    if delivery:
-        launch.update(issued_at=progress["call"]["issued_at"], deadline=progress["call"]["deadline"])
+    base = save(work / "worker.json", config)
+    if delivery and public_task:
+        prepared = delivery.prepare_attempt(profile)
+        require(not prepared["plan_written"])
+        launch = prepared["request"]
+        require(launch["public_task"] == public_task)
         save(request, launch)
-    if public_task:
-        launch.update(kind="codex-public-task-responses", public_task=public_task)
-        save(request, launch)
+        save(ref, launch["ref"])
+        inputs = prepared["input"]
+        facts = prepared["facts"]
+    else:
+        if delivery:
+            bundle = delivery.bind_profile(profile, progress)
+        profile_fixture["write_worker_request"](Path(bundle), doctor, directory, 10 if wrong_profile else 0)
+        launch = json.loads(request.read_text())
+        if delivery:
+            launch.update(issued_at=progress["call"]["issued_at"], deadline=progress["call"]["deadline"])
+            save(request, launch)
+        if public_task:
+            launch.update(kind="codex-public-task-responses", public_task=public_task)
+            save(request, launch)
+        inputs = {"profile_config": profile / "config.json", "context_request": profile / "request.json",
+                  "profile_root": profile / "out", "subject_bundle": profile / "project.bundle"}
+        facts = None
     text_proposal = bool(projected_sha or public_task)
     require((launch["kind"] in ("codex-reviewed-responses", "codex-public-task-responses")) == text_proposal)
-    args = ("--request", request, "--profile-config", profile / "config.json",
-            "--context-request", profile / "request.json", "--profile-root", profile / "out",
-            "--subject-bundle", profile / "project.bundle")
-    base = save(work / "worker.json", config)
-    facts = json.loads(run(worker, "inspect", "--config", base, *args))
+    args = ("--request", request, "--profile-config", inputs["profile_config"],
+            "--context-request", inputs["context_request"], "--profile-root", inputs["profile_root"],
+            "--subject-bundle", inputs["subject_bundle"])
+    measured = json.loads(run(worker, "inspect", "--config", base, *args))
+    if facts:
+        require(facts["binding"] == measured["binding"] and facts["effect"] == measured["effect"])
+    facts = measured
     expected_route = "synthetic-responses" if wrong_profile else "synthetic-host-gateway"
     if projected_sha:
         expected_route = "reviewed-provider-responses"
