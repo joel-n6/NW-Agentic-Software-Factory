@@ -1,0 +1,101 @@
+package contracts
+
+import (
+	"errors"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestManifestValidation(t *testing.T) {
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	for _, rev := range []string{strings.Repeat("a", 40), strings.Repeat("b", 64), "opaque-revision-test"} {
+		t.Run(rev, func(t *testing.T) {
+			e, m := validRequest(now, rev)
+			if err := m.Validate(e, now); err != nil {
+				t.Fatalf("valid opaque revision rejected: %v", err)
+			}
+		})
+	}
+	cases := []struct {
+		name   string
+		mutate func(*Enrollment, *Manifest)
+		code   string
+	}{
+		{"schema version", func(_ *Enrollment, m *Manifest) { m.SchemaVersion++ }, CodeInvalid},
+		{"scope mismatch", func(_ *Enrollment, m *Manifest) { m.Scope.RepositoryID = "repo-b" }, CodeConflict},
+		{"queue mismatch", func(e *Enrollment, _ *Manifest) { e.TaskQueue = ExpectedTaskQueue("/other/evidence") }, CodeConflict},
+		{"base mismatch", func(_ *Enrollment, m *Manifest) { m.BaseRevision = "other" }, CodeConflict},
+		{"epoch mismatch", func(_ *Enrollment, m *Manifest) { m.EpochID = "other" }, CodeConflict},
+		{"expired at boundary", func(e *Enrollment, _ *Manifest) { e.ExpiresAt = now }, CodeExpired},
+		{"too long epoch", func(e *Enrollment, _ *Manifest) { e.ExpiresAt = e.IssuedAt.Add(MaxEpoch + time.Second) }, CodeInvalid},
+		{"future issuance", func(_ *Enrollment, m *Manifest) { m.IssuedAt = now.Add(time.Second) }, CodeInvalid},
+		{"old issuance", func(e *Enrollment, m *Manifest) { m.IssuedAt = e.IssuedAt.Add(-time.Second) }, CodeInvalid},
+		{"invalid identifier", func(_ *Enrollment, m *Manifest) { m.TaskID = "repo/a" }, CodeInvalid},
+		{"message too large", func(_ *Enrollment, m *Manifest) { m.Message = strings.Repeat("x", MaxMessage+1) }, CodeInvalid},
+		{"delay too long", func(_ *Enrollment, m *Manifest) { m.DelaySeconds = MaxDelay + 1 }, CodeInvalid},
+		{"source credentials", func(_ *Enrollment, m *Manifest) { m.SourceURI = "https://user:password@example.com/task" }, CodeInvalid},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e, m := validRequest(now, "revision")
+			tc.mutate(&e, &m)
+			var rejection *Error
+			if err := m.Validate(e, now); !errors.As(err, &rejection) || rejection.Code != tc.code {
+				t.Fatalf("got %v, want %s", err, tc.code)
+			}
+		})
+	}
+}
+
+func TestWorkflowIdentitySeparatesScopeFromPayload(t *testing.T) {
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	e, m := validRequest(now, "revision")
+	initialID := m.WorkflowID()
+	initialDigest := requestDigest(t, m)
+
+	changedPayload := m
+	changedPayload.Message = "Different requested work"
+	changedPayload.IssuedAt = m.IssuedAt.Add(-time.Second)
+	if changedPayload.WorkflowID() != initialID || requestDigest(t, changedPayload) == initialDigest {
+		t.Fatal("different input to the same submission must be detectable as a conflict")
+	}
+
+	otherRepo := m
+	otherRepo.Scope.RepositoryID = "repo-b"
+	otherEnrollment := e
+	otherEnrollment.Scope = otherRepo.Scope
+	if otherRepo.WorkflowID() == initialID || otherEnrollment.WorkflowID() == e.WorkflowID() {
+		t.Fatal("repository collision would share admission or workflow history")
+	}
+
+	otherProject := m
+	otherProject.Scope.ProjectID = "project-b"
+	if otherProject.WorkflowID() == initialID {
+		t.Fatal("project collision would share workflow history")
+	}
+}
+
+func validRequest(now time.Time, rev string) (Enrollment, Manifest) {
+	e := Enrollment{
+		SchemaVersion: Version,
+		Scope:         Scope{ProjectID: "project-a", RepositoryID: "repo-a", SourceID: "native"},
+		EpochID:       "epoch-1", IssuedAt: now.Add(-time.Hour), ExpiresAt: now.Add(time.Hour),
+		RepositoryPath: "/fixtures/repo-a", BaseRevision: rev, TemporalAddress: "127.0.0.1:7233",
+		Namespace: "default", TaskQueue: ExpectedTaskQueue("/fixtures/evidence"), EvidenceRoot: "/fixtures/evidence",
+	}
+	return e, Manifest{
+		SchemaVersion: Version, Scope: e.Scope, EpochID: e.EpochID,
+		TaskID: "task-1", SubmissionID: "submission-1", IssuedAt: now, BaseRevision: rev,
+		Message: "Fixture work", SourceURI: "https://example.com/tasks/1",
+	}
+}
+
+func requestDigest(t *testing.T, m Manifest) string {
+	t.Helper()
+	digest, err := Digest(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return digest
+}

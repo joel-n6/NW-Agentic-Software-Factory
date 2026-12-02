@@ -6,7 +6,7 @@ This public repository uses GitHub's free security, review and community feature
 
 The `main` ruleset requires a pull request, passing trusted GitHub Actions checks, an up-to-date branch and resolved review conversations. It blocks branch deletion and force pushes and has no bypass actors. The [versioned ruleset](../.github/rulesets/main.json) records the intended configuration; editing it does not automatically change GitHub's active settings. Administrators follow the same contribution path; changing an administrative setting is not an ordinary merge procedure. Publish work on a topic branch, open a PR, inspect its exact candidate and checks, and merge through GitHub.
 
-Require the observed `check` documentation/test context and `Dependency review` context after their setup PR succeeds. Bind them to the GitHub Actions integration. Do not add an unobserved, renamed or selectively skipped check to the ruleset: a missing required check can block every contribution. Workflow changes must keep the required contexts available for all PRs to `main`, including forks. Required checks and branch protection do not prove a workflow change is trustworthy; maintainers review it before merge.
+Require the observed `check` documentation/test, `Dependency review` and `Go checks` contexts after their setup PR succeeds. Bind them to the GitHub Actions integration. Do not add an unobserved, renamed or selectively skipped check to the ruleset: a missing required check can block every contribution. Workflow changes must keep the required contexts available for all PRs to `main`, including forks. Required checks and branch protection do not prove a workflow change is trustworthy; maintainers review it before merge.
 
 The current solo-maintainer configuration requires zero GitHub approvals, because an author cannot approve their own PR. It still requires a PR, independent review under the engineering practices, passing checks and resolved conversations. F27 adds an eligible independent human reviewer and verifies the stronger protection before factory self-development. This initial setting does not pass F27.
 
@@ -18,19 +18,22 @@ GitHub's auto-merge option is available for a maintainer to enable on a particul
 | --- | --- |
 | Secret scanning and push protection | Enabled for GitHub-supported provider patterns. These do not detect every secret or remove previously exposed material. |
 | Private vulnerability reporting | Enabled through the repository's Security tab; [SECURITY.md](../SECURITY.md) links the private intake. |
-| Dependency graph and Dependabot alerts | Enabled; Actions references are dependencies now. Go and other package manifests join when introduced. |
+| Dependency graph and Dependabot alerts | Enabled for Actions references and Go module manifests. |
 | Dependabot malware alerts | Enabled for supported package ecosystems. This is dependency metadata analysis, not arbitrary file malware scanning. |
 | Dependabot security updates | Enabled. Review public update PRs through the same checks as other contributions. |
-| Dependabot version updates | Weekly GitHub Actions updates with up to three open update PRs. Group minor/patch version updates; retain independent major updates. Add runtime ecosystems when their manifests exist. |
+| Dependabot version updates | Weekly GitHub Actions and Go module updates, with up to three open PRs per ecosystem. Group minor/patch version updates; retain independent major updates. |
 | Dependency review | PR workflow rejects newly introduced vulnerabilities of moderate or higher severity. Read-only token, no PR comment permissions. Existing dependency alerts remain separate from the PR-delta check. |
 | CodeQL | Managed default setup, extended query suite, detected Python and GitHub Actions, standard hosted runners. Recheck detection when Go code arrives. Default setup does not scan fork PRs, so it is advisory rather than a universal required merge check. Revisit advanced setup when fork scanning is needed. |
 | Copilot Autofix | Free CodeQL fix suggestions are available. Suggestions still need review and checks; agentic autofix is a separate, credit-consuming product. |
 | GitHub Actions | Read-only token by default, Actions cannot create or approve PRs, full commit-SHA action references required, first-time contributor workflow approval, and standard hosted runners. Avoid privileged execution of fork code. |
-| Documentation checks | Local links, ADR and backlog consistency, regression tests and Git whitespace checks. Runtime checks are added with runtime code. |
+| Documentation checks | Local links, ADR and backlog consistency, regression tests and Git whitespace checks. |
+| Go checks | Pinned toolchain, formatting, module integrity, import boundaries, vet, race tests, vulnerability/license checks and real-server restart/replay integration tests. |
 
 Security findings are visible in the [repository Security tab](https://github.com/joel-n6/NW-Agentic-Software-Factory/security). A successful workflow run does not mean every alert has been resolved. Keep raw evidence, provider credentials and private target configuration outside this repository.
 
 ## Community and resources
+
+Codex Security Review is separately enabled for all new pull requests, independently triggered when a PR opens. Automatic reporting starts at High severity; manual review starts at Medium. This consumes the operator's Codex allowance or credits and may post findings publicly. It is advisory and does not replace the required checks or human review. See [OpenAI's security review guide](https://learn.chatgpt.com/docs/security/security-review). Later pushes need an explicit follow-up review unless the configured trigger changes.
 
 Issues and PRs remain the actionable contribution surface; Discussions is enabled for questions and research. The issue chooser points security reports to private intake. README, Apache-2.0 license, contribution guide, conduct policy, security policy and PR/issue templates are maintained in Git. CODEOWNERS requests maintainer review without imposing an impossible self-approval gate. Projects and Wiki are available, while the versioned backlog and docs remain the canonical implementation plan and design.
 

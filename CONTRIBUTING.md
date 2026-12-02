@@ -1,6 +1,6 @@
 # Contributing
 
-Start with the [architecture](docs/architecture.md) and [implementation plan](docs/implementation-plan.md). The repository currently accepts design, research, and documentation contributions. Use a GitHub issue or a pull request to propose a change. Refer to a public issue or stable backlog key when one applies.
+Start with the [architecture](docs/architecture.md) and [implementation plan](docs/implementation-plan.md). Start implementation changes from an approved backlog item and use the local fixture to demonstrate runtime behavior. Use a GitHub issue or a pull request to propose a change. Refer to a public issue or stable backlog key when one applies.
 
 A design change should state the problem, how the proposal handles failure, and what evidence would support it. Separate planned, demonstrated, and released behavior. For architecture and backlog changes, update the linked documents together and keep issue keys stable. Cite original sources and identify versions where relevant.
 
@@ -12,7 +12,7 @@ Before publishing, inspect the staged file list and diff. Never force-add local/
 
 Follow the [engineering practices](docs/engineering.md) and [repository boundaries](docs/repository-structure.md). Use the [ADR process](docs/adr/README.md) for consequential design choices; ordinary fixes do not need a decision record.
 
-Use Python 3.9 or later. Before opening a pull request, run `make check` and `git diff --check`. Without Make, run `python3 scripts/check_docs.py` and `python3 -m unittest discover -s tests -p 'test_*.py'`. State what changed, what you ran, and what remains unverified. By submitting a contribution for inclusion, you offer it under the [Apache License 2.0](LICENSE) unless you expressly state otherwise under that license.
+Use Python 3.9 or later and the Go toolchain pinned in [go.mod](go.mod). Before opening a pull request, run `make check` and `git diff --check`. For runtime changes, also run `make check-go` and `make check-go-deps` and exercise the affected behavior with the [local fixture](docs/fixture.md). State what changed, what you ran, and what remains unverified. By submitting a contribution for inclusion, you offer it under the [Apache License 2.0](LICENSE) unless you expressly state otherwise under that license.
 
 Follow the [Code of Conduct](CODE_OF_CONDUCT.md). Use the [private reporting procedure](SECURITY.md) for security concerns.
 

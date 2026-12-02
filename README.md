@@ -2,14 +2,15 @@
 
 Open source research into an AI software factory that can pick up a task, build a change, and show the evidence needed to review or ship it. The design lets projects choose from multiple model providers while keeping task ownership, permissions, and publication under separate controls.
 
-**Status: architecture baseline finalized; implementation planned.** This repository currently contains specifications, research, and documentation checks. It has no installable factory runtime or qualified model integrations yet.
+**Status: the first local fixture is implemented.** It admits synthetic tasks to Temporal, runs a deterministic worker, and records inspectable evidence across two disposable repositories. Live model integrations and the standalone alpha remain planned.
 
-The foundation is one Go module with a controller and CLI, Temporal backed by PostgreSQL, isolated workers, and embedded OPA policy checks before external writes. The first host qualification target is macOS arm64 with Lima Linux guests. A local task manifest will support a standalone demonstration. Beads with Dolt is the first external task-source candidate, GitHub Issues is the public planning surface and GitHub is the first publication target; Linear is an optional planning connector. Qualify Codex CLI first and Claude Code before beta, followed by Gemini and xAI. Every supported route needs its own recorded qualification. The alpha delivers a reviewed Git bundle or draft PR with human merge; unattended promotion, gateways and remote workers qualify independently.
+The planned alpha adds PostgreSQL-backed Temporal, isolated workers, and embedded OPA policy checks to the Go controller and CLI. The first host qualification target is macOS arm64 with Lima Linux guests. Beads with Dolt is the first external task-source candidate, GitHub Issues is the public planning surface and GitHub is the first publication target; Linear is an optional planning connector. Qualify Codex CLI first and Claude Code before beta, followed by Gemini and xAI. Every supported route needs its own recorded qualification. The alpha delivers a reviewed Git bundle or draft PR with human merge; unattended promotion, gateways and remote workers qualify independently.
 
 One installation must keep work for multiple enrolled repositories separate. After disposable isolation tests, the factory itself is the first real development target. The second application follows recorded factory qualification; its private configuration stays outside this project.
 
 Start here:
 
+- [Run the local fixture](docs/fixture.md) to submit a task, restart the controller, and read the result.
 - [Architecture](docs/architecture.md) explains task ownership, recovery, permissions, and publishing.
 - [Repository isolation and proving order](docs/repository-isolation.md) defines separate work across codebases and factory-first qualification.
 - [Component decisions](docs/component-decisions.md) show what to reuse, what to build, and what stays optional.
@@ -19,6 +20,6 @@ Start here:
 - [Research series](docs/research-series.md) follows the questions, experiments, and results that shape the project.
 - [ADRs](docs/adr/README.md), [repository structure](docs/repository-structure.md), and [engineering practices](docs/engineering.md) guide implementation and review.
 
-Run the documentation checks with Python 3.9 or later: `make check`. See [Contributing](CONTRIBUTING.md) for review expectations and [Security](SECURITY.md) for private reporting.
+Run `make check` for the documentation, `make check-go` for Go checks, and `make check-go-deps` for dependency checks. See [Contributing](CONTRIBUTING.md) for review expectations and [Security](SECURITY.md) for private reporting.
 
 An independent [NW Agentic](https://nwagentic.ai/) project. Licensed under [Apache-2.0](LICENSE). See [NOTICE](NOTICE).
