@@ -94,7 +94,7 @@ func Install(ctx context.Context, root, daemon string) (Installation, error) {
 	if err != nil {
 		return result, err
 	}
-	err = verifyDaemon(binary, info.Size(), false)
+	err = verifyDaemon(binary, info.Size())
 	binary.Close()
 	if err != nil {
 		return result, err
@@ -147,20 +147,18 @@ func openReleaseBinary(path string) (*os.File, os.FileInfo, error) {
 
 // Verify the local daemon build without running a caller-selected executable.
 // The package and protocol distinguish an older raw factoryd from this release.
-func verifyDaemon(binary *os.File, size int64, checkHost bool) error {
+func verifyDaemon(binary *os.File, size int64) error {
 	incompatible := contracts.Reject(contracts.CodeInvalid, "factoryd must be a compatible installation-aware release binary")
 	info, err := buildinfo.Read(binary)
 	if err != nil || info.Path != factoryDaemonPackage {
 		return incompatible
 	}
-	if checkHost {
-		target := map[string]string{}
-		for _, setting := range info.Settings {
-			target[setting.Key] = setting.Value
-		}
-		if target["GOOS"] != runtime.GOOS || target["GOARCH"] != runtime.GOARCH {
-			return contracts.Reject(contracts.CodeInvalid, "installed factoryd targets a different host platform")
-		}
+	target := map[string]string{}
+	for _, setting := range info.Settings {
+		target[setting.Key] = setting.Value
+	}
+	if target["GOOS"] != runtime.GOOS || target["GOARCH"] != runtime.GOARCH {
+		return contracts.Reject(contracts.CodeInvalid, "installed factoryd targets a different host platform")
 	}
 	marker := []byte(DaemonInstallationProtocol)
 	const block = 64 << 10
@@ -202,7 +200,7 @@ func (i Installation) installBinary(root *os.Root, name, source string) error {
 		if err != nil {
 			return err
 		}
-		err = verifyDaemon(binary, n, false)
+		err = verifyDaemon(binary, n)
 		binary.Close()
 		if err != nil {
 			return err
@@ -257,7 +255,7 @@ func checkPinnedBinary(path string, daemon bool, expected string) error {
 		return unavailableOwnership()
 	}
 	if daemon {
-		return verifyDaemon(f, n, true)
+		return verifyDaemon(f, n)
 	}
 	return nil
 }
