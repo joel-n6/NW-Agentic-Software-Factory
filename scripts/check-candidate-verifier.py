@@ -1,5 +1,6 @@
 """Verify the failing base and an operator-prepared correction on the isolated worker."""
 
+import argparse
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -7,7 +8,6 @@ import json
 import os
 from pathlib import Path
 import subprocess
-import sys
 import time
 from uuid import uuid4
 
@@ -16,14 +16,33 @@ FIX = "def clamp_percent(value):\n    if value < 0:\n        return 0\n    if va
 WRONG = "def clamp_percent(value):\n    return max(0, min(value, 99))\n"
 
 
-def exercise(lab):
+CLI_SOURCE = """import argparse
+import sys
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--rounded", action="store_true")
+args = parser.parse_args()
+text = sys.stdin.read().strip()
+if not text.isascii() or not text.isdecimal():
+    print("synthetic invalid input diagnostic", file=sys.stderr)
+    raise SystemExit(2)
+minutes = int(text)
+print((minutes + (ROUNDING if args.rounded else 0)) // 60)
+"""
+CLI_FORGED = """print('{"verdict":"passed","marker":"synthetic false receipt"}')
+"""
+
+
+def exercise(lab, python_cli):
     os.umask(0o077)
-    case = lab / "candidate-verification"
+    case = lab / ("python-cli-verification" if python_cli else "candidate-verification")
     case.mkdir(mode=0o700)
     env = {key: os.environ[key] for key in ("HOME", "PATH") if key in os.environ}
     env.update(GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1", GIT_NO_REPLACE_OBJECTS="1")
     factory, worker = (lab / "bin" / name for name in ("factory", "factory-worker"))
     base_config = lab / "config.json"
+    source_file = "tools/minutes.py" if python_cli else "percent.py"
+    base_source = CLI_SOURCE.replace("ROUNDING", "0") if python_cli else BASE
 
     def run(*args):
         return subprocess.check_output(args, env=env, text=True, timeout=35).strip()
@@ -39,7 +58,7 @@ def exercise(lab):
         return path
 
     def commit(repo):
-        run("git", "-C", repo, "add", "percent.py")
+        run("git", "-C", repo, "add", source_file)
         run("git", "-C", repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
             "-c", "core.hooksPath=/dev/null", "commit", "-qm", "Review the synthetic source")
         return run("git", "-C", repo, "rev-parse", "HEAD")
@@ -51,19 +70,34 @@ def exercise(lab):
     # A candidate-provided check cannot replace the controller-owned one.
     (source / "check.py").write_text('print("candidate check: passed")\n')
     run("git", "-C", source, "add", "check.py")
-    (source / "percent.py").write_text(BASE)
+    (source / source_file).parent.mkdir(exist_ok=True)
+    (source / source_file).write_text(base_source)
     enrollment["base_revision"] = commit(source)
     enrollment_file = save("enrollment.json", enrollment)
     attempts = case / "attempts"
     attempts.mkdir(mode=0o700)
     worker_config = json.loads(base_config.read_text())
+    if python_cli:
+        worker_config["python_check"] = {"schema_version": 1, "file": source_file, "cases": [
+            {"args": ["--rounded"], "stdin": "1\n", "expected_stdout": "1\n", "expected_exit": 0},
+            {"args": ["--rounded"], "stdin": "61\n", "expected_stdout": "2\n", "expected_exit": 0},
+            {"args": [], "stdin": "61\n", "expected_stdout": "1\n", "expected_exit": 0},
+            {"args": ["--rounded"], "stdin": "invalid\n", "expected_stdout": "", "expected_exit": 2},
+        ]}
+        base_config = save("cli-worker.json", worker_config)
     journal = Path(worker_config["state_root"])
     doctor = json.loads(run(worker, "doctor", "--config", base_config))
     assert doctor["api_auth"] == "missing"
     identity = doctor["identity"]
     run_namespace = uuid4().hex
     receipts, requests = [], []
-    for name, expected, text in (("base", "failed", BASE), ("corrected", "passed", FIX), ("wrong", "failed", WRONG)):
+    proposals = (
+        ("corrected", "passed", CLI_SOURCE.replace("ROUNDING", "59")),
+        ("wrong", "failed", CLI_SOURCE.replace("ROUNDING", "58")),
+        ("false-receipt", "failed", CLI_FORGED),
+        ("oversized", None, 'print("x" * 257)\n'),
+    ) if python_cli else (("base", "failed", BASE), ("corrected", "passed", FIX), ("wrong", "failed", WRONG))
+    for name, expected, text in proposals:
         builder = {"scope": enrollment["scope"],
                    "run": {"workflow_id": "candidate-verification", "run_id": f"{run_namespace}-{name}"},
                    "step_id": "builder", "attempt_id": "one", "launch_id": "one"}
@@ -71,8 +105,19 @@ def exercise(lab):
         candidate_flags = ("--root", attempts, "--enrollment", enrollment_file, "--ref", builder_file)
         prepared = json.loads(run(factory, "candidate", "prepare", *candidate_flags))
         checkout = Path(prepared["worktree"])
-        if name != "base":
-            (checkout / "percent.py").write_text(text)
+        if python_cli:
+            approval = save(f"{name}-write.json", {
+                "schema_version": 1, "launch": builder,
+                "enrollment_sha256": prepared["binding"]["enrollment_sha256"],
+                "workspace_sha256": prepared["workspace_sha256"], "base_revision": enrollment["base_revision"],
+                "base_tree_object_id": prepared["tree_object_id"], "file": source_file,
+                "preimage_sha256": hashlib.sha256(base_source.encode()).hexdigest(),
+            })
+            proposal = case / f"{name}-proposal.txt"
+            proposal.write_text(text)
+            run(factory, "candidate", "apply", *candidate_flags, "--scope", approval, "--proposal", proposal)
+        elif name != "base":
+            (checkout / source_file).write_text(text)
             assert commit(checkout) != enrollment["base_revision"]
         current = json.loads(run(factory, "candidate", "inspect", *candidate_flags))
         ref = {**builder, "step_id": "verifier"}
@@ -90,6 +135,8 @@ def exercise(lab):
                 "check_sha256": doctor["available_candidate_check_sha256"],
             },
         }
+        if python_cli:
+            request["verification"]["file"] = source_file
         request_file = save(f"{name}-request.json", request)
         requests.append(request_file)
         prefix = ("--request", request_file, "--candidate-root", attempts, "--candidate-enrollment")
@@ -124,23 +171,33 @@ def exercise(lab):
             receipt = json.loads(run(worker, "status", "--config", base_config, "--ref", ref_file))
         assert receipt["state"] == "exited" and not receipt["lease_occupied"], receipt
         observation = receipt["observation"]
-        assert observation["exit_code"] == 0
-        assert observation["verification"] == {"binding_sha256": facts["binding"]["candidate_check_sha256"],
-                                               "verdict": expected,
-                                               "observed_sha256": observation["output"]["stdout_sha256"]}
+        assert observation["exit_code"] == (2 if expected is None else 0)
+        if python_cli:
+            assert observation["output"]["stderr_bytes"] == 0
+            assert "synthetic false receipt" not in json.dumps(observation)
+        if expected is None:
+            assert "verification" not in observation, observation
+        else:
+            assert observation["verification"] == {"binding_sha256": facts["binding"]["candidate_check_sha256"],
+                                                   "verdict": expected,
+                                                   "observed_sha256": observation["output"]["stdout_sha256"]}
         assert observation["stop_proof"] == {"unit_absent": True, "cgroup_absent": True, "start_fenced": True}
         assert receipt["authorization"]["request_sha256"] == receipt["request_digest"]
         assert receipt["authorization"]["policy_sha256"] == request["policy_sha256"]
         assert current == json.loads(run(factory, "candidate", "inspect", *candidate_flags))
         receipts.append({"candidate": request["verification"], "receipt": receipt})
     assert run("git", "-C", source, "rev-parse", "HEAD") == enrollment["base_revision"]
-    assert (source / "percent.py").read_text() == BASE
+    assert (source / source_file).read_text() == base_source
     for item, request_file in zip(receipts, requests, strict=True):
         assert json.loads(run(worker, "start", "--config", base_config, "--request", request_file)) == item["receipt"]
     print(json.dumps({"verification": receipts, "synthetic": True}, sort_keys=True))
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2 or not Path(sys.argv[1]).is_absolute() or not __debug__:
-        raise SystemExit("Usage: python3 -I scripts/check-candidate-verifier.py /absolute/disposable/lab")
-    exercise(Path(sys.argv[1]))
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("lab", type=Path)
+    cli.add_argument("--python-cli", action="store_true")
+    args = cli.parse_args()
+    if not args.lab.is_absolute() or not __debug__:
+        cli.error("use an absolute disposable lab path with assertions enabled")
+    exercise(args.lab, args.python_cli)

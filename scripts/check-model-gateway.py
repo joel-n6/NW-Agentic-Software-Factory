@@ -236,7 +236,7 @@ def reviewed_sandbox(listen, callback, upstream_address):
 
 def render_gateway(ports, upstream_address, authorizer, *, model=MODEL, management=True, correlation=False,
                    upstream_peer=None, text_only=False, output_tokens=64, public_prompt=None,
-                   credential_file=None, host_header=None):
+                   credential_file=None, host_header=None, public_task_message=False):
     template = Path(__file__).resolve().parents[1] / "deploy/local/model-gateway-fixture.yaml"
     config = template.read_text().replace(MODEL, model)
     if correlation:
@@ -268,9 +268,12 @@ config:
         if not correlation or upstream_peer is None:
             raise ValueError("text-only synthetic projection requires bound TLS and correlation")
         message_filter = 'item.type == "message"'
+        if public_prompt is not None or public_task_message:
+            message_filter += ' && item.role == "user" && size(item.content) == 1'
+        if public_task_message:
+            message_filter += ' && item.content[0].text.startsWith("Propose one change to the public file ")'
         if public_prompt is not None:
-            message_filter += (' && item.role == "user" && size(item.content) == 1'
-                               f' && item.content[0].text == {json.dumps(public_prompt)}')
+            message_filter += f' && item.content[0].text == {json.dumps(public_prompt)}'
         config = config.replace("max_output_tokens: 64", f"max_output_tokens: {output_tokens}")
         config = config.replace("    retry:\n", f"""        body: >-
           {{"model": {json.dumps(model)}, "stream": true, "store": false, "service_tier": "default",
@@ -340,7 +343,7 @@ def gateway_process(binary, directory, path, listen_ports, sandbox):
 
 @contextmanager
 def gateway(binary, directory, upstream, authorizer, *, model=MODEL, management=True, correlation=False,
-            upstream_peer=None, text_only=False, output_tokens=64, public_prompt=None, credential_file=None, host_header=None):
+            upstream_peer=None, text_only=False, output_tokens=64, public_prompt=None, credential_file=None, host_header=None, public_task_message=False):
     ports = {}
     reserved = {upstream, authorizer}
     names = ("ADMIN", "STATS", "READY", "GATEWAY") if management else ("GATEWAY",)
@@ -352,7 +355,7 @@ def gateway(binary, directory, upstream, authorizer, *, model=MODEL, management=
     config = render_gateway(ports, f"127.0.0.1:{upstream}", authorizer, model=model, management=management,
                             correlation=correlation, upstream_peer=upstream_peer, text_only=text_only,
                             output_tokens=output_tokens, public_prompt=public_prompt, credential_file=credential_file,
-                            host_header=host_header)
+                            host_header=host_header, public_task_message=public_task_message)
     path = directory / "route.yaml"
     path.write_text(config)
     sandbox = LOOPBACK
