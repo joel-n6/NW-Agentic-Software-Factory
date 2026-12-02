@@ -12,6 +12,7 @@ Start here:
 
 - [Run the local fixture](docs/fixture.md) to submit a task, restart the controller, and read the result.
 - [Test the optional model gateway offline](docs/model-gateway-fixture.md) to see a failed upstream request retain its spend reservation across restarts.
+- Exercise a public Python CLI change with a synthetic provider. Inspect the rejected candidate, authorize a repair and restore its verified Git bundle. [Installed delivery walkthrough](docs/delivery-fixture.md#deliver-an-enrolled-public-python-file-through-the-synthetic-route)
 - [Run the isolated worker fixture](docs/worker-fixture.md) to inspect launches, retries, and confirmed stops.
 - [Authorize a prepared fixture launch](docs/managed-launch.md) and inspect its policy receipt.
 - [Prepare a native Codex profile](docs/native-profiles.md) for a scoped launch using reviewed Git inputs.
