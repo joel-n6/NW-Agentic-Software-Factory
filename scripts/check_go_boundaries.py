@@ -32,7 +32,7 @@ CONTEXT_IMPORTS = CONTRACT_IMPORTS | {
     "path/filepath", "strconv",
 }
 PROFILES_IMPORTS = CONTRACT_IMPORTS | {
-    CONTEXT, CONTRACTS, "cmp", "io", "io/fs", "os", "path/filepath", "syscall",
+    CONTEXT, CONTRACTS, JSONINPUT, "cmp", "context", "io", "io/fs", "os", "path/filepath", "syscall",
 }
 JSONINPUT_IMPORTS = CONTRACT_IMPORTS | {CONTRACTS, "io", "os", "golang.org/x/sys/unix"}
 BEADS_IMPORTS = CONTRACT_IMPORTS | {
@@ -44,7 +44,7 @@ WORKER_IMPORTS = CONTRACT_IMPORTS | {
     "path/filepath", "syscall", "golang.org/x/sys/unix",
 }
 LIMA_IMPORTS = CONTRACT_IMPORTS | {
-    CONTRACTS, "context", "embed", "io", "os", "os/exec",
+    CONTRACTS, "context", "embed", "encoding/base64", "io", "os", "os/exec",
     "path/filepath", "runtime", "strconv", "syscall",
 }
 

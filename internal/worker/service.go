@@ -24,7 +24,10 @@ type Runner interface {
 type Service struct {
 	Root   string
 	Runner Runner
-	now    func() time.Time
+	// Prepare validates fresh operator inputs before reserving the step. It
+	// may capture transient inputs for Runner.Start. Reconciliation never calls it.
+	Prepare func(context.Context, contracts.LaunchRequest) error
+	now     func() time.Time
 }
 
 func (s Service) clock() time.Time {
@@ -50,19 +53,34 @@ func (s Service) Start(ctx context.Context, request contracts.LaunchRequest) (co
 	if now.Before(request.IssuedAt) {
 		return contracts.LaunchReceipt{}, contracts.Reject(contracts.CodeInvalid, "launch issuance is in the future")
 	}
-	if !now.Before(request.Deadline) {
-		// A duplicate may still recover evidence after expiry, but must never
-		// create a new reservation or dispatch a new start.
+	if s.Prepare != nil || !now.Before(request.Deadline) {
+		// The scoped journal, when present, is the launch authority even if
+		// local preparation inputs are unavailable or the deadline has passed.
 		j, err := openJournal(ctx, s.Root, request.Ref, false)
-		if err != nil {
-			var failure *contracts.Error
-			if errors.As(err, &failure) && failure.Code == contracts.CodeMissingLineage {
-				return contracts.LaunchReceipt{}, contracts.Reject(contracts.CodeExpired, "launch deadline passed before admission")
-			}
+		if err == nil {
+			defer j.close()
+			return s.retry(ctx, j, in)
+		}
+		var missing *contracts.Error
+		if !errors.As(err, &missing) || missing.Code != contracts.CodeMissingLineage {
 			return contracts.LaunchReceipt{}, err
 		}
-		defer j.close()
-		return s.retry(ctx, j, in)
+		if !now.Before(request.Deadline) {
+			return contracts.LaunchReceipt{}, contracts.Reject(contracts.CodeExpired, "launch deadline passed before admission")
+		}
+		preparing, stop := context.WithDeadline(ctx, request.Deadline)
+		err = s.Prepare(preparing, request)
+		stop()
+		if err != nil {
+			return contracts.LaunchReceipt{}, err
+		}
+		now = s.clock()
+		if !now.Before(request.Deadline) {
+			return contracts.LaunchReceipt{}, contracts.Reject(contracts.CodeExpired, "launch deadline passed during preparation")
+		}
+		if err := ctx.Err(); err != nil {
+			return contracts.LaunchReceipt{}, contracts.WithCause(contracts.CodeUnknown, "launch preparation was interrupted", err)
+		}
 	}
 	j, err := openJournal(ctx, s.Root, request.Ref, true)
 	if err != nil {

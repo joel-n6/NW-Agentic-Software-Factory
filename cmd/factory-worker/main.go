@@ -71,11 +71,16 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 	flags.SetOutput(io.Discard)
 	flags.Usage = func() {}
 	var configFile, requestFile, refFile string
+	var preparation preparationFlags
 	flags.StringVar(&configFile, "config", "", "Trusted worker configuration JSON")
 	switch command {
 	case "doctor":
 	case "start":
 		flags.StringVar(&requestFile, "request", "", "Reviewed launch request JSON")
+		flags.StringVar(&preparation.config, "profile-config", "", "Reviewed synthetic profile configuration")
+		flags.StringVar(&preparation.request, "context-request", "", "Synthetic context selection")
+		flags.StringVar(&preparation.root, "profile-root", "", "Private root of the verified prepared profile")
+		flags.StringVar(&preparation.subjectBundle, "subject-bundle", "", "Pinned synthetic subject Git bundle")
 	case "status", "cancel":
 		flags.StringVar(&refFile, "ref", "", "Exact scope, run, step, attempt, and launch identity JSON")
 	default:
@@ -128,6 +133,16 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 		var request contracts.LaunchRequest
 		if err := jsoninput.Load(requestFile, &request); err != nil {
 			return nil, err
+		}
+		if err := request.Validate(); err != nil {
+			return nil, err
+		}
+		if request.Prepared != nil || preparation.present() {
+			service.Prepare = func(ctx context.Context, launch contracts.LaunchRequest) error {
+				var err error
+				runner.Prepared, err = preparation.prepare(ctx, launch)
+				return err
+			}
 		}
 		return service.Start(ctx, request)
 	}
