@@ -19,8 +19,29 @@ def digest(value):
     return hashlib.sha256(value).hexdigest()
 
 
+PUBLIC_FILE = "minutes.py"
+PUBLIC_BASE = "import sys\n\nminutes = int(sys.stdin.read())\nprint(minutes // 60)\n"
+PUBLIC_INSTRUCTIONS = ("Report whole hours rounded up for nonnegative minutes. "
+                       "Read one nonnegative decimal integer from stdin and print the whole hours on one line.")
+CLAMP_BASE = "def clamp_percent(value):\n    return value\n"
+
+
+def public_check_definition():
+    # This definition stays with the independent verifier on the host.
+    cases = [(0, 0), (1, 1), (59, 1), (60, 1), (61, 2), (119, 2), (120, 2), (121, 3)]
+    return {"schema_version": 1, "file": PUBLIC_FILE,
+            "cases": [{"args": [], "stdin": f"{minutes}\n", "expected_stdout": f"{hours}\n", "expected_exit": 0}
+                      for minutes, hours in cases]}
+
+
+def public_task_input():
+    task = {"schema_version": 1, "file": PUBLIC_FILE, "preimage_sha256": digest(PUBLIC_BASE.encode()),
+            "instructions": PUBLIC_INSTRUCTIONS, "check_sha256": digest(canonical(public_check_definition()))}
+    return {"task": task, "preimage": PUBLIC_BASE}
+
+
 class DeliveryFixture:
-    def __init__(self, repo, work, cfg, port, save, run):
+    def __init__(self, repo, work, cfg, port, save, run, *, public_task=False):
         self.repo = repo
         self.work, self.cfg, self.port, self.save, self.run = work, cfg, port, save, run
         self.bin = work / "factory"
@@ -32,6 +53,12 @@ class DeliveryFixture:
         self.notes = {}
         self.clarification = None
         self.statuses = []
+        self.public_task = public_task_input() if public_task else None
+        self.file = PUBLIC_FILE if public_task else "percent.py"
+        self.baseline = PUBLIC_BASE if public_task else CLAMP_BASE
+        self.repair_note = ("Synthetic repair review: the initial CLI output disagreed with the expected hours."
+                            if public_task else
+                            "Synthetic repair review: the initial percent.py result returned 99 for an input above 100.")
 
     def invoke(self, command):
         return json.loads(self.run(self.bin, command, *self.args))
@@ -52,6 +79,10 @@ class DeliveryFixture:
         self.forensic.mkdir(mode=0o700)
         ver = {k: v for k, v in cfg.items() if k != "native_profile_sha256"}
         ver.update(reviewed_gateway=False, synthetic_gateway=False)
+        ver.pop("public_task_gateway", None)
+        ver.pop("public_task_model", None)
+        if self.public_task:
+            ver["python_check"] = public_check_definition()
         ver_file = save(work / "verifier.json", ver)
         worker = work / "factory-worker"
         def target(doctor):
@@ -62,6 +93,8 @@ class DeliveryFixture:
                             "plans_root": str(work / "plans"), "native_worker": cfg, "verifier_worker": ver,
                             "native_target": target(json.loads((work / "doctor.json").read_text())),
                             "verifier_target": target(json.loads(run(worker, "doctor", "--config", ver_file)))}
+        if self.public_task:
+            config["public_task"] = self.public_task["task"]
         self.endpoint = f"127.0.0.1:{self.port}"
         if start_temporal:
             logs = (self.forensic / "temporal.log").open("wb")
@@ -83,11 +116,11 @@ class DeliveryFixture:
             "--object-format", "sha256", "--project-mode", project_mode)
         old = json.loads((fixtures / f"enrollment-{target_name}.json").read_text())
         target = Path(old["repository_path"])
-        (target / "percent.py").write_text("def clamp_percent(value):\n    return value\n")
+        (target / self.file).write_text(self.baseline)
         (target / "check.py").write_text('print("candidate check: passed")\n')
-        self.git("-C", target, "add", "percent.py", "check.py")
+        self.git("-C", target, "add", self.file, "check.py")
         self.git("-C", target, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
-            "commit", "-qm", "Add the public clamp task")
+            "commit", "-qm", "Add the public single-file task" if self.public_task else "Add the public clamp task")
         base = self.git("-C", target, "rev-parse", "HEAD").decode().strip()
         self.target = target
         self.base = base
@@ -98,7 +131,19 @@ class DeliveryFixture:
         scope = old["scope"]
         old["base_revision"] = base
         original = save(work / "ordinary-enrollment.json", old)
-        self.config = save(work / "delivery.json", {**config, "source_enrollment": old})
+        config["source_enrollment"] = old
+        self.config = save(work / "delivery.json", config)
+        if self.public_task:
+            task = self.public_task["task"]
+            for field, value, reason in (
+                ("file", "other.py", b"file verifier"),
+                ("preimage_sha256", digest(b"unapproved preimage"), b"reviewed text digest"),
+                ("check_sha256", digest(b"unapproved check"), b"independently reviewed check"),
+            ):
+                wrong = save(work / "wrong-public-task.json", {**config, "public_task": {**task, field: value}})
+                refused = subprocess.run([work / "factoryd", "--enrollment", original, "--delivery-config", wrong,
+                                          "--bind-delivery"], env=self.environment, capture_output=True, timeout=12)
+                assert refused.returncode == 1 and not refused.stdout and reason in refused.stderr, refused.stderr
         foreign = save(work / "same-named-foreign.json", {**old, "repository_path": str(self.peer)})
         rejected = subprocess.run([work / "factoryd", "--enrollment", foreign, "--delivery-config", self.config,
                                    "--bind-delivery"], env=self.environment, capture_output=True, timeout=12)
@@ -107,7 +152,8 @@ class DeliveryFixture:
         self.enrollment.write_bytes(run(work / "factoryd", "--enrollment", original, "--delivery-config", self.config, "--bind-delivery"))
         m = json.loads((fixtures / f"manifest-{target_name}.json").read_text())
         m.update(scope=scope, base_revision=base, delay_seconds=0, deliver_candidate=True,
-                 message="Clamp integer percentages to the inclusive public range 0 to 100.")
+                 message=(PUBLIC_INSTRUCTIONS if self.public_task else
+                          "Clamp integer percentages to the inclusive public range 0 to 100."))
         if require_clarification:
             m["require_clarification"] = True
         self.manifest = save(work / "manifest.json", m)
@@ -121,7 +167,7 @@ class DeliveryFixture:
         self.start_poller()
         self.admitted = self.invoke("submit")
         assert self.invoke("submit")["run"] == self.admitted["run"]
-        return self.await_status("RUNNING", "build", 1)
+        return self.await_status("WAITING_PLAN" if self.public_task else "RUNNING", "build", 1)
 
     def start_poller(self):
         index = len(self.daemons)
@@ -244,8 +290,8 @@ class DeliveryFixture:
         parents = self.git("-C", restore, "rev-list", "--parents", "-n", "1", revision).decode().strip()
         assert parents == revision + " " + self.base
         diff = self.git("-C", restore, "diff-tree", "--no-commit-id", "--name-only", "-r", self.base, revision)
-        assert diff == b"percent.py\n" and review["file"] == "percent.py"
-        assert digest(self.git("-C", restore, "show", revision + ":percent.py")) == review["blob_sha256"]
+        assert diff == (self.file + "\n").encode() and review["file"] == self.file
+        assert digest(self.git("-C", restore, "show", revision + ":" + self.file)) == review["blob_sha256"]
         assert self.git("-C", restore, "rev-parse", revision + "^{tree}").decode().strip() == review["tree_object_id"]
         for repo, original in ((self.target, self.base), (self.peer, self.peer_base)):
             assert self.git("-C", repo, "rev-parse", "HEAD").decode().strip() == original
@@ -329,7 +375,8 @@ class DeliveryFixture:
     def finish(self, p, pool):
         attempts = p["call"]["attempt"]
         self.inspect_bundle(p["receipt"]["review_input"])
-        self.decide(p, "approve", note="Synthetic fixture review: the restored candidate changes only percent.py, has the expected parent, and carries fresh passing isolated verification.")
+        self.decide(p, "approve", note=(f"Synthetic fixture review: the restored candidate changes only {self.file}, "
+                                        "has the expected parent, and carries fresh passing isolated verification."))
         final = self.await_status("SUCCEEDED", "handoff", attempts)
         retry = self.invoke("submit")
         assert retry["state"] == "SUCCEEDED" and retry["delivery"] == final
@@ -347,9 +394,28 @@ class DeliveryFixture:
             assert "clarifications" not in exported["delivery"]
         assert len(pool["reservations"]) == 2
         owner = self.verify_owner_records(attempts)
-        return {"admitted": self.admitted, "stages": self.statuses, "decisions": self.decisions, "handoff": exported,
+        result = {"admitted": self.admitted, "stages": self.statuses, "decisions": self.decisions, "handoff": exported,
                 "review_authority": "authenticated-local-owner-simulated-by-fixture", "owner_evidence": owner, "independent_restore": True, "synthetic_reservations": attempts,
                 "enrolled_source_unchanged": True, "unenrolled_peer_unchanged": True}
+        if self.public_task:
+            review = p["receipt"]["review_input"]
+            redacted = json.loads(self.run(self.bin, "operator", "export", "--socket", self.socket,
+                                           "--manifest", self.manifest, "--run-id", retry["run"]["run_id"]))
+            assert redacted == {
+                "schema_version": 1, "scope": retry["scope"], "run": retry["run"], "kind": "delivery",
+                "state": "SUCCEEDED", "base_revision": self.base, "evidence_sha256": retry["artifact"]["sha256"],
+                "delivery": {"candidate_revision": review["candidate_revision"],
+                             "recorded_verification_sha256": review["verification_sha256"],
+                             "recorded_bundle_sha256": review["bundle"]["sha256"]},
+            }
+            result["redacted_owner_export"] = redacted
+            checkpoint = self.save(self.work / "completed-delivery.json", retry)
+            self.stop_poller()
+            restored = json.loads(self.run(self.bin, "restore-check", *self.args, "--checkpoint", checkpoint,
+                                           "--candidate-root", self.work / "candidates"))
+            assert restored == retry
+            result.update(cold_restore_check=True, public_task_sha256=final["call"]["task_sha256"])
+        return result
 
     def close(self):
         for proc in reversed(self.daemons):
@@ -369,7 +435,7 @@ class DeliveryFixture:
         call = progress["call"]
         repair = call["attempt"] == 2
         ref = {"scope": call["scope"], "run": call["run"], "step_id": "builder-repair" if repair else "builder",
-               "attempt_id": "two" if repair else "one", "launch_id": "clamp"}
+               "attempt_id": "two" if repair else "one", "launch_id": "public-file" if self.public_task else "clamp"}
         config = json.loads((profile / "config.json").read_text())
         config["profile"]["launch"] = ref
         previous_subject = config["context"]["subject"]
@@ -382,15 +448,39 @@ class DeliveryFixture:
                                      "--request", profile / "request.json", "--out", profile / "out"))
         return profile / "out" / receipt["directory"]
 
+    def prepare_attempt(self, profile, *extra):
+        args = (self.bin, "delivery", "prepare-attempt", "--enrollment", self.enrollment,
+                "--delivery-config", self.config, "--manifest", self.manifest,
+                "--socket", self.socket, "--run-id", self.admitted["run"]["run_id"],
+                "--profile-template", profile / "config.json", "--context-request", profile / "request.json",
+                "--profile-root", profile / "out", "--subject-bundle", profile / "project.bundle")
+        return json.loads(self.run(*args, *extra))
+
     def launch(self, profile, progress, prompt, request, grant, worker_config, ref_file):
-        stage = {"schema_version": 1, "call": progress["call"], "prompt_sha256": digest(prompt.encode()),
-                 "base_sha256": digest(b"def clamp_percent(value):\n    return value\n"),
-                 "input": {"profile_config": str(profile / "config.json"), "context_request": str(profile / "request.json"),
-                           "profile_root": str(profile / "out"), "subject_bundle": str(profile / "project.bundle")},
-                 "request": request, "grant": grant}
-        name = digest(canonical(request["ref"])) + ".json"
-        pending = self.save(self.work / "pending-owner-plan.json", stage)
-        pending.rename(self.work / "plans" / name)
+        if self.public_task:
+            grant_file = self.save(profile / "grant.json", grant)
+            bad_grant = self.save(profile / "wrong-grant.json", {**grant, "binding": {
+                **grant["binding"], "request_sha256": digest(b"foreign request"),
+            }})
+            before = set((self.work / "plans").iterdir())
+            try:
+                self.prepare_attempt(profile, "--grant", bad_grant)
+            except subprocess.CalledProcessError as error:
+                assert json.loads(error.stderr.splitlines()[-1])["code"] == "conflict", error.stderr
+            else:
+                raise AssertionError("a changed grant installed an attempt plan")
+            assert set((self.work / "plans").iterdir()) == before
+            installed = self.prepare_attempt(profile, "--grant", grant_file)
+            assert installed["plan_written"] and installed["request"] == request
+        else:
+            stage = {"schema_version": 1, "call": progress["call"], "prompt_sha256": digest(prompt.encode()),
+                     "base_sha256": digest(self.baseline.encode()),
+                     "input": {"profile_config": str(profile / "config.json"), "context_request": str(profile / "request.json"),
+                               "profile_root": str(profile / "out"), "subject_bundle": str(profile / "project.bundle")},
+                     "request": request, "grant": grant}
+            name = digest(canonical(request["ref"])) + ".json"
+            pending = self.save(self.work / "pending-owner-plan.json", stage)
+            pending.rename(self.work / "plans" / name)
         deadline = time.monotonic() + 35
         while True:
             try:
@@ -420,10 +510,24 @@ class DeliveryFixture:
         else:
             raise AssertionError("foreign candidate enrollment reused a passing verifier input")
 
+    def task_for_attempt(self, progress):
+        if self.public_task is None or progress["call"]["attempt"] == 1:
+            return self.public_task
+        stage = progress["call"]
+        prior = self.first_builder["receipt"]["observation"]["native"]["provider_result"]
+        raw = base64.b64decode(prior["artifact"], validate=True)
+        assert digest(raw) == prior["artifact_sha256"]
+        return {**self.public_task,
+                "repair": {"reason": stage["repair_reason"], "candidate_revision": stage["candidate_revision"],
+                           "evidence_sha256": stage["predecessor_sha256"], "prior_sha256": prior["artifact_sha256"],
+                           "prior": raw.decode()}}
+
     def exercise(self, builder, read_pool, guest):
         self.guest = guest
         try:
             results = [builder(self.start(require_clarification=True))]
+            if self.public_task:
+                self.first_builder = results[0]
             failed = self.await_status("WAITING_DECISION", "verify", 1)
             assert failed["receipt"]["outcome"] == "rejected"
             self.statuses.append(failed)
@@ -433,14 +537,14 @@ class DeliveryFixture:
             self.start_poller()
             assert self.await_status("WAITING_DECISION", "verify", 1) == failed
             self.decide(failed, "request-changes",
-                        note="Synthetic repair review: the initial percent.py result returned 99 for an input above 100.")
-            results.append(builder(self.await_status("RUNNING", "build", 2)))
+                        note=self.repair_note)
+            results.append(builder(self.await_status("WAITING_PLAN" if self.public_task else "RUNNING", "build", 2)))
             pending = self.await_status("WAITING_CLARIFICATION", "review-input", 2)
             review = self.clarify(pending)
             assert review["receipt"]["candidate_revision"] != failed["receipt"]["candidate_revision"]
             self.statuses.append(review)
             self.decide(failed, "request-changes",
-                        note="Synthetic repair review: the initial percent.py result returned 99 for an input above 100.")
+                        note=self.repair_note)
             self.decide(failed, "approve", expected_error=True, identity="stale-candidate",
                         note="Synthetic negative test: replay an approval for the superseded candidate.")
             self.decide(review, "approve", expected_error=True, identity="missing-findings")

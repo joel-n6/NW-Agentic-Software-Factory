@@ -193,7 +193,7 @@ func (e Enrollment) Validate(now time.Time) error {
 		expectedQueue = ExpectedWorkerTaskQueue(e.EvidenceRoot, e.Scope, *e.Worker)
 	}
 	if e.Delivery != nil {
-		if e.Worker != nil || !IsDigest(e.Delivery.ConfigSHA256) {
+		if e.Worker != nil || !IsDigest(e.Delivery.ConfigSHA256) || !validDeliveryTask(e.Delivery.File, e.Delivery.TaskSHA256) {
 			return Reject(CodeInvalid, "delivery enrollment requires one independently reviewed configuration")
 		}
 		expectedQueue = ExpectedDeliveryTaskQueue(e.EvidenceRoot, e.Scope, *e.Delivery)

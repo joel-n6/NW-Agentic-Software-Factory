@@ -18,7 +18,7 @@ func Verify(path string, bundle Bundle) (Manifest, error) {
 	if bundle.manifest.Digest == "" || len(bundle.files) < 2 {
 		return Manifest{}, contracts.Reject(contracts.CodeInvalid, "profile verification requires a compiled bundle")
 	}
-	root, err := openOutputRoot(path)
+	root, err := OpenOutputRoot(path)
 	if err != nil {
 		return Manifest{}, err
 	}
