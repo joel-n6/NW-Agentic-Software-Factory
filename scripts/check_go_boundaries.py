@@ -14,6 +14,7 @@ LAUNCH_POLICY = f"{MODULE}/internal/control/launchpolicy"
 JSONINPUT = f"{MODULE}/internal/jsoninput"
 BEADS = f"{MODULE}/internal/adapters/beads"
 WORKER = f"{MODULE}/internal/worker"
+CANDIDATE = f"{MODULE}/internal/candidate"
 LIMA = f"{MODULE}/internal/adapters/lima"
 
 # Explicit allowlists prevent an accidental dependency on an SDK, process,
@@ -49,6 +50,10 @@ WORKER_IMPORTS = CONTRACT_IMPORTS | {
     CONTRACTS, JSONINPUT, "context", "crypto/rand", "io", "os",
     "path/filepath", "syscall", "golang.org/x/sys/unix",
 }
+CANDIDATE_IMPORTS = CONTRACT_IMPORTS | {
+    CONTRACTS, JSONINPUT, "context", "crypto/rand", "io", "io/fs", "os", "os/exec", "path/filepath",
+    "strconv", "syscall", "golang.org/x/sys/unix",
+}
 LIMA_IMPORTS = CONTRACT_IMPORTS | {
     CONTRACTS, "context", "embed", "encoding/base64", "io", "os", "os/exec",
     "path/filepath", "runtime", "strconv", "syscall",
@@ -74,6 +79,8 @@ def allowed_imports(package):
         return BEADS_IMPORTS
     if package == WORKER or package.startswith(f"{WORKER}/"):
         return WORKER_IMPORTS
+    if package == CANDIDATE or package.startswith(f"{CANDIDATE}/"):
+        return CANDIDATE_IMPORTS
     if package == LIMA or package.startswith(f"{LIMA}/"):
         return LIMA_IMPORTS
     return None
