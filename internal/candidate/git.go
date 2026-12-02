@@ -190,6 +190,10 @@ func gitOutput(ctx context.Context, directory string, limit int64, args ...strin
 }
 
 func runGit(ctx context.Context, directory string, stdin io.Reader, stdout io.Writer, args ...string) error {
+	return runGitConfigured(ctx, directory, stdin, stdout, nil, args...)
+}
+
+func runGitConfigured(ctx context.Context, directory string, stdin io.Reader, stdout io.Writer, env []string, args ...string) error {
 	command := append([]string{"--no-replace-objects", "--literal-pathspecs",
 		"-c", "core.hooksPath=" + os.DevNull, "-c", "core.fsmonitor=false", "-c", "maintenance.auto=false"}, args...)
 	cmd := exec.CommandContext(ctx, "git", command...)
@@ -197,6 +201,7 @@ func runGit(ctx context.Context, directory string, stdin io.Reader, stdout io.Wr
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "LC_ALL=C",
 		"GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG_SYSTEM=" + os.DevNull, "GIT_CONFIG_NOSYSTEM=1",
 		"GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0", "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL="}
+	cmd.Env = append(cmd.Env, env...)
 	return cmd.Run()
 }
 
