@@ -320,7 +320,12 @@ stop-engine)
     ;;
 logs)
     if ! owned; then exit 3; fi
-    cat -- "$root/gateway.log"
+    [[ -f $root/gateway.log && ! -L $root/gateway.log ]]
+    exec 8< "$root/gateway.log"
+    # The descriptor stays on this owner's file if the lease retires it.
+    # A blocked host reader must not keep expiry from taking the lock.
+    flock -u 9
+    cat <&8
     ;;
 cleanup|expire) clean_owned "$1";;
 *) exit 2;;
