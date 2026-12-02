@@ -41,7 +41,7 @@ class DeliveryFixture:
                        "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_NO_REPLACE_OBJECTS": "1"}
         return self.run("git", "-c", "core.hooksPath=/dev/null", *args, env=environment)
 
-    def start(self):
+    def start(self, *, target_name="a", project_mode="shared", start_temporal=True, require_clarification=False):
         work, cfg, save, run = self.work, self.cfg, self.save, self.run
         for name in ("plans", "candidates"):
             (work / name).mkdir(mode=0o700)
@@ -54,28 +54,30 @@ class DeliveryFixture:
             identity = doctor["identity"]
             return {"runner_id": identity["runner_id"], "boot_id": identity["boot_id"],
                     "journal_id": doctor["journal_id"], "capacity_sha256": cfg["capacity_sha256"]}
-        self.config = save(work / "delivery.json", {"schema_version": 1, "candidate_root": str(work / "candidates"),
+        config = {"schema_version": 1, "candidate_root": str(work / "candidates"),
                             "plans_root": str(work / "plans"), "native_worker": cfg, "verifier_worker": ver,
                             "native_target": target(json.loads((work / "doctor.json").read_text())),
-                            "verifier_target": target(json.loads(run(worker, "doctor", "--config", ver_file)))})
+                            "verifier_target": target(json.loads(run(worker, "doctor", "--config", ver_file)))}
         self.endpoint = f"127.0.0.1:{self.port}"
-        logs = (self.forensic / "temporal.log").open("wb")
-        self.logs = [logs]
-        self.temporal = subprocess.Popen(["bash", str(self.repo / "scripts/start-temporal.sh"),
-                                          str(work / "temporal"), str(self.port)], env=self.environment, stdout=logs, stderr=logs)
-        self.daemons.append(self.temporal)
-        for i in range(40):
-            try:
-                run("temporal", "--address", self.endpoint, "operator", "namespace", "describe")
-                break
-            except subprocess.CalledProcessError:
-                time.sleep(0.25)
-        else:
-            raise RuntimeError("disposable Temporal never started")
-        run("temporal", "--address", self.endpoint, "operator", "namespace", "update", "--retention", "72h")
+        if start_temporal:
+            logs = (self.forensic / "temporal.log").open("wb")
+            self.logs = [logs]
+            self.temporal = subprocess.Popen(["bash", str(self.repo / "scripts/start-temporal.sh"),
+                                              str(work / "temporal"), str(self.port)], env=self.environment, stdout=logs, stderr=logs)
+            self.daemons.append(self.temporal)
+            for i in range(40):
+                try:
+                    run("temporal", "--address", self.endpoint, "operator", "namespace", "describe")
+                    break
+                except subprocess.CalledProcessError:
+                    time.sleep(0.25)
+            else:
+                raise RuntimeError("disposable Temporal never started")
+            run("temporal", "--address", self.endpoint, "operator", "namespace", "update", "--retention", "72h")
         fixtures = work / "targets"
-        run(self.bin, "fixture", "--dir", fixtures, "--port", str(self.port), "--object-format", "sha256")
-        old = json.loads((fixtures / "enrollment-a.json").read_text())
+        run(self.bin, "fixture", "--dir", fixtures, "--port", str(self.port),
+            "--object-format", "sha256", "--project-mode", project_mode)
+        old = json.loads((fixtures / f"enrollment-{target_name}.json").read_text())
         target = Path(old["repository_path"])
         (target / "percent.py").write_text("def clamp_percent(value):\n    return value\n")
         (target / "check.py").write_text('print("candidate check: passed")\n')
@@ -85,17 +87,25 @@ class DeliveryFixture:
         base = self.git("-C", target, "rev-parse", "HEAD").decode().strip()
         self.target = target
         self.base = base
-        peer = json.loads((fixtures / "enrollment-b.json").read_text())
+        peer_name = "b" if target_name == "a" else "a"
+        peer = json.loads((fixtures / f"enrollment-{peer_name}.json").read_text())
         self.peer = Path(peer["repository_path"])
         self.peer_base = peer["base_revision"]
-        scope = {"project_id": "project-test", "repository_id": "project", "source_id": "fixture"}
-        old.update(scope=scope, base_revision=base)
+        scope = old["scope"]
+        old["base_revision"] = base
         original = save(work / "ordinary-enrollment.json", old)
+        self.config = save(work / "delivery.json", {**config, "source_enrollment": old})
+        foreign = save(work / "same-named-foreign.json", {**old, "repository_path": str(self.peer)})
+        rejected = subprocess.run([work / "factoryd", "--enrollment", foreign, "--delivery-config", self.config,
+                                   "--bind-delivery"], env=self.environment, capture_output=True, timeout=12)
+        assert rejected.returncode == 1 and not rejected.stdout and b"reviewed enrollment" in rejected.stderr
         self.enrollment = work / "delivery-enrollment.json"
         self.enrollment.write_bytes(run(work / "factoryd", "--enrollment", original, "--delivery-config", self.config, "--bind-delivery"))
-        m = json.loads((fixtures / "manifest-a.json").read_text())
-        m.update(scope=scope, base_revision=base, delay_seconds=0, deliver_candidate=True, require_clarification=True,
+        m = json.loads((fixtures / f"manifest-{target_name}.json").read_text())
+        m.update(scope=scope, base_revision=base, delay_seconds=0, deliver_candidate=True,
                  message="Clamp integer percentages to the inclusive public range 0 to 100.")
+        if require_clarification:
+            m["require_clarification"] = True
         self.manifest = save(work / "manifest.json", m)
         self.receipt = work / "receipt.json"
         self.socket = work / "owner.sock"
@@ -141,7 +151,8 @@ class DeliveryFixture:
             time.sleep(0.2)
         raise RuntimeError(f"delivery did not reach {state}/{stage}/{attempt}: {recent}")
 
-    def decide(self, p, action, *, note="", identity=None, expected_error=False, change_digest=False, wrong_candidate=False):
+    def decide(self, p, action, *, note="", identity=None, expected_error=False, change_digest=False,
+               wrong_candidate=False, foreign_receipt=None):
         call, receipt = p["call"], p["receipt"]
         value = {"decision_id": identity or action, "action": action, "run": call["run"],
                  "request_sha256": call["request_sha256"], "candidate_revision": receipt["candidate_revision"],
@@ -150,13 +161,18 @@ class DeliveryFixture:
             value["findings_sha256"] = digest(b"an earlier version of these findings")
         if wrong_candidate:
             value["candidate_revision"] = self.base
+        if foreign_receipt is not None:
+            value["candidate_revision"] = foreign_receipt["candidate_revision"]
+            value["evidence_sha256"] = foreign_receipt["evidence_sha256"]
         review = self.save(self.work / "operator-review.json", {"decision": value, "findings": note})
         args = ("operator", action, "--socket", self.socket, "--manifest", self.manifest,
                 "--run-id", call["run"]["run_id"], "--review", review)
         try:
             self.run(self.bin, *args)
-        except subprocess.CalledProcessError:
+        except subprocess.CalledProcessError as error:
             assert expected_error, action
+            if foreign_receipt is not None:
+                assert json.loads(error.stderr.splitlines()[-1])["code"] == "conflict", error.stderr
         else:
             assert not expected_error, action
         if not expected_error:
@@ -229,7 +245,7 @@ class DeliveryFixture:
             assert self.git("-C", repo, "rev-parse", "HEAD").decode().strip() == original
             assert self.git("-C", repo, "status", "--porcelain") == b""
 
-    def verify_owner_records(self):
+    def verify_owner_records(self, attempts):
         records = {}
         for path in self.evidence.glob("*/review-*/evidence.json"):
             info = path.stat()
@@ -244,22 +260,25 @@ class DeliveryFixture:
             assert identity not in records and digest(review["findings"].encode()) == decision["findings_sha256"]
             records[identity] = review
         assert all(records[identity]["findings"] == note for identity, note in self.notes.items())
-        assert {"request-changes", "approve"} == set(self.notes)
+        assert set(self.notes) == ({"request-changes", "approve"} if attempts == 2 else {"approve"})
         assert {"missing-findings", "findings-changed"}.isdisjoint(records)
         notes = [r["findings"].encode() for r in records.values()]
         accepted = [records[identity]["decision"]["findings_sha256"].encode() for identity in self.notes]
 
-        clarification, note, _ = self.clarification
         owner_files = list(self.evidence.glob("*/clarification-*/evidence.json"))
-        assert len(owner_files) == 1
-        info = owner_files[0].stat()
-        assert info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == 0o600
-        body = owner_files[0].read_bytes()
-        record = json.loads(body)
-        assert record["owner_uid"] == clarification["owner_uid"] and record["submission"]["notes"] == note
-        assert digest(body) == clarification["record_sha256"] and record["question"] == clarification["question"]
-        notes.append(note.encode())
-        accepted.append(clarification["reply"]["notes_sha256"].encode())
+        if self.clarification is not None:
+            clarification, note, _ = self.clarification
+            assert len(owner_files) == 1
+            info = owner_files[0].stat()
+            assert info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == 0o600
+            body = owner_files[0].read_bytes()
+            record = json.loads(body)
+            assert record["owner_uid"] == clarification["owner_uid"] and record["submission"]["notes"] == note
+            assert digest(body) == clarification["record_sha256"] and record["question"] == clarification["question"]
+            notes.append(note.encode())
+            accepted.append(clarification["reply"]["notes_sha256"].encode())
+        else:
+            assert not owner_files
         run = self.admitted["run"]
         history = self.run("temporal", "--address", self.endpoint, "workflow", "show",
                            "--workflow-id", run["workflow_id"], "--run-id", run["run_id"], "--output", "json")
@@ -283,7 +302,7 @@ class DeliveryFixture:
         assert all(any(sha in value for value in payloads) for sha in accepted)
         assert all(not any(note in value for value in payloads) for note in notes)
         checked = 0
-        for receipt_path in (self.work / "journal").glob("*/receipt.json"):
+        for receipt_path in Path(self.cfg["state_root"]).glob("*/receipt.json"):
             receipt = json.loads(receipt_path.read_text())
             if receipt["ref"]["run"] != run:
                 continue
@@ -296,30 +315,34 @@ class DeliveryFixture:
                 assert all(note not in contents for note in notes)
                 assert all(sha not in contents for sha in accepted)
             checked += 1
-        assert checked == 4
+        assert checked == 2 * attempts
         return {"owner_uid_matches": True, "distinct_accepted_records": len(self.notes),
                 "notes_in_private_evidence": True, "workflow_records_only_findings_digests": True,
                 "guest_records_exclude_review_notes_and_hashes": True, "stopped_worker_readbacks": checked}
 
     def finish(self, p, pool):
+        attempts = p["call"]["attempt"]
         self.inspect_bundle(p["receipt"]["review_input"])
         self.decide(p, "approve", note="Synthetic fixture review: the restored candidate changes only percent.py, has the expected parent, and carries fresh passing isolated verification.")
-        final = self.await_status("SUCCEEDED", "handoff", 2)
+        final = self.await_status("SUCCEEDED", "handoff", attempts)
         retry = self.invoke("submit")
         assert retry["state"] == "SUCCEEDED" and retry["delivery"] == final
         exported = self.invoke("evidence")
         assert exported["delivery"] == final and exported["run"] == self.admitted["run"]
         assert exported["delivery"]["receipt"]["review_input"] == p["receipt"]["review_input"]
-        assert exported["delivery"]["clarifications"] == [self.clarification[0]]
-        saved, note, action = self.clarification
-        replay = self.save(self.work / "reply-after-handoff.json", {"reply": action, "notes": note})
-        confirmed = json.loads(self.run(self.bin, "operator", "clarify", "--socket", self.socket, "--manifest", self.manifest,
-                                        "--run-id", final["call"]["run"]["run_id"], "--reply", replay))
-        assert confirmed["delivery"] == final and confirmed["delivery"]["clarifications"] == [saved]
+        if self.clarification is not None:
+            saved, note, action = self.clarification
+            assert exported["delivery"]["clarifications"] == [saved]
+            replay = self.save(self.work / "reply-after-handoff.json", {"reply": action, "notes": note})
+            confirmed = json.loads(self.run(self.bin, "operator", "clarify", "--socket", self.socket, "--manifest", self.manifest,
+                                            "--run-id", final["call"]["run"]["run_id"], "--reply", replay))
+            assert confirmed["delivery"] == final and confirmed["delivery"]["clarifications"] == [saved]
+        else:
+            assert "clarifications" not in exported["delivery"]
         assert len(pool["reservations"]) == 2
-        owner = self.verify_owner_records()
+        owner = self.verify_owner_records(attempts)
         return {"admitted": self.admitted, "stages": self.statuses, "decisions": self.decisions, "handoff": exported,
-                "review_authority": "authenticated-local-owner-simulated-by-fixture", "owner_evidence": owner, "independent_restore": True, "synthetic_reservations": 2,
+                "review_authority": "authenticated-local-owner-simulated-by-fixture", "owner_evidence": owner, "independent_restore": True, "synthetic_reservations": attempts,
                 "enrolled_source_unchanged": True, "unenrolled_peer_unchanged": True}
 
     def close(self):
@@ -343,6 +366,11 @@ class DeliveryFixture:
                "attempt_id": "two" if repair else "one", "launch_id": "clamp"}
         config = json.loads((profile / "config.json").read_text())
         config["profile"]["launch"] = ref
+        previous_subject = config["context"]["subject"]
+        config["context"]["subject"] = ref["scope"]
+        for pin in config["context"]["repositories"]:
+            if pin["scope"] == previous_subject:
+                pin["scope"] = ref["scope"]
         self.save(profile / "config.json", config)
         receipt = json.loads(self.run(self.bin, "profile", "--config", profile / "config.json",
                                      "--request", profile / "request.json", "--out", profile / "out"))
@@ -367,10 +395,29 @@ class DeliveryFixture:
                     raise
                 time.sleep(0.25)
 
+    def check_foreign_verifier(self, other):
+        request = None
+        for path in Path(self.cfg["state_root"]).glob("*/intent.json"):
+            launch = json.loads(path.read_text())["request"]
+            if launch["ref"]["run"] == self.admitted["run"] and "verification" in launch:
+                assert request is None
+                request = self.save(self.work / "scoped-verifier-request.json", launch)
+        assert request is not None
+        args = (self.work / "factory-worker", "inspect", "--config", self.work / "verifier.json",
+                "--request", request, "--candidate-root", self.work / "candidates", "--candidate-enrollment")
+        permitted = json.loads(self.run(*args, self.enrollment))
+        assert permitted["binding"]["launch"]["run"] == self.admitted["run"]
+        try:
+            self.run(*args, other.enrollment)
+        except subprocess.CalledProcessError as error:
+            assert json.loads(error.stderr.splitlines()[-1])["code"] == "conflict", error.stderr
+        else:
+            raise AssertionError("foreign candidate enrollment reused a passing verifier input")
+
     def exercise(self, builder, read_pool, guest):
         self.guest = guest
         try:
-            results = [builder(self.start())]
+            results = [builder(self.start(require_clarification=True))]
             failed = self.await_status("WAITING_DECISION", "verify", 1)
             assert failed["receipt"]["outcome"] == "rejected"
             self.statuses.append(failed)
@@ -398,3 +445,48 @@ class DeliveryFixture:
             return results, self.finish(review, read_pool())
         finally:
             self.close()
+
+
+def exercise_pair(repo, work, config, port, save, run, builder, read_pool, guest, project_mode):
+    # Two separately reviewed source enrollments and owner sockets share the
+    # same real Temporal database, runner, capacity pool and gateway.
+    sibling = work / "peer"
+    sibling.mkdir(mode=0o700)
+    for binary in ("factory", "factoryd", "factory-worker", "factory-spend-authz", "doctor.json"):
+        (sibling / binary).symlink_to(work / binary)
+    # Both launches measure the same reviewed gateway configuration bytes.
+    for artifact in ("route.yaml", "issuer.pem", "gateway.log"):
+        (sibling / artifact).symlink_to(work / artifact)
+    primary = DeliveryFixture(repo, work, config, port, save, run)
+    peer = DeliveryFixture(repo, sibling, config, port, save, run)
+    primary.guest = peer.guest = guest
+    try:
+        a = primary.start(project_mode=project_mode)
+        b = peer.start(target_name="b", project_mode=project_mode, start_temporal=False)
+        scopes = [flow.admitted["scope"] for flow in (primary, peer)]
+        assert scopes[0]["repository_id"] != scopes[1]["repository_id"]
+        assert (scopes[0]["project_id"] == scopes[1]["project_id"]) == (project_mode == "shared")
+        for key in ("task_id", "submission_id"):
+            assert primary.admitted[key] == peer.admitted[key]
+        assert primary.admitted["run"] != peer.admitted["run"]
+        built_a = builder(primary, a)
+        built_b = builder(peer, b, foreign_review=built_a["review"])
+        assert built_b["foreign_effect_refused"]
+        review_a = primary.await_status("WAITING_DECISION", "review-input", 1)
+        review_b = peer.await_status("WAITING_DECISION", "review-input", 1)
+        assert review_a["receipt"]["evidence_sha256"] != review_b["receipt"]["evidence_sha256"]
+        path_a, path_b = (review["receipt"]["review_input"]["file"] for review in (review_a, review_b))
+        assert path_a == path_b == "percent.py"
+        for flow, own, other, foreign in ((primary, review_a, peer, review_b), (peer, review_b, primary, review_a)):
+            flow.check_foreign_verifier(other)
+            flow.decide(own, "approve", expected_error=True, identity="foreign-review",
+                        note="Synthetic cross-repository check with the peer's actual verifier evidence.",
+                        foreign_receipt=foreign["receipt"])
+            assert flow.await_status("WAITING_DECISION", "review-input", 1) == own
+        final_a = primary.finish(review_a, read_pool())
+        final_b = peer.finish(review_b, read_pool())
+        final_a["foreign_verifier_refused"] = final_b["foreign_verifier_refused"] = True
+        return [built_a, built_b], {"project_mode": project_mode, "enrollments": [final_a, final_b]}
+    finally:
+        peer.close()
+        primary.close()
