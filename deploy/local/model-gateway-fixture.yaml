@@ -1,5 +1,8 @@
 # Rendered by scripts/check-model-gateway.py for the synthetic fixture.
 config:
+  logging:
+    format: json
+    level: info
   adminAddr: "127.0.0.1:ADMIN_PORT"
   statsAddr: "127.0.0.1:STATS_PORT"
   readinessAddr: "127.0.0.1:READY_PORT"
@@ -39,6 +42,9 @@ routes:
           path: '"/permit" + request.pathAndQuery'
     backendAuth:
       key: dummy-upstream-only
+    transformations:
+      request:
+        replace: '{"content-type":"application/json","accept":"text/event-stream"}'
     retry:
       attempts: 0
       codes: []
@@ -47,3 +53,5 @@ routes:
         /v1/responses: responses
       overrides:
         max_output_tokens: 64
+        service_tier: default
+        store: false

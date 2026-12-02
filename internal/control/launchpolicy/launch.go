@@ -47,15 +47,19 @@ func Inspect(request contracts.LaunchRequest, manifest profiles.Manifest, identi
 		manifest.Launch != request.Ref || manifest.Digest != request.Prepared.ManifestSHA256 ||
 		manifest.SubjectRevision != request.Prepared.SubjectRevision || manifest.MCPRoute != profiles.MCPDisabled ||
 		identity.RunnerID != request.RunnerID || identity.BootID != request.BootID ||
-		identity.NativeProfileSHA256 != lima.NativeProfileSHA256() || request.ProfileSHA256 != identity.NativeProfileSHA256 {
+		identity.NativeProfileSHA256 != lima.NativeProfileFor(identity.SyntheticGateway) || request.ProfileSHA256 != identity.NativeProfileSHA256 {
 		return policy.Facts{}, contracts.Reject(contracts.CodeConflict, "managed request differs from the verified profile, policy or runner")
 	}
 
 	// This is the effective fixed recipe selected above. The native profile's
 	// declared HTTPS provider and the role's write intent confer no authority.
+	effect := policy.FixtureEffect()
+	if identity.SyntheticGateway {
+		effect = policy.SyntheticGatewayEffect()
+	}
 	return policy.Facts{
 		SchemaVersion: policy.Version, Deadline: request.Deadline, ObservedAt: now,
-		OutputLimit: request.OutputLimit, Effect: policy.FixtureEffect(),
+		OutputLimit: request.OutputLimit, Effect: effect,
 		Binding: policy.Binding{
 			Launch: manifest.Launch, BaseRevision: manifest.SubjectRevision, Role: manifest.Role,
 			ManifestSHA256: manifest.Digest, ContextSHA256: manifest.ContextSHA256,

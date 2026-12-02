@@ -44,9 +44,18 @@ type Grant struct {
 }
 
 func (g Grant) validate() error {
+	if err := g.validateTerms(); err != nil {
+		return err
+	}
+	if !contracts.IsDigest(g.RequestSHA256) || g.RequestBytes < 1 || g.RequestBytes > maxRequest {
+		return errors.New("invalid reviewed request fingerprint")
+	}
+	return nil
+}
+
+func (g Grant) validateTerms() error {
 	if g.SchemaVersion != version || !g.Pool.valid() || g.Launch.Validate() != nil || g.Route != route ||
-		!validModel(g.Model) || !contracts.IsDigest(g.CredentialSHA256) || !contracts.IsDigest(g.RequestSHA256) ||
-		!contracts.IsDigest(g.PricingBasisSHA256) || g.RequestBytes < 1 || g.RequestBytes > maxRequest ||
+		!validModel(g.Model) || !contracts.IsDigest(g.CredentialSHA256) || !contracts.IsDigest(g.PricingBasisSHA256) ||
 		g.WorstCaseMicroUSD < 1 || g.WorstCaseMicroUSD > g.Pool.LimitMicroUSD ||
 		g.NotBefore.Location() != time.UTC || g.ExpiresAt.Location() != time.UTC || g.NotBefore.IsZero() ||
 		!g.NotBefore.Before(g.ExpiresAt) || g.ExpiresAt.Sub(g.NotBefore) > contracts.MaxLaunchWindow {
@@ -69,15 +78,22 @@ func validModel(s string) bool {
 
 func LoadGrant(path string) (Grant, error) {
 	var grant Grant
-	file, err := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
-	if err != nil {
-		return grant, errors.New("cannot open reviewed spend grant")
-	}
-	defer file.Close()
-	if err := decodePrivate(file, &grant); err != nil {
-		return Grant{}, errors.New("reviewed spend grant must be private and valid")
+	if err := loadPrivate(path, &grant); err != nil {
+		return Grant{}, err
 	}
 	return grant, grant.validate()
+}
+
+func loadPrivate(path string, value any) error {
+	file, err := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return errors.New("cannot open reviewed spend configuration")
+	}
+	defer file.Close()
+	if err := decodePrivate(file, value); err != nil {
+		return errors.New("reviewed spend configuration must be private and valid")
+	}
+	return nil
 }
 
 // NewAuthorizer checks the existing pool before listening. Every subsequent
@@ -111,8 +127,7 @@ type authorizer struct {
 func (a *authorizer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	grant := a.grant
-	if r.Method != http.MethodPost || r.RequestURI != callback || r.URL.Path != callback ||
-		!validContentHeaders(r) || !matchesCredential(r.Header.Values("Authorization"), grant.CredentialSHA256) ||
+	if !validCallback(r, grant.CredentialSHA256) ||
 		(r.ContentLength >= 0 && r.ContentLength != int64(grant.RequestBytes)) {
 		w.WriteHeader(http.StatusForbidden)
 		return
@@ -124,7 +139,11 @@ func (a *authorizer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, stop := context.WithTimeout(r.Context(), reservationTimeout)
 	defer stop()
-	err = grant.reserve(ctx, a.path, time.Now, a.launchDigest, a.grantDigest)
+	err = grant.reserve(ctx, a.path, time.Now, a.launchDigest, a.grantDigest, nil)
+	writeDecision(w, ctx, err, "")
+}
+
+func writeDecision(w http.ResponseWriter, ctx context.Context, err error, dispatchID string) {
 	switch {
 	case errors.Is(err, ErrExhausted):
 		w.WriteHeader(http.StatusTooManyRequests)
@@ -133,6 +152,9 @@ func (a *authorizer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case err != nil || ctx.Err() != nil:
 		w.WriteHeader(http.StatusServiceUnavailable)
 	default:
+		if dispatchID != "" {
+			w.Header().Set("X-Factory-Dispatch-Id", dispatchID)
+		}
 		w.WriteHeader(http.StatusNoContent)
 	}
 }
@@ -170,6 +192,12 @@ func matchesModel(body []byte, model string) bool {
 	}
 	_, err = dec.Token()
 	return found && errors.Is(err, io.EOF)
+}
+
+func validCallback(r *http.Request, credential string) bool {
+	return r.Method == http.MethodPost && r.RequestURI == callback && r.URL.Path == callback &&
+		len(r.Header.Values("X-Client-Request-Id")) == 0 && len(r.Header.Values("X-Factory-Dispatch-Id")) == 0 &&
+		validContentHeaders(r) && matchesCredential(r.Header.Values("Authorization"), credential)
 }
 
 func validContentHeaders(r *http.Request) bool {

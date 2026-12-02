@@ -27,8 +27,55 @@ The operator binds the launch identity, bearer digest, request size and digest, 
 
 The pilot has no settlement command. Missing or corrupt state stops authorization. Restoring an older, internally valid ledger can hide later reservations. Keep a restored pool offline until independent records account for all dispatches. Opening a new pool is a separate budget allocation.
 
+## Review the exact pending callback
+
+The keyless pending mode waits for the original HTTP authorization callback while a trusted local reviewer inspects its raw bytes. Use an owner-only enrollment file with `host_route_sha256` and `terms`. Choose a free loopback port for the authorization callback and set it in the reviewed gateway configuration. Set the first value to the SHA-256 of those measured configuration bytes. Supply the same trusted fields as a reviewed spend grant in `terms`, leaving `request_sha256` and `request_bytes` unset. The enrolled launch, model, token digest, price basis, ceiling and validity window remain fixed. The reviewer supplies only the exact pending request identity.
+
+```bash
+review_dir=$(mktemp -d /tmp/factory-review.XXXXXXXX)
+chmod 700 "$review_dir"
+factory-spend-authz serve-pending --state "$pool_dir" \
+  --enrollment "$enrollment" --review-dir "$review_dir" --listen "$callback_address"
+```
+
+Verify the printed loopback address matches the callback address in the measured gateway configuration. The same process prints a private Unix socket path under `review_dir`. A trusted local reviewer can read `GET /pending` on that socket. The response contains `request` and the exact `body_base64` bytes. Review the bytes against the enrolled route and cost basis, check their digest, and send the unchanged `request` object to `POST /approve` with `Content-Type: application/json`. Approval binds the route digest, launch, callback ID, exact body hash, size and deadline. A successful POST means the decision was accepted. Only the original callback can reserve and receive the gateway permit.
+
+The total callback window is 1.2 seconds, further limited by the request context and enrollment expiry. The ledger checks both deadlines before and after the durable write. If persistence crosses a deadline, the reservation stays held and the request is denied. This suits a bounded automatic reviewer working under owner authority. Test any longer interactive design separately. The socket grants review authority to processes running as its host owner. Use a trusted host account and keep both the socket and its directory outside worker mounts. The route digest binds the operator's measured configuration. Deploy that exact pinned configuration with the verified gateway as the only caller.
+
+Scope and bearer fences survive restart and count toward a limit of 48 pending records per pool. The ledger stores hashes and outstanding reservations. Raw bytes are available on the owner socket only while awaiting a decision. The authorizer drops its reference when the callback returns. Close the process to remove its socket. After a crash, remove only its stale socket after verifying the original process has stopped. Preserve the ledger and its fences. Drain the pool before upgrading and run one compatible authorizer version across it. Do not reclaim a fence or reservation to retry an expired or uncertain callback.
+
 ## Limits observed with this pin
 
 Additional local checks showed that a one-request in-memory bucket denied a second call and reopened on gateway restart. A 10-token bucket let the first mock response report 26 total tokens, then blocked the next call. The outbound token override limits the requested output. A mock response reporting 65 output tokens still reached the client. Agentgateway's database-backed virtual-key budgets also account after a response and can miss usage the provider does not report. [Rate limits](https://agentgateway.dev/docs/standalone/latest/documentation/configuration/resiliency/rate-limits/) · [Budget and spend limits](https://agentgateway.dev/docs/standalone/latest/documentation/llm/cost-controls/budget-limits/)
 
+The hosted check also verifies that a sparse, data-only HTTP 200 stream can report token counts without a returned model in gateway telemetry. The supervised check uses typed Responses events and requires the observed model and token counts independently. Leave missing fields unknown.
+
 Durable per-run spend accounting belongs to the controller's pre-dispatch reservation. The gateway supplies the fail-closed HTTP authorization hook and native transport. Real provider authentication, the provider's output-limit contract, billed usage, native harness compatibility, and deployment of the trusted authorization boundary need separate evidence. Follow [F22](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/28).
+
+## Exercise the supervised synthetic transport
+
+Use Python 3.11 or later and prepare a dedicated [Lima worker fixture](worker-fixture.md) with pinned Codex. Use a private Lima home under the host's temporary directory. Start that instance before running the check and stop it after inspecting the receipt. The check builds temporary factory binaries and uses the pinned Agentgateway asset above. With Go dependencies already cached, run:
+
+```sh
+python3 -I scripts/check-supervised-gateway.py /absolute/disposable/lima /absolute/agentgateway
+```
+
+The integration check builds the shipped worker and sets the trusted `synthetic_gateway` option. The option selects a different native profile and runner identity. It requires a prepared profile and a managed grant for the measured synthetic host route. The default mode serves its response inside the guest. To upgrade recipes, drain or reconcile existing launches with their original worker binary and configuration. Inspect the new profile and policy digests before approving a fresh launch.
+
+The Codex process has a private network namespace and one launch-specific dummy credential. Its companion connects to the stock gateway over a host-provisioned SSH Unix forward at a fixed socket. The host owns the synthetic upstream and injects a separate dummy credential. The gateway sends only fixed content headers plus the required transport headers and provider authorization. It fixes `max_output_tokens` to 64, `service_tier` to `default`, and `store` to `false`. The check disables gateway management listeners, verifies the worker cannot traverse the relay directory, and removes the relay and launch token files after the exercises.
+
+Each launch starts a fresh Go pending authorizer against one shared synthetic pool. The owner's Unix reviewer checks the exact raw callback against the reviewed fixture and launch before approving it. The callback binds the measured stock gateway configuration and fixed synthetic pricing envelope. The gateway sandbox and upstream both stay on loopback. This profile is for synthetic generation only.
+
+The receipt distinguishes a completed synthetic result, denied launch credential, synthetic upstream 503 and exhausted pool. Completion and the single 503 dispatch each consume one reservation. A wrong credential produces no callback for the owner and consumes no reservation. A distinct launch after authorizer restarts reaches the exhausted pool and sends zero upstream requests. The check restarts the first authorizer and proves exact and modified HTTP replays cannot reopen its approval. The worker's exact retries return the stored terminal receipt. The check retains hashes, route status and counts in its output and leaves raw input in memory.
+
+The receipt labels the compiled native model route separately from the selected synthetic host-gateway effect and measured host configuration digest. The route substitutes the synthetic loopback endpoint only in this reviewed fixture. It grants no authority to use or configure a live route.
+
+On a successful durable authorization, the Go authorizer emits the callback identity. Agentgateway projects that trusted identity to the synthetic upstream as `X-Client-Request-Id` and denies callers that supply their own correlation IDs. The receipt correlates the dispatch with the separately returned synthetic `X-Request-Id`. It records the model and usage observed on the completed stream and leaves usage absent on the upstream 503. The synthetic upstream returns a distinct fixed model label so the check can verify that the observed label came from the stream. The check verifies that its raw request and credentials stay out of gateway access logs. These observations carry no billing, settlement or administrative authority.
+
+### Exercise cancellation during control loss
+
+Run the same check with `--recovery`. The synthetic upstream holds an accepted request, and a test transport drops only observation and stop calls for that launch. Fresh worker CLI processes record an unconfirmed cancellation, reattach to the same worker and companion, and deny the waiting request in the one-slot journal. Restoring control verifies both units and cgroups are gone, the start fence is set, and the unit's scoped credential is absent. The waiting request can then start. The fixture deletes its own staged dummy token. Replaying the consumed credential and request through the gateway cannot forward again, and the reservation remains booked. A subsequent native launch with a fresh dummy credential can still complete.
+
+This drill covers control loss, a known accepted synthetic dispatch, and ordinary process cleanup in the selected runner. Provider credential revocation, cancellation before first dispatch, detached processes outside the verified cgroups, and persistent restore still require separate evidence.
+
+Provider access, live usage and production gateway deployment need separate qualification. Follow [F22](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/28).

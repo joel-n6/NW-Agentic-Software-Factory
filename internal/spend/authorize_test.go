@@ -192,7 +192,7 @@ func TestExpiryDuringDurableWriteRetainsReservation(t *testing.T) {
 		observed = g.ExpiresAt
 		return current
 	}
-	if err := g.reserve(t.Context(), root, now, launch, grant); !errors.Is(err, ErrUnavailable) {
+	if err := g.reserve(t.Context(), root, now, launch, grant, nil); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("expiry during persistence returned %v", err)
 	}
 	if got := check(newTestAuthorizer(t, root, g), request(t.Context(), key, syntheticBody)); got != http.StatusConflict {

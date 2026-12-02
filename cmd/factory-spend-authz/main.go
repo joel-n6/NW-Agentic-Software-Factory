@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -29,7 +30,7 @@ func main() {
 
 func run(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: factory-spend-authz <init|serve> --state DIRECTORY [options]")
+		return errors.New("usage: factory-spend-authz <init|serve|serve-pending> --state DIRECTORY [options]")
 	}
 	action := args[0]
 	fs := flag.NewFlagSet(action, flag.ContinueOnError)
@@ -51,47 +52,103 @@ func run(ctx context.Context, args []string) error {
 		if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 || *state == "" || *config == "" {
 			return errors.New("supply the private state and grant")
 		}
-		return serve(ctx, *state, *config, *address)
+		grant, err := spend.LoadGrant(*config)
+		if err != nil {
+			return err
+		}
+		handler, err := spend.NewAuthorizer(ctx, *state, grant)
+		if err != nil {
+			return err
+		}
+		return serve(ctx, *address, handler, "", nil)
+	case "serve-pending":
+		config := fs.String("enrollment", "", "Private reviewed launch terms and host route digest")
+		address := fs.String("listen", "127.0.0.1:0", "IPv4 loopback listen address")
+		reviewDir := fs.String("review-dir", "", "Private owner directory for review.sock")
+		if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 || *state == "" || *config == "" || *reviewDir == "" {
+			return errors.New("supply the private state, enrollment, and review directory")
+		}
+		enrollment, err := spend.LoadPendingEnrollment(*config)
+		if err != nil {
+			return err
+		}
+		handler, err := spend.NewPendingAuthorizer(ctx, *state, enrollment, spend.ReviewWindow)
+		if err != nil {
+			return err
+		}
+		return serve(ctx, *address, handler, *reviewDir, handler.ReviewHandler())
 	default:
 		return errors.New("unknown spend authorization command")
 	}
 }
 
-func serve(ctx context.Context, state, config, address string) error {
+func serve(ctx context.Context, address string, handler http.Handler, reviewDir string, reviewHandler http.Handler) error {
 	host, _, err := net.SplitHostPort(address)
 	if err != nil || host != "127.0.0.1" {
 		return errors.New("the authorizer listener must use 127.0.0.1")
-	}
-	grant, err := spend.LoadGrant(config)
-	if err != nil {
-		return err
-	}
-	handler, err := spend.NewAuthorizer(ctx, state, grant)
-	if err != nil {
-		return err
 	}
 	listener, err := net.Listen("tcp4", address)
 	if err != nil {
 		return errors.New("cannot bind loopback authorizer")
 	}
 	defer listener.Close()
-	server := &http.Server{Handler: handler, ReadHeaderTimeout: 500 * time.Millisecond, ReadTimeout: time.Second,
-		WriteTimeout: 2 * time.Second, IdleTimeout: time.Second, MaxHeaderBytes: 8192}
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	server := newServer(ctx, handler)
+	results := make(chan error, 2)
+	var reviewPath string
+	if reviewHandler != nil {
+		review, path, err := listenReview(reviewDir)
+		if err != nil {
+			return err
+		}
+		defer review.Close()
+		reviewPath = path
+		reviewServer := newServer(ctx, reviewHandler)
+		defer reviewServer.Close()
+		go func() { results <- reviewServer.Serve(review) }()
+	}
 	if err := json.NewEncoder(os.Stdout).Encode(struct {
 		Address string `json:"address"`
-	}{listener.Addr().String()}); err != nil {
+		Review  string `json:"review_socket,omitempty"`
+	}{listener.Addr().String(), reviewPath}); err != nil {
 		return err
 	}
-	go func() {
-		<-ctx.Done()
-		shutdown, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		if err := server.Shutdown(shutdown); err != nil {
-			_ = server.Close()
-		}
-	}()
-	if err := server.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
-		return errors.New("loopback authorizer stopped unexpectedly")
+
+	go func() { results <- server.Serve(listener) }()
+	defer server.Close()
+	select {
+	case <-ctx.Done():
+		return nil
+	case <-results:
+		return errors.New("local authorizer listener stopped unexpectedly")
 	}
-	return nil
+}
+
+func newServer(ctx context.Context, handler http.Handler) *http.Server {
+	return &http.Server{Handler: handler, ReadHeaderTimeout: 500 * time.Millisecond, ReadTimeout: time.Second,
+		WriteTimeout: 2 * time.Second, IdleTimeout: time.Second, MaxHeaderBytes: 8192,
+		BaseContext: func(net.Listener) context.Context { return ctx }}
+}
+
+func listenReview(directory string) (*net.UnixListener, string, error) {
+	info, err := os.Lstat(directory)
+	if !filepath.IsAbs(directory) || err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+		return nil, "", errors.New("review requires an absolute private directory with mode 0700")
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || stat.Uid != uint32(os.Geteuid()) {
+		return nil, "", errors.New("review directory must be owned by the authorizer operator")
+	}
+	path := filepath.Join(directory, "review.sock")
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		return nil, "", errors.New("cannot bind private review socket")
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		listener.Close()
+		return nil, "", errors.New("cannot secure private review socket")
+	}
+	return listener, path, nil
 }

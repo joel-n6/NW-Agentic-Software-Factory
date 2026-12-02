@@ -15,6 +15,7 @@ type WorkerConfig struct {
 	LimaHome            string `json:"lima_home"`
 	Instance            string `json:"instance"`
 	NativeProfileSHA256 string `json:"native_profile_sha256,omitempty"`
+	SyntheticGateway    bool   `json:"synthetic_gateway,omitempty"`
 	CapacitySHA256      string `json:"capacity_sha256,omitempty"`
 }
 
@@ -30,7 +31,8 @@ func (c WorkerConfig) Validate() error {
 }
 
 func (c WorkerConfig) Runner() *Runner {
-	return &Runner{LimaPath: c.LimaPath, LimaHome: c.LimaHome, Instance: c.Instance, NativeProfileSHA256: c.NativeProfileSHA256}
+	return &Runner{LimaPath: c.LimaPath, LimaHome: c.LimaHome, Instance: c.Instance,
+		NativeProfileSHA256: c.NativeProfileSHA256, SyntheticGateway: c.SyntheticGateway}
 }
 
 func SeparateStateRoots(state, limaHome string) error {
