@@ -16,8 +16,9 @@ import (
 const clampBase = "def clamp_percent(value):\n    return value\n"
 
 type ClampProposal struct {
-	Receipt  contracts.LaunchReceipt
-	Artifact *candidate.ProposalArtifact
+	Receipt    contracts.LaunchReceipt
+	Artifact   *candidate.ProposalArtifact
+	NoDispatch *worker.NoDispatch
 }
 
 // ClampBuilder supplies supervised native results from the receiver-held
@@ -88,6 +89,13 @@ func (d ClampDelivery) build(ctx context.Context, step contracts.DeliveryStep, r
 	if err != nil {
 		return contracts.DeliveryStageResult{}, err
 	}
+	if p.NoDispatch != nil {
+		outcome := contracts.DeliveryRejected
+		if step.Action == contracts.DeliveryCancel {
+			outcome = contracts.DeliveryStopped
+		}
+		return stageResult(c, outcome, "", p.NoDispatch), nil
+	}
 	if p.Receipt.LeaseOccupied {
 		return stageResult(c, contracts.DeliveryPending, "", nil), nil
 	}
@@ -96,6 +104,23 @@ func (d ClampDelivery) build(ctx context.Context, step contracts.DeliveryStep, r
 	case p.Receipt.State == contracts.LaunchStopped:
 		outcome = contracts.DeliveryStopped
 	case p.Artifact != nil:
+		if c.Attempt == 2 {
+			previous := c
+			previous.Attempt = 1
+			prior, err := d.readProposal(ctx, c, deliveryLaunch(previous, "builder"))
+			if err != nil {
+				return contracts.DeliveryStageResult{}, err
+			}
+			// This route changes one fixed blob against the same pinned base.
+			// Commit IDs differ by launch even for byte-identical proposals.
+			if p.Artifact.SHA256 == prior.OutputSHA256 {
+				return stageResult(c, contracts.DeliveryRejected, "", struct {
+					Reason               string                  `json:"reason"`
+					PreviousOutputSHA256 string                  `json:"previous_output_sha256"`
+					Launch               contracts.LaunchReceipt `json:"launch"`
+				}{"unchanged_repair", prior.OutputSHA256, p.Receipt}), nil
+			}
+		}
 		outcome = contracts.DeliveryAccepted
 	}
 	return stageResult(c, outcome, "", p.Receipt), nil
@@ -183,6 +208,20 @@ func (d ClampDelivery) verify(ctx context.Context, step contracts.DeliveryStep, 
 		Verification: &check, PolicySHA256: policy.Digest(),
 	}
 	service := d.verifier()
+	if step.Action == contracts.DeliveryCancel || step.Action == contracts.DeliveryObserve && !time.Now().Before(c.Deadline) {
+		digest, _ := contracts.Digest(c)
+		proof, err := service.FenceNoDispatch(ctx, worker.NoDispatch{Ref: verifyRef, CallSHA256: digest, JournalID: target.JournalID})
+		if err != nil {
+			return contracts.DeliveryStageResult{}, err
+		}
+		if proof != nil {
+			outcome := contracts.DeliveryRejected
+			if step.Action == contracts.DeliveryCancel {
+				outcome = contracts.DeliveryStopped
+			}
+			return stageResult(c, outcome, c.Candidate, proof), nil
+		}
+	}
 	var r contracts.LaunchReceipt
 	switch step.Action {
 	case contracts.DeliveryStart:

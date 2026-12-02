@@ -39,13 +39,21 @@ type clampNative struct {
 }
 
 func (n clampNative) Proposal(ctx context.Context, call contracts.DeliveryCall, ref contracts.LaunchRef, action string) (ClampProposal, error) {
+	runner := n.config.Runner()
+	service := worker.Service{Root: n.config.StateRoot, Runner: runner, CapacitySHA256: n.target.CapacitySHA256}
+	if call.Stage == contracts.DeliveryBuild && (action == contracts.DeliveryCancel ||
+		action == contracts.DeliveryObserve && !time.Now().Before(call.Deadline)) {
+		digest, _ := contracts.Digest(call)
+		proof, err := service.FenceNoDispatch(ctx, worker.NoDispatch{Ref: ref, CallSHA256: digest, JournalID: n.target.JournalID})
+		if err != nil || proof != nil {
+			return ClampProposal{NoDispatch: proof}, err
+		}
+	}
 	plan, err := n.readPlan(ctx, call, ref, action == contracts.DeliveryStart)
 	if err != nil {
 		return ClampProposal{}, err
 	}
 	request := plan.Request
-	runner := n.config.Runner()
-	service := worker.Service{Root: n.config.StateRoot, Runner: runner, CapacitySHA256: n.target.CapacitySHA256}
 	var receipt contracts.LaunchReceipt
 	switch action {
 	case contracts.DeliveryStart:
@@ -100,6 +108,11 @@ func (n clampNative) Proposal(ctx context.Context, call contracts.DeliveryCall, 
 }
 
 func (n clampNative) readPlan(ctx context.Context, call contracts.DeliveryCall, ref contracts.LaunchRef, wait bool) (ClampNativePlan, error) {
+	if wait {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, call.Deadline)
+		defer cancel()
+	}
 	key, _ := contracts.Digest(ref)
 	filename := key + ".json"
 	var plan ClampNativePlan

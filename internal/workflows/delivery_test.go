@@ -2,6 +2,7 @@ package workflows_test
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"reflect"
 	"sync/atomic"
@@ -20,6 +21,7 @@ import (
 
 func TestDeliveryRetriesAndRepairsOnlyWithExactReviewAuthority(t *testing.T) {
 	env, in, store := deliveryTest(t)
+	registerActivity(env, in.Enrollment.EvidenceRoot, store)
 	var calls []contracts.DeliveryCall
 	var review *contracts.DeliveryReviewInput
 	env.RegisterActivityWithOptions(func(_ context.Context, step contracts.DeliveryStep) (contracts.DeliveryStageResult, error) {
@@ -193,7 +195,6 @@ func deliveryTest(t *testing.T) (*testsuite.TestWorkflowEnvironment, contracts.F
 	}
 	env := testEnvironment(e)
 	env.RegisterWorkflowWithOptions(workflows.Delivery, workflow.RegisterOptions{Name: workflows.DeliveryWorkflow})
-	registerActivity(env, e.EvidenceRoot, store)
 	return env, contracts.FixtureInput{Enrollment: e, Manifest: m, RequestDigest: digest}, store
 }
 
@@ -258,5 +259,72 @@ func TestDeliveryReconcilesUnknownWithoutStartingAReplacement(t *testing.T) {
 	if len(launches) != 3 || !reflect.DeepEqual(launches[0], launches[1]) || !reflect.DeepEqual(launches[0], launches[2]) ||
 		out.Progress.State != "STOPPED" || !out.Progress.CancellationRequested || out.Evidence != nil {
 		t.Fatalf("unconfirmed stage advanced: %+v; launches %d", out, len(launches))
+	}
+}
+
+func TestDeliveryFinalizationSurvivesLateCancelAndLostEvidenceReply(t *testing.T) {
+	env, in, store := deliveryTest(t)
+	var review *contracts.DeliveryReviewInput
+	env.RegisterActivityWithOptions(func(_ context.Context, step contracts.DeliveryStep) (contracts.DeliveryStageResult, error) {
+		call := step.Call
+		result := deliveryResult(call, contracts.DeliveryAccepted)
+		switch call.Stage {
+		case contracts.DeliveryReview:
+			review = result.Review
+		case contracts.DeliveryHandoff:
+			result.Review, result.Artifact, result.EvidenceSHA256 = review, &review.Bundle, call.Predecessor
+		}
+		return result, nil
+	}, activity.RegisterOptions{Name: workflows.DeliveryActivity})
+	var calls atomic.Int32
+	var persisted contracts.Artifact
+	env.RegisterActivityWithOptions(func(ctx context.Context, w contracts.EvidenceWrite) (contracts.Artifact, error) {
+		a, err := store.Write(ctx, w.Document)
+		if err != nil {
+			return a, err
+		}
+		if count := calls.Add(1); count <= 3 {
+			if count == 1 {
+				persisted = a
+			}
+			return contracts.Artifact{}, errors.New("simulated lost reply after durable publication")
+		}
+		if a != persisted {
+			return contracts.Artifact{}, errors.New("different artifact after reconciliation")
+		}
+		return a, nil
+	}, activity.RegisterOptions{Name: workflows.WriteEvidenceActivity})
+	signal := func(action string) {
+		t.Helper()
+		if err := env.SignalWorkflowByID(in.Manifest.WorkflowID(), workflows.DeliveryControlSignal,
+			contracts.DeliveryControl{RequestSHA256: in.RequestDigest, Action: action}); err != nil {
+			t.Error(err)
+		}
+	}
+	var approval decisionResult
+	env.RegisterDelayedCallback(func() {
+		p := readDeliveryProgress(t, env, in)
+		submitDeliveryDecision(t, env, in, "approve", deliveryDecision("confirm", contracts.DeliveryApprove, p), &approval)
+	}, 15*time.Second)
+	env.RegisterDelayedCallback(func() {
+		p := readDeliveryProgress(t, env, in)
+		if p.State != "FINALIZING" || p.Call.Stage != contracts.DeliveryHandoff {
+			t.Errorf("unexpected state during evidence retry: %+v", p)
+		}
+		signal(contracts.DeliveryCancel)
+	}, 16*time.Second)
+	env.RegisterDelayedCallback(func() {
+		p := readDeliveryProgress(t, env, in)
+		if p.State != "UNKNOWN" || p.CancellationRequested || p.Call.Stage != contracts.DeliveryHandoff ||
+			p.Receipt == nil || p.Receipt.Outcome != contracts.DeliveryAccepted {
+			t.Errorf("late cancellation hid durable handoff rather than awaiting reconciliation: %+v", p)
+		}
+		signal(contracts.DeliveryReconcile)
+	}, 30*time.Second)
+	env.ExecuteWorkflow(deliveryParent, in)
+	out := deliveryOutcome(t, env)
+	if !approval.called || approval.err != nil || out.Progress.State != "SUCCEEDED" ||
+		out.Evidence == nil || *out.Evidence != persisted || calls.Load() != 4 {
+		t.Fatalf("same handoff did not succeed after evidence reconciliation: %+v %+v %d", approval, out, calls.Load())
 	}
 }

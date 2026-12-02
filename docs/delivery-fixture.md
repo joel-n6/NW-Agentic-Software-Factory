@@ -62,8 +62,10 @@ private plans directory under the SHA-256 of its canonical launch reference,
 with `.json` appended. It binds the scheduled build call, published clamp
 prompt and file preimage, compiled native inputs, worker request and exact
 OPA grant. The [reproducer](../scripts/check-delivery-fixture.py) shows the plan
-format and writes it atomically. Absent or conflicting inputs stop
-progress. A later observation cannot dispatch a replacement.
+format and writes it atomically. If cancellation or expiry wins before worker admission, the journal fences
+that exact step before reporting the result. Existing or incomplete launch
+lineage still requires reconciliation. A later observation cannot dispatch a
+replacement.
 
 ## Inspect the candidate and decide
 
@@ -93,7 +95,8 @@ factory operator approve --socket "$socket" --manifest "$manifest" \
 
 After the first verifier result or review input, `request-changes` can
 authorize one repair. Use a new decision ID with that action and the exact
-current candidate. A new commit requires fresh verification and review.
+current candidate. A repair that repeats the same file bytes ends without a new commit.
+A changed candidate requires fresh verification and review.
 
 ```bash
 factory operator request-changes --socket "$socket" --manifest "$manifest" \
@@ -105,7 +108,11 @@ host's private evidence stores that UID and the notes with the submitted
 decision. Temporal records acceptance and the findings digest. The fixture’s guest
 workers receive no review notes.
 An unconfirmed effect keeps its original identity for reconciliation.
-Time and a cancellation request alone supply no stop proof.
+Time and a cancellation request alone supply no stop proof. Once the exact
+approved handoff is accepted, `FINALIZING` means the workflow is saving
+its final evidence. A later cancellation cannot undo the accepted handoff.
+If saving cannot be confirmed, the run remains `UNKNOWN` at the handoff
+stage. Reconciliation checks the same final evidence.
 
 The fixture uses a simulated owner with synthetic findings. Its automated
 checks cover scoped custody, exact decision binding and isolated behavior.

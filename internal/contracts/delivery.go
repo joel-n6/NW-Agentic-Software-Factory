@@ -233,7 +233,7 @@ func (p DeliveryProgress) Validate(in FixtureInput, run RunRef) error {
 			(c.Stage == DeliveryReview || c.Stage == DeliveryVerify) && p.Receipt.Outcome == DeliveryRejected) {
 			return nil
 		}
-	case "SUCCEEDED":
+	case "FINALIZING", "SUCCEEDED":
 		if c.Stage == DeliveryHandoff && p.Receipt != nil && p.Receipt.Outcome == DeliveryAccepted {
 			return nil
 		}

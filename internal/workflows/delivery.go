@@ -41,13 +41,16 @@ func Delivery(ctx workflow.Context, in contracts.FixtureInput) (contracts.Delive
 	var decision *contracts.DeliveryDecision
 	decisions := make(map[string]contracts.DeliveryDecision, 2)
 	signal := workflow.GetSignalChannel(ctx, DeliveryControlSignal)
-	cancelled, reconcile := false, false
+	cancelled, reconcile, finalizing := false, false, false
 	receive := func(value contracts.DeliveryControl) {
 		if value.RequestSHA256 != in.RequestDigest {
 			return
 		}
 		switch value.Action {
 		case contracts.DeliveryCancel:
+			if finalizing {
+				return
+			}
 			cancelled, reconcile = true, true
 			progress.State = "CANCEL_REQUESTED"
 			progress.CancellationRequested = true
@@ -136,12 +139,27 @@ func Delivery(ctx workflow.Context, in contracts.FixtureInput) (contracts.Delive
 			return nil
 		}
 		action := contracts.DeliveryStart
+		fenceable := call.Stage == contracts.DeliveryBuild || call.Stage == contracts.DeliveryVerify
 		for i := 0; ; i++ {
 			var result contracts.DeliveryStageResult
 			reconcile = false
-			err := workflow.ExecuteActivity(activityCtx, DeliveryActivity, contracts.DeliveryStep{
+			startedBeforeDeadline := workflow.Now(ctx).Before(call.Deadline)
+			future := workflow.ExecuteActivity(activityCtx, DeliveryActivity, contracts.DeliveryStep{
 				Call: call, Action: action,
-			}).Get(activityCtx, &result)
+			})
+			if action == contracts.DeliveryStart && fenceable {
+				if err := workflow.Await(ctx, func() bool { return cancelled || future.IsReady() }); err != nil {
+					return err
+				}
+				if cancelled && !future.IsReady() {
+					// The exact Cancel must prove a durable no-dispatch fence
+					// or stop an already reserved launch. Cancelling this
+					// Activity alone says nothing about either outcome.
+					action = contracts.DeliveryCancel
+					continue
+				}
+			}
+			err := future.Get(activityCtx, &result)
 			drain()
 			if err == nil && call.CheckResult(result) == nil {
 				progress.Receipt = &result
@@ -158,7 +176,15 @@ func Delivery(ctx workflow.Context, in contracts.FixtureInput) (contracts.Delive
 			// No timer history grows while an operator resolves a parked lease.
 			if !reconcile && (i >= 12 || !workflow.Now(ctx).Before(call.Deadline)) {
 				progress.State = "UNKNOWN"
-				if err := workflow.Await(ctx, func() bool { return reconcile }); err != nil {
+				if fenceable && !cancelled && startedBeforeDeadline {
+					// A single deadline readback can fence out a late
+					// launch, even when automatic polling stopped early.
+					if remaining := call.Deadline.Sub(workflow.Now(ctx)); remaining > 0 {
+						if _, err := workflow.AwaitWithTimeout(ctx, remaining, func() bool { return reconcile }); err != nil {
+							return err
+						}
+					}
+				} else if err := workflow.Await(ctx, func() bool { return reconcile }); err != nil {
 					return err
 				}
 			} else if !reconcile {
@@ -188,6 +214,8 @@ func Delivery(ctx workflow.Context, in contracts.FixtureInput) (contracts.Delive
 			return contracts.DeliveryResult{Progress: progress}, nil
 		}
 		if call.Stage == contracts.DeliveryHandoff {
+			finalizing = true
+			progress.State = "FINALIZING"
 			final := progress
 			final.State = "SUCCEEDED"
 			doc := contracts.EvidenceDocument{SchemaVersion: contracts.Version, Scope: m.Scope,
@@ -197,13 +225,10 @@ func Delivery(ctx workflow.Context, in contracts.FixtureInput) (contracts.Delive
 			write := contracts.EvidenceWrite{EvidenceRoot: in.Enrollment.EvidenceRoot, Document: doc}
 			for {
 				reconcile = false
+				progress.State = "FINALIZING"
 				var receipt contracts.Artifact
 				err := workflow.ExecuteActivity(activityCtx, WriteEvidenceActivity, write).Get(activityCtx, &receipt)
 				drain()
-				if cancelled {
-					progress.State = "STOPPED"
-					return contracts.DeliveryResult{Progress: progress}, nil
-				}
 				if err == nil {
 					return contracts.DeliveryResult{Progress: final, Evidence: &receipt}, nil
 				}

@@ -333,6 +333,21 @@ func occupiedReservation(root *os.Root, key string) (project string, occupied, c
 		return "", true, false
 	}
 	defer dir.Close()
+	proof, err := readNoDispatch(dir, key)
+	if err == nil {
+		info, statErr := root.Stat(".")
+		if statErr != nil {
+			return "", true, false
+		}
+		id, idErr := journalID(root.Name(), info)
+		if idErr != nil || id != proof.JournalID {
+			return "", true, false
+		}
+		return proof.Ref.Scope.ProjectID, false, true
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return "", true, false
+	}
 	in, err := readIntent(dir)
 	if err != nil {
 		return "", true, false
