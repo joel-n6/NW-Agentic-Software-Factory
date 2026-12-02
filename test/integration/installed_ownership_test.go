@@ -3,6 +3,7 @@
 package integration
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net"
@@ -14,8 +15,10 @@ import (
 	"time"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/control"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/fixture"
 	enumspb "go.temporal.io/api/enums/v1"
+	"go.temporal.io/api/workflowservice/v1"
 )
 
 func TestInstalledOwnership(t *testing.T) {
@@ -52,8 +55,6 @@ func TestInstalledOwnership(t *testing.T) {
 	}
 	server := startServer()
 	c := dial(t, ctx, address)
-	command(t, work, "temporal", "--disable-config-env", "--disable-config-file", "--address", address,
-		"operator", "namespace", "update", "--namespace", namespace, "--retention", contracts.MinRetention.String())
 
 	pair := func(name string) fixture.Pair {
 		return decode[fixture.Pair](t, command(t, work, raw, "fixture", "--dir", filepath.Join(work, name),
@@ -120,6 +121,97 @@ func TestInstalledOwnership(t *testing.T) {
 	daemon := func(binary string, target fixture.Target) *process {
 		return start(t, ctx, work, binary, "--enrollment", target.Enrollment)
 	}
+	doctor := func(target fixture.Target, ownership string) control.InstalledReadiness {
+		t.Helper()
+		result := decode[control.InstalledReadiness](t, command(t, work, bins.Factory, "doctor", "--enrollment", target.Enrollment))
+		if result.InstallationID != bins.ID || result.Ownership != ownership || result.RegistryIntegrity != "verified" ||
+			result.Scope != read[contracts.Enrollment](t, target.Enrollment).Scope || result.BaseRevision != base ||
+			!contracts.IsDigest(result.FactorySHA256) || !contracts.IsDigest(result.FactoryDSHA256) ||
+			result.NamespaceID == "" || result.RetentionSeconds != int64(contracts.MinRetention/time.Second) ||
+			result.DaemonProtocol != control.DaemonInstallationProtocol {
+			t.Fatalf("unexpected installed readiness: %+v", result)
+		}
+		return result
+	}
+	registryBefore := filepath.Join(installation, "writable-ownership.json")
+	lockBefore := filepath.Join(installation, "writable-ownership.lock")
+	retainedBytes := func(path string) []byte {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	previous, witness := retainedBytes(registryBefore), retainedBytes(lockBefore)
+	reject(t, work, contracts.CodeInvalid, raw, "doctor", "--enrollment", a.Enrollment)
+	reject(t, work, contracts.CodeInvalid, bins.Factory, "doctor", "--enrollment", a.Enrollment)
+	command(t, work, "temporal", "--disable-config-env", "--disable-config-file", "--address", address,
+		"operator", "namespace", "update", "--namespace", namespace, "--retention", contracts.MinRetention.String())
+	readiness := doctor(a, "unclaimed")
+	bad := filepath.Join(work, "bad-doctor-input.json")
+	local := source
+	local.TemporalAddress = net.JoinHostPort("localhost", port)
+	write(t, bad, local)
+	if got := doctor(fixture.Target{Enrollment: bad}, "unclaimed"); got != readiness {
+		t.Fatalf("localhost and numeric loopback observed different readiness: %+v vs %+v", got, readiness)
+	}
+	absentEvidence := source
+	absentEvidence.EvidenceRoot = filepath.Join(work, "absent-doctor-evidence")
+	absentEvidence.TaskQueue = contracts.ExpectedTaskQueue(absentEvidence.EvidenceRoot)
+	write(t, bad, absentEvidence)
+	doctor(fixture.Target{Enrollment: bad}, "unclaimed")
+	impostor := source
+	impostor.BaseRevision = base[:len(base)-1]
+	write(t, bad, impostor)
+	reject(t, work, contracts.CodeConflict, bins.Factory, "doctor", "--enrollment", bad)
+	impostor = source
+	impostor.Namespace = "factory-absent-namespace"
+	write(t, bad, impostor)
+	reject(t, work, contracts.CodeUnknown, bins.Factory, "doctor", "--enrollment", bad)
+	impostor = source
+	impostor.TemporalAddress = "192.0.2.1:7233"
+	write(t, bad, impostor)
+	reject(t, work, contracts.CodeInvalid, bins.Factory, "doctor", "--enrollment", bad)
+	daemonBinary, err := filepath.EvalSymlinks(bins.Daemon)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := daemonBinary + ".held"
+	if err := os.Rename(daemonBinary, held); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(daemonBinary, []byte("synthetic changed daemon"), 0o500); err != nil {
+		t.Fatal(err)
+	}
+	reject(t, work, contracts.CodeMissingLineage, bins.Factory, "doctor", "--enrollment", a.Enrollment)
+	if err := os.Rename(held, daemonBinary); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(lockBefore, []byte("synthetic changed witness"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reject(t, work, contracts.CodeMissingLineage, bins.Factory, "doctor", "--enrollment", a.Enrollment)
+	if err := os.WriteFile(lockBefore, witness, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(previous, retainedBytes(registryBefore)) || !bytes.Equal(witness, retainedBytes(lockBefore)) {
+		t.Fatal("doctor changed initially empty registry or witness")
+	}
+	for _, path := range []string{a.Receipt, filepath.Join(source.EvidenceRoot, "enrollments"), absentEvidence.EvidenceRoot} {
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("doctor initialized enrollment state: %v", err)
+		}
+	}
+	if _, err := c.DescribeWorkflowExecution(ctx, source.WorkflowID(), ""); !isMissing(err) {
+		t.Fatalf("doctor created an enrollment workflow: %v", err)
+	}
+	listed, err := c.ListWorkflow(ctx, &workflowservice.ListWorkflowExecutionsRequest{Namespace: namespace, PageSize: 1})
+	if err != nil || len(listed.GetExecutions()) != 0 {
+		t.Fatalf("doctor created unexpected workflows: %v", err)
+	}
+	t.Logf("verified unclaimed installation without writes: schema=%d retention_seconds=%d", readiness.SchemaVersion, readiness.RetentionSeconds)
+
 	rawPoller := daemon(rawDaemon, a)
 	command(t, work, raw, args("enroll", legacy)...)
 	admit(raw, "submit", legacy)
@@ -148,6 +240,8 @@ func TestInstalledOwnership(t *testing.T) {
 		t.Fatalf("expected one installed owner with a conflict for its alias: %s %s", left.data, right.data)
 	}
 	winner, loser := left.target, right.target
+	doctor(winner, "matching-claim")
+	reject(t, work, contracts.CodeConflict, bins.Factory, "doctor", "--enrollment", loser.Enrollment)
 	receipt := decode[contracts.EnrollmentReceipt](t, left.data)
 	if receipt.State != "ACTIVE" || receipt.InstallationID != bins.ID {
 		t.Fatalf("winning owner has no installed lineage: %+v", receipt)

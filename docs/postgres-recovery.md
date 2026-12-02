@@ -84,3 +84,177 @@ the parent and reports
 `missing_lineage` for the absent child. Both checks leave the restored history
 unchanged. The JSON receipt contains identities and checksums from synthetic
 work.
+
+## Rehearse an installed delivery waiting for owner review
+
+Use a dedicated disposable worker guest and the same pinned gateway binary
+as the [supervised delivery fixture](delivery-fixture.md). The drill invokes
+the real installer, creates two separate synthetic projects, and uses the
+generated `factory` and `factoryd` commands. The builder and verifier run in
+Lima. The gateway uses only the local synthetic Responses peer and fixture
+credentials.
+
+```sh
+python3 -I scripts/check-postgres-restore.py \
+  --factory-bin "$PWD/bin" \
+  --pg-bin /absolute/path/to/postgresql-18.7/bin \
+  --server-archive "$verified_temporal_server_archive" \
+  --cli-archive "$verified_temporal_cli_archive" \
+  --pending-lima-home "$disposable_lima_home" \
+  --pending-gateway-bin "$agentgateway"
+```
+
+The drill copies PostgreSQL after both enrollments and before either task.
+It takes another cold copy while A awaits approval for its verified
+candidate and B has completed its handoff. It retains the installation
+registry, worker journals, synthetic reservations, candidate bundles and
+review evidence outside the database.
+
+The pinned Temporal CLI reports both original children missing from the older
+copy. The rehearsal keeps both factory pollers off after that result. On
+the current copy it compares both original parent and child histories and
+runs the completed peer's cold bundle check before polling. It starts only
+the original installed daemons, checks the exact pending candidate through
+the owner socket, refuses the peer's approval, and accepts the correct
+approval. A schedules only its original handoff and the final evidence
+write. B's histories, both existing synthetic reservations and all four
+confirmed worker stop receipts stay unchanged.
+
+This is an operator-controlled rehearsal of a waiting-for-approval run on
+one host. The pending readback uses restarted pollers. The older-copy
+refusal comes from Temporal's missing-history result and the rehearsal's
+decision to keep pollers stopped. Recovery of an active worker, missing
+candidate storage, or a coherent rollback of every local record requires
+separate evidence.
+
+## Keep a complete recovery set
+
+Configure at least 72 hours of Temporal namespace retention. Normal history
+expiry is measured from workflow close. The controller checks the configured
+minimum when it opens the namespace. An enrollment can admit 128 submissions
+during an epoch of at most 24 hours. Expiry blocks submission and exact
+retries. Inspection depends on the original history and the evidence it names.
+Namespace retention does not remove factory files. Choose local evidence and
+backup retention together according to how long a run must remain inspectable.
+[Admission limits and retry behavior](fixture.md#retry-and-recovery-rules)
+
+1. The installation owner pauses new submissions and stops pollers and other
+   writers. Use the [worker recovery procedure](worker-fixture.md) to account
+   for running or uncertain launches. A stopped poller proves only that the
+   poller stopped.
+2. Save the exact status JSON for each run you expect to recover. For an
+   installed run waiting for owner approval, retain its original parent and
+   child histories as well as the reviewed candidate, approvals already
+   recorded, worker stop receipts and spend ledger. The rehearsal above
+   covers that wait after confirmed worker stops. Record the installation,
+   enrollment and child identities, backup generation, component versions
+   and the checksums needed for comparison. Keep the checkpoint
+   independently of the backup under the installation owner's access
+   control. Local checks can miss a coherent rollback of all copies.
+3. Copy the whole stopped PostgreSQL cluster using the physical procedure
+   exercised above. Retain the matching state from the table below and
+   preserve permissions and configuration paths. Keep provider credentials
+   in their separate custody and backup process.
+4. Restore into an isolated environment. Run the documented `restore-check`
+   against each expected success before starting any factory poller. For the
+   tested installed owner wait, verify the exact parent and child histories
+   against the independent checkpoint before restarting the original
+   pollers. Check the same candidate and its remaining decision window
+   through the owner socket before submitting a decision. Keep other
+   pending states, including active or uncertain workers, paused for
+   separate reconciliation. Installed admission refuses a copied repository
+   under a claim for its prior filesystem identity. Keep affected automation
+   paused whenever required history, ownership, effects or files cannot be
+   confirmed.
+
+| Keep with the recovery set | What it lets the owner verify |
+| --- | --- |
+| Installation ID, installed binaries, `writable-ownership.json`, and `writable-ownership.lock` | The same writable owner and enrollment. When restoring the lock witness, preserve its file contents as well as its permissions. |
+| Original source checkout and pinned base, enrollment config, active receipt and scoped bootstrap intent, and exact task manifest | The identity that Temporal admitted, including its namespace and run. A new checkout or epoch cannot stand in for missing lineage. |
+| Scoped evidence root, including approval and clarification records, plus the managed candidate snapshot store for deliveries | Evidence bytes and the Git bundle that the completed child recorded. A success or `handed-off` status records the decision; independently checking the files establishes availability. |
+| Applicable worker and capacity journals, guest launch evidence, spend ledger and dispatch references | Outstanding execution, slots and spend. The pending-review drill retains these records and checks that verified stop receipts and synthetic reservations stay unchanged. Recovering these stores independently is a separate operation. |
+
+## Decide when evidence may be deleted
+
+Keep the original records for any active, waiting, uncertain, or unreconciled
+run. This includes launches with unknown stop proof and provider requests
+whose effects or spend are still unresolved. Keep the ownership registry and
+its witness for the whole installation. An expired enrollment, removed
+workspace, or elapsed history retention does not release a repository claim,
+clear a reservation, or authorize a new run.
+
+After reconciling a terminal run, the installation owner may retire its
+private evidence and snapshot only after the retention period and any review,
+handoff, or recovery obligations have ended. Confirm the exact enrolled scope,
+check for shared references, and apply the same schedule to copies. Do not
+delete the evidence root, which may contain several scopes and their
+enrollment intents. The factory has no evidence garbage collector, scoped
+purge command, or owner-rotation command. Deleting retained files prevents
+subsequent full verification. Deleting Temporal history alone leaves local
+files in place, and a recorded successful decision can outlast its artifact.
+Use the [disposable deletion drill](fixture.md#local-setup-measurements) to
+verify that missing history refuses a replacement.
+
+## Reproduction and release scope
+
+| Profile | Pinned or observed components and exercised boundary |
+| --- | --- |
+| Development and installed ownership | Go 1.27.4. Temporal CLI 1.10.1 with embedded Server 1.32.2 and SQLite. Observed on macOS 27.2.1 arm64. The installed enrollment uses system Git 2.54.0 in the measured host. The installed regression covers local ownership, exact replay and queue separation. [Local fixture](fixture.md) |
+| Persistent recovery rehearsal | macOS arm64, Temporal Server and SQL Tool 1.32.2, CLI 1.10.1, PostgreSQL 18.7, and Python 3.11 or later for the drill. It exercises cold physical restore on one host with retained stores, including completed and installed pending-review synthetic delivery. |
+| Isolated native route | The exercised worker uses Lima 2.2.1 with VZ, the digest-pinned Ubuntu 24.04 arm64 guest image, and Codex 0.173.0. The live trial adds Agentgateway 1.8.0 in a separate Linux custodian and uses one reviewed OpenAI task. [Worker fixture](worker-fixture.md) · [Live route](model-gateway-fixture.md#first-live-gateway-result) |
+
+These are reproduction profiles for tested slices. A distributed alpha
+release still requires an exact source revision, artifact checksums,
+dependency inventory, and an end-to-end support statement. Recovery after
+losing all local state, upgrading persisted state, or restoring a running
+or uncertain worker remains separate qualification. [Release practices](engineering.md#dependencies-compatibility-and-releases)
+
+### Rebuild and verify the local bootstrap
+
+Two clean checkouts of protected revision
+`c6889d88c9f3aca3f632dee06552c9a3bf632ec079d3e963bfd305a7e9f27a48`
+produced matching binary hashes on macOS arm64 with Go 1.27.4, separate Go
+build caches, and a shared verified module cache. From a clean checkout of
+the revision under review, use the pinned Go distribution and a populated
+module cache. Build outside the checkout.
+
+```sh
+set -eu
+umask 077
+test "$(go version)" = 'go version go1.27.4 darwin/arm64'
+test -z "$(git status --porcelain --untracked-files=all)"
+revision="$(git rev-parse HEAD)"
+out="$(mktemp -d)"
+out="$(cd "$out" && pwd -P)"
+mkdir "$out/bin" "$out/cache" "$out/installation"
+printf '%s\n' "$revision" > "$out/REVISION"
+
+export GOENV=off GOWORK=off GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off
+export GOOS=darwin GOARCH=arm64 GOARM64=v8.0 CGO_ENABLED=0 GOCACHE="$out/cache"
+go mod verify
+go build -trimpath -buildvcs=true -mod=readonly -o "$out/bin/" \
+  ./cmd/factory ./cmd/factoryd ./cmd/factory-worker ./cmd/factory-beads ./cmd/factory-spend-authz
+(cd "$out/bin" && shasum -a 256 factory factoryd factory-worker factory-beads factory-spend-authz) > "$out/SHA256SUMS"
+for name in factory factoryd factory-worker factory-beads factory-spend-authz; do
+  go version -m -json "$out/bin/$name" > "$out/$name.build.json"
+  go version -m "$out/bin/$name" | awk -v want="vcs.revision=$revision" '
+    $1 == "build" && $2 == want { revision = 1 }
+    $1 == "build" && $2 == "vcs.modified=false" { clean = 1 }
+    END { exit !(revision && clean) }
+  '
+done
+
+"$out/bin/factory" install --root "$out/installation" --factoryd "$out/bin/factoryd"
+for name in factory factoryd; do
+  cmp "$out/bin/$name" "$out/installation/bin/$name"
+done
+```
+
+Repeat the build from a second clean checkout of the same revision and compare
+the two `SHA256SUMS` files. The same-revision check precedes installation.
+The installer copies the controller and poller. The Lima supervisor, optional
+Beads intake and optional gateway spend guard remain separate host binaries.
+
+The local checksums and embedded Go module metadata describe the payloads
+built here. A distributed release requires a complete SBOM and signed build
+provenance bound to the shipped digests. [Release practices](engineering.md#dependencies-compatibility-and-releases)
