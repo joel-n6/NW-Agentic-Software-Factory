@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"slices"
 	"sync"
 	"time"
 
@@ -78,6 +79,9 @@ type PendingRequest struct {
 }
 
 type pendingFence struct {
+	// Older fences still consume capacity and have no dispatch attribution.
+	CallbackID       string    `json:"callback_id,omitempty"`
+	EnrollmentSHA256 string    `json:"enrollment_sha256,omitempty"`
 	LaunchSHA256     string    `json:"launch_sha256"`
 	CredentialSHA256 string    `json:"credential_sha256"`
 	ReviewSHA256     string    `json:"review_sha256"`
@@ -85,7 +89,9 @@ type pendingFence struct {
 }
 
 func (f pendingFence) valid() bool {
-	return contracts.IsDigest(f.LaunchSHA256) && contracts.IsDigest(f.CredentialSHA256) &&
+	return ((f.CallbackID == "" && f.EnrollmentSHA256 == "") ||
+		(contracts.IsDigest(f.CallbackID) && contracts.IsDigest(f.EnrollmentSHA256))) &&
+		contracts.IsDigest(f.LaunchSHA256) && contracts.IsDigest(f.CredentialSHA256) &&
 		contracts.IsDigest(f.ReviewSHA256) && !f.ExpiresAt.IsZero() && f.ExpiresAt.Location() == time.UTC
 }
 
@@ -110,6 +116,41 @@ func (f pendingFence) record(ctx context.Context, path string, pool Pool) error 
 		}
 		return nil
 	})
+}
+
+// ReservedDispatch reads the callback identity only when the exact enrollment
+// has both an admission fence and a durable reservation. It never releases funds.
+func ReservedDispatch(ctx context.Context, path string, enrollment PendingEnrollment) (string, error) {
+	if err := enrollment.validate(); err != nil {
+		return "", err
+	}
+	terms := enrollment.Terms
+	launch, err := contracts.Digest(terms.Launch)
+	if err != nil {
+		return "", err
+	}
+	pin, err := contracts.Digest(enrollment)
+	if err != nil {
+		return "", err
+	}
+	var dispatch string
+	ctx, cancel := context.WithTimeout(ctx, reservationTimeout)
+	defer cancel()
+	err = withLedger(ctx, path, terms.Pool, func(_ *os.Root, current ledger, _ int64) error {
+		reserved := slices.ContainsFunc(current.Reservations, func(r reservation) bool {
+			return r.LaunchSHA256 == launch && r.CredentialSHA256 == terms.CredentialSHA256 && r.AmountMicroUSD == terms.WorstCaseMicroUSD
+		})
+		if reserved {
+			for _, f := range current.Pending {
+				if f.EnrollmentSHA256 == pin && f.LaunchSHA256 == launch && f.CredentialSHA256 == terms.CredentialSHA256 {
+					dispatch = f.CallbackID
+					return nil
+				}
+			}
+		}
+		return ErrUnavailable
+	})
+	return dispatch, err
 }
 
 type pendingReview struct {
@@ -225,13 +266,15 @@ func (a *PendingAuthorizer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// These typed records contain no maps or custom encoders other than time.
 	launchDigest, launchErr := contracts.Digest(grant.Launch)
 	reviewDigest, reviewErr := contracts.Digest(request)
-	if launchErr != nil || reviewErr != nil {
+	enrollmentDigest, enrollmentErr := contracts.Digest(a.enrollment)
+	if launchErr != nil || reviewErr != nil || enrollmentErr != nil {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return
 	}
 	fence := pendingFence{
 		LaunchSHA256: launchDigest, CredentialSHA256: grant.CredentialSHA256,
 		ReviewSHA256: reviewDigest, ExpiresAt: request.ExpiresAt,
+		CallbackID: request.CallbackID, EnrollmentSHA256: enrollmentDigest,
 	}
 	if err := a.withWorker(ctx, func() error { return fence.record(ctx, a.path, grant.Pool) }); err != nil {
 		writeDecision(w, ctx, err, "")
