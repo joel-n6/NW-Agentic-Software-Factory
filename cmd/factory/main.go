@@ -12,9 +12,11 @@ import (
 	"syscall"
 	"time"
 
+	factorycontext "github.com/joel-n6/NW-Agentic-Software-Factory/internal/context"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/control"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/fixture"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/jsoninput"
 )
 
 const commandTimeout = 15 * time.Second
@@ -28,7 +30,7 @@ func main() {
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
-		fmt.Fprintln(stdout, "Usage: factory <fixture|validate|enroll|submit|status|evidence> [options]")
+		fmt.Fprintln(stdout, "Usage: factory <fixture|context|validate|enroll|submit|status|evidence> [options]")
 		return 0
 	}
 	ctx, cancel := context.WithTimeout(ctx, commandTimeout)
@@ -65,7 +67,11 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 
 	var opts fixture.Options
 	var enrollmentFile, receiptFile, manifestFile string
+	var contextConfigFile, contextRequestFile string
 	switch command {
+	case "context":
+		flags.StringVar(&contextConfigFile, "config", "", "Operator-reviewed role, Git pins, source paths, and read grants JSON")
+		flags.StringVar(&contextRequestFile, "request", "", "Context query and source selection JSON")
 	case "fixture":
 		flags.StringVar(&opts.Directory, "dir", "", "Absolute path to a new or empty directory outside Git checkouts")
 		flags.StringVar(&opts.ObjectFormat, "object-format", "", "Git object format: sha1 or sha256 (default: current checkout or sha256)")
@@ -94,6 +100,20 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 	}
 	if flags.NArg() != 0 {
 		return nil, contracts.Reject(contracts.CodeInvalid, "unexpected positional arguments")
+	}
+	if command == "context" {
+		if contextConfigFile == "" || contextRequestFile == "" {
+			return nil, contracts.Reject(contracts.CodeInvalid, "supply --config and --request; see factory context --help")
+		}
+		var cfg factorycontext.Config
+		if err := jsoninput.Load(contextConfigFile, &cfg); err != nil {
+			return nil, err
+		}
+		var req factorycontext.Request
+		if err := jsoninput.Load(contextRequestFile, &req); err != nil {
+			return nil, err
+		}
+		return factorycontext.Assemble(ctx, cfg, req)
 	}
 	if command == "fixture" {
 		return fixture.Create(ctx, opts)

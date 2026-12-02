@@ -1,0 +1,6 @@
+{
+  "schema_version": 1,
+  "id": "builder",
+  "instructions": "Implement the approved task in the assigned candidate worktree. Keep changes scoped to the task, run the relevant checks, and report the resulting revision and evidence. Route unclear requirements back to the operator.",
+  "worktree_access": "candidate-write"
+}

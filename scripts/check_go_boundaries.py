@@ -1,4 +1,4 @@
-"""Check direct imports in the deterministic Go packages."""
+"""Check direct imports at the established Go package boundaries."""
 
 import subprocess
 import sys
@@ -7,6 +7,8 @@ import sys
 MODULE = "github.com/joel-n6/NW-Agentic-Software-Factory"
 CONTRACTS = f"{MODULE}/internal/contracts"
 WORKFLOWS = f"{MODULE}/internal/workflows"
+CONTEXT = f"{MODULE}/internal/context"
+JSONINPUT = f"{MODULE}/internal/jsoninput"
 
 # Explicit allowlists prevent an accidental dependency on an SDK, process,
 # filesystem, or networking package. Time types and durations are allowed.
@@ -21,6 +23,11 @@ WORKFLOW_IMPORTS = CONTRACT_IMPORTS | {
     "go.temporal.io/sdk/temporal",
     "go.temporal.io/sdk/workflow",
 }
+CONTEXT_IMPORTS = CONTRACT_IMPORTS | {
+    CONTRACTS, JSONINPUT, "cmp", "context", "io/fs", "os", "os/exec",
+    "path/filepath", "strconv",
+}
+JSONINPUT_IMPORTS = CONTRACT_IMPORTS | {CONTRACTS, "io", "os"}
 
 
 def allowed_imports(package):
@@ -28,6 +35,10 @@ def allowed_imports(package):
         return CONTRACT_IMPORTS
     if package == WORKFLOWS or package.startswith(f"{WORKFLOWS}/"):
         return WORKFLOW_IMPORTS
+    if package == CONTEXT or package.startswith(f"{CONTEXT}/"):
+        return CONTEXT_IMPORTS
+    if package == JSONINPUT or package.startswith(f"{JSONINPUT}/"):
+        return JSONINPUT_IMPORTS
     return None
 
 
@@ -51,7 +62,7 @@ def main():
         if allowed is not None:
             checked.add(package)
             failures.extend(f"{package} imports {path}" for path in imports if path not in allowed)
-    failures.extend(f"Required package was not checked: {package}" for package in {CONTRACTS, WORKFLOWS} - checked)
+    failures.extend(f"Required package was not checked: {package}" for package in {CONTRACTS, WORKFLOWS, CONTEXT, JSONINPUT} - checked)
     if failures:
         print("Go import boundary errors:", *sorted(failures), sep="\n", file=sys.stderr)
         return 1

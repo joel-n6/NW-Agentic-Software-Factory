@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/jsoninput"
 )
 
 func TestInputRejectsAmbiguity(t *testing.T) {
@@ -16,7 +18,7 @@ func TestInputRejectsAmbiguity(t *testing.T) {
 		"invalid utf8":     "{\"message\":\"\xff\"}",
 		"unknown":          `{"not_in_contract":true}`,
 		"trailing":         `{} {}`,
-		"oversized":        strings.Repeat(" ", maxInput+1),
+		"oversized":        strings.Repeat(" ", jsoninput.MaxBytes+1),
 		"malformed":        `{"schema_version":`,
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -54,7 +56,7 @@ func FuzzJSONKeys(f *testing.F) {
 	f.Add(`{"a":1,"a":2}`)
 	f.Add(`[[[]]]`)
 	f.Fuzz(func(t *testing.T, input string) {
-		if len(input) > maxInput {
+		if len(input) > jsoninput.MaxBytes {
 			t.Skip()
 		}
 		path := filepath.Join(t.TempDir(), "input")
