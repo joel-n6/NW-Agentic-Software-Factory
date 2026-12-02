@@ -52,7 +52,7 @@ Durable per-run spend accounting belongs to the controller's pre-dispatch reserv
 
 ## Exercise the supervised synthetic transport
 
-Prepare a dedicated [Lima worker fixture](worker-fixture.md) with pinned Codex. Use a private Lima home under the host's temporary directory. Start that instance before running the check and stop it after inspecting the receipt. The check builds temporary factory binaries and uses the pinned Agentgateway asset above. With Go dependencies already cached, run:
+Use Python 3.11 or later and prepare a dedicated [Lima worker fixture](worker-fixture.md) with pinned Codex. Use a private Lima home under the host's temporary directory. Start that instance before running the check and stop it after inspecting the receipt. The check builds temporary factory binaries and uses the pinned Agentgateway asset above. With Go dependencies already cached, run:
 
 ```sh
 python3 -I scripts/check-supervised-gateway.py /absolute/disposable/lima /absolute/agentgateway
@@ -62,4 +62,8 @@ The integration check builds the shipped worker and sets the trusted `synthetic_
 
 The Codex process has a private network namespace and one launch-specific dummy credential. Its companion connects to the stock gateway over a host-provisioned SSH Unix forward at a fixed socket. The host owns the synthetic upstream and injects a separate dummy credential. The gateway sends only fixed content headers plus the required transport headers and provider authorization. It fixes `max_output_tokens` to 64, `service_tier` to `default`, and `store` to `false`. The check disables gateway management listeners, verifies the worker cannot traverse the relay directory, and removes the relay and launch token files after the exercises.
 
-The host receipt distinguishes the completed synthetic result, wrong launch credential denied before forwarding, and an upstream failure with one accepted request. It verifies exact launch reattachment and rejects a duplicate HTTP request. The test callback keeps the first admitted raw request in memory and checks its synthetic shape. This check establishes the supervised route and result. The preceding stand-alone fixture establishes the durable spend reservation behavior. Provider access, live usage, relay performance and production deployment remain open under F22.
+Each launch starts a fresh Go pending authorizer against one shared synthetic pool. The owner's Unix reviewer checks the exact raw callback against the reviewed fixture and launch before approving it. The callback binds the measured stock gateway configuration and fixed synthetic pricing envelope. The gateway sandbox and upstream both stay on loopback. This profile is for synthetic generation only.
+
+The receipt distinguishes a completed synthetic result, denied launch credential, synthetic upstream 503 and exhausted pool. Completion and the single 503 dispatch each consume one reservation. A wrong credential produces no callback for the owner and consumes no reservation. A distinct launch after authorizer restarts reaches the exhausted pool and sends zero upstream requests. The check restarts the first authorizer and proves exact and modified HTTP replays cannot reopen its approval. The worker's exact retries return the stored terminal receipt. The check retains hashes, route status and counts in its output and leaves raw input in memory.
+
+Provider access, live usage and production gateway deployment need separate qualification. Follow [F22](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/28).

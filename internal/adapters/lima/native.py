@@ -170,6 +170,8 @@ class Gate(BaseHTTPRequestHandler):
                 "Authorization": bearer, "Content-Type": "application/json",
             })
             upstream = conn.getresponse()
+            with (self.server.record / "gateway-status").open("x") as observed:
+                observed.write(str(upstream.status) + "\n")
             if upstream.status != 200:
                 self.send_error(upstream.status if 400 <= upstream.status <= 599 else 502)
                 return None
