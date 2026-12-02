@@ -110,19 +110,23 @@ func (r *pendingReview) awaiting() bool {
 // PendingAuthorizer exposes the TCP callback and a separate owner review
 // handler. The review handler must only be mounted on a private local socket.
 type PendingAuthorizer struct {
-	path       string
-	enrollment PendingEnrollment
-	window     time.Duration
-	mu         sync.Mutex
-	current    *pendingReview
+	path          string
+	enrollment    PendingEnrollment
+	profileSHA256 string
+	window        time.Duration
+	mu            sync.Mutex
+	current       *pendingReview
 }
 
-func NewPendingAuthorizer(ctx context.Context, path string, enrollment PendingEnrollment, window time.Duration) (*PendingAuthorizer, error) {
+func NewPendingAuthorizer(ctx context.Context, path string, enrollment PendingEnrollment, profileSHA256 string, window time.Duration) (*PendingAuthorizer, error) {
 	if err := enrollment.validate(); err != nil {
 		return nil, err
 	}
 	if window <= 0 || window > ReviewWindow {
 		return nil, errors.New("pending approval window is outside the supported bound")
+	}
+	if !contracts.IsDigest(profileSHA256) {
+		return nil, errors.New("pending dispatch requires the approved gateway profile pin")
 	}
 	if id, err := worker.JournalID(enrollment.Worker.StateRoot); err != nil || id != enrollment.Worker.JournalSHA256 {
 		return nil, errors.New("cannot verify the approved worker journal for pending dispatch")
@@ -132,7 +136,7 @@ func NewPendingAuthorizer(ctx context.Context, path string, enrollment PendingEn
 	if err := withLedger(ctx, path, enrollment.Terms.Pool, func(*os.Root, ledger, int64) error { return nil }); err != nil {
 		return nil, err
 	}
-	return &PendingAuthorizer{path: path, enrollment: enrollment, window: window}, nil
+	return &PendingAuthorizer{path: path, enrollment: enrollment, profileSHA256: profileSHA256, window: window}, nil
 }
 
 func (a *PendingAuthorizer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -221,7 +225,7 @@ func (a *PendingAuthorizer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (a *PendingAuthorizer) withWorker(ctx context.Context, admit func() error) error {
 	terms := a.enrollment.Terms
-	err := a.enrollment.Worker.WithDispatch(ctx, terms.Launch, terms.ExpiresAt, admit)
+	err := a.enrollment.Worker.WithDispatch(ctx, terms.Launch, a.profileSHA256, terms.ExpiresAt, admit)
 	var failure *contracts.Error
 	if errors.As(err, &failure) && failure.Code == contracts.CodeConflict {
 		return ErrConsumed

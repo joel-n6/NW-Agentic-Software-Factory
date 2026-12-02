@@ -13,12 +13,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/lima"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/worker"
 )
 
 type pendingRunner struct {
-	start func()
+	start   func()
+	offline bool
 }
 
 func (r pendingRunner) Start(context.Context, contracts.LaunchInvocation) (contracts.RunnerObservation, error) {
@@ -49,7 +51,7 @@ func pendingWorker(t *testing.T, grant Grant, runner pendingRunner) (worker.Serv
 	sha := contracts.SHA256([]byte("synthetic configuration"))
 	request := contracts.LaunchRequest{SchemaVersion: contracts.Version, Ref: grant.Launch, Kind: contracts.KindCodexSmoke,
 		RunnerID: "fixture-runner", BootID: "fixture-boot", IssuedAt: grant.NotBefore, Deadline: grant.ExpiresAt,
-		OutputLimit: 2048, ProfileSHA256: sha, PolicySHA256: sha,
+		OutputLimit: 2048, ProfileSHA256: lima.NativeProfileFor(!runner.offline), PolicySHA256: sha,
 		Prepared: &contracts.PreparedProfile{ManifestSHA256: sha, SubjectRevision: "fixture-base", ConfigSHA256: sha}}
 	invocation, err := request.Invocation()
 	if err != nil {
@@ -70,7 +72,7 @@ func testPending(t *testing.T, path string, grant Grant, wait time.Duration) *Pe
 	if _, err := svc.Start(t.Context(), request); err != nil {
 		t.Fatal(err)
 	}
-	h, err := NewPendingAuthorizer(t.Context(), path, enrollment, wait)
+	h, err := NewPendingAuthorizer(t.Context(), path, enrollment, lima.NativeProfileFor(true), wait)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +177,7 @@ func TestPendingReviewBindsExactBytesAndScope(t *testing.T) {
 	}
 	// Treat delivery of this response as unknown. A restart cannot replay
 	// the approval or reauthorize either the exact or changed ingress.
-	p, err := NewPendingAuthorizer(t.Context(), root, p.enrollment, ReviewWindow)
+	p, err := NewPendingAuthorizer(t.Context(), root, p.enrollment, lima.NativeProfileFor(true), ReviewWindow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,7 +217,7 @@ func TestUnapprovedCallbackKeepsDurableFence(t *testing.T) {
 			if got := check(p.ReviewHandler(), httptest.NewRequest(http.MethodGet, "/pending", nil)); got != http.StatusNotFound {
 				t.Fatalf("expired body was retained in review handler: %d", got)
 			}
-			p, err := NewPendingAuthorizer(t.Context(), root, p.enrollment, ReviewWindow)
+			p, err := NewPendingAuthorizer(t.Context(), root, p.enrollment, lima.NativeProfileFor(true), ReviewWindow)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -354,7 +356,7 @@ func TestWorkerCancellationFencesPendingDispatchAcrossRestarts(t *testing.T) {
 			if _, err := svc.Start(t.Context(), launch); err != nil {
 				t.Fatal(err)
 			}
-			p, err := NewPendingAuthorizer(t.Context(), root, enrollment, ReviewWindow)
+			p, err := NewPendingAuthorizer(t.Context(), root, enrollment, lima.NativeProfileFor(true), ReviewWindow)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -378,7 +380,7 @@ func TestWorkerCancellationFencesPendingDispatchAcrossRestarts(t *testing.T) {
 					t.Fatal("owner review after durable cancellation allowed a dispatch")
 				}
 			}
-			restarted, err := NewPendingAuthorizer(t.Context(), root, enrollment, ReviewWindow)
+			restarted, err := NewPendingAuthorizer(t.Context(), root, enrollment, lima.NativeProfileFor(true), ReviewWindow)
 			if err != nil || check(restarted, request(t.Context(), key, syntheticBody)) != http.StatusConflict {
 				t.Fatalf("restart reopened the cancelled launch: %v", err)
 			}
@@ -401,11 +403,11 @@ func TestPendingRequiresExactWorkerJournalAndIntent(t *testing.T) {
 	} {
 		altered := enrollment
 		change(&altered.Worker)
-		if _, err := NewPendingAuthorizer(t.Context(), root, altered, ReviewWindow); err == nil {
+		if _, err := NewPendingAuthorizer(t.Context(), root, altered, lima.NativeProfileFor(true), ReviewWindow); err == nil {
 			t.Fatal("pending authorizer accepted unbound or mismatched journal")
 		}
 	}
-	p, err := NewPendingAuthorizer(t.Context(), root, enrollment, ReviewWindow)
+	p, err := NewPendingAuthorizer(t.Context(), root, enrollment, lima.NativeProfileFor(true), ReviewWindow)
 	if err != nil || check(p, request(t.Context(), key, syntheticBody)) != http.StatusServiceUnavailable {
 		t.Fatalf("missing worker intent allowed a callback: %v", err)
 	}
@@ -413,12 +415,28 @@ func TestPendingRequiresExactWorkerJournalAndIntent(t *testing.T) {
 		t.Fatal(err)
 	}
 	enrollment.Worker.RequestSHA256 = contracts.SHA256([]byte("other request"))
-	p, err = NewPendingAuthorizer(t.Context(), root, enrollment, ReviewWindow)
+	p, err = NewPendingAuthorizer(t.Context(), root, enrollment, lima.NativeProfileFor(true), ReviewWindow)
 	if err != nil || check(p, request(t.Context(), key, syntheticBody)) != http.StatusConflict {
 		t.Fatalf("wrong request digest allowed a callback: %v", err)
 	}
 	if got := readLedger(t, root); len(got.Pending) != 0 || len(got.Reservations) != 0 {
 		t.Fatalf("unverified worker intent changed the ledger: %+v", got)
+	}
+}
+
+func TestPendingRejectsExactManagedInGuestProfile(t *testing.T) {
+	root, pool := testPool(t, 1)
+	grant, key := testGrant(pool, 1, 1)
+	svc, launch, enrollment := pendingWorker(t, grant, pendingRunner{offline: true})
+	if receipt, err := svc.Start(t.Context(), launch); err != nil || !receipt.LeaseOccupied || receipt.Authorization == nil {
+		t.Fatalf("the managed in-guest request must have real journal authority: %+v %v", receipt, err)
+	}
+	p, err := NewPendingAuthorizer(t.Context(), root, enrollment, lima.NativeProfileFor(true), ReviewWindow)
+	if err != nil || check(p, request(t.Context(), key, syntheticBody)) != http.StatusConflict {
+		t.Fatalf("a matching valid in-guest journal was admitted to the host gateway: %v", err)
+	}
+	if got := readLedger(t, root); len(got.Pending) != 0 || len(got.Reservations) != 0 {
+		t.Fatalf("wrong profile altered the pending ledger: %+v", got)
 	}
 }
 
@@ -450,7 +468,7 @@ func TestWorkerStartLockBoundsPendingCallback(t *testing.T) {
 			if timeout {
 				window = 60 * time.Millisecond
 			}
-			p, err := NewPendingAuthorizer(t.Context(), root, enrollment, window)
+			p, err := NewPendingAuthorizer(t.Context(), root, enrollment, lima.NativeProfileFor(true), window)
 			if err != nil {
 				t.Fatal(err)
 			}

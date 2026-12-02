@@ -27,7 +27,7 @@ func (b DispatchBinding) Validate() error {
 // cancel_requested_at under the same lock before attempting a remote stop.
 // The caller may lock its own spend ledger inside admit. No worker operation
 // takes that ledger lock. A durable reservation won in admit remains booked.
-func (b DispatchBinding) WithDispatch(ctx context.Context, ref contracts.LaunchRef, expires time.Time, admit func() error) error {
+func (b DispatchBinding) WithDispatch(ctx context.Context, ref contracts.LaunchRef, profileSHA256 string, expires time.Time, admit func() error) error {
 	if err := b.Validate(); err != nil {
 		return err
 	}
@@ -56,7 +56,7 @@ func (b DispatchBinding) WithDispatch(ctx context.Context, ref contracts.LaunchR
 	if err != nil {
 		return err
 	}
-	if in.RequestDigest != b.RequestSHA256 || in.Request.Kind != contracts.KindCodexSmoke || in.Authorization == nil ||
+	if in.RequestDigest != b.RequestSHA256 || in.Request.Kind != contracts.KindCodexSmoke || in.Request.ProfileSHA256 != profileSHA256 || in.Authorization == nil ||
 		!receipt.LeaseOccupied || receipt.CancelRequestedAt != nil ||
 		(receipt.State != contracts.LaunchRunning && receipt.State != contracts.LaunchUnknown) ||
 		expires.After(in.Request.Deadline) || !time.Now().Before(expires) {
