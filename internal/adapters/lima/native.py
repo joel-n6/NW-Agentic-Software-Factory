@@ -1,9 +1,12 @@
 """Synthetic one-request Responses fixture. There is no upstream client."""
+import base64
+import errno
 import hashlib
 import json
 import os
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+import subprocess
 import sys
 import time
 
@@ -31,7 +34,7 @@ def decode(body):
     return json.loads(body, object_pairs_hook=unique)
 
 
-def accepted(body):
+def accepted(body, prepared=False):
     data = decode(body)
     if data["model"] != MODEL or data["stream"] is not True:
         return False
@@ -68,6 +71,9 @@ def accepted(body):
         ) or tool.get("name", "").startswith("mcp__"):
             return False
         tools.extend(tool.get("tools", []))
+    if prepared and (b"F21_ROLE_FOR_TEST" not in body or b"factory-review" not in body or
+                     b"project-review" not in body or b"F21_CANDIDATE" in body or b"ambient-review" in body):
+        return False
     return b"FACTORY_CANDIDATE_AGENTS_MARKER" not in body and b"factory-candidate-skill-marker" not in body
 
 
@@ -105,7 +111,7 @@ class Gate(BaseHTTPRequestHandler):
             if not 1 <= size <= MAX_REQUEST:
                 raise ValueError("out of bounds")
             body = self.rfile.read(size)
-            if len(body) != size or not accepted(body) or time.time() >= self.server.deadline:
+            if len(body) != size or not accepted(body, (self.server.record / "approved").is_dir()) or time.time() >= self.server.deadline:
                 raise ValueError("unexpected request")
         except (OSError, ValueError, TypeError, AttributeError, KeyError, RecursionError):
             self.send_error(422)
@@ -164,9 +170,113 @@ def verify(record):
     return 0
 
 
-if __name__ == "__main__":
-    base = Path(sys.argv[2])
+APPROVED = {
+    "instructions.md": "85fbe5328b4ed9f2b8f72984c75fabfbb7a7981ca24c53f5cad74537a2f29703",
+    "skills/factory-review/SKILL.md": "89ed108dec57d6a17fe1b386380a22708707f4ea45f9d491bc46d4a3e718eb2d",
+    "skills/project-review/SKILL.md": "86ac225c3e49214cec707126919ce51d4eb80043710710930f14b5630229468f",
+}
+
+
+def stage(record, manifest, revision, config):
+    payload = decode(sys.stdin.buffer.read(30001))
+    binding = {"manifest_sha256": manifest, "subject_revision": revision, "config_sha256": config}
+    if payload["binding"] != binding:
+        return 1
+    files = payload["files"]
+    expected = {**APPROVED, "config.toml": config}
+    if set(files) != set(expected):
+        return 1
+    for name, digest in expected.items():
+        data = files[name].encode()
+        if len(data) > 4096 or hashlib.sha256(data).hexdigest() != digest:
+            return 1
+        target = record / "approved" / name
+        target.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
+        with target.open("xb") as output:
+            output.write(data)
+        target.chmod(0o444)
+    (record / "approved" / "skills").chmod(0o755)
+    for directory in (record / "approved" / "skills").iterdir():
+        directory.chmod(0o755)
+    bundle = base64.b64decode(payload["git_bundle"], validate=True)
+    if len(bundle) > 16384 or hashlib.sha256(bundle).hexdigest() != (
+        "dd27d6ecab3d145dd84c4bc4e27d6f6a851efd19a07ae9ee94d27437f7148e8a"
+    ):
+        return 1
+    with (record / "subject.bundle").open("xb") as output:
+        output.write(bundle)
+    return 0
+
+
+def benign_write_refused(directory, allowed_errors):
+    marker = directory / ".factory-readonly-probe"
     try:
-        sys.exit(serve(base, int(sys.argv[3]), int(sys.argv[4])) if sys.argv[1] == "serve" else verify(base))
-    except (OSError, ValueError, TypeError, KeyError, IndexError):
+        descriptor = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except OSError as err:
+        return err.errno in allowed_errors
+    os.close(descriptor)
+    marker.unlink()
+    return False
+
+
+def mounted(manifest, revision, config, original):
+    work = Path("/run/factory-work")
+    native_config = work / "codex-home" / "config.toml"
+    skills = work / "home" / ".agents" / "skills"
+    paths = {work / "instructions.md": APPROVED["instructions.md"], native_config: config}
+    paths.update({skills / name.removeprefix("skills/"): digest for name, digest in APPROVED.items()
+                  if name.startswith("skills/")})
+    for path, digest in paths.items():
+        if not os.statvfs(path).f_flag & os.ST_RDONLY:
+            return 1
+        with path.open("rb") as source:
+            if hashlib.sha256(source.read(4097)).hexdigest() != digest:
+                return 1
+    masks = (Path("/etc/codex"), Path("/.agents/skills"), Path("/run/.agents/skills"),
+             work / ".agents/skills", work / "repo/.agents/skills", work / "repo/.codex")
+    if any(not os.statvfs(path).f_flag & os.ST_RDONLY or any(path.iterdir()) for path in masks):
+        return 1
+    expected_subprocess = {
+        "cwd": work / "repo", "timeout": 4, "text": True,
+        "env": {"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
+                "GIT_NO_REPLACE_OBJECTS": "1"},
+    }
+    if subprocess.check_output(["git", "rev-parse", "--verify", "HEAD^{commit}"],
+                               **expected_subprocess).strip() != revision:
+        return 1
+    metadata = work / "git"
+    checkout = work / "repo"
+    if subprocess.check_output(["git", "rev-parse", "--absolute-git-dir"],
+                               **expected_subprocess).strip() != str(metadata):
+        return 1
+    if (checkout / "AGENTS.md").read_text() != "F21_CANDIDATE_AGENTS_MARKER\n":
+        return 1
+    if (metadata / "HEAD").read_text().strip() != revision:
+        return 1
+    for path in (checkout, metadata):
+        if not os.statvfs(path).f_flag & os.ST_RDONLY or not benign_write_refused(path, {errno.EROFS}):
+            return 1
+    for path in (Path(original) / "repo", Path(original) / "git"):
+        if not benign_write_refused(path, {errno.EROFS, errno.EACCES}):
+            return 1
+    if subprocess.check_output(["git", "rev-parse", "--show-object-format"],
+                               **expected_subprocess).strip() != "sha256":
+        return 1
+    print(f"FACTORY_PREPARED_VERIFIED {manifest}:{revision}:{config}", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        command = sys.argv[1]
+        if command == "serve":
+            sys.exit(serve(Path(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])))
+        if command == "verify":
+            sys.exit(verify(Path(sys.argv[2])))
+        if command == "stage":
+            sys.exit(stage(Path(sys.argv[2]), *sys.argv[3:]))
+        if command == "mounted":
+            sys.exit(mounted(*sys.argv[2:]))
+    except (OSError, ValueError, TypeError, KeyError, IndexError, subprocess.SubprocessError):
         sys.exit(1)
+    sys.exit(2)

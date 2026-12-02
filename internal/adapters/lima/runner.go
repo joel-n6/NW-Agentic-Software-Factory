@@ -63,6 +63,7 @@ type Runner struct {
 	LimaHome            string
 	Instance            string
 	NativeProfileSHA256 string
+	Prepared            *PreparedPayload
 }
 
 // Identity is the observed host/guest tuple, excluding local paths and auth data.
@@ -82,7 +83,7 @@ type Identity struct {
 
 type transport struct {
 	path, home, instance, id, binaryDigest string
-	nativeProfile, recipe                  string
+	nativeProfile, recipe, startInput      string
 	env                                    []string
 }
 
@@ -225,6 +226,7 @@ func (t transport) identity(ctx context.Context) (Identity, error) {
 	if t.nativeProfile != "" {
 		args = append(args, t.nativeProfile)
 	}
+	t.recipe = t.startInput + t.recipe
 	values, err := t.guest(ctx, args...)
 	if err != nil {
 		if t.nativeProfile != "" {
@@ -256,6 +258,13 @@ func (r Runner) operation(ctx context.Context, operation string, launch contract
 	t, err := r.transport()
 	if err != nil {
 		return contracts.RunnerObservation{}, err
+	}
+	if operation == "start" && launch.Request.Prepared != nil {
+		input, err := preparedInput(launch.Request.Prepared, r.Prepared)
+		if err != nil {
+			return contracts.RunnerObservation{}, err
+		}
+		t.startInput = input
 	}
 	return t.operation(ctx, operation, launch)
 }
@@ -290,6 +299,13 @@ func (t transport) operation(ctx context.Context, operation string, launch contr
 	if request.Kind == contracts.KindCodexSmoke {
 		args = append(args, t.nativeProfile)
 	}
+	if p := request.Prepared; p != nil {
+		if p.SubjectRevision != fixtureSubject {
+			return contracts.RunnerObservation{}, contracts.Reject(contracts.CodeConflict, "prepared launch requires the pinned synthetic revision")
+		}
+		args = append(args, p.ManifestSHA256, p.SubjectRevision, p.ConfigSHA256)
+	}
+	t.recipe = t.startInput + t.recipe
 	values, err := t.guest(ctx, args...)
 	if err != nil {
 		return contracts.RunnerObservation{}, err
@@ -346,6 +362,17 @@ func observation(launch contracts.LaunchInvocation, values map[string]string, no
 		}
 		o.Native = &contracts.NativeObservation{ProfileSHA256: values["profile_sha256"], CompanionUnit: values["companion_unit"],
 			CompanionInvocationID: companion, CompanionAbsent: absent == "true"}
+		if launch.Request.Prepared != nil {
+			verified := values["prepared_verified"]
+			if verified != "true" && verified != "false" {
+				return o, errors.New("guest did not report prepared profile verification")
+			}
+			o.Native.Prepared = &contracts.PreparedProfile{
+				ManifestSHA256: values["prepared_manifest"], SubjectRevision: values["prepared_revision"],
+				ConfigSHA256: values["prepared_config"],
+			}
+			o.Native.FilesVerified = verified == "true"
+		}
 		if artifact := values["native_artifact_sha256"]; artifact != "" {
 			if artifact != contracts.SHA256([]byte("FACTORY_SMOKE_OK")) {
 				return o, errors.New("guest returned an unexpected synthetic artifact")

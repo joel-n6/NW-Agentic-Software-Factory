@@ -109,6 +109,29 @@ Codex and the fixed local Responses responder share an isolated loopback-only ne
 
 The native fixture uses a separate 1 MiB per-file guest limit for Codex state, including SQLite files and raw temporary console staging. The request still caps combined retained console summaries at up to 64 KiB. Only hashes and sizes from retained prefixes reach the host receipt. This fixture supplies no aggregate disk quota.
 
+## Supervise a prepared profile
+
+The same worker can run a staged F21 profile for the fixed synthetic subject. Use the native worker configuration above, then prepare the fixture and generate a fresh launch request.
+
+```bash
+go build -o .factory-local/bin/factory ./cmd/factory
+test_root=$(mktemp -d)
+fixture="$test_root/fixture"
+bundle=$(python3 -I scripts/check-native-profile-fixture.py "$fixture" "$PWD/.factory-local/bin/factory")
+python3 -I scripts/check-native-profile-fixture.py --worker-request \
+  "$bundle" .factory-local/worker/native-doctor.json "$test_root" 0
+.factory-local/bin/factory-worker start \
+  --config .factory-local/worker/native-config.json --request "$test_root/launch.json" \
+  --profile-config "$fixture/config.json" --context-request "$fixture/request.json" \
+  --profile-root "$fixture/out" --subject-bundle "$fixture/project.bundle"
+```
+
+The worker recompiles the reviewed pins and verifies the staged profile before taking a step lease. It accepts only the exact synthetic Git bundle, with SHA-256 `dd27d6ecab3d145dd84c4bc4e27d6f6a851efd19a07ae9ee94d27437f7148e8a`. The same single-ref bundle was independently generated with Apple Git 2.54.0 and Git 2.56.0. A different pack is refused even if it names the same commit.
+
+The guest verifies the mounted profile files and the checkout revision before starting Codex. It reads a known checkout file and the `HEAD` of the separate Git metadata directory. A benign empty-file creation check must be refused for both of those directories under the worker mount and their original guest paths. The only transport override is the Responses base URL for the paired loopback responder in the private network. The receipt records the bound manifest, config digest, revision, and `files_verified` from those checks. Initial status can be uncertain while the unit verifies inputs.
+
+Repeat status until the main unit and the responder have both stopped, or use `cancel` while a delayed fixture is running. Exact duplicate starts use the existing journal and can omit the preparation flags. The fixture accepts only the fixed synthetic role, skills, checkout, and read-only layout. Live inference and isolation for ordinary candidate code remain separate.
+
 ## Retry and stop guarantees
 
 The host creates and syncs a private reservation and immutable intent before calling the runner. It serializes competing operations with a file lock. A repeated request observes the same launch; a changed digest or attempt conflicts. A contender that reaches a reservation before its intent is written receives a missing-lineage error and cannot dispatch. Separate workflow steps have separate reservations. This increment admits one immutable launch per scoped workflow step; a future reviewed continuation policy must authorize later attempts.

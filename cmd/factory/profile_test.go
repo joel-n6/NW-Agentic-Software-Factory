@@ -17,7 +17,7 @@ func TestProfileCLIStagesPinnedRoleAndRejectsChangedAuthority(t *testing.T) {
 	f := newContextCommandFixture(t)
 	f.cfg.Role = "reviewer"
 	f.cfg.Repositories[0].ContextPaths = []string{"large.txt"}
-	cfg := profileConfig{SchemaVersion: 1, Context: f.cfg, Profile: profiles.Request{
+	cfg := profiles.FileConfig{SchemaVersion: 1, Context: f.cfg, Profile: profiles.Request{
 		SchemaVersion: 1, ProfileRevision: 1,
 		Launch: contracts.LaunchRef{Scope: f.scope, Run: contracts.RunRef{WorkflowID: "workflow", RunID: "run"},
 			StepID: "review", AttemptID: "attempt", LaunchID: "launch"},

@@ -48,16 +48,29 @@ func (r LaunchRef) Validate() error {
 // LaunchRequest contains only typed fixture parameters. Credential, command,
 // environment, path, and network selection are runner-owned configuration.
 type LaunchRequest struct {
-	SchemaVersion  int       `json:"schema_version"`
-	Ref            LaunchRef `json:"ref"`
-	Kind           string    `json:"kind"`
-	RunnerID       string    `json:"runner_id"`
-	BootID         string    `json:"boot_id"`
-	IssuedAt       time.Time `json:"issued_at"`
-	Deadline       time.Time `json:"deadline"`
-	OutputLimit    int       `json:"output_limit"`
-	FixtureSeconds int       `json:"fixture_seconds"`
-	ProfileSHA256  string    `json:"profile_sha256,omitempty"`
+	SchemaVersion  int              `json:"schema_version"`
+	Ref            LaunchRef        `json:"ref"`
+	Kind           string           `json:"kind"`
+	RunnerID       string           `json:"runner_id"`
+	BootID         string           `json:"boot_id"`
+	IssuedAt       time.Time        `json:"issued_at"`
+	Deadline       time.Time        `json:"deadline"`
+	OutputLimit    int              `json:"output_limit"`
+	FixtureSeconds int              `json:"fixture_seconds"`
+	ProfileSHA256  string           `json:"profile_sha256,omitempty"`
+	Prepared       *PreparedProfile `json:"prepared_profile,omitempty"`
+}
+
+// PreparedProfile binds a verified compiler artifact and exact subject base
+// to the launch request. The request digest seals it in both journals.
+type PreparedProfile struct {
+	ManifestSHA256  string `json:"manifest_sha256"`
+	SubjectRevision string `json:"subject_revision"`
+	ConfigSHA256    string `json:"config_sha256"`
+}
+
+func (p PreparedProfile) valid() bool {
+	return IsDigest(p.ManifestSHA256) && IsDigest(p.ConfigSHA256) && opaque(p.SubjectRevision, 256)
 }
 
 func (r LaunchRequest) Validate() error {
@@ -77,11 +90,11 @@ func (r LaunchRequest) Validate() error {
 	}
 	switch r.Kind {
 	case KindFixture:
-		if r.ProfileSHA256 != "" {
+		if r.ProfileSHA256 != "" || r.Prepared != nil {
 			return Reject(CodeInvalid, "deterministic fixture does not select a native profile")
 		}
 	case KindCodexSmoke:
-		if !IsDigest(r.ProfileSHA256) {
+		if !IsDigest(r.ProfileSHA256) || (r.Prepared != nil && !r.Prepared.valid()) {
 			return Reject(CodeInvalid, "native smoke requires an exact profile digest")
 		}
 	default:
@@ -161,11 +174,13 @@ type RunnerObservation struct {
 // NativeObservation identifies the keyless fixture's companion responder. The
 // primary StopProof applies to both units and their cgroups for this kind.
 type NativeObservation struct {
-	ProfileSHA256         string        `json:"profile_sha256"`
-	CompanionUnit         string        `json:"companion_unit"`
-	CompanionInvocationID string        `json:"companion_invocation_id,omitempty"`
-	CompanionAbsent       bool          `json:"companion_absent"`
-	Result                *NativeResult `json:"result,omitempty"`
+	Prepared              *PreparedProfile `json:"prepared_profile,omitempty"`
+	FilesVerified         bool             `json:"files_verified,omitempty"`
+	ProfileSHA256         string           `json:"profile_sha256"`
+	CompanionUnit         string           `json:"companion_unit"`
+	CompanionInvocationID string           `json:"companion_invocation_id,omitempty"`
+	CompanionAbsent       bool             `json:"companion_absent"`
+	Result                *NativeResult    `json:"result,omitempty"`
 }
 
 // NativeResult contains synthetic fixture evidence. Its counts are never
@@ -234,6 +249,12 @@ func (o RunnerObservation) validateNative(in LaunchInvocation) error {
 		(o.State == LaunchRunning && n.CompanionInvocationID == "") ||
 		(n.CompanionAbsent != o.StopProof.Complete()) {
 		return Reject(CodeConflict, "native companion evidence does not match the launch or stop proof")
+	}
+	if (n.Prepared == nil) != (in.Request.Prepared == nil) ||
+		(n.Prepared != nil && *n.Prepared != *in.Request.Prepared) ||
+		(n.FilesVerified && n.Prepared == nil) ||
+		(in.Request.Prepared != nil && (o.State == LaunchRunning || n.Result != nil) && !n.FilesVerified) {
+		return Reject(CodeConflict, "prepared native evidence does not match the verified launched files")
 	}
 	if r := n.Result; r != nil && (o.State != LaunchExited || o.ExitCode == nil || *o.ExitCode != 0 ||
 		!n.CompanionAbsent || n.CompanionInvocationID == "" || !IsDigest(r.ArtifactSHA256) || r.Model != CodexSmokeModel ||

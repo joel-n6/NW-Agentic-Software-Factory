@@ -7,19 +7,9 @@ import (
 	"fmt"
 	"io"
 
-	factorycontext "github.com/joel-n6/NW-Agentic-Software-Factory/internal/context"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
-	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/jsoninput"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/profiles"
 )
-
-// The config is an operator input. A context request can select sources only
-// within its enrolled pins; it cannot replace a role, launch, or native profile.
-type profileConfig struct {
-	SchemaVersion int                   `json:"schema_version"`
-	Context       factorycontext.Config `json:"context"`
-	Profile       profiles.Request      `json:"profile"`
-}
 
 func compileProfile(ctx context.Context, args []string, help io.Writer) (any, error) {
 	verify := len(args) > 0 && args[0] == "verify"
@@ -44,31 +34,9 @@ func compileProfile(ctx context.Context, args []string, help io.Writer) (any, er
 	if flags.NArg() != 0 || configPath == "" || requestPath == "" || outputRoot == "" {
 		return nil, contracts.Reject(contracts.CodeInvalid, "supply --config, --request, and --out; see factory profile --help")
 	}
-	var cfg profileConfig
-	if err := jsoninput.Load(configPath, &cfg); err != nil {
-		return nil, err
-	}
-	if cfg.SchemaVersion != profiles.Version {
-		return nil, contracts.Reject(contracts.CodeInvalid, "unsupported profile configuration version")
-	}
-	var request factorycontext.Request
-	if err := jsoninput.Load(requestPath, &request); err != nil {
-		return nil, err
-	}
-	packet, err := factorycontext.Assemble(ctx, cfg.Context, request)
+	bundle, err := profiles.CompileFiles(ctx, configPath, requestPath)
 	if err != nil {
 		return nil, err
-	}
-	cfg.Profile.SubjectRevision, err = factorycontext.VerifySubjectRevision(ctx, cfg.Context)
-	if err != nil {
-		return nil, err
-	}
-	bundle, err := profiles.Compile(cfg.Profile, packet)
-	if err != nil {
-		return nil, err
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, contracts.WithCause(contracts.CodeUnknown, "profile preparation deadline reached", err)
 	}
 	if verify {
 		return profiles.Verify(outputRoot, bundle)
