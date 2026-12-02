@@ -338,8 +338,11 @@ func (i *Installation) own(ctx context.Context, e contracts.Enrollment, namespac
 				return contracts.Reject(contracts.CodeConflict, "Git target or scope belongs to a different installed enrollment; reconcile the original owner")
 			}
 		}
-		if !allowNew || len(r.Owners) >= maxClaims {
+		if !allowNew {
 			return unavailableOwnership()
+		}
+		if len(r.Owners) >= maxClaims {
+			return contracts.Reject(contracts.CodeCapacity, "single-host installation supports at most 64 repository owners")
 		}
 		r.Owners = append(r.Owners, want)
 		if err := saveRegistry(root, lock, r); err != nil {

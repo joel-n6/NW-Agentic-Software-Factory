@@ -89,17 +89,21 @@ bin/factory install --root "$install_root" --factoryd "$PWD/bin/factoryd"
 Use these same installed commands for enrollment and task operations across
 all projects. Each command locates the same registry through its installed
 executable. Environment variables and project files cannot select another
-root. Use the standalone binary only for the evidence-only fixture or to
+root. Use the standalone binary for the evidence-only fixture or to
 initialize a deliberately separate installation. An installed receipt and
-its Temporal admission history carry the same installation ID.
+its Temporal admission history carry the same installation ID. The
+installed poller checks the owning enrollment's original active receipt
+and uses a dedicated queue for that enrollment. A standalone poller
+cannot process that queue, even when it already serves the same fixture.
 
 The registry reserves the Git common directory's measured filesystem identity
-before writing a receipt or dispatching its first workflow. A competing
-scope, a changed owner binding, or a replaced target needs operator
-reconciliation. A routine exact replay uses the same installed command,
-inputs and original enrollment lineage. Missing registry evidence, an
-unconfirmed bootstrap, or a mismatch between the registry and its persistent
-lock witness blocks a replacement.
+before writing a receipt or dispatching its first workflow. It holds up to
+64 repository owners on this host. A routine exact replay uses the same
+installed command, inputs and original enrollment lineage. A competing
+scope, a changed epoch or base, and a replaced target require operator
+reconciliation. This slice has no automatic owner retirement or rotation.
+Missing registry evidence, an unconfirmed bootstrap, or a mismatch between
+the registry and its persistent lock witness blocks a replacement.
 
 For installation recovery, first stop writers. Keep the installation ID,
 private bin directory, `writable-ownership.json`, and

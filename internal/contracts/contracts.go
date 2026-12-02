@@ -127,10 +127,11 @@ type Artifact struct {
 }
 
 type FixtureInput struct {
-	Enrollment    Enrollment `json:"enrollment"`
-	Manifest      Manifest   `json:"manifest"`
-	RequestDigest string     `json:"request_digest"`
-	Admission     *RunRef    `json:"admission,omitempty"`
+	Enrollment     Enrollment `json:"enrollment"`
+	Manifest       Manifest   `json:"manifest"`
+	RequestDigest  string     `json:"request_digest"`
+	Admission      *RunRef    `json:"admission,omitempty"`
+	InstallationID string     `json:"installation_id,omitempty"`
 }
 
 type EvidenceWrite struct {
@@ -206,6 +207,15 @@ func (e Enrollment) Validate(now time.Time) error {
 // ExpectedTaskQueue binds one fixture queue to its canonical evidence directory.
 func ExpectedTaskQueue(evidenceRoot string) string {
 	return "factory-fixture-v1-" + SHA256([]byte(evidenceRoot))
+}
+
+// PollQueue partitions installed work from legacy workers even when the
+// original enrollment and evidence root are identical.
+func (e Enrollment) PollQueue(installationID string) string {
+	if installationID == "" {
+		return e.TaskQueue
+	}
+	return "factory-installed-v1-" + SHA256([]byte(installationID+":"+e.WorkflowID()+":"+e.TaskQueue))
 }
 
 func (m Manifest) Validate(e Enrollment, now time.Time) error {

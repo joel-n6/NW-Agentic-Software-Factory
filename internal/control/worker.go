@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"path/filepath"
 	"time"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/activities"
@@ -14,6 +15,20 @@ import (
 	temporalworker "go.temporal.io/sdk/worker"
 	"go.temporal.io/sdk/workflow"
 )
+
+// VerifyServing confirms installed workers use the original, active bootstrap
+// receipt and its history before registering any task poll.
+func (c *Controller) VerifyServing(ctx context.Context) error {
+	if c.installation == nil {
+		return nil
+	}
+	path := filepath.Join(c.enrollment.EvidenceRoot, "enrollments", c.enrollment.WorkflowID()+".json")
+	receipt, err := LoadReceipt(path)
+	if err != nil {
+		return unavailableOwnership()
+	}
+	return c.VerifyOperatorReceipt(ctx, receipt)
+}
 
 // Serve runs the original credential-free fixture poller.
 func (c *Controller) Serve(ctx context.Context) error {
@@ -58,7 +73,7 @@ func (c *Controller) ServeWithWorker(ctx context.Context, cfg lima.WorkerConfig)
 		return contracts.Reject(contracts.CodeConflict, "current runner, boot, journal or capacity differs from the enrolled worker")
 	}
 	return c.serve(ctx, activities.ProcessFixture{
-		Worker: worker.Service{Root: cfg.StateRoot, Runner: runner, CapacitySHA256: cfg.CapacitySHA256}, Target: &target, Scope: e.Scope, TaskQueue: e.TaskQueue,
+		Worker: worker.Service{Root: cfg.StateRoot, Runner: runner, CapacitySHA256: cfg.CapacitySHA256}, Target: &target, Scope: e.Scope, TaskQueue: c.taskQueue(),
 		JournalID: func() (string, error) { return worker.JournalID(cfg.StateRoot) },
 	}, activities.Delivery{})
 }
@@ -76,7 +91,7 @@ func (c *Controller) ServeDelivery(ctx context.Context, configSHA256 string, run
 }
 
 func (c *Controller) serve(ctx context.Context, process activities.ProcessFixture, delivery activities.Delivery) error {
-	w := temporalworker.New(c.client, c.enrollment.TaskQueue, temporalworker.Options{
+	w := temporalworker.New(c.client, c.taskQueue(), temporalworker.Options{
 		WorkerStopTimeout:                      5 * time.Second,
 		MaxConcurrentActivityExecutionSize:     4,
 		MaxConcurrentWorkflowTaskExecutionSize: 4,
@@ -84,16 +99,16 @@ func (c *Controller) serve(ctx context.Context, process activities.ProcessFixtur
 	w.RegisterWorkflowWithOptions(workflows.Admission, workflow.RegisterOptions{Name: workflows.AdmissionWorkflow})
 	w.RegisterWorkflowWithOptions(workflows.Fixture, workflow.RegisterOptions{Name: workflows.FixtureWorkflow})
 	a := activities.Activities{Store: evidence.Store{Root: c.enrollment.EvidenceRoot}, EvidenceRoot: c.enrollment.EvidenceRoot}
-	w.RegisterActivityWithOptions(a.WriteEvidence, activity.RegisterOptions{Name: workflows.WriteEvidenceActivity})
+	w.RegisterActivityWithOptions(ownedActivity(c, a.WriteEvidence), activity.RegisterOptions{Name: workflows.WriteEvidenceActivity})
 	if process.Worker != nil {
 		w.RegisterWorkflowWithOptions(workflows.ProcessFixture, workflow.RegisterOptions{Name: workflows.ProcessFixtureWorkflow})
-		w.RegisterActivityWithOptions(process.Start, activity.RegisterOptions{Name: workflows.StartProcessActivity})
+		w.RegisterActivityWithOptions(ownedActivity(c, process.Start), activity.RegisterOptions{Name: workflows.StartProcessActivity})
 		w.RegisterActivityWithOptions(process.Observe, activity.RegisterOptions{Name: workflows.ObserveProcessActivity})
 		w.RegisterActivityWithOptions(process.Stop, activity.RegisterOptions{Name: workflows.StopProcessActivity})
 	}
 	if delivery.Runner != nil {
 		w.RegisterWorkflowWithOptions(workflows.Delivery, workflow.RegisterOptions{Name: workflows.DeliveryWorkflow})
-		w.RegisterActivityWithOptions(delivery.Advance, activity.RegisterOptions{Name: workflows.DeliveryActivity})
+		w.RegisterActivityWithOptions(ownedActivity(c, delivery.Advance), activity.RegisterOptions{Name: workflows.DeliveryActivity})
 	}
 	if err := w.Start(); err != nil {
 		return err
@@ -101,4 +116,20 @@ func (c *Controller) serve(ctx context.Context, process activities.ProcessFixtur
 	defer w.Stop()
 	<-ctx.Done()
 	return nil
+}
+
+// Guard fresh activities at dispatch time in case registry state disappears
+// after the installed poller starts. Observing and stopping a known process
+// remain usable by its already admitted workflow.
+func ownedActivity[I, O any](c *Controller, run func(context.Context, I) (O, error)) func(context.Context, I) (O, error) {
+	if c.installation == nil {
+		return run
+	}
+	return func(ctx context.Context, input I) (O, error) {
+		if err := c.requireOwnership(ctx); err != nil {
+			var none O
+			return none, err
+		}
+		return run(ctx, input)
+	}
 }

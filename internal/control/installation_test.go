@@ -1,6 +1,7 @@
 package control
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -82,6 +83,16 @@ func TestInstalledOwnershipRetainsIntentAndRejectsPartialRestore(t *testing.T) {
 	expectCode(t, err, contracts.CodeMissingLineage)
 	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("missing registry was silently initialized: %v", err)
+	}
+	called := false
+	activity := ownedActivity(c, func(_ context.Context, input string) (string, error) {
+		called = true
+		return input, nil
+	})
+	_, err = activity(t.Context(), "would create fresh evidence")
+	expectCode(t, err, contracts.CodeMissingLineage)
+	if called {
+		t.Fatal("installed poller performed a fresh activity after ownership disappeared")
 	}
 }
 

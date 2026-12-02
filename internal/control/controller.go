@@ -35,7 +35,13 @@ type Controller struct {
 
 // Open uses the trusted operator's loopback evaluation server. Its TCP
 // administration stays within that trust boundary even with an operator socket.
-func Open(ctx context.Context, e contracts.Enrollment, installation *Installation, enrolling bool) (*Controller, error) {
+func Open(ctx context.Context, e contracts.Enrollment) (*Controller, error) {
+	return OpenInstalled(ctx, e, nil, false)
+}
+
+// OpenInstalled selects the owner-verified installation for this process.
+// enroll permits Init to reserve a new claim after verifying inputs.
+func OpenInstalled(ctx context.Context, e contracts.Enrollment, installation *Installation, enroll bool) (*Controller, error) {
 	if err := ValidateForInstallation(ctx, e, installation); err != nil {
 		return nil, err
 	}
@@ -55,8 +61,8 @@ func Open(ctx context.Context, e contracts.Enrollment, installation *Installatio
 		return nil, contracts.Reject(contracts.CodeInvalid, "registered namespace with at least 72 hours of retention is required")
 	}
 	controller := &Controller{client: c, enrollment: e, namespaceID: ns.NamespaceInfo.Id, installation: installation, now: time.Now}
-	if installation != nil && !enrolling {
-		if _, err := installation.own(ctx, e, controller.namespaceID, false); err != nil {
+	if !enroll {
+		if err := controller.requireOwnership(ctx); err != nil {
 			c.Close()
 			return nil, err
 		}
@@ -165,6 +171,18 @@ func (c *Controller) installationID() string {
 	return c.installation.ID
 }
 
+func (c *Controller) taskQueue() string {
+	return c.enrollment.PollQueue(c.installationID())
+}
+
+func (c *Controller) requireOwnership(ctx context.Context) error {
+	if c.installation == nil {
+		return nil
+	}
+	_, err := c.installation.own(ctx, c.enrollment, c.namespaceID, false)
+	return err
+}
+
 func (c *Controller) checkReceipt(r contracts.EnrollmentReceipt, allowPending bool) error {
 	digest, err := contracts.Digest(c.enrollment)
 	if err != nil {
@@ -186,10 +204,8 @@ func (c *Controller) verifyEnrollment(ctx context.Context, r contracts.Enrollmen
 	if err := c.checkReceipt(r, true); err != nil {
 		return "", err
 	}
-	if c.installation != nil {
-		if _, err := c.installation.own(ctx, c.enrollment, c.namespaceID, false); err != nil {
-			return "", err
-		}
+	if err := c.requireOwnership(ctx); err != nil {
+		return "", err
 	}
 	// Empty RunID is allowed ONLY to reconcile the already persisted bootstrap
 	// intent. Submission never uses an unpinned run or Update-With-Start.
@@ -224,6 +240,9 @@ func (c *Controller) firstInput(ctx context.Context, workflowID, runID, name str
 	start := event.GetWorkflowExecutionStartedEventAttributes()
 	if start == nil || start.GetWorkflowType().GetName() != name || start.GetContinuedExecutionRunId() != "" {
 		return contracts.Reject(contracts.CodeMissingLineage, "workflow lineage is not the admitted initial run")
+	}
+	if c.installation != nil && start.GetTaskQueue().GetName() != c.taskQueue() {
+		return contracts.Reject(contracts.CodeConflict, "history uses a different installed queue")
 	}
 	if len(parent) != 0 {
 		actual := start.GetParentWorkflowExecution()
@@ -342,7 +361,7 @@ func (c *Controller) Init(ctx context.Context, path string) (contracts.Enrollmen
 			// unconfirmed launches retain their admission and reconcile later.
 			workflowTimeout = 0
 		}
-		run, err = c.client.ExecuteWorkflow(ctx, client.StartWorkflowOptions{ID: r.WorkflowID, TaskQueue: e.TaskQueue,
+		run, err = c.client.ExecuteWorkflow(ctx, client.StartWorkflowOptions{ID: r.WorkflowID, TaskQueue: c.taskQueue(),
 			WorkflowIDReusePolicy:                    enums.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE,
 			WorkflowIDConflictPolicy:                 enums.WORKFLOW_ID_CONFLICT_POLICY_FAIL,
 			WorkflowExecutionErrorWhenAlreadyStarted: true,
@@ -452,7 +471,7 @@ func (c *Controller) Status(ctx context.Context, r contracts.EnrollmentReceipt, 
 			return a, err
 		}
 		actual, err := contracts.Digest(input)
-		expectedInput := contracts.FixtureInput{Enrollment: c.enrollment, Manifest: m, RequestDigest: digest}
+		expectedInput := contracts.FixtureInput{Enrollment: c.enrollment, Manifest: m, RequestDigest: digest, InstallationID: c.installationID()}
 		if m.ExecuteWorker || m.DeliverCandidate {
 			expectedInput.Admission = &parent
 		}

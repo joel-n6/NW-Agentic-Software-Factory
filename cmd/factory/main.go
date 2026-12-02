@@ -200,7 +200,7 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 			return nil, err
 		}
 	}
-	controller, err := control.Open(ctx, enrollment, installation, command == "enroll")
+	controller, err := control.OpenInstalled(ctx, enrollment, installation, command == "enroll")
 	if err != nil {
 		return nil, err
 	}

@@ -73,12 +73,15 @@ func run(path, workerConfig, deliveryConfig string, bindDelivery bool, socket, r
 			return json.NewEncoder(os.Stdout).Encode(bound)
 		}
 	}
-	c, err := control.Open(startup, e, installation, false)
-	cancel()
+	c, err := control.OpenInstalled(startup, e, installation, false)
 	if err != nil {
 		return err
 	}
 	defer c.Close()
+	if err := c.VerifyServing(startup); err != nil {
+		return err
+	}
+	cancel()
 	serve := c.Serve
 	if deliveryConfig != "" {
 		serve = func(ctx context.Context) error { return c.ServeClampDelivery(ctx, delivery) }
