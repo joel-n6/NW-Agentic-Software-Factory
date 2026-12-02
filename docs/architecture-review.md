@@ -2,6 +2,8 @@
 
 **Reviewed 2026-12-01. Status: recommendations, not an accepted architecture change.** Baseline: `d633e2a1e59c025d118cfb442dfc2f3bae664bb1619e6481de3974d7423d3010`. This review covers the [architecture](architecture.md), [25-item backlog](backlog.json), [implementation plan](implementation-plan.md), and public primary sources. Competitor capabilities below are documented behavior, not results of installations or comparative benchmarks. This repository still has no factory runtime.
 
+**Subsequent scope clarification:** [ADR-0009](adr/0009-isolated-repositories-and-factory-first.md) now requires multi-repository isolation in the core and the proving order disposable fixtures → factory → second application. The real-repository adoption recommendation below is superseded only as to target order: use the factory first, and synthetic repositories for earlier separation tests. This review remains a snapshot of its stated baseline; its other release-dependency recommendations are still proposals.
+
 ## Verdict
 
 The foundation is coherent, but the product specification needs a few concrete operator journeys before implementation. Its largest scope problem is the first release gate: F11 includes 15 of the 25 issues, counting F11 itself, and transitively requires Beads claims, distributed quota work, merge-decision and withdrawal handling, and unattended merge qualification. A runtime that can omit a component is different from a release that can ship independently of it.
