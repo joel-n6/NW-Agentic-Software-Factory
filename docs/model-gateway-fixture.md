@@ -103,6 +103,43 @@ The clamp route preserves the selected user task and the supported Responses str
 
 An operator-attested external quote binds the reviewed route and TLS-policy SHA-256, pricing evidence, exact projected input, model, expiry, one dispatch, and a 512-token output cap including reasoning. Use the maximum applicable rates across context bands and cache-write rules. Rates are integer micro-USD per million tokens. The authorizer computes the rounded-up full input bound at the larger uncached or all-in cache-write rate, including any surcharge, plus the full output bound. The cap includes retained reservations for missing or unresolved usage. Real provider operation still needs verified live endpoint and egress enrollment, independently checked token limits and current pricing, and external result and cost reconciliation. The fixture authorizes neither live generation nor reimbursement.
 
+### Exercise an operator-pinned public file task
+
+With the same prepared guest and gateway binary, run the supervised fixture with `--public-task`.
+It sends a rounding task and the original `minutes.py` text through stock Codex to a synthetic
+Responses server. The scripted replacement exists only in that synthetic server. The result
+receipt binds the proposal bytes to the approved native launch and both stopped units.
+
+For a local launch, select `public_task_gateway` on the worker and use the matching native
+profile digest from `factory-worker doctor`. A `codex-public-task-responses` launch carries
+`public_task` containing the reviewed `task` and its exact UTF-8 `preimage`. The task pins the
+file, original file SHA-256, instructions, and independent check digest. Review the normal
+worker grant with `factory-worker inspect`, which binds the task input to the launch request.
+Run `factory-spend-authz public-task-projection --input FILE` on the same `public_task` object.
+Copy the resulting proof into `public_task_projection` in the pending enrollment and select
+`serve-pending --public-task-gateway`. The authorizer compares the exact prompt and projection
+with the pending callback, then checks the task and prompt against the durable authorized
+worker request before allowing a synthetic reservation. The owner review still approves
+only the exact bounded callback.
+
+This mode uses locally generated dummy credentials and refuses a priced quote. The existing
+reviewed release still permits only the original public clamp projection. Keep the task
+description and preimage public. The native harness remains read-only with tools disabled.
+
+For the separate Luna tuple, use `--public-task-luna` with the same launcher and
+local synthetic upstream. Set `public_task_model: "gpt-6-luna"` in the worker
+configuration, set `profile.model` to `"gpt-6-luna"` when compiling, and set
+`public_task.model` in the launch to the same value. Use the new profile SHA-256
+from `doctor` and a new exact worker grant, launch and spend projection. The
+fixture compares the effective native configuration, the raw request's model,
+the projected upstream request, the returned model, and the terminal evidence.
+Leaving the setting out preserves the existing Sol public-task selection.
+A model switch needs its own grant and launch. The keyless
+`--public-task-luna-delivery` run exercises model selection in the installed
+candidate and repair workflow.
+This tuple still uses the dummy credential and synthetic pricing. The paid
+release remains scoped to the separately approved clamp task.
+
 ### Exercise the exact egress compartment
 
 Use the same disposable macOS arm64/Lima setup and add the official `agentgateway-linux-arm64` v1.8.0 binary. Verify its SHA-256 `a797d8d74f7536ba93b3622208e4e868f792f35999c9e1fa7ca4af09fab91e42` before running. The checker verifies the binary again on the host and inside the guest. The guest needs its bundled `ip`, `nft`, `setpriv` and systemd commands. [Agentgateway v1.8.0 release assets](https://github.com/agentgateway/agentgateway/releases/expanded_assets/v1.8.0)
@@ -163,7 +200,7 @@ python3 -I scripts/reviewed-provider-release.py activate "$release_dir" \
   --enrollment-sha256 "$approved_enrollment_sha" --pool "$private_pool" --review-dir "$review_dir"
 ```
 
-`activate` rechecks the release, binaries, credential file, route and egress policy, both guest profiles and the exact approved enrollment. It creates the scoped relay, starts the Go authorizer on macOS, and stages the provider key in the verified separate Linux custodian's `/run` tmpfs. The builder receives no upstream key. Before the custodian reads the key, it arms an owner-bound systemd timer at the approved expiry. The timer removes the key and retires that activation even if the host and relay disconnect. The gateway also has a systemd runtime limit. Cleanup from an earlier activation cannot affect a newer one. A suspended guest processes its timer on resume, and a reboot clears the tmpfs. After an interrupted activation, stop the dedicated guest and retire the key. Keep the independently stored authorization ledger for reconciliation. The authorizer verifies the quote and active worker journal. Start the one prepared worker with its reviewed grant. The trusted local reviewer inspects the one pending callback and only approves its exact identity. Once the worker returns complete stop proof, publish the matching terminal status as `terminal-receipt.json` in the release directory using a private temp file, mode `0400` and an atomic rename. The gateway and authorizer then exit and compare the gateway's dispatch ID, provider request ID, returned model and observed usage with the terminal result. They also exit on the approved deadline or operator interrupt. Stop the private relay, remove the guest launch credential and revoke the external key independently. Preserve the private ledger and reconcile the provider account record; missing trace or billing information keeps the reservation held. The [first live result](#first-live-gateway-result) records the exact scope exercised with this procedure.
+`activate` rechecks the release, binaries, credential file, route and egress policy, both guest profiles and the exact approved enrollment. The custodian receives the same route, CA and credential bytes measured against release approval. Guest readback checks the staged hashes against those bytes. The command creates the scoped relay, starts the Go authorizer on macOS, and stages the provider key in the verified separate Linux custodian's `/run` tmpfs. The builder receives no upstream key. Before the custodian reads the key, it arms an owner-bound systemd timer at the approved expiry. The timer removes the key and retires that activation even if the host and relay disconnect. The gateway also has a systemd runtime limit. Cleanup from an earlier activation cannot affect a newer one. A suspended guest processes its timer on resume, and a reboot clears the tmpfs. After an interrupted activation, stop the dedicated guest and retire the key. Keep the independently stored authorization ledger for reconciliation. The authorizer verifies the quote and active worker journal. Start the one prepared worker with its reviewed grant. The trusted local reviewer inspects the one pending callback and only approves its exact identity. Once the worker returns complete stop proof, publish the matching terminal status as `terminal-receipt.json` in the release directory using a private temp file, mode `0400` and an atomic rename. The gateway and authorizer then exit and compare the gateway's dispatch ID, provider request ID, returned model and observed usage with the terminal result. They also exit on the approved deadline or operator interrupt. Stop the private relay, remove the guest launch credential and revoke the external key independently. Preserve the private ledger and reconcile the provider account record; missing trace or billing information keeps the reservation held. The [first live result](#first-live-gateway-result) records the exact scope exercised with this procedure.
 
 ### Exercise cancellation during control loss
 

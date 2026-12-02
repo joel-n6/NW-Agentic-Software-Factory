@@ -152,7 +152,8 @@ checkpoint before restarting writers. Rolling back every local copy can
 look internally consistent. Initializing an empty registry creates a
 different installation and cannot recover old receipts. This check covers
 one host and one installation. Local ownership grants no permission to
-publish to GitHub or write to a task tracker.
+publish to GitHub or write to a task tracker. See the [complete recovery and
+retention procedure](postgres-recovery.md#keep-a-complete-recovery-set).
 
 Run the installed ownership regression against disposable Git and Temporal
 state. It exercises doctor before enrollment, a linked-worktree race, an

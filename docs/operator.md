@@ -61,14 +61,43 @@ Status returns a bounded JSON admission record for the exact child. Cancellation
 
 Stopping `factoryd` closes the socket and stops polling. The supervised worker remains responsible for the running process and its deadline. Restart the daemon with the unchanged enrollment and receipt, then inspect or reconcile the original child.
 
-This entry point assumes one trusted host operator and the fixture's trusted loopback Temporal development server. The socket's OS identity check applies to this ingress. Place raw development Temporal access inside the same trusted boundary. Redacted export and remaining persistent installation qualification remain under [F11](implementation-plan.md#phase-4--standalone-alpha-and-factory-adoption).
+This entry point assumes one trusted host operator and the fixture's trusted loopback Temporal development server. The socket's OS identity check applies to this ingress. Place raw development Temporal access inside the same trusted boundary.
+
+## Export redacted evidence
+
+```sh
+bin/factory operator export --socket "$operator_socket" \
+  --manifest "$manifest" --run-id "$child_run_id"
+```
+
+Use the original manifest and exact child run ID with the running enrolled
+daemon. Export verifies the retained evidence for a successful run and prints
+a JSON record to standard output. The record contains the scope IDs, Temporal
+workflow and child run IDs, result kind and state, and base revision.
+`evidence_sha256` is checked against the retained run evidence bytes. For a
+delivery, the export also checks accepted review and clarification records.
+It reports the candidate revision and two hashes recorded in that receipt,
+`recorded_verification_sha256` and `recorded_bundle_sha256`. Export does not
+rerun verification or reopen the Git bundle.
+
+The export omits task text, source and artifact paths, worker output, and review
+and clarification contents. Check that the scope IDs and revisions are
+appropriate for the intended audience before sharing. Keep the full record
+from `factory evidence` private.
+
+Incomplete runs, mismatched scopes, and missing or damaged run evidence or
+accepted review records cause export to fail. The command requires a running
+owner socket and poller. Use the separate [cold restore procedure](postgres-recovery.md)
+to verify the retained Git bundle itself and inspect a completed handoff
+after shutdown.
 
 ## Reproduce the two-repository check
 
 Run the CLI list check with the pinned Temporal CLI and Go toolchain. It uses
 two disposable projects with colliding task and submission IDs, checks an
-enrolled peer with no admitted work and foreign receipt/run refusal, and verifies exact after-page
-and restart behavior.
+enrolled peer with no admitted work and foreign receipt/run refusal, and verifies
+exact after-page and restart behavior. It also checks that a scoped export
+omits private markers and refuses damaged evidence.
 
 ```sh
 go test -tags integration -run '^TestOperatorWorkView$' -count=1 -v ./test/integration
