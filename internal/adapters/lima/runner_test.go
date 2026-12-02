@@ -129,6 +129,41 @@ func TestObservationRequiresCompleteStopProof(t *testing.T) {
 	}
 }
 
+func TestNativeObservationBindsProfileCompanionAndArtifact(t *testing.T) {
+	request := launchFixture(t).Request
+	request.Kind = contracts.KindCodexSmoke
+	request.ProfileSHA256 = NativeProfileSHA256()
+	in, err := request.Invocation()
+	if err != nil {
+		t.Fatal(err)
+	}
+	values := exitResponse(in)
+	values["exit_code"] = "0"
+	values["profile_sha256"] = request.ProfileSHA256
+	values["companion_unit"] = in.CompanionUnit()
+	values["companion_invocation_id"] = strings.Repeat("d", 32)
+	values["companion_absent"] = "true"
+	values["native_artifact_sha256"] = contracts.SHA256([]byte("FACTORY_SMOKE_OK"))
+	o, err := observation(in, values, time.Now().UTC())
+	if err != nil || o.Native.Result == nil || o.Native.Result.UsageSource != "synthetic" || o.Native.Result.OutputTokens != 4 {
+		t.Fatalf("expected exact synthetic result: %+v %v", o, err)
+	}
+	for _, tc := range []struct{ field, wrong string }{
+		{"profile_sha256", strings.Repeat("f", 64)}, {"companion_unit", "other-gate.service"},
+		{"companion_invocation_id", ""}, {"companion_absent", "false"},
+		{"native_artifact_sha256", strings.Repeat("f", 64)}, {"exit_code", "124"},
+	} {
+		t.Run(tc.field, func(t *testing.T) {
+			original := values[tc.field]
+			values[tc.field] = tc.wrong
+			defer func() { values[tc.field] = original }()
+			if _, err := observation(in, values, time.Now().UTC()); err == nil {
+				t.Fatal("accepted inconsistent native result evidence")
+			}
+		})
+	}
+}
+
 // The guest journal binds its invocation and the host persists the first
 // observed invocation. Even a syntactically valid foreign invocation must not
 // release the host reservation.
