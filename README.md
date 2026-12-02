@@ -10,7 +10,7 @@ One installation must keep work for multiple enrolled repositories separate. Aft
 
 Start here:
 
-- [Run the local fixture](docs/fixture.md) to submit a task, restart the controller, and read the result.
+- [Run the local fixture](docs/fixture.md#start-the-fixture) to submit a task, restart the controller, and read the result. The [support matrix](docs/fixture.md#pinned-support-matrix) lists the tested profiles and remaining release checks.
 - [Test the optional model gateway offline](docs/model-gateway-fixture.md) to see a failed upstream request retain its spend reservation across restarts.
 - [Run the isolated worker fixture](docs/worker-fixture.md) to inspect launches, retries, and confirmed stops.
 - [Authorize a prepared fixture launch](docs/managed-launch.md) and inspect its policy receipt.
