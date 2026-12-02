@@ -62,8 +62,10 @@ the event that produced the check.
 [GitHub Actions pull request events](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request)
 
 The receipt distinguishes success, failure, inconclusive completion, missing,
-pending, ambiguity, unconfirmed readback, and elapsed deadlines. A completed
-check accepted before the deadline retains its original result on readback.
+pending, ambiguity, unconfirmed readback, and elapsed deadlines. A check
+recorded as completed by the deadline retains its observed conclusion on
+readback. The command returns a structured receipt for blocked and unconfirmed
+states as well as success. Read its `state` to interpret the observation.
 GitHub's `action_required` conclusion is reported separately. A waiting
 check does not identify an approval requirement. Access errors, malformed
 data, changing pagination and incomplete attribution leave the state
