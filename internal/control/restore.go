@@ -1,0 +1,101 @@
+package control
+
+import (
+	"context"
+	"reflect"
+
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/workflows"
+	commonpb "go.temporal.io/api/common/v1"
+	"go.temporal.io/api/enums/v1"
+	"go.temporal.io/sdk/converter"
+)
+
+// CheckRestore reads persisted history and local evidence without polling any
+// task queue. Keep effectful workers stopped until all expected runs reconcile.
+func (c *Controller) CheckRestore(ctx context.Context, r contracts.EnrollmentReceipt, m contracts.Manifest, saved contracts.Admission) (contracts.Admission, error) {
+	if err := m.Validate(c.enrollment, m.IssuedAt); err != nil {
+		return saved, err
+	}
+	if err := c.checkReceipt(r, false); err != nil {
+		return saved, err
+	}
+	digest, err := contracts.Digest(m)
+	if err != nil || saved.SchemaVersion != contracts.Version || saved.Scope != m.Scope || saved.TaskID != m.TaskID ||
+		saved.EpochID != m.EpochID || saved.SubmissionID != m.SubmissionID || saved.RequestDigest != digest ||
+		saved.Run.WorkflowID != m.WorkflowID() || saved.Run.RunID == "" || saved.State != "SUCCEEDED" ||
+		saved.Artifact == nil || saved.Reason != "" || (saved.Process != nil) != m.ExecuteWorker {
+		return saved, contracts.Reject(contracts.CodeConflict, "restore checkpoint requires the exact successful admission")
+	}
+	if _, err := c.verifyEnrollment(ctx, r); err != nil {
+		return saved, err
+	}
+	parent := contracts.RunRef{WorkflowID: r.WorkflowID, RunID: r.RunID}
+	want := contracts.FixtureInput{Enrollment: c.enrollment, Manifest: m, RequestDigest: digest}
+	name := workflows.FixtureWorkflow
+	if m.ExecuteWorker {
+		want.Admission = &parent
+		name = workflows.ProcessFixtureWorkflow
+	}
+	var child contracts.FixtureInput
+	if err := c.firstInput(ctx, saved.Run.WorkflowID, saved.Run.RunID, name, &child, parent); err != nil {
+		return saved, err
+	}
+	gotDigest, err := contracts.Digest(child)
+	wantDigest, _ := contracts.Digest(want)
+	if err != nil || gotDigest != wantDigest {
+		return saved, contracts.Reject(contracts.CodeConflict, "restored child has different admitted input")
+	}
+	closed := c.client.GetWorkflowHistory(ctx, saved.Run.WorkflowID, saved.Run.RunID, false, enums.HISTORY_EVENT_FILTER_TYPE_CLOSE_EVENT)
+	if !closed.HasNext() {
+		return saved, contracts.Reject(contracts.CodeMissingLineage, "restored child has no recorded close")
+	}
+	event, err := closed.Next()
+	if err != nil {
+		return saved, lineageError(err)
+	}
+	result := event.GetWorkflowExecutionCompletedEventAttributes().GetResult()
+	if result == nil {
+		return saved, contracts.Reject(contracts.CodeMissingLineage, "restored child has no successful result")
+	}
+	if err := c.checkParentCompletion(ctx, parent, saved.Run, result); err != nil {
+		return saved, err
+	}
+	var artifact contracts.Artifact
+	dc := converter.GetDefaultDataConverter()
+	if m.ExecuteWorker {
+		var outcome contracts.ProcessResult
+		err = dc.FromPayloads(result, &outcome)
+		if err != nil || outcome.Artifact == nil || outcome.Progress.State != "SUCCEEDED" ||
+			outcome.Progress.Validate(want, saved.Run) != nil || !reflect.DeepEqual(saved.Process, &outcome.Progress) {
+			return saved, contracts.Reject(contracts.CodeConflict, "restored worker result differs from the checkpoint")
+		}
+		artifact = *outcome.Artifact
+	} else if err := dc.FromPayloads(result, &artifact); err != nil {
+		return saved, contracts.WithCause(contracts.CodeConflict, "restored fixture result is invalid", err)
+	}
+	if artifact != *saved.Artifact {
+		return saved, contracts.Reject(contracts.CodeConflict, "restored artifact differs from the checkpoint")
+	}
+	_, err = c.readEvidence(ctx, m, saved)
+	return saved, err
+}
+
+func (c *Controller) checkParentCompletion(ctx context.Context, parent, child contracts.RunRef, result *commonpb.Payloads) error {
+	history := c.client.GetWorkflowHistory(ctx, parent.WorkflowID, parent.RunID, false, enums.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT)
+	for history.HasNext() {
+		event, err := history.Next()
+		if err != nil {
+			return lineageError(err)
+		}
+		completed := event.GetChildWorkflowExecutionCompletedEventAttributes()
+		ref := completed.GetWorkflowExecution()
+		if ref.GetWorkflowId() == child.WorkflowID && ref.GetRunId() == child.RunID {
+			if !result.Equal(completed.GetResult()) {
+				return contracts.Reject(contracts.CodeConflict, "restored parent and child disagree on the result")
+			}
+			return nil
+		}
+	}
+	return contracts.Reject(contracts.CodeMissingLineage, "restored parent has no completion for the saved child")
+}

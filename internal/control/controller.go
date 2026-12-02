@@ -475,6 +475,10 @@ func (c *Controller) Evidence(ctx context.Context, r contracts.EnrollmentReceipt
 	if a.State != "SUCCEEDED" {
 		return contracts.EvidenceDocument{}, contracts.Reject(contracts.CodeEvidenceLost, "task has no successful evidence outcome yet")
 	}
+	return c.readEvidence(ctx, m, a)
+}
+
+func (c *Controller) readEvidence(ctx context.Context, m contracts.Manifest, a contracts.Admission) (contracts.EvidenceDocument, error) {
 	doc, err := (evidence.Store{Root: c.enrollment.EvidenceRoot}).Read(ctx, a)
 	if err != nil {
 		return doc, err
