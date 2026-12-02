@@ -1,0 +1,66 @@
+# Repository isolation and factory-first qualification
+
+**Requirements accepted; implementation and qualification pending.** [ADR-0009](adr/0009-isolated-repositories-and-factory-first.md) records the owner's direction: support multiple codebases without mixing their work; use the factory itself as the first real development target; use Cruuvo second, after the factory is proved. This document proposes implementation contracts and evidence for those requirements.
+
+## One installation, distinct repositories
+
+A project identifies a codebase or product and may contain several explicitly enrolled repositories. Each repository has a stable enrollment identity bound to its actual remote identity, allowed refs, task-source mapping, execution profile and authority. Display names, local paths and current working directories do not establish identity. A repository enrollment belongs to one project within an installation; aliases must not create competing writable owners for the same external task.
+
+Resolve project, repository, task-source instance, source-local task ID and claim generation at admission. Version the canonical encoding; do not assume globally unique local IDs, concatenate ambiguous delimiters, or assume a Git hash length. Carry the binding through runs, attempts, launches, effects, callbacks, decisions, evidence and source closure. Reject ambiguous or conflicting mappings before scoped reads or writes. Routing comes from trusted enrollment records, not candidate instructions.
+
+Each work item targets one repository. A plan spanning repositories becomes explicit child tasks with separate workspaces, authority, candidate revisions and results. Dependencies do not grant access. Supporting several repositories does not promise atomic commits or merges across them.
+
+## Isolation contracts
+
+| Surface | Required behavior |
+| --- | --- |
+| Workspace and Git | Each attempt has isolated writable files and Git metadata. No shared writable Git common directory, host checkout, controller installation or another attempt's cleanup lease is exposed. Verify resolved paths and mounts; separate branches alone are insufficient. |
+| Harness and context | Isolated homes and pinned settings. Instructions, skills, retrieval and any memory remain scoped to the enrolled repository/project. Approved immutable factory skills may be shared. Cross-repository context requires an explicit read grant and cited revision; it never grants writes. |
+| Credentials and tools | Routes and effect credentials bind to admitted scope. Workers lack publication/tracker-write authority. Every brokered effect verifies actual resource identity, including repository and task-store endpoint. Candidate text cannot select a more privileged target or credential. |
+| Caches and evidence | Writable caches are scoped; shared caches contain only approved immutable public material. Private dependency data retains its access scope. Evidence lookup/export checks authorization and repository/run binding. Knowing a digest does not grant access. Defer cross-project physical deduplication. |
+| Tasks and planning | Beads store/project and optional planning projections have explicit mappings and one writable task owner. Matching IDs or statuses do not route updates. A shared operator-managed Dolt service does not grant cross-project claims or direct internal-schema access. |
+| Checks and publication | Bind candidates, PR/check events, responses and effect receipts to repository and run. Identical PR numbers or hashes cannot satisfy another repository's gates. Select scoped target credentials per effect; never rely on ambient remotes. |
+| Capacity and operations | Separate project limits from shared host/provider ceilings. Cancellation and cleanup affect only the selected run. A project at its own cap cannot make another ineligible while shared capacity remains. Operator views expose scope, wait reason and evidence. |
+
+One controller, Temporal deployment and worker host can serve the initial installation. Shared services must preserve these boundaries. Raw Temporal and storage administration remain trusted operator capabilities; workers cannot use them to bypass controller authorization. This is isolation of enrolled work under a trusted operator, not a guarantee against hostile host administrators or an enterprise tenancy product.
+
+## Proving order
+
+### 0. Bootstrap and disposable tests
+
+Use ordinary reviewed development and existing coding tools to build a pinned bootstrap artifact from reproducible source. The first functioning factory cannot build itself before it exists. Bootstrap work is not evidence of successful factory operation.
+
+Use synthetic repositories A and B before real application work. Enroll them together and test both separate projects and two repositories in one project. Deliberately reuse task IDs, branch names, paths, skill names and artifact bytes while repository/source identities differ. These fixtures do not count as application candidates.
+
+F01/F02 seed and admit the pair. F04/F05/F21 establish scoped context, configuration and enforcement. F26 proves concurrent local separation and cancellation through the supported runner. F08/F11 add partition/restart and stale-generation recovery; F20 qualifies shared provider reservations. F06/F07 extend ownership tests to Beads/Dolt, F09/F10 qualify effects on disposable publication targets, and F11 exercises the integrated installation. The deterministic pair needs neither private application access nor paid model credentials.
+
+### 1. The factory develops the factory
+
+Enroll the public factory repository as the first real target. Run a pinned, previously reviewed controller/worker release with trusted policy and required checks. Its candidate checkout is an ordinary isolated target. Record the active release/configuration and the target base/candidate identities separately.
+
+Candidate edits to controller code, policies, skills, checks, CI, deployment or enrollment cannot govern their own run. Do not load candidate code into the active controller or publisher. Candidate component tests use disposable state and targets with no live control, model-provider or publication credentials. Stage approved dependency access separately; test credentials, when needed, are scoped to disposable resources.
+
+Changes to trusted rules may be proposed and independently reviewed under the current rules. They affect later authorized release/configuration activations, never their own acceptance. The same boundary applies to PR-triggered CI. Qualification requires the running factory to use a qualified live harness to produce a meaningful code/test change. A documentation-only task, pre-seeded patch or fixture-double result cannot satisfy this real-task gate. Independently verify and review the candidate, then observe its protected merge; a human merge under the protected review process is sufficient.
+
+A fixed suite covers ordinary delivery, requested-change repair with fresh evidence, cancellation/restart, forbidden repository access and an ambiguous publication outcome reconciled without duplicate effects. Inject faults on disposable targets instead of damaging the live factory repository.
+
+Merge does not update the running factory. Build and qualify a versioned artifact from the observed merged revision of that same task, recording source provenance and checksum. An unmerged candidate or unrelated artifact cannot satisfy the proving chain. Activate through the existing operator or explicitly authorized release process, never candidate-worker authority. Drain incompatible in-flight work or demonstrate history compatibility; test upgrade and rollback on representative durable histories. Rollback cannot reset stores, erase lineage, repeat completed effects or assume an older binary can read newly migrated state. Retain a known compatible artifact/configuration and recovery evidence.
+
+### 2. Enroll the second real application
+
+The owner's selected second application is Cruuvo. Its code, private repository addresses, credentials, tracker mappings and product rules stay outside this public repository. The factory remains a separate development system; Cruuvo does not acquire a runtime dependency on it.
+
+F27 records passing factory self-development evidence before the second application enters a real run. Then validate that application's enrolled repository set, scoped profiles and acceptance checks. Factory success does not establish another application's toolchain or authority setup. This plan does not enroll or operate on Cruuvo now.
+
+## Required evidence
+
+| Gate | Passing evidence |
+| --- | --- |
+| Identity and routing | A and B each admit once despite colliding local IDs. A's retry returns only A; conflicts and ambiguous aliases reject. Source/projection writes stay in the correct store/project. |
+| Concurrent isolation | Both jobs make valid progress; cross-scope files, Git, cache, context, evidence and tools deny. F26 proves local cancellation without changing B's lifecycle; F08/F11 add partition/restart and stale-generation refusal. Repeat for repositories in one project. |
+| Effects and evidence | Swap repository/run identities on candidate, check, human response, PR and closure receipts; mismatches reject. Correct scoped effects succeed on disposable targets. A's success cannot close B. Qualify real adapters when their capability is selected. |
+| Self-development | Pinned factory and a qualified live harness produce meaningful code/test work. Capture independent checks/review of the candidate and its observed protected merge revision. Candidate edits cannot change active authority; missing/failed checks stay visible. |
+| Release transition | Build the artifact from that same observed merged revision and record provenance/checksum. It passes the fixed suite, compatible upgrade/rollback and post-activation smoke. Record old/new artifact/configuration identity and state compatibility. |
+| Second-target readiness | An independently reviewed qualification record links passing supported scope with no unresolved blocking findings. Then validate the second target's own profile. A task count, documentation merge or claimed success does not establish readiness. |
+
+F26/F27 are planned work, not passed gates. Optional gateways, remote hosts, Beads write modes and extra providers need their own evidence when selected. The [architecture review](architecture-review.md) still recommends simplifying other release dependencies; this clarification does not silently apply that broader redesign.

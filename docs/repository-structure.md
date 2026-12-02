@@ -65,3 +65,5 @@ Package unit tests live beside their Go implementation. Fixture data belongs in 
 F01 must translate the relevant rules into import-boundary checks as code appears. The public package layout remains changeable through the [ADR process](adr/README.md); it is not a promise of a permanent API.
 
 Target repositories may keep project-owned packs under `.factory/skills/`, selected explicitly by the enrolled profile. These source paths are not assumed to be native harness discovery paths. F21 stages reviewed packs into each supported harness's isolated settings directory. No personal configuration or target repository is rewritten merely by enrolling it.
+
+Runtime enrollment, working copies, private task-source settings and generated evidence remain outside this source tree and are scoped by project/repository/run. The active factory release is separate from its candidate checkout when developing itself. [Repository isolation and proving order](repository-isolation.md) defines the required boundaries and acceptance evidence.
