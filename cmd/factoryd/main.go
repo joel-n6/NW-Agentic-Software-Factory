@@ -52,6 +52,14 @@ func run(path, workerConfig, deliveryConfig string, bindDelivery bool, socket, r
 	if err != nil {
 		return err
 	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	startup, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	installation, err := control.RunningInstallation(startup, "factoryd")
+	if err != nil {
+		return err
+	}
 	var delivery control.ClampDeliveryConfig
 	if deliveryConfig != "" {
 		if err := jsoninput.Load(deliveryConfig, &delivery); err != nil {
@@ -65,10 +73,7 @@ func run(path, workerConfig, deliveryConfig string, bindDelivery bool, socket, r
 			return json.NewEncoder(os.Stdout).Encode(bound)
 		}
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	startup, cancel := context.WithTimeout(ctx, 15*time.Second)
-	c, err := control.Open(startup, e)
+	c, err := control.Open(startup, e, installation, false)
 	cancel()
 	if err != nil {
 		return err

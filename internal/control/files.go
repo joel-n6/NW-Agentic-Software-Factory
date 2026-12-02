@@ -37,6 +37,7 @@ func LoadReceipt(path string) (contracts.EnrollmentReceipt, error) {
 		return r, err
 	}
 	if r.SchemaVersion != contracts.Version || !contracts.IsDigest(r.EnrollmentDigest) || r.NamespaceID == "" || r.WorkflowID == "" ||
+		(r.InstallationID != "" && !contracts.IsDigest(r.InstallationID)) ||
 		(r.State != "PENDING" && r.State != "ACTIVE") || (r.State == "ACTIVE" && r.RunID == "") {
 		return r, contracts.Reject(contracts.CodeInvalid, "invalid enrollment receipt")
 	}

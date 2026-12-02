@@ -1,0 +1,107 @@
+package control
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+)
+
+func TestInstalledOwnershipRetainsIntentAndRejectsPartialRestore(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	i := &Installation{root: root, ID: contracts.SHA256([]byte("test installation"))}
+	dir, err := privateInstallRoot(i.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dir.Close()
+	lock, err := dir.OpenFile(registryLock, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saveErr := saveRegistry(dir, lock, ownershipRegistry{contracts.Version, i.ID, []repositoryOwner{}})
+	if err := errors.Join(saveErr, lock.Close()); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, registryName)
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pair := testRepositories(t)
+	a, err := LoadEnrollment(pair.Repositories[0].Enrollment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = i.own(t.Context(), a, "test-namespace", false)
+	expectCode(t, err, contracts.CodeMissingLineage)
+	fresh, err := i.own(t.Context(), a, "test-namespace", true)
+	if !fresh || err != nil {
+		t.Fatalf("initial owner was not reserved: fresh=%t, %v", fresh, err)
+	}
+
+	// An interrupted launch may have persisted ownership but no bootstrap
+	// intent. A different receipt path cannot turn uncertainty into permission.
+	c := &Controller{enrollment: a, namespaceID: "test-namespace", installation: i, now: time.Now}
+	attempt := filepath.Join(t.TempDir(), "attempt.json")
+	_, err = c.Init(t.Context(), attempt)
+	expectCode(t, err, contracts.CodeMissingLineage)
+	if _, err := os.Lstat(attempt); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unconfirmed ownership created a replacement receipt: %v", err)
+	}
+	if _, err := i.own(t.Context(), a, "different-namespace", true); err == nil {
+		t.Fatal("different namespace accepted the original installation ownership")
+	}
+
+	// A valid JSON snapshot predating admission cannot replace the current
+	// commit by itself. The separate lock witness still expects the owner.
+	if err := os.WriteFile(path, before, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b, err := LoadEnrollment(pair.Repositories[1].Enrollment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.RepositoryPath = a.RepositoryPath
+	_, err = i.own(t.Context(), b, "test-namespace", true)
+	expectCode(t, err, contracts.CodeMissingLineage)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	_, err = i.own(t.Context(), a, "test-namespace", true)
+	expectCode(t, err, contracts.CodeMissingLineage)
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing registry was silently initialized: %v", err)
+	}
+}
+
+func TestLegacyReceiptAndHistoryCannotUseInstalledEnrollment(t *testing.T) {
+	c, _ := testController(t)
+	installationID := contracts.SHA256([]byte("test installation"))
+	digest, err := contracts.Digest(c.enrollment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt := contracts.EnrollmentReceipt{SchemaVersion: contracts.Version, EnrollmentDigest: digest,
+		NamespaceID: c.namespaceID, InstallationID: installationID, WorkflowID: c.enrollment.WorkflowID(),
+		RunID: fixtureRunID, State: "ACTIVE"}
+	expectCode(t, c.checkReceipt(receipt, false), contracts.CodeConflict)
+
+	// Even if a caller drops the local field, independent Temporal history
+	// still contains the installation pin and the legacy verifier rejects it.
+	c.client = &bootstrapClient{t: t, enrollment: c.enrollment, namespaceID: c.namespaceID,
+		installationID: installationID, hasHistory: true}
+	receipt.InstallationID = ""
+	_, err = c.verifyEnrollment(t.Context(), receipt)
+	expectCode(t, err, contracts.CodeConflict)
+}

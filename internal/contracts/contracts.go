@@ -93,6 +93,7 @@ type EnrollmentReceipt struct {
 	SchemaVersion    int    `json:"schema_version"`
 	EnrollmentDigest string `json:"enrollment_digest"`
 	NamespaceID      string `json:"namespace_id"`
+	InstallationID   string `json:"installation_id,omitempty"`
 	WorkflowID       string `json:"workflow_id"`
 	RunID            string `json:"run_id,omitempty"`
 	State            string `json:"state"`

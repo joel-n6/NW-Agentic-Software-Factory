@@ -23,8 +23,9 @@ const (
 // EnrollmentInput is immutable bootstrap context, also checked against the
 // first history event during enrollment reconciliation.
 type EnrollmentInput struct {
-	Enrollment  contracts.Enrollment `json:"enrollment"`
-	NamespaceID string               `json:"namespace_id"`
+	Enrollment     contracts.Enrollment `json:"enrollment"`
+	NamespaceID    string               `json:"namespace_id"`
+	InstallationID string               `json:"installation_id,omitempty"`
 }
 
 type StatusResult struct {
