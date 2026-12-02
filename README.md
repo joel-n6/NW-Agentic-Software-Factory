@@ -11,6 +11,7 @@ Start here:
 - [Architecture](docs/architecture.md) explains task ownership, recovery, permissions, and publishing.
 - [Component decisions](docs/component-decisions.md) show what to reuse, what to build, and what stays optional.
 - [Implementation plan](docs/implementation-plan.md) and [backlog](docs/backlog.json) define the work and release criteria.
+- [Gateway evaluation](docs/gateway-evaluation.md) prioritizes portable model/tool access, skills, and managed harness settings.
 - [Research series](docs/research-series.md) follows the questions, experiments, and results that shape the project.
 - [ADRs](docs/adr/README.md), [repository structure](docs/repository-structure.md), and [engineering practices](docs/engineering.md) guide implementation and review.
 
