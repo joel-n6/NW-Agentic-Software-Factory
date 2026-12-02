@@ -35,7 +35,7 @@ func main() {
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
-		fmt.Fprintln(stdout, "Usage: factory-worker <doctor|enroll-capacity|inspect|start|status|cancel> --config FILE [--limits FILE | --request FILE | --ref FILE]")
+		fmt.Fprintln(stdout, "Usage: factory-worker <doctor|enroll-capacity|inspect|start|status|cancel|import-candidate> --config FILE [--limits FILE | --request FILE | --ref FILE]")
 		return 0
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -77,13 +77,15 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 		flags.StringVar(&enrollmentFile, "enrollment", "", "Optional fresh fixture enrollment to bind to this deterministic worker")
 	case "enroll-capacity":
 		flags.StringVar(&limitsFile, "limits", "", "Operator-approved host and project limits JSON")
-	case "start", "inspect":
+	case "start", "inspect", "import-candidate":
 		flags.StringVar(&requestFile, "request", "", "Reviewed launch request JSON")
-		flags.StringVar(&preparation.config, "profile-config", "", "Reviewed synthetic profile configuration")
-		flags.StringVar(&preparation.request, "context-request", "", "Synthetic context selection")
-		flags.StringVar(&preparation.root, "profile-root", "", "Private root of the verified prepared profile")
-		flags.StringVar(&preparation.subjectBundle, "subject-bundle", "", "Pinned synthetic subject Git bundle")
-		if command == "start" {
+		if command != "import-candidate" {
+			flags.StringVar(&preparation.config, "profile-config", "", "Reviewed synthetic profile configuration")
+			flags.StringVar(&preparation.request, "context-request", "", "Synthetic context selection")
+			flags.StringVar(&preparation.root, "profile-root", "", "Private root of the verified prepared profile")
+			flags.StringVar(&preparation.subjectBundle, "subject-bundle", "", "Pinned synthetic subject Git bundle")
+		}
+		if command != "inspect" {
 			flags.StringVar(&candidateRoot, "candidate-root", "", "Private root of the prepared synthetic candidate")
 			flags.StringVar(&candidateEnrollment, "candidate-enrollment", "", "Reviewed enrollment for the synthetic candidate")
 		}
@@ -101,7 +103,7 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 		}
 		return nil, contracts.Reject(contracts.CodeInvalid, err.Error())
 	}
-	if flags.NArg() != 0 || configFile == "" || ((command == "start" || command == "inspect") && requestFile == "") ||
+	if flags.NArg() != 0 || configFile == "" || ((command == "start" || command == "inspect" || command == "import-candidate") && requestFile == "") ||
 		(command == "enroll-capacity" && limitsFile == "") ||
 		((command == "status" || command == "cancel") && refFile == "") {
 		return nil, contracts.Reject(contracts.CodeInvalid, "supply the required file paths; see command --help")
@@ -166,13 +168,27 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 		}, nil
 	}
 	service := worker.Service{Root: cfg.StateRoot, Runner: runner, CapacitySHA256: cfg.CapacitySHA256}
-	if command == "start" || command == "inspect" {
+	if command == "start" || command == "inspect" || command == "import-candidate" {
 		var request contracts.LaunchRequest
 		if err := jsoninput.Load(requestFile, &request); err != nil {
 			return nil, err
 		}
 		if err := request.Validate(); err != nil {
 			return nil, err
+		}
+		if command == "import-candidate" {
+			if request.Kind != contracts.KindCandidateEdit || candidateRoot == "" || candidateEnrollment == "" {
+				return nil, contracts.Reject(contracts.CodeInvalid, "candidate import requires the reviewed request, workspace and enrollment")
+			}
+			var enrollment contracts.Enrollment
+			if err := jsoninput.Load(candidateEnrollment, &enrollment); err != nil {
+				return nil, err
+			}
+			receipt, err := service.StoredReceipt(ctx, request)
+			if err != nil {
+				return nil, err
+			}
+			return candidate.ImportWorkerResult(ctx, candidateRoot, enrollment, request, receipt)
 		}
 		if command == "inspect" {
 			if request.Prepared == nil {

@@ -376,8 +376,12 @@ func observation(launch contracts.LaunchInvocation, values map[string]string, no
 	}
 	o.State = values["state"]
 	if values["candidate_workspace_absent"] == "true" {
-		o.Candidate = &contracts.CandidateObservation{WorkspaceAbsent: true, ResultSHA256: values["candidate_result_sha256"]}
-	} else if values["candidate_workspace_absent"] != "" || values["candidate_result_sha256"] != "" {
+		result, err := base64.StdEncoding.Strict().DecodeString(values["candidate_result_base64"])
+		if err != nil || len(result) > len(contracts.CandidateFixtureResult) {
+			return o, errors.New("guest returned invalid fixed candidate bytes")
+		}
+		o.Candidate = &contracts.CandidateObservation{WorkspaceAbsent: true, ResultSHA256: values["candidate_result_sha256"], Result: result}
+	} else if values["candidate_workspace_absent"] != "" || values["candidate_result_sha256"] != "" || values["candidate_result_base64"] != "" {
 		return o, errors.New("guest returned incomplete candidate workspace evidence")
 	}
 	if launch.Request.Kind == contracts.KindCodexSmoke {

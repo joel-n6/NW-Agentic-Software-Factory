@@ -2,6 +2,7 @@ package lima
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"io"
 	"os"
@@ -135,6 +136,7 @@ func TestCandidateObservationRequiresCleanedWorkspaceAndExactResult(t *testing.T
 	request.OutputLimit = 4096
 	request.Candidate = &contracts.CandidateBinding{
 		EnrollmentSHA256: contracts.SHA256([]byte("enrollment")), BaseRevision: "fixture-object-id",
+		WorkspaceSHA256: contracts.SHA256([]byte("workspace")),
 	}
 	in, err := request.Invocation()
 	if err != nil {
@@ -144,13 +146,17 @@ func TestCandidateObservationRequiresCleanedWorkspaceAndExactResult(t *testing.T
 	values["exit_code"] = "0"
 	values["candidate_workspace_absent"] = "true"
 	values["candidate_result_sha256"] = contracts.SHA256([]byte(contracts.CandidateFixtureResult))
+	values["candidate_result_base64"] = base64.StdEncoding.EncodeToString([]byte(contracts.CandidateFixtureResult))
 	o, err := observation(in, values, time.Now().UTC())
-	if err != nil || !o.StopProof.Complete() || o.Candidate == nil || !o.Candidate.WorkspaceAbsent {
+	if err != nil || !o.StopProof.Complete() || o.Candidate == nil || !o.Candidate.WorkspaceAbsent || string(o.Candidate.Result) != contracts.CandidateFixtureResult {
 		t.Fatalf("verified candidate result rejected: %+v %v", o, err)
 	}
 	for _, change := range []struct{ field, value string }{
 		{"candidate_workspace_absent", ""},
 		{"candidate_result_sha256", strings.Repeat("a", 64)},
+		{"candidate_result_base64", ""},
+		{"candidate_result_base64", "bad-padding"},
+		{"candidate_result_base64", base64.StdEncoding.EncodeToString([]byte("substituted bytes"))},
 		{"start_fenced", "false"},
 		{"state", contracts.LaunchStopped},
 	} {

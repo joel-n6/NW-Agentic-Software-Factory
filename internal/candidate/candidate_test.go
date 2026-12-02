@@ -70,6 +70,7 @@ func TestIndependentCandidateWorktrees(t *testing.T) {
 			}
 			request := contracts.LaunchRequest{Kind: contracts.KindCandidateEdit, Ref: ref[0], Candidate: &contracts.CandidateBinding{
 				EnrollmentSHA256: prepared[0].Binding.EnrollmentSHA256, BaseRevision: enrolled[0].BaseRevision,
+				WorkspaceSHA256: prepared[0].WorkspaceSHA256,
 			}}
 			if input, err := WorkerInput(ctx, root, enrolled[0], request); err != nil || input != contracts.CandidateFixtureBase {
 				t.Fatalf("cannot stage the exact prepared fixture input: %q %v", input, err)

@@ -125,6 +125,12 @@ func TestLostStartReplyKeepsJournalAndRetryOnlyObserves(t *testing.T) {
 	if first.State != contracts.LaunchUnknown || !first.LeaseOccupied {
 		t.Fatalf("unknown launch dropped its lease: %+v", first)
 	}
+	// Readback for a local effect can inspect the journal with no configured runner.
+	local := Service{Root: root}
+	stored, err := local.StoredReceipt(t.Context(), request)
+	if err != nil || stored.State != contracts.LaunchUnknown || stored.RequestDigest != first.RequestDigest || !stored.LeaseOccupied {
+		t.Fatalf("stored receipt changed unconfirmed lineage: %+v %v", stored, err)
+	}
 
 	// A fresh supervisor with the same private directory reattaches through
 	// Observe. A call to Start on this replacement runner would panic.
@@ -137,7 +143,9 @@ func TestLostStartReplyKeepsJournalAndRetryOnlyObserves(t *testing.T) {
 
 	conflict := request
 	conflict.OutputLimit++
-	_, err := restarted.Start(context.Background(), conflict)
+	_, err = local.StoredReceipt(t.Context(), conflict)
+	assertWorkerCode(t, err, contracts.CodeConflict)
+	_, err = restarted.Start(context.Background(), conflict)
 	assertWorkerCode(t, err, contracts.CodeConflict)
 	conflict = request
 	conflict.Ref.AttemptID, conflict.Ref.LaunchID = "attempt-2", "launch-2"

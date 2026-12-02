@@ -172,6 +172,29 @@ func (s Service) Observe(ctx context.Context, ref contracts.LaunchRef) (contract
 	return s.observe(ctx, j, in, r)
 }
 
+// StoredReceipt reads the exact private journal record without contacting the runner.
+func (s Service) StoredReceipt(ctx context.Context, request contracts.LaunchRequest) (contracts.LaunchReceipt, error) {
+	wanted, err := request.Invocation()
+	if err != nil {
+		return contracts.LaunchReceipt{}, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	j, err := openJournal(ctx, s.Root, request.Ref)
+	if err != nil {
+		return contracts.LaunchReceipt{}, err
+	}
+	defer j.close()
+	in, r, err := j.read(request.Ref)
+	if err != nil {
+		return contracts.LaunchReceipt{}, err
+	}
+	if in.RequestDigest != wanted.RequestDigest {
+		return contracts.LaunchReceipt{}, contracts.Reject(contracts.CodeConflict, "stored receipt belongs to a different request")
+	}
+	return r, nil
+}
+
 func (s Service) Stop(ctx context.Context, ref contracts.LaunchRef) (contracts.LaunchReceipt, error) {
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()

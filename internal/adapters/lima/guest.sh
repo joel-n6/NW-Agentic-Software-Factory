@@ -185,7 +185,9 @@ report_fenced() {
     sync -f "$record" || unknown
     printf 'candidate_workspace_absent=true\n'
     if [[ -f $record/candidate_result && -f $record/exit && $(cat "$record/exit") = 0 ]]; then
-      printf 'candidate_result_sha256=%s\n' "$(cat "$record/candidate_result")"
+      IFS=: read -r artifact payload < "$record/candidate_result" || unknown
+      [[ $artifact =~ ^[a-f0-9]{64}$ && $payload =~ ^[A-Za-z0-9+/=]{1,80}$ ]] || unknown
+      printf 'candidate_result_sha256=%s\ncandidate_result_base64=%s\n' "$artifact" "$payload"
     fi
   fi
   printf 'invocation_id=%s\nunit_absent=true\ncgroup_absent=true\nstart_fenced=true\n' "$invocation"
@@ -398,7 +400,8 @@ if [[ $load = loaded && -n $invocation ]]; then
       if [[ -f $readme && ! -L $readme ]] &&
         cmp -s -- "$readme" <(printf '# Disposable factory fixture\n\nScoped worker edit.\n'); then
         artifact=$(sha256sum -- "$readme")
-        persist "$record/candidate_result" "${artifact%% *}"
+        payload=$(base64 --wrap=0 -- "$readme")
+        persist "$record/candidate_result" "${artifact%% *}:$payload"
       fi
     fi
     persist "$record/exit" "$status"

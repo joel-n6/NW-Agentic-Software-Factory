@@ -1,5 +1,6 @@
 """Exercise concurrent fixed candidate edits on a dedicated credential-free Lima guest."""
 
+import base64
 import hashlib
 import json
 import os
@@ -60,7 +61,8 @@ for suffix, span in (("a", 35), ("b", 12)):
     request = {"schema_version": 1, "ref": ref, "kind": "candidate-edit-fixture", "runner_id": identity["runner_id"],
                "boot_id": identity["boot_id"], "issued_at": utc(now), "deadline": utc(now + timedelta(seconds=70)),
                "output_limit": 4096, "fixture_seconds": span,
-               "candidate": {name: binding[name] for name in ("enrollment_sha256", "base_revision")}}
+               "candidate": {"enrollment_sha256": binding["enrollment_sha256"], "base_revision": binding["base_revision"],
+                             "workspace_sha256": prepared["workspace_sha256"]}}
     request_file = file_json(f"request-{suffix}.json", request)
     targets[suffix] = (enrolled, ref_file, prepared, request_file, enrollment)
 
@@ -101,30 +103,59 @@ proof = finished["observation"]
 assert finished["state"] == "exited" and proof["exit_code"] == 0, finished
 assert proof["invocation_id"] == b["observation"]["invocation_id"]
 assert all(proof["stop_proof"].values())
-assert proof["candidate"] == {"workspace_absent": True, "result_sha256": hashlib.sha256(RESULT).hexdigest()}
+assert proof["candidate"]["workspace_absent"]
+emitted = base64.b64decode(proof["candidate"]["result"], validate=True)
+assert emitted == RESULT and hashlib.sha256(emitted).hexdigest() == proof["candidate"]["result_sha256"]
 assert dispatch("start", "--request", targets["b"][3]) == finished
 for target in targets.values():
-    _, _, prepared, _, enrollment = target
-    source = Path(enrollment["repository_path"])
-    assert (source / "README.md").read_bytes() == BASE
-    assert run("git", "-C", source, "status", "--porcelain") == b""
-    assert run("git", "-C", source, "rev-parse", "HEAD").decode().strip() == enrollment["base_revision"]
+    _, _, prepared, _, _ = target
     assert (Path(prepared["worktree"]) / "README.md").read_bytes() == BASE
 
-# Reconstruct only these known fixture bytes after matching independent runner
-# evidence. This local operator step does not receive or import arbitrary data.
-enrolled, ref_file, prepared, _, _ = targets["b"]
+enrolled, ref_file, prepared, request_file, _ = targets["b"]
 worktree = Path(prepared["worktree"])
 selected = worktree / "README.md"
 assert (worktree / ".git").is_dir() and not selected.is_symlink() and selected.read_bytes() == BASE
-with tempfile.NamedTemporaryFile(dir=worktree, delete=False) as candidate_file:
-    candidate_file.write(RESULT)
-    candidate_file.flush()
-    os.fsync(candidate_file.fileno())
-os.replace(candidate_file.name, selected)
+
+def import_args(request, enrollment, storage=attempts):
+    return ("import-candidate", "--request", request, "--candidate-root", storage, "--candidate-enrollment", enrollment)
+
+def refuse_import(request, enrollment, storage=attempts):
+    failure = subprocess.run(
+        [worker, "import-candidate", "--config", config, *import_args(request, enrollment, storage)[1:]],
+        capture_output=True, timeout=35, env=environment,
+    )
+    assert failure.returncode == 1 and json.loads(failure.stderr)["code"] == "conflict", failure.stderr
+
+refuse_import(request_file, targets["a"][0])
+refuse_import(targets["a"][3], targets["a"][0])
+other_storage = case / "other-attempts"
+other_storage.mkdir(mode=0o700)
+other = cli(factory, "candidate", "prepare", "--root", other_storage, "--enrollment", enrolled, "--ref", ref_file)
+refuse_import(request_file, enrolled, other_storage)
+assert (Path(other["worktree"]) / "README.md").read_bytes() == BASE
+changed_request = json.loads(request_file.read_text())
+changed_request["fixture_seconds"] += 1
+refuse_import(file_json("changed-request.json", changed_request), enrolled)
+local_edit = b"Host edit made after worker dispatch.\n"
+selected.write_bytes(local_edit)
+refuse_import(request_file, enrolled)
+assert selected.read_bytes() == local_edit
+selected.write_bytes(BASE)
+
+commit = ["git", "-C", worktree, "-c", "core.hooksPath=/dev/null", "-c", "user.name=Fixture",
+          "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit"]
+run(*commit, "--allow-empty", "-m", "Advance the host candidate base")
+moved = run("git", "-C", worktree, "rev-parse", "HEAD").decode().strip()
+refuse_import(request_file, enrolled)
+assert selected.read_bytes() == BASE and run("git", "-C", worktree, "rev-parse", "HEAD").decode().strip() == moved
+run("git", "-C", worktree, "update-ref", "HEAD", prepared["candidate_revision"], moved)
+
+imported = dispatch(*import_args(request_file, enrolled))
+assert imported["result_sha256"] == proof["candidate"]["result_sha256"] and selected.read_bytes() == emitted
+assert dispatch(*import_args(request_file, enrolled)) == imported
 assert run("git", "-C", worktree, "diff", "--name-only") == b"README.md\n"
 run("git", "-C", worktree, "add", "--", "README.md")
-run("git", "-C", worktree, "-c", "core.hooksPath=/dev/null", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "-m", "Record verified fixture edit")
+run(*commit, "-m", "Record verified fixture edit")
 local = cli(factory, "candidate", "inspect", "--root", attempts, "--enrollment", enrolled, "--ref", ref_file)
 assert local["candidate_revision"] != prepared["candidate_revision"]
 assert local["tree_object_id"] != prepared["tree_object_id"]
@@ -132,8 +163,14 @@ assert run("git", "-C", worktree, "diff-tree", "--no-commit-id", "--name-only", 
 assert hashlib.sha256(run("git", "-C", worktree, "show", "HEAD:README.md")).hexdigest() == proof["candidate"]["result_sha256"]
 assert (Path(targets["a"][2]["worktree"]) / "README.md").read_bytes() == BASE
 assert run("git", "-C", targets["a"][2]["worktree"], "status", "--porcelain") == b""
+for _, _, _, _, enrollment in targets.values():
+    source = Path(enrollment["repository_path"])
+    assert (source / "README.md").read_bytes() == BASE
+    assert run("git", "-C", source, "status", "--porcelain") == b""
+    assert run("git", "-C", source, "rev-parse", "HEAD").decode().strip() == enrollment["base_revision"]
 file_json("canceled.json", canceled)
 file_json("finished.json", finished)
+file_json("imported.json", imported)
 file_json("candidate.json", local)
 print(json.dumps({"project_mode": mode, "object_format": fmt, "canceled": a["unit_name"],
                   "completed": b["unit_name"], "result_sha256": proof["candidate"]["result_sha256"],

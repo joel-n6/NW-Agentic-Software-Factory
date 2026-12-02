@@ -72,6 +72,7 @@ type LaunchRequest struct {
 type CandidateBinding struct {
 	EnrollmentSHA256 string `json:"enrollment_sha256"`
 	BaseRevision     string `json:"base_revision"`
+	WorkspaceSHA256  string `json:"workspace_sha256"`
 }
 
 // PreparedProfile binds a verified compiler artifact and exact subject base
@@ -112,7 +113,8 @@ func (r LaunchRequest) Validate() error {
 		}
 	case KindCandidateEdit:
 		if r.ProfileSHA256 != "" || r.Prepared != nil || r.Candidate == nil ||
-			!IsDigest(r.Candidate.EnrollmentSHA256) || !opaque(r.Candidate.BaseRevision, 128) || r.OutputLimit < len(CandidateFixtureResult) {
+			!IsDigest(r.Candidate.EnrollmentSHA256) || !opaque(r.Candidate.BaseRevision, 128) ||
+			!IsDigest(r.Candidate.WorkspaceSHA256) || r.OutputLimit < len(CandidateFixtureResult) {
 			return Reject(CodeInvalid, "candidate edit requires a prepared enrollment and base")
 		}
 	default:
@@ -225,6 +227,7 @@ type RunnerObservation struct {
 type CandidateObservation struct {
 	WorkspaceAbsent bool   `json:"workspace_absent"`
 	ResultSHA256    string `json:"result_sha256,omitempty"`
+	Result          []byte `json:"result,omitempty"`
 }
 
 // NativeObservation identifies the keyless fixture's companion responder. The
@@ -288,8 +291,8 @@ func (o RunnerObservation) Validate(in LaunchInvocation) error {
 	}
 	if c := o.Candidate; c != nil {
 		if r.Kind != KindCandidateEdit || !o.StopProof.Complete() || !c.WorkspaceAbsent ||
-			(c.ResultSHA256 != "" && (o.State != LaunchExited || o.ExitCode == nil || *o.ExitCode != 0 ||
-				c.ResultSHA256 != SHA256([]byte(CandidateFixtureResult)))) {
+			((c.ResultSHA256 != "" || len(c.Result) != 0) && (o.State != LaunchExited || o.ExitCode == nil || *o.ExitCode != 0 ||
+				string(c.Result) != CandidateFixtureResult || c.ResultSHA256 != SHA256(c.Result))) {
 			return Reject(CodeConflict, "candidate edit evidence does not match the exact stop proof and fixed result")
 		}
 	} else if r.Kind == KindCandidateEdit && (o.StopProof.Complete() || (o.ExitCode != nil && *o.ExitCode == 0)) {
