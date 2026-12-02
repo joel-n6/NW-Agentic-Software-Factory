@@ -21,11 +21,17 @@ class ReviewedReleaseTest(unittest.TestCase):
         self.token = b"synthetic-upstream-fixture-key\n"
         self.seal("upstream.token", self.token)
         self.seal("roots.pem", b"fixture trust bytes; this test does not start TLS")
-        gateway = release["GATEWAY"]
-        original = gateway["SHA256"]
-        self.addCleanup(gateway.__setitem__, "SHA256", original)
-        gateway["SHA256"] = release["measured_binary"](self.bin)
-        self.args = SimpleNamespace(directory=self.work, gateway=self.bin, authorizer=self.bin,
+        gateway = release["LINUX"]
+        original = gateway["LINUX_SHA256"]
+        self.addCleanup(gateway.__setitem__, "LINUX_SHA256", original)
+        gateway["LINUX_SHA256"] = release["measured_binary"](self.bin)
+        builder_home, gateway_home = self.work / "builder-home", self.work / "gateway-home"
+        for home, name in ((builder_home, "factory-f03"), (gateway_home, "gateway")):
+            home.mkdir(mode=0o700)
+            (home / name).mkdir(mode=0o700)
+            (home / name / "lima.yaml").write_text("mounts: []\n")
+        self.args = SimpleNamespace(directory=self.work, gateway=self.bin, authorizer=self.bin, lima=self.bin,
+                                    builder_home=builder_home, gateway_home=gateway_home,
                                     peer="8.8.8.8", listen=18191, callback=18192, observed_model="gpt-6.2-sol")
 
     def seal(self, name, data):
@@ -51,13 +57,14 @@ class ReviewedReleaseTest(unittest.TestCase):
     def test_exact_measured_route_and_terms_before_opening_any_listener(self):
         pins = self.prepare()
         file, digest = self.approval(pins)
-        manifest, _, sandbox, _ = release["verified_release"](self.work, pins["release_sha256"], file, digest)
-        self.assertIn('(remote ip "8.8.8.8:443")', sandbox)
-        self.assertIn('(remote ip "localhost:18192")', sandbox)
-        self.assertEqual(sandbox.count("allow network-outbound"), 2)
+        manifest, _, egress, _ = release["verified_release"](self.work, pins["release_sha256"], file, digest)
+        plan = json.loads(egress)
+        self.assertEqual((plan["destination"], plan["port"], plan["interface"]), ("8.8.8.8/32", 443, "eth0"))
+        self.assertEqual(plan["callback"], 18192)
         route = (self.work / "route.yaml").read_bytes()
         self.assertIn(b'hostname: "api.openai.com"', route)
         self.assertIn(b'"host":"api.openai.com"', route)
+        self.assertIn(b'host: "8.8.8.8:443"', route.replace(b"hostOverride:", b"host:"))
         self.assertNotIn(self.token.strip(), route)
         self.assertEqual(manifest["projection_sha256"], pins["projection_sha256"])
         for bad in ("0" * 64, "f" * 64):

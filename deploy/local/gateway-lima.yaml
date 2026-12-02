@@ -1,0 +1,28 @@
+# Credential custodian for the isolated model gateway. The builder uses a separate VM.
+minimumLimaVersion: 2.2.1
+vmType: vz
+arch: aarch64
+images:
+  - location: https://cloud-images.ubuntu.com/releases/noble/release-20260926/ubuntu-24.04-server-cloudimg-arm64.img
+    arch: aarch64
+    digest: sha256:1d6bffe64b848468ac97f821d369a4846d983de1800ccf6b5ec8853e85cefc55
+cpus: 2
+memory: 1GiB
+disk: 12GiB
+plain: true
+mounts: []
+networks: []
+portForwards: []
+copyToHost: []
+upgradePackages: false
+propagateProxyEnv: false
+hostResolver:
+  enabled: false
+ssh:
+  localPort: 0
+  loadDotSSHPubKeys: false
+  forwardAgent: false
+  forwardX11: false
+containerd:
+  system: false
+  user: false
