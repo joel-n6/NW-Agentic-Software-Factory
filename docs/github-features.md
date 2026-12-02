@@ -1,0 +1,45 @@
+# GitHub repository features and contribution controls
+
+This public repository uses GitHub's free security, review and community features. These controls protect development of the factory; they do not qualify the planned factory runtime or authorize an agent to merge its own work.
+
+## Main branch and pull requests
+
+The `main` ruleset requires a pull request, passing trusted GitHub Actions checks, an up-to-date branch and resolved review conversations. It blocks branch deletion and force pushes and has no bypass actors. Administrators follow the same contribution path; changing an administrative setting is not an ordinary merge procedure. Publish work on a topic branch, open a PR, inspect its exact candidate and checks, and merge through GitHub.
+
+Require the observed `check` documentation/test context and `Dependency review` context after their setup PR succeeds. Bind them to the GitHub Actions integration. Do not add an unobserved, renamed or selectively skipped check to the ruleset: a missing required check can block every contribution. Workflow changes must keep the required contexts available for all PRs to `main`, including forks. Required checks and branch protection do not prove a workflow change is trustworthy; maintainers review it before merge.
+
+The current solo-maintainer configuration requires zero GitHub approvals, because an author cannot approve their own PR. It still requires a PR, independent review under the engineering practices, passing checks and resolved conversations. F27 adds an eligible independent human reviewer and verifies the stronger protection before factory self-development. This initial setting does not pass F27.
+
+GitHub's auto-merge option is available for a maintainer to enable on a particular PR after review; it does not grant the factory unattended promotion authority. No bot is configured to approve or auto-merge updates. Merged topic branches are automatically removed. Published releases are immutable: assemble assets on a draft and review them before publication.
+
+## Security and maintenance
+
+| Feature | Configuration and scope |
+| --- | --- |
+| Secret scanning and push protection | Enabled for GitHub-supported provider patterns. These do not detect every secret or remove previously exposed material. |
+| Private vulnerability reporting | Enabled through the repository's Security tab; [SECURITY.md](../SECURITY.md) links the private intake. |
+| Dependency graph and Dependabot alerts | Enabled; Actions references are dependencies now. Go and other package manifests join when introduced. |
+| Dependabot malware alerts | Enabled for supported package ecosystems. This is dependency metadata analysis, not arbitrary file malware scanning. |
+| Dependabot security updates | Enabled. Review public update PRs through the same checks as other contributions. |
+| Dependabot version updates | Weekly GitHub Actions updates with up to three open update PRs. Group minor/patch version updates; retain independent major updates. Add runtime ecosystems when their manifests exist. |
+| Dependency review | PR workflow rejects newly introduced vulnerabilities of moderate or higher severity. Read-only token, no PR comment permissions. Existing dependency alerts remain separate from the PR-delta check. |
+| CodeQL | Managed default setup, extended query suite, detected Python and GitHub Actions, standard hosted runners. Recheck detection when Go code arrives. Default setup does not scan fork PRs, so it is advisory rather than a universal required merge check. Revisit advanced setup when fork scanning is needed. |
+| Copilot Autofix | Free CodeQL fix suggestions are available. Suggestions still need review and checks; agentic autofix is a separate, credit-consuming product. |
+| GitHub Actions | Read-only token by default, Actions cannot create or approve PRs, full commit-SHA action references required, first-time contributor workflow approval, and standard hosted runners. Avoid privileged execution of fork code. |
+| Documentation checks | Local links, ADR and backlog consistency, regression tests and Git whitespace checks. Runtime checks are added with runtime code. |
+
+Security findings are visible in the [repository Security tab](https://github.com/joel-n6/NW-Agentic-Software-Factory/security). A successful workflow run does not mean every alert has been resolved. Keep raw evidence, provider credentials and private target configuration outside this repository.
+
+## Community and resources
+
+Issues and PRs remain the actionable contribution surface; Discussions is enabled for questions and research. The issue chooser points security reports to private intake. README, Apache-2.0 license, contribution guide, conduct policy, security policy and PR/issue templates are maintained in Git. CODEOWNERS requests maintainer review without imposing an impossible self-approval gate. Projects and Wiki are available, while the versioned backlog and docs remain the canonical implementation plan and design.
+
+GitHub Pages needs a deliberate docs-site publication; the research blog already has its own site. Packages, build/SBOM attestations and release automation need actual artifacts and will be added with the release implementation. Automatic dependency submission needs a supported build/manifest profile and is deferred until runtime dependencies exist. Standard public-repository Actions are free; larger runners and Codespaces beyond personal quotas can incur charges. No Codespace, paid runner, prebuild or subscription is created by this setup.
+
+GitHub's paid generic secret patterns and validity checks are not enabled. Metered AI Scan, agentic autofix and Code Quality remain off. Copilot account grants have their own eligibility; a public repository does not automatically grant a paid Copilot plan. Merge queues are not available for this personally owned repository. Enabling every paid or mutually alternative toggle is not a prerequisite for a public project.
+
+## Sources and verification
+
+Reviewed 2026-12-01 against [GitHub's security feature comparison](https://github.com/security/plans), [CodeQL setup types](https://docs.github.com/en/code-security/concepts/code-scanning/setup-types), [malware alerts](https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/secure-your-dependencies/configure-malware-alerts), [rulesets](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/about-rulesets), [Actions billing](https://docs.github.com/en/actions/concepts/billing-and-usage) and [immutable releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases).
+
+Administrators should verify active repository settings after changes; checked-in YAML alone does not enable a GitHub ruleset. Verify the exact candidate's successful check names and application identity before changing required checks, and verify effective rules on `main` afterwards. Keep settings snapshots private when they contain account or installation details.

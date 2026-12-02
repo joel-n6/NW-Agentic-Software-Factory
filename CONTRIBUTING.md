@@ -15,3 +15,5 @@ Follow the [engineering practices](docs/engineering.md) and [repository boundari
 Use Python 3.9 or later. Before opening a pull request, run `make check` and `git diff --check`. Without Make, run `python3 scripts/check_docs.py` and `python3 -m unittest discover -s tests -p 'test_*.py'`. State what changed, what you ran, and what remains unverified. By submitting a contribution for inclusion, you offer it under the [Apache License 2.0](LICENSE) unless you expressly state otherwise under that license.
 
 Follow the [Code of Conduct](CODE_OF_CONDUCT.md). Use the [private reporting procedure](SECURITY.md) for security concerns.
+
+Changes to `main` go through a pull request with the required GitHub checks and resolved review conversations. The current solo-maintainer configuration does not require an approval from a second GitHub account. Independent review still follows the engineering practices, and F27 requires an eligible independent human reviewer before factory self-development. See [GitHub checks and repository settings](docs/github-features.md) for active protections and their limits.
