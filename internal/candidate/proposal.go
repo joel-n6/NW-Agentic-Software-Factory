@@ -1,0 +1,338 @@
+package candidate
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"errors"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+	"golang.org/x/sys/unix"
+)
+
+const (
+	MaxProposalBytes = 8 << 10
+	OperatorProposal = "operator-supplied"
+	WorkerProposal   = "supervised-worker"
+	proposalIntent   = "proposal-intent.json"
+	proposalResult   = "proposal-result.json"
+)
+
+// ProposalScope is the operator's write approval. It may be sealed before the
+// builder returns any output, and carries no execution or publication authority.
+type ProposalScope struct {
+	SchemaVersion    int                 `json:"schema_version"`
+	Launch           contracts.LaunchRef `json:"launch"`
+	EnrollmentSHA256 string              `json:"enrollment_sha256"`
+	WorkspaceSHA256  string              `json:"workspace_sha256"`
+	BaseRevision     string              `json:"base_revision"`
+	BaseTree         string              `json:"base_tree_object_id"`
+	File             string              `json:"file"`
+	PreimageSHA256   string              `json:"preimage_sha256"`
+}
+
+// ProposalArtifact carries the separate output bytes and attribution. The
+// supervised source must be constructed from an already verified worker receipt.
+type ProposalArtifact struct {
+	Launch contracts.LaunchRef
+	Text   []byte
+	SHA256 string
+	Source string
+}
+
+// ProposalReceipt binds an applied builder output to one exact Git candidate.
+type ProposalReceipt struct {
+	Scope             ProposalScope `json:"scope"`
+	ScopeSHA256       string        `json:"scope_sha256"`
+	OutputSHA256      string        `json:"output_sha256"`
+	OutputSource      string        `json:"output_source"`
+	CandidateRevision string        `json:"candidate_revision"`
+	Tree              string        `json:"tree_object_id"`
+}
+
+// ReadProposalScope loads the private approval supplied by the operator.
+func ReadProposalScope(path string) (ProposalScope, error) {
+	var scope ProposalScope
+	directory, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return scope, contracts.WithCause(contracts.CodeInvalid, "cannot open private proposal scope", err)
+	}
+	defer directory.Close()
+	if err := readRecord(directory, filepath.Base(path), &scope); err != nil {
+		return scope, contracts.WithCause(contracts.CodeInvalid, "proposal scope must be a private reviewed record", err)
+	}
+	return scope, nil
+}
+
+// ReadOperatorProposal reads inert content, with no caller-controlled provenance.
+func ReadOperatorProposal(path string, ref contracts.LaunchRef) (ProposalArtifact, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return ProposalArtifact{}, contracts.WithCause(contracts.CodeInvalid, "cannot open operator proposal", err)
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() > MaxProposalBytes {
+		return ProposalArtifact{}, contracts.WithCause(contracts.CodeInvalid, "operator proposal requires a bounded regular file", err)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, MaxProposalBytes+1))
+	if err != nil || !proposalText(data) {
+		return ProposalArtifact{}, contracts.WithCause(contracts.CodeInvalid, "proposal requires nonempty UTF-8 text within 8 KiB", err)
+	}
+	return ProposalArtifact{Launch: ref, Text: data, SHA256: contracts.SHA256(data), Source: OperatorProposal}, nil
+}
+
+func proposalText(data []byte) bool {
+	return len(data) > 0 && len(data) <= MaxProposalBytes && utf8.Valid(data) &&
+		!bytes.ContainsFunc(data, func(r rune) bool { return r != '\n' && r != '\t' && (r < 32 || r == 127) })
+}
+
+func proposalPath(name string) bool {
+	if name == "." || len(name) > 240 || !fs.ValidPath(name) {
+		return false
+	}
+	for _, component := range strings.Split(name, "/") {
+		if strings.HasPrefix(component, ".") || strings.HasPrefix(component, "-") {
+			return false
+		}
+		for _, ch := range component {
+			if !((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || strings.ContainsRune("._-", ch)) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// ApplyProposal creates a commit using Git objects and an isolated index. It
+// installs the expected commit only in the prepared private checkout. An
+// existing intent can reconcile that exact commit after an interrupted reply.
+func ApplyProposal(ctx context.Context, path string, e contracts.Enrollment, ref contracts.LaunchRef, scope ProposalScope, output ProposalArtifact) (ProposalReceipt, error) {
+	ctx, stop := context.WithTimeout(ctx, workspaceTimeout)
+	defer stop()
+	wanted, key, err := bind(e, ref)
+	if err != nil {
+		return ProposalReceipt{}, err
+	}
+	if scope.SchemaVersion != contracts.Version || !proposalPath(scope.File) || !objectID(scope.BaseTree) ||
+		!contracts.IsDigest(scope.WorkspaceSHA256) || !contracts.IsDigest(scope.PreimageSHA256) ||
+		!proposalText(output.Text) || output.SHA256 != contracts.SHA256(output.Text) ||
+		(output.Source != OperatorProposal && output.Source != WorkerProposal) {
+		return ProposalReceipt{}, contracts.Reject(contracts.CodeInvalid, "proposal scope or output is incomplete or invalid")
+	}
+	if scope.Launch != ref || output.Launch != ref || scope.EnrollmentSHA256 != wanted.EnrollmentSHA256 || scope.BaseRevision != wanted.BaseRevision ||
+		output.SHA256 == scope.PreimageSHA256 {
+		return ProposalReceipt{}, contracts.Reject(contracts.CodeConflict, "proposal differs from the enrolled launch or leaves the file unchanged")
+	}
+	root, canonical, err := openRoot(path)
+	if err != nil {
+		return ProposalReceipt{}, err
+	}
+	defer root.Close()
+	attempt, err := openPrivate(root, key)
+	if err != nil {
+		return ProposalReceipt{}, contracts.WithCause(contracts.CodeMissingLineage, "candidate attempt is unavailable", err)
+	}
+	defer attempt.Close()
+	lock, err := attempt.OpenFile("intent.json", os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return ProposalReceipt{}, storageError("cannot pin candidate intent", err)
+	}
+	defer lock.Close()
+	if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		return ProposalReceipt{}, contracts.WithCause(contracts.CodeConflict, "candidate already being changed", err)
+	}
+	prepared, err := readPrepared(root, canonical, key, wanted)
+	if err != nil {
+		return ProposalReceipt{}, err
+	}
+	if prepared.Tree != scope.BaseTree || prepared.WorkspaceSHA256 != scope.WorkspaceSHA256 {
+		return ProposalReceipt{}, contracts.Reject(contracts.CodeConflict, "proposal scope belongs to another checkout or base tree")
+	}
+	digest, err := contracts.Digest(scope)
+	if err != nil {
+		return ProposalReceipt{}, err
+	}
+	expected := ProposalReceipt{Scope: scope, ScopeSHA256: digest, OutputSHA256: output.SHA256, OutputSource: output.Source}
+	return applyProposal(ctx, attempt, prepared, e, expected, output.Text)
+}
+
+func applyProposal(ctx context.Context, attempt *os.Root, prepared Result, e contracts.Enrollment, expected ProposalReceipt, text []byte) (ProposalReceipt, error) {
+	var planned ProposalReceipt
+	err := readRecord(attempt, proposalIntent, &planned)
+	if errors.Is(err, fs.ErrNotExist) {
+		if err := e.Validate(time.Now().UTC()); err != nil {
+			return ProposalReceipt{}, err
+		}
+		if err := checkProposalBase(ctx, attempt, prepared, expected.Scope); err != nil {
+			return ProposalReceipt{}, err
+		}
+		planned, err = proposeCommit(ctx, attempt, prepared.Worktree, expected, text)
+		if err != nil {
+			return ProposalReceipt{}, err
+		}
+		if err := writeRecord(attempt, proposalIntent, planned); err != nil {
+			return ProposalReceipt{}, storageError("cannot record proposal intent", err)
+		}
+	} else if err != nil {
+		return ProposalReceipt{}, storageError("cannot verify existing proposal intent", err)
+	}
+	if planned.Scope != expected.Scope || planned.ScopeSHA256 != expected.ScopeSHA256 || planned.OutputSHA256 != expected.OutputSHA256 ||
+		planned.OutputSource != expected.OutputSource || !objectID(planned.CandidateRevision) || !objectID(planned.Tree) {
+		return ProposalReceipt{}, contracts.Reject(contracts.CodeConflict, "candidate launch already has a different proposal")
+	}
+	if err := verifyProposalCommit(ctx, prepared.Worktree, planned); err != nil {
+		return ProposalReceipt{}, err
+	}
+	var stored ProposalReceipt
+	if err := readRecord(attempt, proposalResult, &stored); err == nil {
+		if stored != planned {
+			return ProposalReceipt{}, storageError("stored proposal receipt differs from intent", nil)
+		}
+		if err := syncDirectory(attempt); err != nil {
+			return ProposalReceipt{}, storageError("proposal receipt is unconfirmed", err)
+		}
+		return stored, nil
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return ProposalReceipt{}, storageError("cannot check prior proposal receipt", err)
+	}
+	current, err := inspect(ctx, prepared.Worktree, prepared.Binding)
+	if err != nil {
+		return ProposalReceipt{}, storageError("proposal checkout needs operator reconciliation", err)
+	}
+	if current.Candidate == planned.Scope.BaseRevision && current.Tree == planned.Scope.BaseTree {
+		if err := checkProposalWorktree(attempt, planned.Scope.File, planned.Scope.PreimageSHA256); err != nil {
+			return ProposalReceipt{}, err
+		}
+		if _, err := gitText(ctx, prepared.Worktree, "-c", "core.fsync=all", "checkout", "--quiet", "--detach", "--no-overwrite-ignore", planned.CandidateRevision); err != nil {
+			return ProposalReceipt{}, storageError("proposal checkout is unconfirmed", err)
+		}
+		current, err = inspect(ctx, prepared.Worktree, prepared.Binding)
+	}
+	if err != nil || current.Candidate != planned.CandidateRevision || current.Tree != planned.Tree {
+		return ProposalReceipt{}, storageError("proposal checkout differs from the recorded result", err)
+	}
+	if err := checkProposalWorktree(attempt, planned.Scope.File, planned.OutputSHA256); err != nil {
+		return ProposalReceipt{}, storageError("proposal worktree does not match its committed bytes", err)
+	}
+	if err := writeRecord(attempt, proposalResult, planned); err != nil {
+		return ProposalReceipt{}, storageError("cannot seal proposal receipt", err)
+	}
+	return planned, nil
+}
+
+func checkProposalBase(ctx context.Context, attempt *os.Root, prepared Result, scope ProposalScope) error {
+	current, err := inspect(ctx, prepared.Worktree, prepared.Binding)
+	if err != nil {
+		return err
+	}
+	if current.Candidate != scope.BaseRevision || current.Tree != scope.BaseTree {
+		return contracts.Reject(contracts.CodeConflict, "proposal requires the reviewed base checkout")
+	}
+	if err := checkProposalFile(ctx, prepared.Worktree, scope.BaseRevision, scope.File, scope.PreimageSHA256); err != nil {
+		return err
+	}
+	return checkProposalWorktree(attempt, scope.File, scope.PreimageSHA256)
+}
+
+func checkProposalWorktree(attempt *os.Root, path, digest string) error {
+	checkout, err := openPrivate(attempt, "repo")
+	if err != nil {
+		return contracts.WithCause(contracts.CodeConflict, "prepared proposal checkout is unavailable", err)
+	}
+	defer checkout.Close()
+	for parent := filepath.Dir(path); parent != "."; parent = filepath.Dir(parent) {
+		if info, err := checkout.Lstat(parent); err != nil || !info.IsDir() {
+			return contracts.WithCause(contracts.CodeConflict, "proposal path must use ordinary tracked directories", err)
+		}
+	}
+	f, err := checkout.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return contracts.WithCause(contracts.CodeConflict, "cannot open the reviewed proposal file", err)
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 != 0 || info.Size() > MaxProposalBytes {
+		return contracts.WithCause(contracts.CodeConflict, "proposal worktree file is not an ordinary nonexecutable text file", err)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, MaxProposalBytes+1))
+	if err != nil || !proposalText(data) || contracts.SHA256(data) != digest {
+		return contracts.WithCause(contracts.CodeConflict, "proposal worktree file differs from its reviewed content", err)
+	}
+	return nil
+}
+
+func checkProposalFile(ctx context.Context, checkout, revision, file, digest string) error {
+	entry, err := gitOutput(ctx, checkout, 1024, "ls-tree", "-z", revision, "--", file)
+	meta, name, separated := strings.Cut(string(entry), "\t")
+	fields := strings.Fields(meta)
+	if err != nil || !separated || name != file+"\x00" || len(fields) != 3 || fields[0] != "100644" || fields[1] != "blob" || !objectID(fields[2]) {
+		return contracts.WithCause(contracts.CodeConflict, "proposal requires one existing nonexecutable tracked file", err)
+	}
+	data, err := gitOutput(ctx, checkout, MaxProposalBytes, "cat-file", "blob", fields[2])
+	if err != nil || !proposalText(data) || contracts.SHA256(data) != digest {
+		return contracts.WithCause(contracts.CodeConflict, "proposal file differs from its reviewed text digest", err)
+	}
+	return nil
+}
+
+func proposeCommit(ctx context.Context, attempt *os.Root, checkout string, receipt ProposalReceipt, text []byte) (ProposalReceipt, error) {
+	scratch := ".proposal-index-" + rand.Text()
+	if err := attempt.Mkdir(scratch, 0o700); err != nil {
+		return ProposalReceipt{}, storageError("cannot stage proposal index", err)
+	}
+	defer attempt.RemoveAll(scratch)
+	env := []string{"GIT_INDEX_FILE=" + filepath.Join(attempt.Name(), scratch, "index"),
+		"GIT_AUTHOR_NAME=Factory Proposal", "GIT_AUTHOR_EMAIL=factory-proposal@example.invalid",
+		"GIT_COMMITTER_NAME=Factory Proposal", "GIT_COMMITTER_EMAIL=factory-proposal@example.invalid"}
+	git := func(input io.Reader, args ...string) (string, error) {
+		var out bytes.Buffer
+		args = append([]string{"-c", "core.fsync=all", "-c", "commit.gpgsign=false"}, args...)
+		err := runGitConfigured(ctx, checkout, input, &boundedWriter{target: &out, remaining: 4096}, env, args...)
+		return strings.TrimSuffix(out.String(), "\n"), err
+	}
+	if _, err := git(nil, "read-tree", receipt.Scope.BaseRevision); err != nil {
+		return ProposalReceipt{}, storageError("cannot populate the isolated proposal index", err)
+	}
+	blob, err := git(bytes.NewReader(text), "hash-object", "-w", "--no-filters", "--stdin")
+	if err != nil || !objectID(blob) {
+		return ProposalReceipt{}, storageError("cannot write proposal bytes as a Git blob", err)
+	}
+	if _, err := git(nil, "update-index", "--cacheinfo", "100644,"+blob+","+receipt.Scope.File); err != nil {
+		return ProposalReceipt{}, storageError("cannot set the sole approved index entry", err)
+	}
+	receipt.Tree, err = git(nil, "write-tree")
+	if err != nil || !objectID(receipt.Tree) || receipt.Tree == receipt.Scope.BaseTree {
+		return ProposalReceipt{}, storageError("cannot produce the proposed candidate tree", err)
+	}
+	receipt.CandidateRevision, err = git(nil, "commit-tree", receipt.Tree, "-p", receipt.Scope.BaseRevision,
+		"-m", "Apply scoped builder proposal", "-m", "Proposal scope: "+receipt.ScopeSHA256+"\nOutput SHA-256: "+receipt.OutputSHA256)
+	if err != nil || !objectID(receipt.CandidateRevision) {
+		return ProposalReceipt{}, storageError("cannot write the proposed candidate commit", err)
+	}
+	return receipt, nil
+}
+
+func verifyProposalCommit(ctx context.Context, checkout string, receipt ProposalReceipt) error {
+	revision := receipt.CandidateRevision
+	lineage, err := gitText(ctx, checkout, "rev-list", "--parents", "-n", "1", revision)
+	if err != nil || lineage != revision+" "+receipt.Scope.BaseRevision {
+		return storageError("candidate commit differs from the reviewed parent", err)
+	}
+	tree, err := gitText(ctx, checkout, "rev-parse", "--verify", revision+"^{tree}")
+	if err != nil || tree != receipt.Tree {
+		return storageError("candidate tree differs from the proposal receipt", err)
+	}
+	changed, err := gitOutput(ctx, checkout, 1024, "diff-tree", "--no-commit-id", "--no-renames", "-r", "--name-status", "-z", receipt.Scope.BaseRevision, revision)
+	if err != nil || string(changed) != "M\x00"+receipt.Scope.File+"\x00" {
+		return storageError("candidate changed paths outside the exact approval", err)
+	}
+	return checkProposalFile(ctx, checkout, revision, receipt.Scope.File, receipt.OutputSHA256)
+}
