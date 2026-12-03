@@ -168,9 +168,18 @@ To exercise a hosted candidate, choose an archive whose signed source includes
 `--verified-distribution` and obtain its SHA-256 through the [signature verification procedure](release-candidate-attestations.md).
 The [initial signed candidate at `9af7270`](https://github.com/joel-n6/NW-Agentic-Software-Factory/commit/9af7270a4a8e572fc69817ef01ff67458be010b6fcc6947bc4b47829c5f468bd)
 predates this option. Open a fresh, full checkout detached at the signed
-revision and keep the archive and receipts outside it. The fixture rejects
-modified, untracked, ignored, and hidden index inputs. Use another fresh
-checkout if tools have already left ignored caches in yours.
+revision. Run from the checkout root and keep the archive and receipts
+outside it. The fixture rejects modified, untracked, ignored, and hidden
+index inputs. Use another fresh checkout if tools have already left ignored
+caches in yours.
+
+While still in the verified download directory, record the absolute archive
+path and its verified digest before switching to the source checkout.
+
+```sh
+archive="$(pwd -P)/nw-agentic-software-factory-darwin-arm64.tar.gz"
+archive_sha256=$(shasum -a 256 "$archive" | cut -d ' ' -f 1)
+```
 
 The fixture checks the archive, embedded revision, and all five packaged
 program digests before launch. The CLI, daemon, worker, and spend authorizer
