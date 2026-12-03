@@ -1,8 +1,11 @@
 package workflows
 
 import (
+	"errors"
+
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 	"go.temporal.io/api/enums/v1"
+	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/workflow"
 )
 
@@ -10,6 +13,7 @@ const (
 	DraftRepairUpdate           = "draft-repair"
 	DraftRepairStatusQuery      = "draft-repair-status"
 	DraftRepairUnreservedReason = "original delivery has no draft repair reservation"
+	DraftRepairExpiredReason    = "draft repair expired before child start"
 )
 
 func registerDraftRepair(ctx workflow.Context, in EnrollmentInput, lookup func(contracts.Manifest) (contracts.Admission, error),
@@ -97,7 +101,16 @@ func registerDraftRepair(ctx workflow.Context, in EnrollmentInput, lookup func(c
 
 func recordDeliveryResult(ctx workflow.Context, child workflow.ChildWorkflowFuture, input contracts.FixtureInput, r *contracts.Admission) {
 	var result contracts.DeliveryResult
-	if err := child.Get(ctx, &result); err != nil || result.Progress.Validate(input, r.Run) != nil ||
+	err := child.Get(ctx, &result)
+	var expired *temporal.ApplicationError
+	// This exact non-retryable rejection can only come from the repair gate,
+	// before Delivery starts activities. Keep the reservation terminal.
+	if input.DraftRepair != nil && errors.As(err, &expired) && expired.Type() == contracts.CodeExpired &&
+		expired.NonRetryable() && expired.Message() == DraftRepairExpiredReason {
+		r.State, r.Reason = "FAILED", DraftRepairExpiredReason
+		return
+	}
+	if err != nil || result.Progress.Validate(input, r.Run) != nil ||
 		(result.Evidence != nil) != (result.Progress.State == "SUCCEEDED") {
 		r.State, r.Reason = "UNKNOWN", "delivery ended without accepted stage proof"
 		return
@@ -116,7 +129,7 @@ func deliveryChildStart(ctx workflow.Context, in contracts.FixtureInput, normalI
 	// part of the normal delivery window, so gate the child start as well.
 	now := workflow.Now(ctx)
 	if now.Before(in.DraftRepair.AuthorizedAt) || !now.Before(in.DraftRepair.Deadline) {
-		return "", contracts.Reject(contracts.CodeExpired, "draft repair expired before child start")
+		return "", contracts.Reject(contracts.CodeExpired, DraftRepairExpiredReason)
 	}
 	return in.DraftRepair.WorkflowID(), nil
 }

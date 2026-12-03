@@ -17,7 +17,9 @@ func (c *Controller) readDelivery(ctx context.Context, input contracts.FixtureIn
 	if a.Delivery != nil {
 		return a.Delivery.Validate(input, a.Run)
 	}
-	if a.State == "UNKNOWN" {
+	// The admission verified this child's pre-start failure. That child has
+	// no progress query or stage receipts to corroborate.
+	if a.State == "UNKNOWN" || (input.DraftRepair != nil && a.State == "FAILED" && a.Reason == workflows.DraftRepairExpiredReason) {
 		return nil
 	}
 	value, err := c.client.QueryWorkflow(ctx, a.Run.WorkflowID, a.Run.RunID, workflows.DeliveryStatusQuery)
