@@ -2,11 +2,12 @@ package github
 
 import (
 	"context"
+	"time"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 )
 
-// Feedback keeps external check observations separate from the verified handoff.
+// Feedback keeps external observations separate from the verified handoff.
 // NextAction is operator guidance and carries no effect authority.
 type Feedback struct {
 	SchemaVersion         int              `json:"schema_version"`
@@ -19,8 +20,12 @@ type Feedback struct {
 
 // ObserveFeedback associates an existing draft with a handoff already verified
 // against local delivery history, approval, and retained Git bundle.
-func ObserveFeedback(ctx context.Context, e contracts.Enrollment, handoff contracts.Admission, target Target) (Feedback, error) {
-	return observeFeedback(ctx, e, handoff, target, Observe)
+func ObserveFeedback(ctx context.Context, e contracts.Enrollment, handoff contracts.Admission, target Target, reviews bool) (Feedback, error) {
+	return observeFeedback(ctx, e, handoff, target, func(ctx context.Context, e contracts.Enrollment, target Target) (Observation, error) {
+		client := anonymousClient()
+		defer client.CloseIdleConnections()
+		return observeDraft(ctx, e, target, client, apiOrigin, time.Now, reviews)
+	})
 }
 
 func observeFeedback(ctx context.Context, e contracts.Enrollment, handoff contracts.Admission, target Target,
@@ -65,6 +70,14 @@ func feedbackAction(o Observation) (state, next string) {
 	}
 	switch o.State {
 	case "check_succeeded":
+		if o.Reviews != nil {
+			switch o.Reviews.State {
+			case "changes_requested":
+				return o.State, "inspect_review_changes"
+			case "conflicting_reviews":
+				return o.State, "inspect_conflicting_reviews"
+			}
+		}
 		return o.State, "inspect_current_review"
 	case "check_failed":
 		return o.State, "inspect_check_failure"

@@ -150,6 +150,52 @@ registry and witness, worker journals and spend ledger. Recovery of those
 stores, an active worker, or a complete host loss still needs separate
 evidence.
 
+## Rehearse delivery history compatibility across revisions
+
+Before changing the active worker, replay representative histories with both
+the prospective release and the intended rollback source. The credential-free
+delivery fixture uses the pinned loopback Temporal server and synthetic
+activities. It captures a child waiting for owner review, a completed handoff,
+and the corresponding admission history, each with and without clarification.
+Replay uses the original workflow and run IDs and executes no activities. The
+normal cold-restore test also replays the completed child and its parent.
+
+Use two disposable source checkouts pinned to the revisions being compared.
+Use the same test instrumentation in both. For protected revisions on either
+side of the delivery plan wait change, `d272100` and `65b9fc8`, the original
+`delivery_restore_test.go` is identical. Copy the
+two instrumented files `test/integration/delivery_restore_test.go` and
+`test/integration/delivery_replay_test.go` into each disposable checkout.
+For another revision, confirm that any port of the test changes leaves the
+workflow, worker, and storage code at the pinned source revision.
+
+```sh
+old=/absolute/path/to/rollback-source
+new=/absolute/path/to/prospective-source
+state=$(mktemp -d)
+mkdir -m 700 "$state/old" "$state/new"
+
+FACTORY_TEST_DELIVERY_REPLAY_CAPTURE="$state/old" \
+  go -C "$old" test -tags integration -run '^TestColdDeliveryRestore$' -count=1 ./test/integration
+FACTORY_TEST_DELIVERY_REPLAY_CAPTURE="$state/new" \
+  go -C "$new" test -tags integration -run '^TestColdDeliveryRestore$' -count=1 ./test/integration
+FACTORY_TEST_DELIVERY_REPLAY_INPUT="$state/old" \
+  go -C "$new" test -tags integration -run '^TestReplayDeliveryHistories$' -count=1 ./test/integration
+FACTORY_TEST_DELIVERY_REPLAY_INPUT="$state/new" \
+  go -C "$old" test -tags integration -run '^TestReplayDeliveryHistories$' -count=1 ./test/integration
+```
+
+Record each source and instrumentation revision, the captured history
+checksums, and both replay results. Keep the files in private storage.
+Histories contain serialized workflow inputs and results. Use disposable
+fixture inputs for shared qualification records.
+
+This rehearsal covers the fixed delivery profile common to both sources.
+Plan waits on the generalized public-file route, worker and effect journals,
+and actual artifact activation require their own compatibility evidence or
+a drain before switching revisions. The [factory adoption contract](repository-isolation.md#1-the-factory-develops-the-factory)
+also requires the observed protected merge, its exact artifact and post-activation smoke.
+
 ## Keep a complete recovery set
 
 Configure at least 72 hours of Temporal namespace retention. Normal history
