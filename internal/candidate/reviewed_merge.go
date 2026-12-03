@@ -3,11 +3,15 @@ package candidate
 import (
 	"bytes"
 	"context"
+	"io"
+	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 )
+
+const reviewedMergeHeaderLimit = 64 << 10
 
 type ReviewedMerge struct {
 	Repository   string
@@ -29,11 +33,12 @@ type ReviewedMergeProof struct {
 }
 
 // VerifyReviewedMerge links a reviewed Git bundle to the exact objects of an
-// independently observed merge. It changes only a fresh temporary object
-// database. GitHub authorization and artifact provenance are separate checks.
+// independently observed merge. It writes only within a private temporary
+// directory. GitHub authorization and artifact provenance are separate checks.
 func VerifyReviewedMerge(ctx context.Context, input ReviewedMerge) (ReviewedMergeProof, error) {
 	ctx, stop := context.WithTimeout(ctx, workspaceTimeout)
 	defer stop()
+	ctx = context.WithValue(ctx, installedGitKey{}, true)
 	if !filepath.IsAbs(input.Bundle) || !contracts.IsDigest(input.BundleSHA256) ||
 		!objectID(input.Base) || !objectID(input.Candidate) || !objectID(input.Merge) ||
 		input.Base == input.Candidate || input.Base == input.Merge || input.Candidate == input.Merge {
@@ -61,12 +66,21 @@ func VerifyReviewedMerge(ctx context.Context, input ReviewedMerge) (ReviewedMerg
 }
 
 func verifyMergeObject(ctx context.Context, source, restored string, input ReviewedMerge, tree string) error {
-	raw, err := gitOutput(ctx, source, 64<<10, "cat-file", "commit", input.Merge)
+	raw, err := os.CreateTemp(restored, "reviewed-merge-")
+	if err != nil {
+		return storageError("cannot stage the exact merge commit object", err)
+	}
+	defer raw.Close()
+	err = runGit(ctx, source, nil, &boundedWriter{target: raw, remaining: maxRepositoryBytes},
+		"cat-file", "commit", input.Merge)
 	if err != nil {
 		return storageError("cannot read the exact merge commit object", err)
 	}
+	if _, err := raw.Seek(0, io.SeekStart); err != nil {
+		return storageError("cannot rewind the exact merge commit object", err)
+	}
 	var hashed bytes.Buffer
-	err = runGit(ctx, restored, bytes.NewReader(raw), &boundedWriter{target: &hashed, remaining: 4096},
+	err = runGit(ctx, restored, raw, &boundedWriter{target: &hashed, remaining: 4096},
 		"hash-object", "-t", "commit", "--stdin")
 	if err != nil || hashed.String() != input.Merge+"\n" {
 		return contracts.WithCause(contracts.CodeConflict, "read merge object differs from the selected commit ID", err)
@@ -74,9 +88,16 @@ func verifyMergeObject(ctx context.Context, source, restored string, input Revie
 
 	// Read the raw headers. History traversal can apply grafts or shallow
 	// boundaries when presenting a commit's parents.
-	header, _, ok := bytes.Cut(raw, []byte("\n\n"))
+	prefix, err := io.ReadAll(io.NewSectionReader(raw, 0, reviewedMergeHeaderLimit))
+	if err != nil {
+		return storageError("cannot read the exact merge commit headers", err)
+	}
+	header, _, ok := bytes.Cut(prefix, []byte("\n\n"))
+	if !ok {
+		return contracts.Reject(contracts.CodeConflict, "merge commit headers exceed the reviewed limit or are malformed")
+	}
 	lines := strings.Split(string(header), "\n")
-	if !ok || len(lines) < 3 || lines[1] != "parent "+input.Base || lines[2] != "parent "+input.Candidate {
+	if len(lines) < 3 || lines[1] != "parent "+input.Base || lines[2] != "parent "+input.Candidate {
 		return contracts.Reject(contracts.CodeConflict, "merge must have the enrolled base as first parent and reviewed candidate as second parent")
 	}
 	for _, line := range lines[3:] {

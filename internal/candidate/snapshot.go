@@ -176,7 +176,7 @@ func verifyBundle(ctx context.Context, dir *os.Root, name string, b binding, rev
 	defer os.RemoveAll(tmp)
 	bundle := file
 	if expectedSHA256 != "" {
-		bundle, err = copyReviewedBundle(tmp, file, info.Size(), expectedSHA256)
+		bundle, err = copyReviewedBundle(ctx, tmp, file, info.Size(), expectedSHA256)
 		if err != nil {
 			return SnapshotManifest{}, err
 		}
@@ -213,7 +213,10 @@ func verifyBundle(ctx context.Context, dir *os.Root, name string, b binding, rev
 	return manifest, nil
 }
 
-func copyReviewedBundle(dir string, source io.Reader, size int64, expectedSHA256 string) (*os.File, error) {
+func copyReviewedBundle(ctx context.Context, dir string, source io.Reader, size int64, expectedSHA256 string) (*os.File, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, storageError("cannot stage reviewed bundle", err)
+	}
 	copyFile, err := os.CreateTemp(dir, "reviewed-bundle-")
 	if err != nil {
 		return nil, storageError("cannot stage reviewed bundle", err)
@@ -225,7 +228,10 @@ func copyReviewedBundle(dir string, source io.Reader, size int64, expectedSHA256
 		return nil, storageError("cannot isolate reviewed bundle copy", err)
 	}
 	hash := sha256.New()
-	copied, err := io.Copy(io.MultiWriter(copyFile, hash), io.LimitReader(source, size+1))
+	copied, err := io.Copy(io.MultiWriter(copyFile, hash), io.LimitReader(bundleCopyReader{ctx, source}, size+1))
+	if err == nil {
+		err = ctx.Err()
+	}
 	if err != nil {
 		copyFile.Close()
 		return nil, storageError("cannot read reviewed bundle", err)
@@ -239,6 +245,18 @@ func copyReviewedBundle(dir string, source io.Reader, size int64, expectedSHA256
 		return nil, storageError("cannot rewind reviewed bundle copy", err)
 	}
 	return copyFile, nil
+}
+
+type bundleCopyReader struct {
+	ctx    context.Context
+	source io.Reader
+}
+
+func (r bundleCopyReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.source.Read(p)
 }
 
 // ReadSnapshot independently verifies the existing snapshot and confirms the
