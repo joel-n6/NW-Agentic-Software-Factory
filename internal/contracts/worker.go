@@ -122,6 +122,10 @@ func (r LaunchRequest) Validate() error {
 		if !IsDigest(r.ProfileSHA256) || (r.Prepared != nil && !r.Prepared.valid()) {
 			return Reject(CodeInvalid, "native smoke requires an exact profile digest")
 		}
+	case KindClaudeSmoke:
+		if !IsDigest(r.ProfileSHA256) || r.Prepared != nil || r.PolicySHA256 != "" || r.OutputLimit < ClaudeSmokeMinOutput {
+			return Reject(CodeInvalid, "Claude fixture requires an exact offline profile, at least 1024 bytes of output, and no managed policy or workspace input")
+		}
 	case KindCandidateEdit:
 		if r.ProfileSHA256 != "" || r.Prepared != nil || r.Candidate == nil ||
 			!IsDigest(r.Candidate.EnrollmentSHA256) || !opaque(r.Candidate.BaseRevision, 128) ||
@@ -268,8 +272,9 @@ type RunnerObservation struct {
 	StopProof     *StopProof         `json:"stop_proof,omitempty"`
 	Native        *NativeObservation `json:"native,omitempty"`
 
-	Candidate    *CandidateObservation `json:"candidate,omitempty"`
-	Verification *CandidateCheckResult `json:"verification,omitempty"`
+	Claude       *ClaudeFixtureObservation `json:"claude,omitempty"`
+	Candidate    *CandidateObservation     `json:"candidate,omitempty"`
+	Verification *CandidateCheckResult     `json:"verification,omitempty"`
 }
 
 // CandidateObservation is independently checked by the guest root supervisor.
@@ -406,6 +411,9 @@ func (o RunnerObservation) Validate(in LaunchInvocation) error {
 		return Reject(CodeInvalid, "invalid exit status")
 	}
 	if err := o.validateNative(in); err != nil {
+		return err
+	}
+	if err := o.validateClaude(in); err != nil {
 		return err
 	}
 	if c := o.Candidate; c != nil {
