@@ -117,6 +117,9 @@ func startAuthorizedPublicTask(t *testing.T, g Grant, input contracts.PublicTask
 	svc, launch, enrollment := pendingWorker(t, g, pendingRunner{})
 	launch.Kind = contracts.KindPublicTaskCodex
 	launch.ProfileSHA256 = lima.PublicTaskNativeProfileFor(input.Model)
+	if input.FundedPublicTask {
+		launch.ProfileSHA256 = lima.FundedPublicTaskNativeProfileSHA256()
+	}
 	launch.PublicTask = &input
 	in, err := launch.Invocation()
 	if err != nil {

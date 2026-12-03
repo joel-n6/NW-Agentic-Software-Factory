@@ -48,6 +48,9 @@ func PrepareDeliveryPlan(ctx context.Context, enrollment contracts.Enrollment, c
 	if _, err := cfg.bind(enrollment); err != nil {
 		return DeliveryPlanPreparation{}, err
 	}
+	if enrollment.Delivery.FundedPublicTask && call.Attempt != 1 {
+		return DeliveryPlanPreparation{}, contracts.Reject(contracts.CodeConflict, "funded public task admits only its initial builder")
+	}
 	for _, path := range []string{input.Config, input.ContextRequest, input.SubjectBundle} {
 		if !filepath.IsAbs(path) || filepath.Clean(path) != path {
 			return DeliveryPlanPreparation{}, contracts.Reject(contracts.CodeInvalid, "prepared profile files require absolute paths")
@@ -65,7 +68,8 @@ func PrepareDeliveryPlan(ctx context.Context, enrollment contracts.Enrollment, c
 	if err != nil {
 		return DeliveryPlanPreparation{}, err
 	}
-	task := contracts.PublicTaskInput{Task: *cfg.Task, Preimage: string(preimage), Model: cfg.Native.PublicTaskModel}
+	task := contracts.PublicTaskInput{Task: *cfg.Task, Preimage: string(preimage), Model: cfg.Native.PublicTaskModel,
+		FundedPublicTask: enrollment.Delivery.FundedPublicTask}
 	if call.Attempt == 2 {
 		delivery := ClampDelivery{Enrollment: enrollment, CandidateRoot: cfg.CandidateRoot, Task: cfg.Task,
 			Verifier: cfg.Verifier, VerificationTarget: cfg.VerifierTarget}

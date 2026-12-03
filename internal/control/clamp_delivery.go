@@ -51,6 +51,9 @@ func deliveryLaunch(c contracts.DeliveryCall, stage string) contracts.LaunchRef 
 
 func (d ClampDelivery) Advance(ctx context.Context, step contracts.DeliveryStep) (contracts.DeliveryStageResult, error) {
 	c := step.Call
+	if d.Enrollment.Delivery != nil && d.Enrollment.Delivery.FundedPublicTask && c.Attempt != 1 {
+		return contracts.DeliveryStageResult{}, contracts.Reject(contracts.CodeConflict, "funded public task admits only its initial delivery attempt")
+	}
 	var file, digest string
 	if d.Task != nil {
 		file = d.Task.File

@@ -123,8 +123,7 @@ worker request before allowing a synthetic reservation. The owner review still a
 only the exact bounded callback.
 
 The dispatching fixture uses locally generated dummy credentials. A separately selected
-quote preview supports the Sol public-file projection. The existing reviewed release
-still permits only the original public clamp projection. Keep the task
+quote preview supports the Sol public-file projection. The live Sol qualification covers the original public clamp projection. Keep the task
 description and preimage public. The native harness remains read-only with tools disabled.
 
 For the separate Luna tuple, use `--public-task-luna` with the same launcher and
@@ -138,8 +137,7 @@ Leaving the setting out preserves the existing Sol public-task selection.
 A model switch needs its own grant and launch. The keyless
 `--public-task-luna-delivery` run exercises model selection in the installed
 candidate and repair workflow.
-This tuple still uses the dummy credential and synthetic pricing. The paid
-release remains scoped to the separately approved clamp task.
+This tuple uses a dummy credential and synthetic pricing. The [funded task profile](#fund-one-operator-selected-luna-task) has its own worker identity and authorization.
 
 ### Preview the cost of a public-file request
 
@@ -218,8 +216,7 @@ file to the quote. It uses a disposable ledger sized to display one hypothetical
 request, including up to 512 output tokens. The native worker presents the task
 through the owner socket. This mode always denies approval, checks for zero upstream
 requests, and compares the ledger bytes before and after. It uses no provider
-credential and reserves no operator funds. The existing paid release still covers
-only its previously approved clamp task.
+credential and reserves no operator funds. The existing live result covers the approved clamp task.
 
 ### Exercise the exact egress compartment
 
@@ -282,6 +279,103 @@ python3 -I scripts/reviewed-provider-release.py activate "$release_dir" \
 ```
 
 `activate` rechecks the release, binaries, credential file, route and egress policy, both guest profiles and the exact approved enrollment. The custodian receives the same route, CA and credential bytes measured against release approval. Guest readback checks the staged hashes against those bytes. The command creates the scoped relay, starts the Go authorizer on macOS, and stages the provider key in the verified separate Linux custodian's `/run` tmpfs. The builder receives no upstream key. Before the custodian reads the key, it arms an owner-bound systemd timer at the approved expiry. The timer removes the key and retires that activation even if the host and relay disconnect. The gateway also has a systemd runtime limit. Cleanup from an earlier activation cannot affect a newer one. A suspended guest processes its timer on resume, and a reboot clears the tmpfs. After an interrupted activation, stop the dedicated guest and retire the key. Keep the independently stored authorization ledger for reconciliation. The authorizer verifies the quote and active worker journal. Start the one prepared worker with its reviewed grant. The trusted local reviewer inspects the one pending callback and only approves its exact identity. Once the worker returns complete stop proof, publish the matching terminal status as `terminal-receipt.json` in the release directory using a private temp file, mode `0400` and an atomic rename. The gateway and authorizer then exit and compare the gateway's dispatch ID, provider request ID, returned model and observed usage with the terminal result. They also exit on the approved deadline or operator interrupt. Stop the private relay, remove the guest launch credential and revoke the external key independently. Preserve the private ledger and reconcile the provider account record; missing trace or billing information keeps the reservation held. The [first live result](#first-live-gateway-result) records the exact scope exercised with this procedure.
+
+### Fund one operator-selected Luna task
+
+This opt-in profile takes the initial build of an enrolled public Python file
+through the isolated Responses gateway. A failed check ends that funded run.
+The keyless verifier, local candidate approval and Git bundle handoff still
+operate on the exact candidate. The public reproducible exercise uses a local
+TLS upstream and a synthetic tariff. The live result below applies to Sol.
+
+1. In the ordinary public-file delivery setup, select
+   `funded_public_task_gateway: true` and `public_task_model: "gpt-6-luna"`
+   on the builder. Measure the new native profile with `factory-worker doctor`
+   and the effective grant with `inspect`. The grant must allow the reviewed
+   provider effect. Use a separate keyless verifier. After native admission,
+   save the initial request from `factory delivery prepare-attempt` as
+   `task-launch.json` under the operator's release directory.
+2. Supply the independently reviewed `task-price-basis.json`. Its version is
+   1, its model is `gpt-6-luna`, its service tier is `default`, its region is
+   `global-or-regional-upper`, and its context band is `full-context`.
+   Set `max_input_tokens` to 1,050,000. Record positive integer
+   `input_micro_usd_per_million`, `cache_write_micro_usd_per_million`
+   and `output_micro_usd_per_million`, a UTC `expires_at` covering the
+   launch, and the `source_evidence_sha256` of the tariff used. Include
+   applicable long-context, regional and cache-write prices. The ceiling is
+   the sum of 1,050,000 times the larger input rate and 512 times the output
+   rate, divided by one million and rounded up to a whole microdollar.
+   [Provider model limits](https://developers.openai.com/api/docs/models/gpt-6-luna)
+   and [current tariff](https://developers.openai.com/api/docs/pricing).
+3. Reuse an independently controlled aggregate spending pool for all these
+   launches. To establish a new aggregate budget, an operator initializes it
+   once with `factory-spend-authz init --state "$parent" --limit-micro-usd "$total"`
+   and saves its returned pool JSON. For each task, initialize a separate
+   child pool with the single-launch ceiling and save its pool JSON. Set
+   both pool JSON files to mode 0400 and use existing mode-0700 directories. Keep both pools outside the release,
+   worker and review directories. Preserve the authoritative parent ledger
+   and activation records across child restarts.
+4. Prepare the gateway release using the existing two-guest `prepare`
+   command above. Add `--funded-public-task`, the reviewed
+   `--task-price-basis-sha256`, and the independently obtained
+   `--upstream-credential-sha256`. Use Luna as the observed model. Keep
+   `task-launch.json`, `task-price-basis.json` and the TLS roots as canonical
+   owner-only mode-0400 files. Preparing this release reads the credential
+   digest supplied by its custodian.
+
+Assemble the spend enrollment using the local worker journal and the digest
+of the per-attempt bearer presented by the worker. Review its task, request,
+quote, child pool and deadline. In the commands below, each SHA variable
+is the SHA-256 of the **exact file bytes**, including a final newline when
+present. Save the parent pool JSON and funding receipt in canonical
+owner-controlled paths under a directory separate from child state.
+
+```bash
+umask 077
+factory-spend-authz prepare-funded-enrollment --release-dir "$release_dir" \
+  --worker-state "$worker_state" --child-pool "$child_pool_json" \
+  --credential-sha256 "$worker_bearer_sha" > "$enrollment"
+chmod 400 "$enrollment"
+factory-spend-authz validate-funded-enrollment --state "$child" --enrollment "$enrollment"
+
+enrollment_sha=$(shasum -a 256 "$enrollment" | cut -d " " -f 1)
+pins=(--release-sha256 "$release_sha" --enrollment "$enrollment" --enrollment-sha256 "$enrollment_sha")
+python3 -I scripts/reviewed-provider-release.py reserve-funded-task "$release_dir" \
+  --pool "$child" --parent-state "$parent" --parent-pool "$parent_pool_json" \
+  --parent-pool-sha256 "$parent_pool_sha" "${pins[@]}" > "$parent_receipt"
+chmod 400 "$parent_receipt"
+parent_receipt_sha=$(shasum -a 256 "$parent_receipt" | cut -d " " -f 1)
+parent_pins=(--parent-state "$parent" --parent-pool "$parent_pool_json"
+  --parent-pool-sha256 "$parent_pool_sha" --parent-receipt "$parent_receipt"
+  --parent-receipt-sha256 "$parent_receipt_sha")
+
+python3 -I scripts/reviewed-provider-release.py seal-funded-approval "$release_dir" \
+  --pool "$child" "${pins[@]}" "${parent_pins[@]}" > "$release_dir/approval-summary.json"
+approval_sha=$(jq -er .approval_sha256 "$release_dir/approval-summary.json")
+python3 -I scripts/reviewed-provider-release.py activate "$release_dir" \
+  --funded-public-task --pool "$child" --review-dir "$review_dir" \
+  --approval-sha256 "$approval_sha" "${pins[@]}" "${parent_pins[@]}"
+```
+
+`reserve-funded-task` verifies the release and exact spend terms before
+debiting the aggregate pool. The underlying `fund-task` command can recover
+the original receipt for that allocation. `seal-funded-approval` rechecks
+the release and debit, then prints the approval digest used by `activate`.
+The credential custodian records one activation in parent state before
+opening the credential. The existing owner Unix review still approves the
+exact callback. At dispatch the authorizer records that callback in the parent
+and reserves the child amount before returning a permit. A timeout or lost
+reply retains the allocation. Restore the original authority and reconcile
+the callback and candidate before making any new funding decision.
+
+The disposable two-guest exercise runs the installed CLI and daemon, an
+independent verifier, a local TLS upstream and both spending pools. Use the
+same measured binaries and guest homes as the isolated gateway exercise.
+
+```bash
+python3 -I scripts/check-supervised-gateway.py "$builder_home" "$host_gateway" \
+  --funded-public-task-delivery "$linux_gateway_bin" "$gateway_lima"
+```
 
 ### Exercise cancellation during control loss
 
