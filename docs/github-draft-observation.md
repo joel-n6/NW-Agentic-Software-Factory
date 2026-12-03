@@ -268,6 +268,9 @@ Both repositories may use the same supported Git object format. The
 [fixture tests](../tests/test_github_draft_workflow.py) use both SHA-1 and
 SHA-256 bundles for coverage. They also exercise changed runner, permissions,
 secret, checkout and trigger settings, and invalid tree layouts.
+The [installed public-file delivery fixture](delivery-fixture.md#deliver-an-enrolled-public-python-file-through-the-synthetic-route)
+can also exercise verified bundle handoff and independent restore in SHA-1
+before a GitHub publication trial.
 
 Check both targets' effective settings and inheritance with the repository
 owner before dispatch. Confirm Actions is enabled, defaults are read-only,

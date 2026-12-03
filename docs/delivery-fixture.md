@@ -259,6 +259,13 @@ stock gateway from this runbook.
 python3 -I scripts/check-supervised-gateway.py "$lima_home" "$agentgateway" --public-task-delivery
 ```
 
+The target repository defaults to SHA-256. Add `--object-format sha1` after
+`--public-task-delivery` to exercise the SHA-1 format used by the disposable
+GitHub publication targets. The fixture derives the format for independent
+bundle restore from the enrolled checkout, verifies the restore uses that
+format, and records it as `delivery.git_object_format` in the receipt.
+The format option also works with `--verified-distribution`.
+
 To exercise a hosted candidate, choose an archive whose signed source includes
 `--verified-distribution` and obtain its SHA-256 through the [signature verification procedure](release-candidate-attestations.md).
 The [initial signed candidate at `9af7270`](https://github.com/joel-n6/NW-Agentic-Software-Factory/commit/9af7270a4a8e572fc69817ef01ff67458be010b6fcc6947bc4b47829c5f468bd)

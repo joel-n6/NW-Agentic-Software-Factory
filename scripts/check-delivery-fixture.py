@@ -51,9 +51,13 @@ def public_task_input(*, funded=False, output_limit=False):
 class DeliveryFixture:
     overflow_candidate = 'import sys\n\nsys.stdout.write("x" * 257)\n'
 
-    def __init__(self, repo, work, cfg, port, save, run, *, public_task=False, output_limit=False, review_source=False):
+    def __init__(self, repo, work, cfg, port, save, run, *, public_task=False, output_limit=False,
+                 review_source=False, object_format="sha256"):
+        if object_format not in ("sha1", "sha256"):
+            raise ValueError("delivery fixture requires SHA-1 or SHA-256")
         self.repo = repo
         self.work, self.cfg, self.port, self.save, self.run = work, cfg, port, save, run
+        self.object_format = object_format
         self.bin = work / "factory"
         self.daemons = []
         self.logs = []
@@ -127,7 +131,7 @@ class DeliveryFixture:
             run("temporal", "--address", self.endpoint, "operator", "namespace", "update", "--retention", "72h")
         fixtures = work / "targets"
         run(self.bin, "fixture", "--dir", fixtures, "--port", str(self.port),
-            "--object-format", "sha256", "--project-mode", project_mode)
+            "--object-format", self.object_format, "--project-mode", project_mode)
         old = json.loads((fixtures / f"enrollment-{target_name}.json").read_text())
         target = Path(old["repository_path"])
         (target / self.file).write_text(self.baseline)
@@ -312,8 +316,12 @@ class DeliveryFixture:
         artifact = review["bundle"]
         source = self.work / "candidates" / artifact["relative_path"]
         assert digest(source.read_bytes()) == artifact["sha256"] and source.stat().st_size == artifact["size"]
+        object_format = self.git("-C", self.target, "rev-parse", "--show-object-format").decode().strip()
+        assert object_format == self.object_format, "enrolled repository object format differs from the fixture"
         restore = self.work / directory
-        self.git("init", "--bare", "--template=", "--object-format=sha256", str(restore))
+        self.git("init", "--bare", "--template=", f"--object-format={object_format}", str(restore))
+        restored_format = self.git("-C", restore, "rev-parse", "--show-object-format").decode().strip()
+        assert restored_format == object_format, "independent restore object format differs from the enrollment"
         actual = self.git("-C", restore, "bundle", "unbundle", source).decode().strip()
         revision = review["candidate_revision"]
         assert actual == revision + " HEAD"
@@ -494,7 +502,8 @@ class DeliveryFixture:
         owner = self.verify_owner_records(attempts)
         result = {"admitted": self.admitted, "stages": self.statuses, "decisions": self.decisions, "handoff": exported,
                 "review_authority": "authenticated-local-owner-simulated-by-fixture", "owner_evidence": owner, "independent_restore": True, "synthetic_reservations": attempts,
-                "enrolled_source_unchanged": True, "unenrolled_peer_unchanged": True}
+                "enrolled_source_unchanged": True, "unenrolled_peer_unchanged": True,
+                "git_object_format": self.object_format}
         if self.public_task:
             if self.check_review_source:
                 result["post_handoff_review_source"] = self.review_source(p, rejected=("conflict",))

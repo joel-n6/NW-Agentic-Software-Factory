@@ -1,5 +1,6 @@
 """Run the opt-in, synthetic native worker to host gateway integration check."""
 
+import argparse
 from contextlib import ExitStack, contextmanager, suppress
 import base64
 from datetime import datetime, timezone
@@ -1146,7 +1147,10 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
           *, public_task_quote_preview=False, reviewed_preview_files=None,
           linux_gateway=None, custodian_home=None, delivery_check=False, paired_delivery=None, installed=False,
           postgres=None, public_task=False, public_task_model=None, wait_for_plan=False, recovery_programs=None,
-          verified_distribution=None, public_task_output_limit=False, review_source=False, funded_public_task=False):
+          verified_distribution=None, public_task_output_limit=False, review_source=False, funded_public_task=False,
+          delivery_object_format="sha256"):
+    require(delivery_object_format in ("sha1", "sha256"))
+    require(delivery_object_format == "sha256" or (installed and public_task and delivery_check and not paired_delivery))
     require(not funded_public_task or __debug__, "funded delivery fixture requires Python assertions")
     require(not funded_public_task or (public_task and public_task_model == LUNA and linux_gateway and custodian_home
                                       and delivery_check and installed and not recovery_check and not wait_for_plan))
@@ -1402,7 +1406,8 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
                         task_flags = {"public_task": True, "output_limit": public_task_output_limit} if public_task else {}
                         if review_source:
                             task_flags["review_source"] = True
-                        flow = delivery_probe["DeliveryFixture"](REPO, work, config, workflow_port, save, run, **task_flags)
+                        flow = delivery_probe["DeliveryFixture"](REPO, work, config, workflow_port, save, run,
+                                                                 object_format=delivery_object_format, **task_flags)
                         results, delivery_report = flow.exercise(lambda p: builder(flow, p), read_reservations, guest)
                         if public_task and not funded_public_task:
                             first, second = [item["public_task_projection"] for item in results]
@@ -1470,6 +1475,14 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
             guest("rmdir", BRIDGE)
 
 
+def parse_public_delivery_options(options):
+    parser = argparse.ArgumentParser(prog="check-supervised-gateway.py ABS_LIMA_HOME ABS_AGENTGATEWAY --public-task-delivery",
+                                     allow_abbrev=False)
+    parser.add_argument("--object-format", choices=("sha1", "sha256"), default="sha256")
+    parser.add_argument("--verified-distribution", nargs=2, metavar=("ARCHIVE", "VERIFIED_SHA256"))
+    return parser.parse_args(options)
+
+
 if __name__ == "__main__":
     if "--public-task-quote-preview" in sys.argv[3:]:
         if sys.argv[3] != "--public-task-quote-preview" or len(sys.argv) not in (4, 6):
@@ -1497,8 +1510,13 @@ if __name__ == "__main__":
         print(json.dumps(receipt, sort_keys=True))
         raise SystemExit(0)
     distribution = None
-    if len(option) == 4 and option[:2] == ["--public-task-delivery", "--verified-distribution"]:
-        distribution = (Path(option[2]), option[3])
+    delivery_object_format = "sha256"
+    if option[0] == "--public-task-delivery":
+        delivery_options = parse_public_delivery_options(option[1:])
+        delivery_object_format = delivery_options.object_format
+        if delivery_options.verified_distribution:
+            archive, archive_digest = delivery_options.verified_distribution
+            distribution = (Path(archive), archive_digest)
         option = option[:1]
     public_modes = ("--public-task", "--public-task-delivery", "--public-task-luna", "--public-task-luna-delivery",
                     "--public-task-plan-wait", "--public-task-output-limit-delivery", "--public-task-review-source")
@@ -1507,7 +1525,7 @@ if __name__ == "__main__":
             (len(option) == 2 and option[0] not in ("--preview-public-clamp", "--reviewed-linux-gateway", "--paired-delivery", "--installed-paired-delivery")) or
             (option[0] in ("--paired-delivery", "--installed-paired-delivery") and (len(option) != 2 or option[1] not in ("shared", "separate"))) or
             (len(option) == 1 and option[0] not in ("", "--recovery", "--text-only", "--reviewed-provider", "--delivery", *public_modes))):
-        raise SystemExit("Usage: python3 -I scripts/check-supervised-gateway.py ABS_LIMA_HOME ABS_AGENTGATEWAY [--recovery|--text-only|--reviewed-provider|--delivery|--public-task|--public-task-delivery [--verified-distribution ARCHIVE VERIFIED_SHA256]|--public-task-output-limit-delivery|--public-task-luna|--public-task-luna-delivery|--public-task-plan-wait|--public-task-review-source|--paired-delivery shared|separate|--installed-paired-delivery shared|separate|--preview-public-clamp ABS_EXPORT|--reviewed-linux-gateway ABS_LINUX_BIN|--reviewed-routed-gateway ABS_LINUX_BIN ABS_GATEWAY_HOME]")
+        raise SystemExit("Usage: python3 -I scripts/check-supervised-gateway.py ABS_LIMA_HOME ABS_AGENTGATEWAY [--recovery|--text-only|--reviewed-provider|--delivery|--public-task|--public-task-delivery [--object-format sha1|sha256] [--verified-distribution ARCHIVE VERIFIED_SHA256]|--public-task-output-limit-delivery|--public-task-luna|--public-task-luna-delivery|--public-task-plan-wait|--public-task-review-source|--paired-delivery shared|separate|--installed-paired-delivery shared|separate|--preview-public-clamp ABS_EXPORT|--reviewed-linux-gateway ABS_LINUX_BIN|--reviewed-routed-gateway ABS_LINUX_BIN ABS_GATEWAY_HOME]")
     fixture_args = tuple(map(Path, sys.argv[1:3]))
     if option[0] == "--preview-public-clamp":
         receipt = check(*fixture_args, text_only=True, projected_sha="preview", preview_export=option[1])
@@ -1535,7 +1553,7 @@ if __name__ == "__main__":
                         installed=delivery, public_task_model=model, wait_for_plan=option[0] == "--public-task-plan-wait",
                         verified_distribution=distribution,
                         public_task_output_limit=option[0] == "--public-task-output-limit-delivery",
-                        review_source=review_source)
+                        review_source=review_source, delivery_object_format=delivery_object_format)
     else:
         receipt = check(*fixture_args, recovery_check=option[0] == "--recovery", text_only=option[0] == "--text-only")
     print(json.dumps(receipt, sort_keys=True))
