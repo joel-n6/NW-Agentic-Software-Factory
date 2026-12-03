@@ -103,6 +103,31 @@ func TestVerifyReviewedMergeUsesTrustedGit(t *testing.T) {
 	}
 }
 
+func TestVerifyReviewedMergeReportsContextInterruption(t *testing.T) {
+	input, _, _ := reviewedMergeFixture(t, "sha256")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	expired, stop := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer stop()
+	for _, tc := range []struct {
+		name  string
+		ctx   context.Context
+		code  string
+		cause error
+	}{
+		{"canceled", ctx, contracts.CodeCanceled, context.Canceled},
+		{"deadline", expired, contracts.CodeExpired, context.DeadlineExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			proof, err := VerifyReviewedMerge(tc.ctx, input)
+			assertCode(t, err, tc.code)
+			if proof != (ReviewedMergeProof{}) || !errors.Is(err, tc.cause) {
+				t.Fatalf("interrupted verifier returned %+v, %v", proof, err)
+			}
+		})
+	}
+}
+
 func TestReviewedMergeSourceChecksCommitMetadata(t *testing.T) {
 	input, tree, _ := reviewedMergeFixture(t, "sha256")
 	for _, tc := range []struct {

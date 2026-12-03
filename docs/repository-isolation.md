@@ -93,11 +93,14 @@ independently reviewed verification inputs. Check the candidate against that
 baseline for the release workflow, distribution build, inventory and install
 check scripts and tool pins. Do the same for the required PR workflows and
 their entry points, including the Makefile targets, helpers, fixtures and
-pins they use to certify the change. Run the local attestation verification
-procedure from the pretrial revision. The candidate may change product code
-and add or update product tests. Treat those tests as additional evidence
-alongside the pretrial checks. Use a different task if its changes would
-replace the independent checks that determine whether this trial passed.
+pins they use to certify the change. Require the pinned pretrial checks to
+pass against the candidate and retain their results with both revision IDs.
+If the candidate updates test files used by those checks, run the pretrial
+assertions separately against the same candidate code in the disposable
+review environment. Record the candidate's own product tests as additional
+evidence. Use a different task if the pinned checks cannot independently
+verify the candidate. Run the local attestation verification procedure from
+the pretrial revision.
 
 Use the verified merge ID as the source revision for the
 [release candidate and attestation checks](release-candidate-attestations.md).
