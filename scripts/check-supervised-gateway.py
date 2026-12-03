@@ -1193,7 +1193,7 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
             with ExitStack() as stack:
                 compartment = None
                 if linux_gateway is not None:
-                    release = runpy.run_path(str(REPO / "scripts/reviewed-provider-release.py"))
+                    release_recipe = runpy.run_path(str(REPO / "scripts/reviewed-provider-release.py"))
                     linux = runpy.run_path(str(REPO / "scripts/check-supervised-linux-gateway.py"))
                     custodian = None
                     if custodian_home is not None:
@@ -1217,7 +1217,7 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
                         route_fixture = {**native_fixture, "MODEL": LUNA, "CLAMP_PROMPT": public_task_prompt(task_input)}
                     port, compartment = stack.enter_context(linux["supervised_linux"](work, guest, lima_home,
                         linux_gateway, relay, auth_port, gateway_fixture, route_fixture, reviewed_fixture_sse(),
-                        canonical_body(release["public_projection"]()), custodian=custodian))
+                        canonical_body(release_recipe["public_projection"]()), custodian=custodian))
                 else:
                     credential = None
                     if text_proposal:
