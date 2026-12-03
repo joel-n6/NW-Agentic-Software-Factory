@@ -92,9 +92,6 @@ func Install(ctx context.Context, root, daemon string) (Installation, error) {
 	if !filepath.IsAbs(daemon) {
 		return result, contracts.Reject(contracts.CodeInvalid, "factoryd binary must have an absolute path")
 	}
-	if _, err := gitWith(ctx, installedGit, root, "rev-parse", "--git-dir"); err == nil {
-		return result, contracts.Reject(contracts.CodeInvalid, "install outside Git repositories")
-	}
 	// Snapshot both inputs before initializing the root. The install then uses
 	// the same private bytes whose build metadata passed validation.
 	tempRoot, err := filepath.Abs(os.TempDir())
@@ -116,6 +113,9 @@ func Install(ctx context.Context, root, daemon string) (Installation, error) {
 	cliSnapshot, daemonSnapshot := filepath.Join(staged, "factory"), filepath.Join(staged, "factoryd")
 	if err := stageInstallPair(self, daemon, cliSnapshot, daemonSnapshot); err != nil {
 		return result, err
+	}
+	if _, err := gitWith(ctx, installedGit, root, "rev-parse", "--git-dir"); err == nil {
+		return result, contracts.Reject(contracts.CodeInvalid, "install outside Git repositories")
 	}
 	var id [32]byte
 	if _, err := rand.Read(id[:]); err != nil {
