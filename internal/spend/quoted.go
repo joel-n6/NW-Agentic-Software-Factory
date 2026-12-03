@@ -100,16 +100,30 @@ type PublicTaskProjection struct {
 }
 
 func ReviewPublicTask(input contracts.PublicTaskInput) (PublicTaskProjection, error) {
+	projection, _, _, err := ReviewPublicTaskBodies(input)
+	return projection, err
+}
+
+// ReviewPublicTaskBodies exports the canonical generation and input-count
+// bodies for the same reviewed public task. Neither body carries authority to
+// send a request. The generation body's digest is the existing request pin.
+func ReviewPublicTaskBodies(input contracts.PublicTaskInput) (PublicTaskProjection, []byte, []byte, error) {
 	binding, err := input.Binding()
 	if err != nil {
-		return PublicTaskProjection{}, err
+		return PublicTaskProjection{}, nil, nil, err
 	}
-	request, err := textProjectionDigest(input.EffectiveModel(), []map[string]any{{"type": "message", "role": "user",
-		"content": []map[string]string{{"type": "input_text", "text": input.Prompt()}}}})
+	model := binding.EffectiveModel()
+	messages := []map[string]any{{"type": "message", "role": "user",
+		"content": []map[string]string{{"type": "input_text", "text": input.Prompt()}}}}
+	generation, err := textProjectionBody(model, messages)
 	if err != nil {
-		return PublicTaskProjection{}, err
+		return PublicTaskProjection{}, nil, nil, err
 	}
-	return PublicTaskProjection{Binding: binding, RequestSHA256: request}, nil
+	count, err := encodeProjection(textProjectionFields(model, messages))
+	if err != nil {
+		return PublicTaskProjection{}, nil, nil, err
+	}
+	return PublicTaskProjection{Binding: binding, RequestSHA256: contracts.SHA256(generation)}, generation, count, nil
 }
 
 func projectedRequestDigest(raw []byte) (string, error) {
@@ -189,15 +203,35 @@ func projectedRequestDigestFor(raw []byte, model, promptSHA256 string, publicTas
 }
 
 func textProjectionDigest(model string, messages []map[string]any) (string, error) {
+	body, err := textProjectionBody(model, messages)
+	if err != nil {
+		return "", err
+	}
+	return contracts.SHA256(body), nil
+}
+
+func textProjectionBody(model string, messages []map[string]any) ([]byte, error) {
+	body := textProjectionFields(model, messages)
+	body["max_output_tokens"] = contracts.ReviewedOutputTokenLimit
+	body["service_tier"] = "default"
+	body["store"] = false
+	body["stream"] = true
+	return encodeProjection(body)
+}
+
+func textProjectionFields(model string, messages []map[string]any) map[string]any {
+	return map[string]any{
+		"input": messages, "model": model, "parallel_tool_calls": false,
+		"tool_choice": "none", "tools": []string{},
+	}
+}
+
+func encodeProjection(body map[string]any) ([]byte, error) {
 	var output bytes.Buffer
 	encoder := json.NewEncoder(&output)
 	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(map[string]any{
-		"model": model, "stream": true, "input": messages, "tools": []string{},
-		"tool_choice": "none", "parallel_tool_calls": false, "max_output_tokens": contracts.ReviewedOutputTokenLimit,
-		"service_tier": "default", "store": false,
-	}); err != nil {
-		return "", err
+	if err := encoder.Encode(body); err != nil {
+		return nil, err
 	}
-	return contracts.SHA256(bytes.TrimSuffix(output.Bytes(), []byte{'\n'})), nil
+	return bytes.TrimSuffix(output.Bytes(), []byte{'\n'}), nil
 }
