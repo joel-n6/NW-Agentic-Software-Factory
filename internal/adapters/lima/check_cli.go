@@ -42,14 +42,23 @@ func renderPythonCheck(check *contracts.PythonCLICheck, recipe string) (string, 
 		Args  []string `json:"args"`
 		Stdin string   `json:"stdin"`
 	}
+	candidatePath := "/fixture/program/" + check.File
+	program := candidatePath
+	if check.Driver != "" {
+		program = "/fixture/driver.py"
+	}
 	inputs := make([]input, len(check.Cases))
 	for i, vector := range check.Cases {
-		inputs[i] = input{Args: vector.Args, Stdin: vector.Stdin}
+		args := vector.Args
+		if check.Driver != "" {
+			args = append([]string{candidatePath}, args...)
+		}
+		inputs[i] = input{Args: args, Stdin: vector.Stdin}
 	}
 	payload, err := json.Marshal(struct {
 		Program string  `json:"program"`
 		Cases   []input `json:"cases"`
-	}{Program: "/fixture/program/" + check.File, Cases: inputs})
+	}{Program: program, Cases: inputs})
 	if err != nil {
 		return "", err
 	}
@@ -71,10 +80,29 @@ func renderPythonCheck(check *contracts.PythonCLICheck, recipe string) (string, 
 		strings.Count(recipe, stage) != 1 || strings.Count(recipe, isolate) != 1 || strings.Count(recipe, legacyFrame) != 1 {
 		return "", contracts.Reject(contracts.CodeInvalid, "Python CLI check requires a known guest observation boundary")
 	}
+	stageInput := "    install -d -m 0755 \"$(dirname -- \"$check_root/fixture/program/$candidate_check_file\")\" || unknown\n" +
+		strings.Replace(stage, staged, `"$check_root/fixture/program/$candidate_check_file"`, 1)
+	driverInput := ""
+	if check.Driver != "" {
+		const driverStage = `    [[ ${candidate_check_driver_b64:-} =~ ^[A-Za-z0-9+/=]{1,MAX_DRIVER_BASE64}$ &&
+       ${candidate_check_driver_sha256:-} =~ ^[a-f0-9]{64}$ ]] || unknown
+    printf '%s' "$candidate_check_driver_b64" | base64 --decode > "$check_root/fixture/driver.py" || unknown
+    [[ $(stat -c %s "$check_root/fixture/driver.py") -le MAX_DRIVER_BYTES ]] || unknown
+    printf '%s  %s\n' "$candidate_check_driver_sha256" "$check_root/fixture/driver.py" |
+      sha256sum --check --status || unknown
+    chmod 0444 "$check_root/fixture/driver.py" || unknown
+`
+		limits := strings.NewReplacer(
+			"MAX_DRIVER_BASE64", strconv.Itoa(base64.StdEncoding.EncodedLen(contracts.MaxPythonCheckDriver)),
+			"MAX_DRIVER_BYTES", strconv.Itoa(contracts.MaxPythonCheckDriver),
+		)
+		stageInput = limits.Replace(driverStage) + stageInput
+		driverInput = "candidate_check_driver_b64=" + base64.StdEncoding.EncodeToString([]byte(check.Driver)) + "\n" +
+			"candidate_check_driver_sha256=" + contracts.SHA256([]byte(check.Driver)) + "\n"
+	}
 	recipe = strings.NewReplacer(
 		bound, `$(stat -c %s "$record/stdout") -le `+strconv.Itoa(contracts.MaxPythonObservation),
-		stage, "    install -d -m 0755 \"$(dirname -- \"$check_root/fixture/program/$candidate_check_file\")\" || unknown\n"+
-			strings.Replace(stage, staged, `"$check_root/fixture/program/$candidate_check_file"`, 1),
+		stage, stageInput,
 		staged, `"$check_root/fixture/program/$candidate_check_file"`,
 		legacyFrame, cliFrame,
 		isolate, `-p 'MemoryMax=96M' -p 'SystemCallFilter=~@debug pidfd_getfd')`,
@@ -83,6 +111,7 @@ func renderPythonCheck(check *contracts.PythonCLICheck, recipe string) (string, 
 	return "# approved Python CLI check " + digest + "\n" +
 		"candidate_check_file=" + check.File + "\n" +
 		"candidate_check_inputs_b64=" + base64.StdEncoding.EncodeToString(payload) + "\n" +
+		driverInput +
 		"candidate_check_recipe=$(cat <<'FACTORY_CHECK_PY'\n" + pythonCheckRecipe(check) + "FACTORY_CHECK_PY\n)\n" + recipe, nil
 }
 
