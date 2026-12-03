@@ -7,6 +7,7 @@ import (
 	"encoding/json/v2"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -91,7 +92,16 @@ func VerifyAppScope(ctx context.Context, e contracts.Enrollment, t Target, p App
 }
 
 func verifyAppScope(ctx context.Context, e contracts.Enrollment, t Target, p AppInstallationTarget, effect string, jwt io.Reader,
-	client *http.Client, origin, version string, now func() time.Time) (out AppScopeObservation, err error) {
+	client *http.Client, origin, version string, now func() time.Time) (AppScopeObservation, error) {
+	return withAppScope(ctx, e, t, p, effect, jwt, client, origin, version, now, 0, nil)
+}
+
+// Keep the token and its cleanup within the fixed-origin adapter. The optional
+// effect receives it only after the installation, permissions and repository
+// inventory have been verified.
+func withAppScope(ctx context.Context, e contracts.Enrollment, t Target, p AppInstallationTarget, effect string, jwt io.Reader,
+	client *http.Client, origin, version string, now func() time.Time, botID uint64,
+	execute func(context.Context, *appScopeHTTP, string, time.Time) error) (out AppScopeObservation, err error) {
 	started := now()
 	if err := e.Validate(started); err != nil {
 		return out, err
@@ -156,6 +166,35 @@ func verifyAppScope(ctx context.Context, e contracts.Enrollment, t Target, p App
 		installed.RepositorySelection != "selected" || string(installed.SuspendedAt) != "null" ||
 		installed.Permissions[permission] != "write" {
 		return result("blocked", "installation_not_exact_selected_active")
+	}
+	if botID != 0 {
+		// The staged publisher is approved for a dedicated App. Downscoping
+		// a single token would otherwise hide a change to the App's grant.
+		for name, access := range installed.Permissions {
+			if name == "contents" && (access == "read" || access == "write") ||
+				name == "pull_requests" && access == "write" || name == "metadata" && access == "read" {
+				continue
+			}
+			return result("blocked", "publisher_installation_permissions_changed")
+		}
+		var app struct {
+			ID   uint64 `json:"id"`
+			Slug string `json:"slug"`
+		}
+		if _, _, reason := requests.request(ctx, http.MethodGet, "/app", appJWT, "", http.StatusOK, &app); reason != "" {
+			return result("unconfirmed", "app_identity_"+reason)
+		}
+		if app.ID != p.AppID || !repositoryName.MatchString(app.Slug) {
+			return result("blocked", "app_identity_not_exact")
+		}
+		botLogin := app.Slug + "[bot]"
+		var bot appAccount
+		if _, _, reason := requests.request(ctx, http.MethodGet, "/users/"+url.PathEscape(botLogin), "", "", http.StatusOK, &bot); reason != "" {
+			return result("unconfirmed", "app_bot_identity_"+reason)
+		}
+		if bot.ID != botID || bot.Type != "Bot" || !strings.EqualFold(bot.Login, botLogin) {
+			return result("blocked", "app_bot_identity_not_exact")
+		}
 	}
 	mintedAt := now()
 	if !mintedAt.Before(t.Deadline) || ctx.Err() != nil {
@@ -229,7 +268,13 @@ func verifyAppScope(ctx context.Context, e contracts.Enrollment, t Target, p App
 		!exactPublicActiveAppRepository(scope.Repositories[0], t, p) || scope.Repositories[0].Owner.Type != repo.Owner.Type {
 		return result("blocked", "token_repository_inventory_not_exact")
 	}
-	return result("verified", "app_scope_verified_and_revoked")
+	out.State, out.Reason = "verified", "app_scope_verified_and_revoked"
+	if execute != nil {
+		if err := execute(ctx, &requests, minted.Token, expiry); err != nil {
+			return out, err
+		}
+	}
+	return out, nil
 }
 
 func appFalse(value *bool) bool {
