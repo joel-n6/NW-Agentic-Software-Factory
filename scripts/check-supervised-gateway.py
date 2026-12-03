@@ -19,6 +19,7 @@ import ssl
 import stat
 import subprocess
 import sys
+import tarfile
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
 import time
@@ -29,6 +30,8 @@ INSTANCE = "factory-f03"
 gateway_fixture = runpy.run_path(str(REPO / "scripts/check-model-gateway.py"))
 native_fixture = runpy.run_path(str(REPO / "internal/adapters/lima/native.py"))
 profile_fixture = runpy.run_path(str(REPO / "scripts/check-native-profile-fixture.py"))
+distribution_tools = runpy.run_path(str(REPO / "scripts/build-distribution.py"))
+distribution_sbom = runpy.run_path(str(REPO / "scripts/build-distribution-sbom.py"))
 
 
 def require(condition, detail=None):
@@ -86,6 +89,53 @@ def stage_recovery_programs(work, source, expected):
         shutil.copyfile(path, copied)
         require(program_digest(copied) == expected[name], f"packaged executable changed: {name}")
         copied.chmod(0o500)
+
+
+def stage_verified_distribution(work, archive, expected_digest, *, source=REPO):
+    """Stage the host tools from an archive whose signed digest the operator verified."""
+    require(re.fullmatch(r"[0-9a-f]{64}", expected_digest), "use the verified archive SHA-256")
+    env = {"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
+           "GIT_NO_REPLACE_OBJECTS": "1", "GIT_OPTIONAL_LOCKS": "0"}
+    git = Path("/usr/bin/git")
+    revision = distribution_tools["git"](git, source, env, "rev-parse", "--verify", "HEAD^{commit}").decode().strip()
+    distribution_tools["check_source"](git, source, env, revision)
+    snapshot = work / "verified-distribution.tar.gz"
+    shutil.copyfile(archive, snapshot)
+    digest = distribution_tools["digest"]
+    require(digest(snapshot) == expected_digest, "distribution archive checksum differs")
+    programs = distribution_tools["PROGRAMS"]
+    selected = {"REVISION", "SHA256SUMS"}
+    with tarfile.open(snapshot, "r:gz") as payload:
+        members = {}
+        for member in payload:
+            if member.name in selected:
+                require(member.isfile() and member.name not in members, "unexpected or repeated distribution member")
+                members[member.name] = member
+        require(members.keys() == selected, "distribution is missing its revision or checksums")
+        with payload.extractfile(members["REVISION"]) as record:
+            expected_revision = (revision + "\n").encode()
+            require(record.read(len(expected_revision) + 1) == expected_revision,
+                    "signed distribution revision differs from fixture source")
+        expected = {}
+        with payload.extractfile(members["SHA256SUMS"]) as record:
+            for line in record.read().decode().splitlines():
+                checksum, sep, name = line.partition("  ")
+                require(sep and re.fullmatch(r"[0-9a-f]{64}", checksum) and name not in expected,
+                        "invalid or repeated payload checksum")
+                expected[name] = checksum
+    staged = work / "distribution-programs"
+    staged.mkdir(mode=0o700)
+    files = distribution_sbom["stage_binaries"](snapshot, staged)
+    require(files.keys() == {"bin/" + name for name in programs}, "distribution program allowlists differ")
+    digests = {}
+    for name in programs:
+        path = "bin/" + name
+        digests[name] = files[path]
+        require(digests[name] == expected.get(path), f"distribution program checksum differs for {name}")
+    for name in programs:
+        target = (staged / "bin" / name).rename(work / name)
+        target.chmod(0o700)
+    return {"source_revision": revision, "archive_sha256": expected_digest, "program_sha256": digests}
 
 
 class OwnerConnection(http.client.HTTPConnection):
@@ -784,10 +834,12 @@ def correlate_gateway(work, results):
 
 def check(lima_home, gateway_binary, recovery_check=False, text_only=False, projected_sha=None, preview_export=None,
           linux_gateway=None, custodian_home=None, delivery_check=False, paired_delivery=None, installed=False,
-          postgres=None, public_task=False, public_task_model=None, wait_for_plan=False, recovery_programs=None):
+          postgres=None, public_task=False, public_task_model=None, wait_for_plan=False, recovery_programs=None,
+          verified_distribution=None):
     require(postgres is None or bool(paired_delivery))
     require(public_task_model is None or (public_task and public_task_model == LUNA))
     require(not public_task or (text_only and not projected_sha and not linux_gateway and not paired_delivery))
+    require(not verified_distribution or (installed and public_task and delivery_check))
     require(os.uname().sysname == "Darwin" and os.uname().machine == "arm64")
     if (not lima_home.is_absolute() or not gateway_binary.is_absolute()
             or lima_home != lima_home.resolve() or lima_home == Path.home() / ".lima"
@@ -810,11 +862,15 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
     os.umask(0o077)
     with TemporaryDirectory(prefix="factory-supervised-gw-", dir="/tmp") as temp:
         work = Path(temp)
-        if recovery_programs is None:
-            build_worker(work, with_delivery=delivery_check)
-        else:
+        distribution = None
+        require(not (verified_distribution and recovery_programs))
+        if verified_distribution:
+            distribution = stage_verified_distribution(work, *verified_distribution)
+        elif recovery_programs is not None:
             require(preview_export or (postgres is not None and installed and paired_delivery))
             stage_recovery_programs(work, *recovery_programs)
+        else:
+            build_worker(work, with_delivery=delivery_check)
         installation = None
         installed_digests = {}
         if installed:
@@ -833,6 +889,10 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
                     installed_digests[name] = program_digest(built)
                     require(installed_digests[name] == recovery_programs[1][name],
                             f"installed executable differs from packaged input: {name}")
+            if distribution:
+                for name in ("factory", "factoryd"):
+                    require(distribution_tools["digest"](work / name) == distribution["program_sha256"][name],
+                            f"installed program checksum differs for {name}")
         journal = work / "journal"
         journal.mkdir(mode=0o700)
         config = {"schema_version": 1, "state_root": str(journal), "lima_path": lima,
@@ -1034,6 +1094,8 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
                     report["installed_program_sha256"] = installed_digests
             if delivery_check:
                 report["delivery"] = delivery_report
+            if distribution:
+                report["distribution"] = distribution
             return report
         finally:
             guest("rm", "-f", relay)
@@ -1042,12 +1104,16 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
 
 if __name__ == "__main__":
     option = sys.argv[3:] or [""]
-    if (len(sys.argv) not in (3, 4, 5, 6) or
+    distribution = None
+    if len(option) == 4 and option[:2] == ["--public-task-delivery", "--verified-distribution"]:
+        distribution = (Path(option[2]), option[3])
+        option = option[:1]
+    if (len(sys.argv) < 3 or len(option) not in (1, 2, 3) or
             (len(option) == 3 and option[0] != "--reviewed-routed-gateway") or
             (len(option) == 2 and option[0] not in ("--preview-public-clamp", "--reviewed-linux-gateway", "--paired-delivery", "--installed-paired-delivery")) or
             (option[0] in ("--paired-delivery", "--installed-paired-delivery") and (len(option) != 2 or option[1] not in ("shared", "separate"))) or
             (len(option) == 1 and option[0] not in ("", "--recovery", "--text-only", "--reviewed-provider", "--delivery", "--public-task", "--public-task-delivery", "--public-task-luna", "--public-task-luna-delivery", "--public-task-plan-wait"))):
-        raise SystemExit("Usage: python3 -I scripts/check-supervised-gateway.py ABS_LIMA_HOME ABS_AGENTGATEWAY [--recovery|--text-only|--reviewed-provider|--delivery|--public-task|--public-task-delivery|--public-task-luna|--public-task-luna-delivery|--public-task-plan-wait|--paired-delivery shared|separate|--installed-paired-delivery shared|separate|--preview-public-clamp ABS_EXPORT|--reviewed-linux-gateway ABS_LINUX_BIN|--reviewed-routed-gateway ABS_LINUX_BIN ABS_GATEWAY_HOME]")
+        raise SystemExit("Usage: python3 -I scripts/check-supervised-gateway.py ABS_LIMA_HOME ABS_AGENTGATEWAY [--recovery|--text-only|--reviewed-provider|--delivery|--public-task|--public-task-delivery [--verified-distribution ARCHIVE VERIFIED_SHA256]|--public-task-luna|--public-task-luna-delivery|--public-task-plan-wait|--paired-delivery shared|separate|--installed-paired-delivery shared|separate|--preview-public-clamp ABS_EXPORT|--reviewed-linux-gateway ABS_LINUX_BIN|--reviewed-routed-gateway ABS_LINUX_BIN ABS_GATEWAY_HOME]")
     fixture_args = tuple(map(Path, sys.argv[1:3]))
     if option[0] == "--preview-public-clamp":
         receipt = check(*fixture_args, text_only=True, projected_sha="preview", preview_export=option[1])
@@ -1071,7 +1137,8 @@ if __name__ == "__main__":
         delivery = option[0].endswith("-delivery") or option[0] == "--public-task-plan-wait"
         model = LUNA if "-luna" in option[0] else None
         receipt = check(*fixture_args, text_only=True, public_task=True, delivery_check=delivery,
-                        installed=delivery, public_task_model=model, wait_for_plan=option[0] == "--public-task-plan-wait")
+                        installed=delivery, public_task_model=model, wait_for_plan=option[0] == "--public-task-plan-wait",
+                        verified_distribution=distribution)
     else:
         receipt = check(*fixture_args, recovery_check=option[0] == "--recovery", text_only=option[0] == "--text-only")
     print(json.dumps(receipt, sort_keys=True))
