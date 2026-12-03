@@ -30,12 +30,8 @@ func ObserveFeedback(ctx context.Context, e contracts.Enrollment, handoff contra
 
 func observeFeedback(ctx context.Context, e contracts.Enrollment, handoff contracts.Admission, target Target,
 	observe func(context.Context, contracts.Enrollment, Target) (Observation, error)) (Feedback, error) {
-	d := handoff.Delivery
-	if handoff.State != "SUCCEEDED" || d == nil || d.State != "SUCCEEDED" || d.Call.Stage != contracts.DeliveryHandoff ||
-		handoff.Scope != e.Scope || handoff.EpochID != e.EpochID || handoff.Run != d.Call.Run ||
-		d.Call.BaseRevision != e.BaseRevision || d.Call.Candidate != target.HeadSHA || handoff.Artifact == nil ||
-		!contracts.IsDigest(handoff.Artifact.SHA256) {
-		return Feedback{}, contracts.Reject(contracts.CodeConflict, "draft feedback requires the exact verified handoff candidate")
+	if err := ValidateHandoffTarget(e, handoff, target); err != nil {
+		return Feedback{}, err
 	}
 	observation, err := observe(ctx, e, target)
 	if err != nil {
@@ -44,6 +40,21 @@ func observeFeedback(ctx context.Context, e contracts.Enrollment, handoff contra
 	state, next := feedbackAction(observation)
 	return Feedback{SchemaVersion: contracts.Version, Run: handoff.Run, HandoffEvidenceSHA256: handoff.Artifact.SHA256,
 		Observation: observation, State: state, NextAction: next}, nil
+}
+
+// ValidateHandoffTarget binds a GitHub target to the result of CheckRestore.
+func ValidateHandoffTarget(e contracts.Enrollment, handoff contracts.Admission, target Target) error {
+	if err := target.validateTarget(e); err != nil {
+		return err
+	}
+	d := handoff.Delivery
+	if handoff.State != "SUCCEEDED" || d == nil || d.State != "SUCCEEDED" || d.Call.Stage != contracts.DeliveryHandoff ||
+		handoff.Scope != e.Scope || handoff.EpochID != e.EpochID || handoff.Run != d.Call.Run ||
+		d.Call.BaseRevision != e.BaseRevision || d.Call.Candidate != target.HeadSHA || handoff.Artifact == nil ||
+		!contracts.IsDigest(handoff.Artifact.SHA256) {
+		return contracts.Reject(contracts.CodeConflict, "draft target requires the exact verified handoff candidate")
+	}
+	return nil
 }
 
 func feedbackAction(o Observation) (state, next string) {

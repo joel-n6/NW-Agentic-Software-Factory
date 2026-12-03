@@ -129,5 +129,10 @@ organization settings, runner eligibility, token and secret access and the
 required check producer. Use the
 [disposable target runbook](github-draft-observation.md#prepare-the-two-disposable-actions-targets)
 to review the exact workflow and protected review requirements. The App scope
-receipt supplies credential evidence. Publication still requires independent
-authority and qualification on the two targets.
+receipt supplies credential evidence. To use the staged candidate publisher,
+prepare its own approval and follow the
+[installed draft procedure](github-draft-observation.md#create-one-draft-from-an-operator-staged-candidate).
+Before minting a draft token, the publisher also inspects the installation's
+permission grant. An added permission such as Administration blocks the write
+even if GitHub could issue a narrower token for the current request.
+The live publication path still requires qualification on the two targets.
