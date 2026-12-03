@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
@@ -25,36 +26,46 @@ type repository struct {
 func supportedFormat(format string) bool { return format == "sha1" || format == "sha256" }
 
 func sourceRepo(ctx context.Context, path, base string) (repository, error) {
-	return sourceRepoWithCommitLimit(ctx, path, base, 0)
-}
-
-func sourceRepoWithCommitLimit(ctx context.Context, path, base string, commitLimit int64) (repository, error) {
-	if !filepath.IsAbs(path) || !objectID(base) {
+	if !objectID(base) {
 		return repository{}, contracts.Reject(contracts.CodeInvalid, "candidate source requires an absolute path and full commit object ID")
 	}
-	canonical, err := filepath.EvalSymlinks(path)
+	canonical, err := gitWorktreeRoot(ctx, path)
 	if err != nil {
-		return repository{}, contracts.WithCause(contracts.CodeInvalid, "candidate source is unavailable", err)
-	}
-	top, err := gitText(ctx, canonical, "rev-parse", "--show-toplevel")
-	if err != nil || top != canonical {
-		return repository{}, contracts.WithCause(contracts.CodeInvalid, "candidate source must name a Git worktree root", err)
-	}
-	if commitLimit > 0 {
-		if err := verifyCommitSize(ctx, canonical, base, commitLimit); err != nil {
-			return repository{}, err
-		}
+		return repository{}, err
 	}
 	actual, err := gitText(ctx, canonical, "rev-parse", "--verify", "--end-of-options", base+"^{commit}")
 	if err != nil || actual != base {
 		return repository{}, contracts.WithCause(contracts.CodeInvalid, "enrolled base must resolve to the full exact commit ID", err)
 	}
-	format, err := gitText(ctx, canonical, "rev-parse", "--show-object-format")
-	if err != nil || !supportedFormat(format) {
-		return repository{}, contracts.WithCause(contracts.CodeInvalid, "candidate requires a SHA-1 or SHA-256 Git repository", err)
+	repo, err := gitRepoIdentity(ctx, canonical)
+	if err != nil {
+		return repository{}, err
 	}
 	if err := verifyTree(ctx, canonical, base); err != nil {
 		return repository{}, err
+	}
+	return repo, nil
+}
+
+func gitWorktreeRoot(ctx context.Context, path string) (string, error) {
+	if !filepath.IsAbs(path) {
+		return "", contracts.Reject(contracts.CodeInvalid, "candidate source requires an absolute path and full commit object ID")
+	}
+	canonical, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", contracts.WithCause(contracts.CodeInvalid, "candidate source is unavailable", err)
+	}
+	top, err := gitText(ctx, canonical, "rev-parse", "--show-toplevel")
+	if err != nil || top != canonical {
+		return "", contracts.WithCause(contracts.CodeInvalid, "candidate source must name a Git worktree root", err)
+	}
+	return canonical, nil
+}
+
+func gitRepoIdentity(ctx context.Context, canonical string) (repository, error) {
+	format, err := gitText(ctx, canonical, "rev-parse", "--show-object-format")
+	if err != nil || !supportedFormat(format) {
+		return repository{}, contracts.WithCause(contracts.CodeInvalid, "candidate requires a SHA-1 or SHA-256 Git repository", err)
 	}
 	return repository{canonical, format}, nil
 }
@@ -221,20 +232,40 @@ func runGit(ctx context.Context, directory string, stdin io.Reader, stdout io.Wr
 // Use the trusted host Git for those reads as well as the network transfer.
 type installedGitKey struct{}
 
+type installedGitOptions struct {
+	cancelProcessGroup bool
+}
+
 func runGitConfigured(ctx context.Context, directory string, stdin io.Reader, stdout io.Writer, env []string, args ...string) error {
 	command := append([]string{"--no-replace-objects", "--literal-pathspecs",
 		"-c", "core.hooksPath=" + os.DevNull, "-c", "core.fsmonitor=false", "-c", "maintenance.auto=false"}, args...)
 	binary, path := "git", os.Getenv("PATH")
-	if installed, _ := ctx.Value(installedGitKey{}).(bool); installed {
+	options, installed := ctx.Value(installedGitKey{}).(installedGitOptions)
+	if installed {
 		binary, path = "/usr/bin/git", "/usr/bin:/bin"
 	}
 	cmd := exec.CommandContext(ctx, binary, command...)
 	cmd.Dir, cmd.Stdin, cmd.Stdout, cmd.WaitDelay = directory, stdin, stdout, time.Second
+	if options.cancelProcessGroup {
+		cancelGitProcessGroup(cmd)
+	}
 	cmd.Env = []string{"PATH=" + path, "LC_ALL=C",
 		"GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG_SYSTEM=" + os.DevNull, "GIT_CONFIG_NOSYSTEM=1",
 		"GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0", "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL="}
 	cmd.Env = append(cmd.Env, env...)
 	return cmd.Run()
+}
+
+func cancelGitProcessGroup(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		// Git bundle unbundle can start a separate index-pack process.
+		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		if errors.Is(err, syscall.ESRCH) {
+			return os.ErrProcessDone
+		}
+		return err
+	}
 }
 
 type boundedWriter struct {
