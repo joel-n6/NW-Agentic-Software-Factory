@@ -1,0 +1,200 @@
+name: Release candidate
+
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Full reviewed commit at the tip of protected main
+        required: true
+        type: string
+
+permissions: {}
+
+env:
+  ARCHIVE: nw-agentic-software-factory-darwin-arm64.tar.gz
+
+jobs:
+  build:
+    name: Build macOS arm64 candidate
+    runs-on: macos-15
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      GOENV: 'off'
+      GOTOOLCHAIN: local
+      GOWORK: 'off'
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      archive-sha256: ${{ steps.package.outputs.archive-sha256 }}
+      sbom-sha256: ${{ steps.package.outputs.sbom-sha256 }}
+    steps:
+      - name: Confirm dispatch identity and current protected source
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVIEWED_REVISION: ${{ inputs.revision }}
+          REF_PROTECTED: ${{ github.ref_protected }}
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch || "$GITHUB_REF" != refs/heads/main ||
+                "$REF_PROTECTED" != true || "$REVIEWED_REVISION" != "$GITHUB_SHA" ||
+                "$WORKFLOW_SHA" != "$GITHUB_SHA" ||
+                "$WORKFLOW_REF" != "$GITHUB_REPOSITORY/.github/workflows/release-candidate.yml@refs/heads/main" ]]; then
+            echo '::error::Dispatch this workflow on protected main with its exact reviewed revision.'
+            exit 1
+          fi
+          public_main="$(gh api "repos/$GITHUB_REPOSITORY" \
+            --jq 'select(.visibility == "public" and .private == false and .default_branch == "main") | .full_name')"
+          if [[ "$public_main" != "$GITHUB_REPOSITORY" ]]; then
+            echo '::error::The repository must be public and use main as its default branch.'
+            exit 1
+          fi
+          current="$(gh api "repos/$GITHUB_REPOSITORY/branches/main" \
+            --jq 'select(.name == "main" and .protected == true) | .commit.sha')"
+          if [[ "$current" != "$GITHUB_SHA" ]]; then
+            echo '::error::The selected commit must still be the tip of protected main.'
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Prepare pinned inputs in the runner temp directory
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(uname -s)/$(uname -m)" = Darwin/arm64
+          python3 -I -c 'import hashlib, sys, tarfile
+          if sys.version_info < (3, 12) or not hasattr(tarfile, "data_filter") or not hasattr(hashlib, "file_digest"):
+              sys.exit("The macOS build and installation check require Python 3.12+ with safe tar filtering and file digests.")'
+          export GOMODCACHE="$RUNNER_TEMP/candidate-go-mod" GOBIN="$RUNNER_TEMP/candidate-tools"
+          mkdir -m 700 "$GOMODCACHE" "$GOBIN"
+          go mod download
+          go install github.com/google/go-licenses/v2@v2.0.1
+          source_go_env="$(go env GOMOD)"
+          test "$source_go_env" = "$GITHUB_WORKSPACE/go.mod"
+
+          version=1.57.0
+          asset="syft_${version}_darwin_arm64.tar.gz"
+          curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location --retry 3 \
+            --output "$GOBIN/$asset" "https://github.com/anchore/syft/releases/download/v$version/$asset"
+          (
+            cd "$GOBIN"
+            printf '%s  %s\n' '17012a5a110323bb1069e513a8665f1ae445905c56b4e3f9a9df4f95c5bb6161' "$asset" \
+              | shasum -a 256 --check --strict
+            tar -xzf "$asset" syft
+            chmod 0700 syft
+          )
+          # shellcheck source=/dev/null
+          source deploy/local/versions.env
+          asset="temporal_cli_${TEMPORAL_CLI_VERSION}_darwin_arm64.tar.gz"
+          curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location --retry 3 \
+            --output "$GOBIN/$asset" "https://github.com/temporalio/cli/releases/download/v${TEMPORAL_CLI_VERSION}/$asset"
+          (
+            cd "$GOBIN"
+            printf '%s  %s\n' "$TEMPORAL_CLI_DARWIN_ARM64_SHA256" "$asset" | shasum -a 256 --check --strict
+            tar -xzf "$asset" temporal
+            chmod 0700 temporal
+          )
+      - name: Build archive and SPDX inventory
+        id: package
+        shell: bash
+        run: |
+          out="$RUNNER_TEMP/release-candidate"
+          python3 -I scripts/build-distribution.py --revision "$GITHUB_SHA" --out "$out" \
+            --mod-cache "$RUNNER_TEMP/candidate-go-mod"
+          python3 -I scripts/build-distribution-sbom.py --archive "$out/$ARCHIVE" --syft "$RUNNER_TEMP/candidate-tools/syft"
+          cd "$out"
+          shasum -a 256 --check --strict "$ARCHIVE.sha256"
+          archive_hash="$(shasum -a 256 "$ARCHIVE" | cut -d' ' -f1)"
+          sbom_hash="$(shasum -a 256 "$ARCHIVE.spdx.json" | cut -d' ' -f1)"
+          printf 'archive-sha256=%s\nsbom-sha256=%s\n' "$archive_hash" "$sbom_hash" >> "$GITHUB_OUTPUT"
+      - name: Exercise a clean install from the archive
+        shell: bash
+        env:
+          ARCHIVE_SHA256: ${{ steps.package.outputs.archive-sha256 }}
+        run: |
+          python3 -I scripts/check-distribution-install.py --archive "$RUNNER_TEMP/release-candidate/$ARCHIVE" \
+            --sha256 "$ARCHIVE_SHA256" --temporal "$RUNNER_TEMP/candidate-tools/temporal"
+      - name: Upload the exact release candidate files
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-candidate-darwin-arm64-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/release-candidate/${{ env.ARCHIVE }}
+            ${{ runner.temp }}/release-candidate/${{ env.ARCHIVE }}.sha256
+            ${{ runner.temp }}/release-candidate/${{ env.ARCHIVE }}.spdx.json
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14
+
+  attest:
+    name: Attest the candidate archive
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Require an immutable build artifact ID
+        shell: bash
+        env:
+          ARTIFACT_ID: ${{ needs.build.outputs.artifact-id }}
+        run: '[[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]'
+      - name: Download this run's candidate by artifact ID
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact-id }}
+          path: candidate
+          digest-mismatch: error
+      - name: Verify transferred bytes and current protected source
+        shell: bash
+        working-directory: candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARCHIVE_SHA256: ${{ needs.build.outputs.archive-sha256 }}
+          SBOM_SHA256: ${{ needs.build.outputs.sbom-sha256 }}
+        run: |
+          for file in "$ARCHIVE" "$ARCHIVE.sha256" "$ARCHIVE.spdx.json"; do
+            if [[ ! -f "$file" || -L "$file" ]]; then
+              echo '::error::Expected three regular candidate files.'
+              exit 1
+            fi
+          done
+          if [[ ! "$ARCHIVE_SHA256" =~ ^[0-9a-f]{64}$ || ! "$SBOM_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo '::error::The build did not record both candidate digests.'
+            exit 1
+          fi
+          printf '%s  %s\n' "$ARCHIVE_SHA256" "$ARCHIVE" | cmp - "$ARCHIVE.sha256"
+          printf '%s  %s\n' "$ARCHIVE_SHA256" "$ARCHIVE" "$SBOM_SHA256" "$ARCHIVE.spdx.json" \
+            | sha256sum --check --strict
+
+          public_main="$(gh api "repos/$GITHUB_REPOSITORY" \
+            --jq 'select(.visibility == "public" and .private == false and .default_branch == "main") | .full_name')"
+          current="$(gh api "repos/$GITHUB_REPOSITORY/branches/main" \
+            --jq 'select(.name == "main" and .protected == true) | .commit.sha')"
+          if [[ "$public_main" != "$GITHUB_REPOSITORY" || "$current" != "$GITHUB_SHA" ]]; then
+            echo '::error::The candidate must still be the tip of protected default main in a public repository.'
+            exit 1
+          fi
+      - name: Sign build provenance for the archive
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: candidate/${{ env.ARCHIVE }}
+          create-storage-record: false
+      - name: Sign the SPDX SBOM for the same archive
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: candidate/${{ env.ARCHIVE }}
+          sbom-path: candidate/${{ env.ARCHIVE }}.spdx.json
+          create-storage-record: false
