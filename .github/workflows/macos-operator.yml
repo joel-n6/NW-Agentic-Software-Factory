@@ -43,6 +43,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -50,11 +51,15 @@ jobs:
           cache: false
       - name: Exercise the installed owner socket
         shell: bash
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          CGO_ENABLED: '0'
+          GOARM64: v8.0
         run: |
           test "$(uname -s)/$(uname -m)" = Darwin/arm64
           work="$(mktemp -d "$RUNNER_TEMP/factory-owner.XXXXXX")"
           mkdir -m 700 "$work/bin"
-          go build -o "$work/bin/" ./cmd/factory ./cmd/factoryd
+          go build -trimpath -buildvcs=true -mod=readonly -o "$work/bin/" ./cmd/factory ./cmd/factoryd
 
           # shellcheck source=/dev/null
           source deploy/local/versions.env
@@ -73,3 +78,16 @@ jobs:
           fi
           env -i PATH="$PATH" LC_ALL=C python3 -I scripts/check-distribution-install.py \
             --factory-bin "$work/bin" --temporal "$work/temporal" "$owner_check"
+
+          # A revised installation check must still work with the default branch's shipped interface.
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            baseline="$(git rev-parse --verify "refs/remotes/origin/$DEFAULT_BRANCH^{commit}")"
+            if ! git diff --quiet "$baseline" "$GITHUB_SHA" -- scripts/check-distribution-install.py; then
+              echo "Checking the default-branch installation at $baseline"
+              git worktree add --quiet --detach "$work/base" "$baseline"
+              mkdir -m 700 "$work/base-bin"
+              go -C "$work/base" build -trimpath -buildvcs=true -mod=readonly -o "$work/base-bin/" ./cmd/factory ./cmd/factoryd
+              env -i PATH="$PATH" LC_ALL=C python3 -I scripts/check-distribution-install.py \
+                --factory-bin "$work/base-bin" --temporal "$work/temporal" --check-other-user
+            fi
+          fi
