@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ "$#" -lt 1 || "$#" -gt 2 || "$1" != /* ]]; then
-  echo "Usage: $0 /absolute/path/to/disposable-state-directory [port]" >&2
+if [[ "$#" -lt 1 || "$#" -gt 3 || "$1" != /* ]]; then
+  echo "Usage: $0 /absolute/path/to/disposable-state-directory [port] [http-port]" >&2
   exit 2
 fi
 
@@ -11,9 +11,17 @@ repo_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 source "$repo_dir/deploy/local/versions.env"
 state_dir="$1"
 port="${2:-7233}"
+http_port="${3:-}"
 if [[ ! "$port" =~ ^[1-9][0-9]{0,4}$ ]] || (( port > 65535 )); then
   echo "Port must be an integer between 1 and 65535." >&2
   exit 2
+fi
+
+if [[ -n "$http_port" ]]; then
+  if [[ ! "$http_port" =~ ^[1-9][0-9]{0,4}$ ]] || (( http_port > 65535 || http_port == port )); then
+    echo "HTTP port must be an integer between 1 and 65535 distinct from the gRPC port." >&2
+    exit 2
+  fi
 fi
 
 if ! command -v temporal >/dev/null; then
@@ -48,6 +56,8 @@ for file in "$state_dir"/temporal.sqlite*; do
   fi
 done
 
-exec temporal --disable-config-env --disable-config-file server start-dev \
-  --ip 127.0.0.1 --port "$port" --headless \
-  --db-filename "$state_dir/temporal.sqlite"
+args=(--ip 127.0.0.1 --port "$port" --headless --db-filename "$state_dir/temporal.sqlite")
+if [[ -n "$http_port" ]]; then
+  args+=(--http-port "$http_port")
+fi
+exec temporal --disable-config-env --disable-config-file server start-dev "${args[@]}"

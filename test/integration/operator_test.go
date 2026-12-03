@@ -32,9 +32,10 @@ func TestLocalOperator(t *testing.T) {
 	for _, bin := range []string{factory, factoryd, worker} {
 		command(t, repo, "go", "build", "-buildvcs=false", "-o", bin, "./cmd/"+filepath.Base(bin))
 	}
-	port := freePort(t)
+	ports := chooseTemporalFixturePorts(t)
+	port := ports.grpc
 	address := net.JoinHostPort("127.0.0.1", port)
-	start(t, ctx, repo, filepath.Join(repo, "scripts", "start-temporal.sh"), filepath.Join(root, "temporal"), port)
+	startTemporal(t, ctx, repo, filepath.Join(root, "temporal"), ports)
 	c := dial(t, ctx, address)
 	command(t, root, "temporal", "--disable-config-env", "--disable-config-file", "--address", address,
 		"operator", "namespace", "update", "--namespace", namespace, "--retention", contracts.MinRetention.String())

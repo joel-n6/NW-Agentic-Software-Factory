@@ -11,6 +11,16 @@ import (
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/fixture"
 )
 
+func TestDraftWorkflowRequiresItsRunFile(t *testing.T) {
+	var out, stderr bytes.Buffer
+	code := run(t.Context(), []string{"draft-workflow", "--enrollment", "unused", "--target", "unused"}, &out, &stderr)
+	var rejected contracts.Error
+	if code == 0 || out.Len() != 0 || json.Unmarshal(stderr.Bytes(), &rejected) != nil ||
+		rejected.Code != contracts.CodeInvalid || rejected.Message != "supply --enrollment, --target and --workflow-run" {
+		t.Fatalf("missing workflow-run: exit %d, stdout %q, stderr %q", code, &out, &stderr)
+	}
+}
+
 func TestDraftReconcileRejectsChangedIntentBeforeRead(t *testing.T) {
 	lab := t.TempDir()
 	pair, err := fixture.Create(t.Context(), fixture.Options{
