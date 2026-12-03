@@ -144,10 +144,12 @@ factory can prove the check ran. Missing proof is reported as unconfirmed.
 Per-test results are available only from runners that recorded them.
 
 For a factory-generated draft, the PR body links the exact Git comparison and
-the candidate checks. The factory repository's Go workflow also summarizes
-the two integration commands in GitHub Actions. It lists failures, missing
-results and explicit skips before passing counts, identifies the candidate
-and tested checkout, and links the job log for test output and skip reasons.
+names the required check in the pull request's **Checks** tab. GitHub Actions
+can attach that check to the generated merge commit. The factory repository's
+Go workflow also summarizes the two integration commands in GitHub Actions.
+It lists failures, missing results and explicit skips before passing counts,
+identifies the candidate and tested checkout, and links the job log for test
+output and skip reasons.
 The report and links do not grant approval.
 
 ## Review a delivery candidate
