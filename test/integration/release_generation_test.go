@@ -93,9 +93,10 @@ func TestInstalledReleaseGeneration(t *testing.T) {
 		t.Fatal("a rejected pair or digest changed the active generation")
 	}
 
-	port := freePort(t)
+	ports := chooseTemporalFixturePorts(t)
+	port := ports.grpc
 	address := net.JoinHostPort("127.0.0.1", port)
-	server := start(t, ctx, repo, filepath.Join(repo, "scripts", "start-temporal.sh"), filepath.Join(work, "temporal"), port)
+	server := startTemporal(t, ctx, repo, filepath.Join(work, "temporal"), ports)
 	c := dial(t, ctx, address)
 	command(t, work, "temporal", "--disable-config-env", "--disable-config-file", "--address", address,
 		"operator", "namespace", "update", "--namespace", namespace, "--retention", contracts.MinRetention.String())

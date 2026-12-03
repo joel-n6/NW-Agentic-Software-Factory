@@ -13,18 +13,16 @@ the reproduced configurations. The standalone alpha remains in development.
 | --- | --- |
 | Host and worker | One observed macOS 27.2.1 arm64 host with Lima 2.2.1 and VZ, using the pinned Ubuntu 24.04 arm64 guest. The isolated worker fixture covers deterministic execution, bounded results, and stop proof. [Worker runbook](worker-fixture.md) |
 | Controller and state | Go 1.27.4 and Temporal Go SDK 1.52.0. Temporal CLI 1.10.1 with Server 1.32.2 runs the local SQLite fixture. PostgreSQL 18.7 with Temporal Server and SQL Tool 1.32.2 has a separate cold-restore drill. [Version pins](../deploy/local/versions.env) · [PostgreSQL drill](postgres-recovery.md) |
+| Packaged installation | The signed macOS arm64 candidate matched two independent local builds. The downloaded archive completed the deterministic fixture in two separate projects. [Source, digest and verification](release-candidate-attestations.md) |
 | Coding tasks | Codex CLI 0.173.0 on Linux arm64 has a keyless synthetic Responses fixture. One live tool-free `percent.py` task used OpenAI Responses with the observed `gpt-6.2-sol` alias and Agentgateway 1.8.0 in a separate credential-custody guest. That trial covers its exact reviewed request and candidate. [Synthetic delivery](delivery-fixture.md) · [Live result](model-gateway-fixture.md#first-live-gateway-result) |
 | Git and publication | The fixture uses Git with SHA-256 support and hands off a checksummed Git bundle for independent verification and human review. GitHub Issues is the public planning surface. GitHub draft observation and preflight are read-only. Scoped App publication still needs its own trial. [Bundle handoff](delivery-fixture.md) · [Draft tooling](github-draft-observation.md) |
 | Optional task sources | Native manifest intake needs no external tracker. Beads 1.3.4 with Dolt 2.7.3 is qualified for read-only intake on the pinned local SQL setup. Linear is an optional planning projection with its own qualification. [Beads profile](beads-intake.md) · [Linear plan](implementation-plan.md) |
 
 [F11](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/43) still
-requires a clean operator run from a pinned release artifact, installed
+requires a live coding task from a clean installation of the pinned artifact, installed
 owner controls and durable recovery on the same persistent profile, the
 scoped GitHub draft exercise, support and retention instructions, and a
-measured comparison with manual single-agent work. Distributed artifacts
-need checksums, an SBOM and provenance. Factory self-development and
-subsequent application adoption are separate [F27](implementation-plan.md)
-work.
+measured comparison with manual single-agent work. The [factory adoption trial](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/74) follows alpha qualification.
 
 ## Start the fixture
 
@@ -44,7 +42,7 @@ scripts/start-temporal.sh "$run_dir/temporal" "$port" >"$run_dir/temporal.log" 2
 temporal_pid=$!
 ```
 
-If 7233 is already in use, replace `7233` on the first line with a free port. Wait for the new server at `"$temporal_address"` before continuing. Inspect `"$run_dir/temporal.log"` if startup fails. Use a fresh fixture directory when changing routing.
+If 7233 is already in use, replace `7233` on the first line with a free port. The launcher also accepts a third argument for a distinct free HTTP port. Wait for the new server at `"$temporal_address"` before continuing. Inspect `"$run_dir/temporal.log"` if startup fails. Use a fresh fixture directory when changing routing.
 
 The disposable server starts with 24-hour retention. Set it to 72 hours once for this SQLite store, then start the controller. The controller polls the queue derived from the fixture evidence root. Both repositories share that root and queue, so one controller serves the pair. A second fixture root needs its own controller.
 
