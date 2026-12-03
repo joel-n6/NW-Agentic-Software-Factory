@@ -127,29 +127,38 @@ func observeRepairFeedback(ctx context.Context, e contracts.Enrollment, intent D
 	if err != nil {
 		return empty, err
 	}
-	for _, ref := range []struct{ name, revision string }{{t.BaseBranch, t.BaseSHA}, {t.HeadBranch, t.HeadSHA}} {
-		if observed := readDraftBranch(ctx, &requests, root, ref.name, ref.revision); observed.State != "matches_intent" {
-			return empty, contracts.Reject(contracts.CodeConflict, "published draft branch moved or could not be corroborated")
+	verifyTarget := func() error {
+		for _, ref := range []struct{ name, revision string }{{t.BaseBranch, t.BaseSHA}, {t.HeadBranch, t.HeadSHA}} {
+			if observed := readDraftBranch(ctx, &requests, root, ref.name, ref.revision); observed.State != "matches_intent" {
+				return contracts.Reject(contracts.CodeConflict, "published draft branch moved or could not be corroborated")
+			}
 		}
+		latest, err := read()
+		if err != nil {
+			return err
+		}
+		if !latest.CreatedAt.Equal(pr.CreatedAt) || (kind == contracts.DraftRepairCheckFailure && latest.MergeCommitSHA != pr.MergeCommitSHA) {
+			return contracts.Reject(contracts.CodeConflict, "published draft changed while checking feedback")
+		}
+		return nil
 	}
-	latest, err := read()
-	if err != nil {
+	if err := verifyTarget(); err != nil {
 		return empty, err
 	}
-	if !latest.CreatedAt.Equal(pr.CreatedAt) || (kind == contracts.DraftRepairCheckFailure && latest.MergeCommitSHA != pr.MergeCommitSHA) {
-		return empty, contracts.Reject(contracts.CodeConflict, "published draft changed while checking feedback")
-	}
-	if err := verifyRepairRepository(ctx, &requests, root, t); err != nil {
-		return empty, err
-	}
-	// The selected feedback must survive the draft and ref readback. GitHub
-	// exposes these observations through separate endpoints.
+	// Corroborate the selected feedback and target on both sides of the
+	// intervening reads. GitHub exposes these through separate endpoints.
 	confirmed, confirmedReviews, err := readFeedback()
 	if err != nil {
 		return empty, err
 	}
 	if digest != confirmed || !slices.Equal(reviews, confirmedReviews) {
 		return empty, contracts.Reject(contracts.CodeConflict, "draft feedback changed during readback")
+	}
+	if err := verifyRepairRepository(ctx, &requests, root, t); err != nil {
+		return empty, err
+	}
+	if err := verifyTarget(); err != nil {
+		return empty, err
 	}
 	if err := ctx.Err(); err != nil {
 		return empty, err

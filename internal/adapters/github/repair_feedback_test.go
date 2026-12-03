@@ -42,6 +42,8 @@ func TestRepairFeedbackRequiresCurrentPublishedDraft(t *testing.T) {
 		corruptFinalDraft, moveBranch, replaceCheckDuringRead                                   bool
 		noPin, wrongApp, wrongCheck, wrongAssertion, noAnnotation, changedAnnotation, botReview bool
 		changeFeedbackDuringReadback                                                            bool
+		moveBaseDuringFinalFeedback, moveHeadDuringFinalFeedback, closeDraftDuringFinalFeedback bool
+		moveBaseDuringFinalRepositoryRead                                                       bool
 	}{
 		{name: "generated merge check", wantOK: true},
 		{name: "current human change request", review: true, wantOK: true, noPin: true},
@@ -61,10 +63,14 @@ func TestRepairFeedbackRequiresCurrentPublishedDraft(t *testing.T) {
 		{name: "head ref moved", moveBranch: true},
 		{name: "review dismissed", review: true, reviewChange: "DISMISSED"},
 		{name: "review dismissed during draft readback", review: true, changeFeedbackDuringReadback: true},
+		{name: "base moved during final feedback", review: true, moveBaseDuringFinalFeedback: true},
+		{name: "head moved during final feedback", moveHeadDuringFinalFeedback: true},
+		{name: "draft closed during final feedback", review: true, closeDraftDuringFinalFeedback: true},
+		{name: "base moved during final repository read", review: true, moveBaseDuringFinalRepositoryRead: true},
 		{name: "draft moved outside original publication approval", draftChange: `"created_at":"` + expiresAt.Add(time.Second).Format(time.RFC3339) + `"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var reads, mergeChecks, annotationReads, apiCalls, repositoryReads atomic.Int32
+			var reads, repositoryReads, reviewReads, mergeChecks, annotationReads, apiCalls atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				apiCalls.Add(1)
 				if r.Method != "GET" || r.Header.Get("Authorization") != "" {
@@ -84,22 +90,30 @@ func TestRepairFeedbackRequiresCurrentPublishedDraft(t *testing.T) {
 						reply = strings.Replace(reply, `"created_at":"`+created.Format(time.RFC3339)+`"`, tc.draftChange, 1)
 					case tc.corruptFinalDraft && readNumber == 2:
 						reply = strings.Replace(reply, marker, "different", 1)
+					case tc.closeDraftDuringFinalFeedback && reviewReads.Load() == 2:
+						reply = strings.Replace(reply, `"state":"open"`, `"state":"closed"`, 1)
 					}
 					fmt.Fprint(w, reply)
 				case testRepo + "/git/ref/heads/main":
-					fmt.Fprint(w, wireRef("main", baseSHA))
+					sha := baseSHA
+					if tc.moveBaseDuringFinalFeedback && reviewReads.Load() == 2 ||
+						tc.moveBaseDuringFinalRepositoryRead && repositoryReads.Load() == 2 {
+						sha = newSHA
+					}
+					fmt.Fprint(w, wireRef("main", sha))
 				case testRepo + "/git/ref/heads/" + target.HeadBranch:
 					sha := headSHA
-					if tc.moveBranch {
+					if tc.moveBranch || (tc.moveHeadDuringFinalFeedback && annotationReads.Load() == 2) {
 						sha = newSHA
 					}
 					fmt.Fprint(w, wireRef(target.HeadBranch, sha))
 				case testRepo + "/pulls/3/reviews":
+					reviewReads.Add(1)
 					state := "CHANGES_REQUESTED"
 					if tc.reviewChange != "" {
 						state = tc.reviewChange
 					}
-					if tc.changeFeedbackDuringReadback && repositoryReads.Load() >= 2 {
+					if tc.changeFeedbackDuringReadback && reads.Load() >= 2 {
 						state = "DISMISSED"
 					}
 					reviewerType := "User"
@@ -130,7 +144,7 @@ func TestRepairFeedbackRequiresCurrentPublishedDraft(t *testing.T) {
 						check = strings.Replace(check, `"failure"`, fmt.Sprintf("%q", tc.checkChange), 1)
 					}
 					if tc.replaceCheckDuringRead && checkNumber == 2 ||
-						tc.changeFeedbackDuringReadback && repositoryReads.Load() >= 2 {
+						tc.changeFeedbackDuringReadback && reads.Load() >= 2 {
 						check = strings.Replace(check, `"id":66`, `"id":67`, 1)
 					}
 					fmt.Fprintf(w, `{"total_count":1,"check_runs":[%s]}`, check)
@@ -159,8 +173,13 @@ func TestRepairFeedbackRequiresCurrentPublishedDraft(t *testing.T) {
 			if (tc.noPin && !tc.review || tc.wrongApp) && apiCalls.Load() != 0 {
 				t.Fatalf("repair with absent or forbidden pin performed %d GitHub reads", apiCalls.Load())
 			}
-			if tc.changeFeedbackDuringReadback && repositoryReads.Load() != 2 {
-				t.Fatalf("feedback must be checked across both repository reads, got %d", repositoryReads.Load())
+			if tc.changeFeedbackDuringReadback && reads.Load() < 2 {
+				t.Fatalf("feedback must be checked across draft readback, got %d draft reads", reads.Load())
+			}
+			if (tc.moveBaseDuringFinalFeedback || tc.closeDraftDuringFinalFeedback) && reviewReads.Load() != 2 ||
+				tc.moveHeadDuringFinalFeedback && annotationReads.Load() != 2 ||
+				tc.moveBaseDuringFinalRepositoryRead && repositoryReads.Load() != 2 {
+				t.Fatal("fixture did not reach the final feedback read")
 			}
 			if !tc.wantOK {
 				if err == nil || proof != (contracts.DraftRepairFeedback{}) {
