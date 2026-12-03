@@ -1,17 +1,66 @@
 package candidate
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 )
+
+func TestReviewedMergeGitCancellationStopsChild(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", `/bin/sleep 30 & printf '%s\n' "$!"; wait`)
+	cancelGitProcessGroup(cmd)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cancel()
+		if cmd.ProcessState == nil {
+			_ = cmd.Wait()
+		}
+	})
+	line, err := bufio.NewReader(stdout).ReadString('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid := strings.TrimSpace(line)
+	if child, err := strconv.Atoi(pid); err != nil || child <= 1 {
+		t.Fatalf("expected the fixture's child PID, got %q", pid)
+	}
+	cancel()
+	if err := cmd.Wait(); err == nil {
+		t.Fatal("canceled Git fixture process exited successfully")
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		state, err := exec.Command("/bin/ps", "-o", "state=", "-p", pid).Output()
+		var gone *exec.ExitError
+		if (errors.As(err, &gone) && gone.ExitCode() == 1) || strings.HasPrefix(strings.TrimSpace(string(state)), "Z") {
+			return
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("Git fixture child remained live after group cancellation")
+}
 
 func TestReviewedBundleCopyHonorsCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
@@ -64,7 +113,7 @@ func TestReviewedMergeSourceChecksCommitMetadata(t *testing.T) {
 		{input.Merge, 1, "merge commit exceeds its size limit or has invalid size metadata"},
 		{tree, maxRepositoryBytes, "merge must identify the exact commit object"},
 	} {
-		_, err := sourceRepoWithCommitLimit(t.Context(), input.Repository, tc.revision, tc.limit)
+		err := verifyCommitSize(t.Context(), input.Repository, tc.revision, tc.limit)
 		var rejection *contracts.Error
 		if !errors.As(err, &rejection) || rejection.Code != contracts.CodeInvalid || rejection.Message != tc.message {
 			t.Fatalf("expected commit metadata rejection %q, got %v", tc.message, err)
@@ -142,6 +191,25 @@ func TestVerifyReviewedMerge(t *testing.T) {
 			}
 			driftedBase := commit(baseTree, input.Base)
 			otherHead := commit(tree, input.Base)
+			t.Run("source tree is checked against reviewed tree identity", func(t *testing.T) {
+				var blob, branchTree bytes.Buffer
+				if err := runGit(t.Context(), input.Repository, strings.NewReader("score.go"), &blob,
+					"hash-object", "-w", "--stdin"); err != nil {
+					t.Fatal(err)
+				}
+				entry := "120000 blob " + strings.TrimSpace(blob.String()) + "\tother-link\n"
+				if err := runGit(t.Context(), input.Repository, strings.NewReader(entry), &branchTree, "mktree"); err != nil {
+					t.Fatal(err)
+				}
+				mismatch := input
+				mismatch.Merge = commit(strings.TrimSpace(branchTree.String()), input.Base, input.Candidate)
+				_, err := VerifyReviewedMerge(t.Context(), mismatch)
+				var rejection *contracts.Error
+				if !errors.As(err, &rejection) || rejection.Code != contracts.CodeConflict ||
+					rejection.Message != "merge tree differs from the reviewed bundle tree" {
+					t.Fatalf("expected an exact tree identity rejection, got %v", err)
+				}
+			})
 			for _, tc := range []struct {
 				name, merge string
 			}{

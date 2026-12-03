@@ -38,14 +38,21 @@ type ReviewedMergeProof struct {
 func VerifyReviewedMerge(ctx context.Context, input ReviewedMerge) (ReviewedMergeProof, error) {
 	ctx, stop := context.WithTimeout(ctx, workspaceTimeout)
 	defer stop()
-	ctx = context.WithValue(ctx, installedGitKey{}, true)
+	ctx = context.WithValue(ctx, installedGitKey{}, installedGitOptions{cancelProcessGroup: true})
 	if !filepath.IsAbs(input.Bundle) || !contracts.IsDigest(input.BundleSHA256) ||
 		!objectID(input.Base) || !objectID(input.Candidate) || !objectID(input.Merge) ||
 		input.Base == input.Candidate || input.Base == input.Merge || input.Candidate == input.Merge {
 		return ReviewedMergeProof{}, contracts.Reject(contracts.CodeInvalid, "merge verification requires a private bundle digest and distinct full commit IDs")
 	}
-	repo, err := sourceRepoWithCommitLimit(ctx, input.Repository, input.Merge, maxRepositoryBytes)
+	source, err := gitWorktreeRoot(ctx, input.Repository)
 	if err != nil {
+		return ReviewedMergeProof{}, err
+	}
+	repo, err := gitRepoIdentity(ctx, source)
+	if err != nil {
+		return ReviewedMergeProof{}, err
+	}
+	if err := verifyCommitSize(ctx, source, input.Merge, maxRepositoryBytes); err != nil {
 		return ReviewedMergeProof{}, err
 	}
 	dir, _, err := openRoot(filepath.Dir(input.Bundle))

@@ -88,12 +88,16 @@ tip changes before signing, stop this qualification attempt. The
 installation's ownership claim pins the enrollment. A new base requires a
 separately authorized enrollment and fresh candidate verification and review.
 
-Choose a trial change that leaves the independently reviewed release workflow
-and its verification inputs unchanged. Compare the candidate with the
-reviewed base for the workflow, distribution build, inventory and install
-check scripts, the tools they call and their pins. Keep the required PR checks
-on the reviewed baseline too. Use a different task for this trial if it
-would change the controls that certify it.
+Before proposing the trial task, record the pretrial revision and its
+independently reviewed verification inputs. Check the candidate against that
+baseline for the release workflow, distribution build, inventory and install
+check scripts and tool pins. Do the same for the required PR workflows and
+their entry points, including the Makefile targets, helpers, fixtures and
+pins they use to certify the change. Run the local attestation verification
+procedure from the pretrial revision. The candidate may change product code
+and add or update product tests. Treat those tests as additional evidence
+alongside the pretrial checks. Use a different task if its changes would
+replace the independent checks that determine whether this trial passed.
 
 Use the verified merge ID as the source revision for the
 [release candidate and attestation checks](release-candidate-attestations.md).

@@ -22,7 +22,7 @@ func WithReviewedCandidate(ctx context.Context, root string, e contracts.Enrollm
 	if use == nil {
 		return contracts.Reject(contracts.CodeInvalid, "a reviewed candidate consumer is required")
 	}
-	ctx = context.WithValue(ctx, installedGitKey{}, true)
+	ctx = context.WithValue(ctx, installedGitKey{}, installedGitOptions{})
 	_, _, err := readReviewedCandidate(ctx, root, e, ref, view, use)
 	return err
 }
