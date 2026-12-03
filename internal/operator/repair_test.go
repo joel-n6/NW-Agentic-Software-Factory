@@ -17,14 +17,16 @@ import (
 )
 
 func TestOwnerSocketReturnsExactDraftRepairChild(t *testing.T) {
-	m := contracts.Manifest{Message: strings.Repeat(`"`, contracts.MaxMessage), DeliverCandidate: true, Scope: contracts.Scope{ProjectID: "fixture", RepositoryID: "repo", SourceID: "native"}}
+	m := contracts.Manifest{Message: strings.Repeat("<", contracts.MaxMessage), DeliverCandidate: true, Scope: contracts.Scope{ProjectID: "fixture", RepositoryID: "repo", SourceID: "native"}}
 	original := contracts.RunRef{WorkflowID: m.WorkflowID(), RunID: "01234567-0123-4123-8234-0123456789ab"}
 	successor := contracts.RunRef{WorkflowID: contracts.DraftRepairWorkflowID(original), RunID: "01234567-0123-4123-8234-0123456789ac"}
 	bodySHA256 := contracts.SHA256([]byte("Inspect the rounding boundary."))
 	request := contracts.OperatorDraftRepair{Proposal: contracts.DraftRepairProposal{
 		SchemaVersion: contracts.Version, HandoffEvidenceSHA256: strings.Repeat("a", 64), PullRequestID: 48, PullRequestNumber: 3,
-		FeedbackKind: contracts.DraftRepairChangesRequested, FeedbackID: 66, ReviewBodySHA256: bodySHA256, Correction: strings.Repeat(`"`, 4096)},
-		PublicationIntent: []byte("{" + strings.Repeat(" ", 7900) + "}"), PublicationApproval: []byte("{" + strings.Repeat(" ", 8000) + "}")}
+		FeedbackKind: contracts.DraftRepairChangesRequested, FeedbackID: 66, ReviewBodySHA256: bodySHA256, Correction: strings.Repeat("<", contracts.MaxMessage)},
+		PublicationIntent:   []byte("{" + strings.Repeat(" ", contracts.MaxJSONDocumentBytes-2) + "}"),
+		PublicationApproval: []byte("{\n" + strings.Repeat(" ", contracts.MaxJSONDocumentBytes-3) + "}")}
+	intentSHA256 := contracts.SHA256(request.PublicationIntent)
 	request.PublicationSHA256 = contracts.SHA256(request.PublicationApproval)
 	retryAt := time.Date(2026, time.December, 3, 22, 45, 0, 0, time.UTC)
 	a := func() contracts.Admission {
@@ -39,6 +41,10 @@ func TestOwnerSocketReturnsExactDraftRepairChild(t *testing.T) {
 	server, err := Bind(t.Context(), socket, func(_ context.Context, uid uint32, got Request) (contracts.Admission, error) {
 		if uid != uint32(os.Geteuid()) {
 			t.Error("unexpected socket owner")
+		}
+		if got.Operation == RepairDraft && (contracts.SHA256(got.DraftRepair.PublicationIntent) != intentSHA256 ||
+			contracts.SHA256(got.DraftRepair.PublicationApproval) != request.PublicationSHA256) {
+			t.Error("original publication bytes changed in transit")
 		}
 		out := a()
 		if got.Operation == RepairDraft && got.DraftRepair.Proposal.FeedbackID == 67 {
@@ -63,6 +69,11 @@ func TestOwnerSocketReturnsExactDraftRepairChild(t *testing.T) {
 	}
 	if got, err := Call(t.Context(), socket, r); err != nil || got.Run != successor {
 		t.Fatalf("repair child: %+v, %v", got, err)
+	}
+	oversized := request
+	oversized.PublicationIntent = append(bytes.Clone(request.PublicationIntent), '\n')
+	if err := oversized.Validate(); err == nil {
+		t.Fatal("oversized original publication file was accepted")
 	}
 	request.Proposal.FeedbackID = 67
 	if _, err := Call(t.Context(), socket, r); err == nil {

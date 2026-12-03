@@ -14,7 +14,7 @@ import (
 )
 
 // MaxBytes bounds both file inputs and Git-sourced JSON contracts.
-const MaxBytes = 64 * 1024
+const MaxBytes = contracts.MaxJSONDocumentBytes
 
 // MaxDraftRepairBytes allows bounded copies of the enrolled file, draft
 // preimage and owner correction, including JSON's six-byte HTML escapes.

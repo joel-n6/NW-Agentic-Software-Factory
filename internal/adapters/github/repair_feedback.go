@@ -270,8 +270,11 @@ func readRepairCheckFailure(ctx context.Context, requests *probe, root string, t
 				!run.CompletedAt.IsZero() && run.CompletedAt.Before(pr.CreatedAt) {
 				continue
 			}
+			if run.ID != evidenceID && checkBelongsToOtherDraft(t, run.PullRequests) {
+				continue
+			}
 			check, state, _ := evaluateCheckAt(t, run, run.HeadSHA, now())
-			if run.ID != evidenceID || check == nil || state != "check_failed" || check.Conclusion != "failure" ||
+			if run.ID != evidenceID || len(run.PullRequests) != 1 || check == nil || state != "check_failed" || check.Conclusion != "failure" ||
 				check.CompletedAt == nil || check.CompletedAt.Before(pr.CreatedAt) {
 				return empty, contracts.Reject(contracts.CodeConflict, "selected check is not the sole current code check failure")
 			}
@@ -307,6 +310,18 @@ func readRepairCheckFailure(ctx context.Context, requests *probe, root string, t
 	completedAt := found.CompletedAt.UTC()
 	found.CompletedAt = &completedAt
 	return failedCodeCheck{Check: *found, AnnotationsSHA256: annotations}, nil
+}
+
+func checkBelongsToOtherDraft(t Target, pulls []pull) bool {
+	if len(pulls) != 1 {
+		return false
+	}
+	pr := pulls[0]
+	// Pull request numbers identify a draft only within the base repository.
+	// Require two different identifiers and a complete ref association there.
+	return pr.ID != 0 && pr.ID != t.DraftID && pr.Number != 0 && pr.Number != t.DraftNumber &&
+		pr.Base.Repo.ID == t.RepositoryID && pr.Head.Repo.ID != 0 && pr.Head.SHA == t.HeadSHA &&
+		validRef(pr.Base.Ref) && validRef(pr.Head.Ref) && len(pr.Base.SHA) == len(t.BaseSHA) && revision.MatchString(pr.Base.SHA)
 }
 
 func sameFailedCheck(a, b Check) bool {

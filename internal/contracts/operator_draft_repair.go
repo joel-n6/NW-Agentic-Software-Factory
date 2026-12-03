@@ -2,6 +2,9 @@ package contracts
 
 import "fmt"
 
+// MaxJSONDocumentBytes is the limit for original JSON contract files.
+const MaxJSONDocumentBytes = 64 << 10
+
 // OperatorDraftRepair carries exactly the owner-reviewed repair and original
 // publication files. The server validates the original bytes against the
 // installation journal before consulting GitHub.
@@ -32,8 +35,8 @@ func (r OperatorDraftRepair) Validate() error {
 		(p.FeedbackKind != DraftRepairCheckFailure && p.FeedbackKind != DraftRepairChangesRequested) ||
 		(p.ReviewBodySHA256 != "" && (p.FeedbackKind != DraftRepairChangesRequested || !IsDigest(p.ReviewBodySHA256))) ||
 		!ValidDraftRepairCorrection(p.Correction) ||
-		len(r.PublicationIntent) == 0 || len(r.PublicationIntent) > 8192 ||
-		len(r.PublicationApproval) == 0 || len(r.PublicationApproval) > 8192 ||
+		len(r.PublicationIntent) == 0 || len(r.PublicationIntent) > MaxJSONDocumentBytes ||
+		len(r.PublicationApproval) == 0 || len(r.PublicationApproval) > MaxJSONDocumentBytes ||
 		SHA256(r.PublicationApproval) != r.PublicationSHA256 {
 		return Reject(CodeInvalid, "draft repair requires exact publication files, feedback and an owner correction")
 	}

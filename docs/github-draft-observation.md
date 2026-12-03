@@ -128,9 +128,12 @@ can use the separate [draft repair command](operator.md#repair-a-published-draft
 Rerunning checks and publishing a revised commit each need their own authority.
 
 For CI-driven repair, the controller matches a failure annotation to the
-selected check and file. A final full annotation page needs corroboration from
-the selected run's reported annotation count. The controller rejects incomplete
-inventories. [GitHub check run annotations](https://docs.github.com/en/rest/checks/runs#list-check-run-annotations)
+selected check and file. The selected check must belong to that draft alone.
+An unselected check with one complete association to a different pull request
+does not compete for the draft, even when both pull requests share a commit.
+A final full annotation page needs corroboration from the selected run's
+reported annotation count. The controller rejects incomplete inventories.
+[GitHub check run annotations](https://docs.github.com/en/rest/checks/runs#list-check-run-annotations)
 
 ### Read the draft's review feedback
 
