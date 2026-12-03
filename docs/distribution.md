@@ -101,4 +101,7 @@ The same check accepts `--factory-bin DIR` in place of the archive and its
 checksum when testing a source build. Its receipt records both executable
 hashes. The [macOS installation workflow](../.github/workflows/macos-operator.yml)
 uses this mode on a standard hosted runner. Repository branch pushes exercise
-the second account. Fork pull requests exercise the owner socket.
+the second account. When a branch changes the install check, it also tests
+the default branch’s executables with the revised check and records their
+hashes for comparison with a release inventory. Fork pull requests exercise
+the owner socket.
