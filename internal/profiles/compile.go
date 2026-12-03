@@ -23,18 +23,18 @@ func Compile(req Request, packet resolved.Packet) (Bundle, error) {
 		return Bundle{}, err
 	}
 	if req.SchemaVersion != Version || req.ProfileRevision < 1 ||
-		req.HarnessVersion != CodexVersion || req.HarnessSHA256 != CodexSHA256 ||
 		!contracts.IsDigest(req.PolicySHA256) || !opaque(req.SubjectRevision) {
 		return Bundle{}, contracts.Reject(contracts.CodeInvalid, "unsupported profile version, harness pin, policy digest, or subject revision")
 	}
-	if (req.Model != CodexModel && req.Model != contracts.PublicTaskLunaModel) || req.ModelRoute != ModelResponsesHTTP || req.MCPRoute != MCPDisabled {
-		return Bundle{}, contracts.Reject(contracts.CodeInvalid, "unsupported model, model route, or MCP route")
+	claude := req.ModelRoute == ModelAnthropicOffline
+	if req.MCPRoute != MCPDisabled || !validHarness(req) {
+		return Bundle{}, contracts.Reject(contracts.CodeInvalid, "unsupported harness pin, model, model route, or MCP route")
 	}
 	capabilities, err := compileCapabilities(req.RequiredCapabilities, req.OptionalCapabilities)
 	if err != nil {
 		return Bundle{}, err
 	}
-	if err := validatePacket(req.Launch.Scope, req.SubjectRevision, packet); err != nil {
+	if err := validatePacket(req.Launch.Scope, req.SubjectRevision, packet, claude); err != nil {
 		return Bundle{}, err
 	}
 
@@ -42,14 +42,21 @@ func Compile(req Request, packet resolved.Packet) (Bundle, error) {
 	if err != nil {
 		return Bundle{}, err
 	}
-	skills, files, err := compileSkills(packet, req.SubjectRevision)
+	skills, files, err := compileSkills(packet, req.SubjectRevision, claude)
 	if err != nil {
 		return Bundle{}, err
 	}
-	files = append(files,
-		file{path: "config.toml", content: codexConfig(req.Model)},
-		file{path: "instructions.md", content: packet.Role.Instructions},
-	)
+	config := file{path: "config.toml", content: codexConfig(req.Model)}
+	harness, layout := "codex", nativeLayout(req.Model)
+	route := ModelRoute{
+		ID: ModelResponsesHTTP, Protocol: "openai-responses", Transport: "https",
+		AuthMode: "api-key", Upstream: upstream, Model: req.Model,
+	}
+	if claude {
+		config = file{path: "settings.json", content: "{}\n"}
+		harness, layout, route = claudeHarness, claudeReviewLayout(launchDigest, skills), claudeReviewRoute()
+	}
+	files = append(files, config, file{path: "instructions.md", content: packet.Role.Instructions})
 	slices.SortFunc(files, func(a, b file) int { return cmp.Compare(a.path, b.path) })
 	inputs := make([]Input, 0, len(files))
 	for _, f := range files {
@@ -57,19 +64,36 @@ func Compile(req Request, packet resolved.Packet) (Bundle, error) {
 	}
 	manifest := Manifest{
 		SchemaVersion: Version, Directory: "launch-" + launchDigest, Launch: req.Launch,
-		SubjectRevision: req.SubjectRevision, ProfileRevision: req.ProfileRevision, Harness: "codex", HarnessPlatform: "linux-arm64",
-		HarnessVersion: CodexVersion, HarnessSHA256: CodexSHA256, PolicySHA256: req.PolicySHA256,
+		SubjectRevision: req.SubjectRevision, ProfileRevision: req.ProfileRevision, Harness: harness, HarnessPlatform: "linux-arm64",
+		HarnessVersion: req.HarnessVersion, HarnessSHA256: req.HarnessSHA256, PolicySHA256: req.PolicySHA256,
 		ContextSHA256: packet.Digest, Role: packet.Role.ID, RoleSource: packet.Role.Citation,
 		WorktreeAccess: packet.Role.WorktreeAccess, Capabilities: capabilities, Skills: skills, Inputs: inputs,
-		ModelRoute: ModelRoute{
-			ID: ModelResponsesHTTP, Protocol: "openai-responses", Transport: "https",
-			AuthMode: "api-key", Upstream: upstream, Model: req.Model,
-		},
-		MCPRoute: MCPDisabled, Layout: nativeLayout(req.Model),
+		ModelRoute: route, MCPRoute: MCPDisabled, Layout: layout,
 		NativeQualification: "unverified",
+	}
+	if claude {
+		if !validClaudeStaticText(packet.Role.Instructions) {
+			return Bundle{}, contracts.Reject(contracts.CodeInvalid, "Claude reviewer instructions must use static text")
+		}
+		if _, err := manifest.ClaudeReviewBinding(); err != nil {
+			return Bundle{}, err
+		}
 	}
 	manifest.Digest, err = contracts.Digest(manifest)
 	return Bundle{manifest: manifest, files: files}, err
+}
+
+func validHarness(req Request) bool {
+	switch req.ModelRoute {
+	case ModelResponsesHTTP:
+		return req.HarnessVersion == CodexVersion && req.HarnessSHA256 == CodexSHA256 &&
+			(req.Model == CodexModel || req.Model == contracts.PublicTaskLunaModel)
+	case ModelAnthropicOffline:
+		return req.HarnessVersion == contracts.ClaudeSmokeVersion && req.HarnessSHA256 == contracts.ClaudeSmokeSHA256 &&
+			req.Model == contracts.ClaudeSmokeModel
+	default:
+		return false
+	}
 }
 
 func compileCapabilities(required, optional []string) ([]Capability, error) {
@@ -104,7 +128,7 @@ func compileCapabilities(required, optional []string) ([]Capability, error) {
 	return result, nil
 }
 
-func validatePacket(subject contracts.Scope, subjectRevision string, packet resolved.Packet) error {
+func validatePacket(subject contracts.Scope, subjectRevision string, packet resolved.Packet, claude bool) error {
 	if packet.SchemaVersion != resolved.Version || packet.Subject != subject || len(packet.Query) > 256 ||
 		!validText(packet.Query) || len(packet.Skills) > resolved.MaxSkills || len(packet.Results) > resolved.MaxSources {
 		return contracts.Reject(contracts.CodeInvalid, "unsupported context packet or mismatched launch scope")
@@ -119,7 +143,11 @@ func validatePacket(subject contracts.Scope, subjectRevision string, packet reso
 	}
 	totalBytes := len(role.Instructions)
 	for _, skill := range packet.Skills {
-		if !validSlug(skill.Name) || !validContent(skill.Content) || !validCitation(skill.Citation) {
+		validName := validSlug(skill.Name)
+		if claude {
+			validName = contracts.IsSlug(skill.Name)
+		}
+		if !validName || !validContent(skill.Content) || !validCitation(skill.Citation) {
 			return contracts.Reject(contracts.CodeInvalid, "invalid resolved skill or citation")
 		}
 		totalBytes += len(skill.Content)

@@ -64,27 +64,33 @@ func TestDoctorRejectsSharedStateBeforeRunnerProbe(t *testing.T) {
 }
 
 func TestClaudeDoctorRejectsManagedGrantBeforeRunnerProbe(t *testing.T) {
-	dir := t.TempDir()
-	configFile := filepath.Join(dir, "config.json")
-	cfg := config{WorkerConfig: lima.WorkerConfig{SchemaVersion: contracts.Version,
-		StateRoot: filepath.Join(dir, "journal"), LimaPath: filepath.Join(dir, "missing-lima"),
-		LimaHome: filepath.Join(dir, "lima"), Instance: "test", ClaudeFixture: true,
-		NativeProfileSHA256: lima.ClaudeFixtureProfileSHA256()}, ManagedGrant: &policy.Grant{}}
-	data, err := json.Marshal(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(configFile, data, 0600); err != nil {
-		t.Fatal(err)
-	}
-	var stdout, stderr bytes.Buffer
-	if run(t.Context(), []string{"doctor", "--config", configFile}, &stdout, &stderr) != 1 || stdout.Len() != 0 {
-		t.Fatal("Claude fixture accepted managed grant")
-	}
-	var failure contracts.Error
-	if err := json.Unmarshal(stderr.Bytes(), &failure); err != nil || failure.Code != contracts.CodeInvalid ||
-		failure.Message != "Claude fixture does not accept a managed grant" {
-		t.Fatalf("expected grant rejection before probing Lima: %s", stderr.String())
+	for _, reviewer := range []bool{false, true} {
+		dir := t.TempDir()
+		configFile := filepath.Join(dir, "config.json")
+		pin := lima.ClaudeFixtureProfileSHA256()
+		if reviewer {
+			pin = lima.ClaudeReviewerProfileSHA256()
+		}
+		cfg := config{WorkerConfig: lima.WorkerConfig{SchemaVersion: contracts.Version,
+			StateRoot: filepath.Join(dir, "journal"), LimaPath: filepath.Join(dir, "missing-lima"),
+			LimaHome: filepath.Join(dir, "lima"), Instance: "test", ClaudeFixture: !reviewer, ClaudeReviewer: reviewer,
+			NativeProfileSHA256: pin}, ManagedGrant: &policy.Grant{}}
+		data, err := json.Marshal(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(configFile, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		var stdout, stderr bytes.Buffer
+		if run(t.Context(), []string{"doctor", "--config", configFile}, &stdout, &stderr) != 1 || stdout.Len() != 0 {
+			t.Fatalf("Claude worker accepted managed grant, reviewer=%v", reviewer)
+		}
+		var failure contracts.Error
+		if err := json.Unmarshal(stderr.Bytes(), &failure); err != nil || failure.Code != contracts.CodeInvalid ||
+			failure.Message != "Claude fixture does not accept a managed grant" {
+			t.Fatalf("expected grant rejection before probing Lima, reviewer=%v: %s", reviewer, stderr.String())
+		}
 	}
 }
 

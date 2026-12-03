@@ -12,13 +12,17 @@ import (
 )
 
 func TestClaudeRecipePreservesExistingRunnerIdentity(t *testing.T) {
-	const originalGuestDigest = "b0b6efea43d3437f07b135f4c3bfd242c7e79fa12800b47e69b9889ec19e8db4"
+	const (
+		originalGuestDigest   = "b0b6efea43d3437f07b135f4c3bfd242c7e79fa12800b47e69b9889ec19e8db4"
+		originalClaudeProfile = "fea3061b7c0bebc8d8c725aac86e924097218865e93f917ce7ecd90097dfeebc"
+		originalClaudeGuest   = "6fd8682b9943fe4bfc08dd9cb0b98f147c0633d4e39487c891425e96f8aaaf3f"
+	)
 	if got := contracts.SHA256([]byte(guestRecipe)); got != originalGuestDigest {
 		t.Fatalf("legacy guest recipe changed; old runner IDs would no longer resolve: %s", got)
 	}
 	pin := ClaudeFixtureProfileSHA256()
 	rendered := claudeGuestRecipe()
-	if !contracts.IsDigest(pin) || pin == NativeProfileSHA256() ||
+	if pin != originalClaudeProfile || contracts.SHA256([]byte(rendered)) != originalClaudeGuest || pin == NativeProfileSHA256() ||
 		!strings.HasPrefix(rendered, "claude_profile_sha256="+pin+"\n") ||
 		!strings.Contains(rendered, "claude_prepared()") {
 		t.Fatal("Claude fixture recipe did not receive its own profile")

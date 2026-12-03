@@ -109,7 +109,9 @@ type Runner struct {
 	PublicTaskGateway   bool
 	PublicTaskModel     string
 	ClaudeFixture       bool
+	ClaudeReviewer      bool
 	Prepared            *PreparedPayload
+	PreparedClaude      *PreparedClaudeReviewer
 	CandidateInput      string
 	VerificationSource  string
 	PythonCheck         *contracts.PythonCLICheck
@@ -143,7 +145,7 @@ type transport struct {
 	checkSHA256                            string
 	publicTaskGateway                      bool
 	publicTaskModel                        string
-	claudeFixture                          bool
+	claude                                 bool
 	env                                    []string
 }
 
@@ -153,14 +155,14 @@ func (i Identity) ExpectedNativeProfileSHA256() string {
 }
 
 func (r Runner) ExpectedNativeProfileSHA256() string {
-	if r.ClaudeFixture {
-		return ClaudeFixtureProfileSHA256()
+	if pin := r.claudeProfile(); pin != "" {
+		return pin
 	}
 	return nativeProfileFor(r.SyntheticGateway, r.ReviewedGateway, r.PublicTaskGateway, r.PublicTaskModel)
 }
 
 func (r Runner) transport() (transport, error) {
-	if err := r.validateClaudeFixture(); err != nil {
+	if err := r.validateClaudeProfile(); err != nil {
 		return transport{}, err
 	}
 	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
@@ -213,7 +215,9 @@ func (r Runner) transport() (transport, error) {
 	syntheticGateway := r.SyntheticGateway && r.NativeProfileSHA256 != ""
 	reviewedGateway := r.ReviewedGateway && r.NativeProfileSHA256 != ""
 	publicTaskGateway := r.PublicTaskGateway && r.NativeProfileSHA256 != ""
-	if r.ClaudeFixture {
+	if r.ClaudeReviewer {
+		recipe = claudeReviewerGuestRecipe()
+	} else if r.ClaudeFixture {
 		recipe = claudeGuestRecipe()
 	} else if r.NativeProfileSHA256 != "" {
 		if r.NativeProfileSHA256 != nativeProfileFor(syntheticGateway, reviewedGateway, publicTaskGateway, r.PublicTaskModel) {
@@ -240,7 +244,7 @@ func (r Runner) transport() (transport, error) {
 	id := "lima-" + contracts.SHA256([]byte(home + "\x00" + r.Instance + "\x00" + binaryDigest + "\x00" + contracts.SHA256([]byte(recipe))))[:32]
 	return transport{path: path, home: home, instance: r.Instance, id: id, binaryDigest: binaryDigest,
 		nativeProfile: r.NativeProfileSHA256, recipe: recipe, syntheticGateway: syntheticGateway, reviewedGateway: reviewedGateway, publicTaskGateway: publicTaskGateway, publicTaskModel: r.PublicTaskModel,
-		claudeFixture: r.ClaudeFixture, pythonCheck: r.PythonCheck, checkSHA256: r.ExpectedCandidateCheckSHA256(),
+		claude: r.ClaudeFixture || r.ClaudeReviewer, pythonCheck: r.PythonCheck, checkSHA256: r.ExpectedCandidateCheckSHA256(),
 		env: []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "HOME=" + hostHome, "LIMA_HOME=" + home}}, nil
 }
 
@@ -332,10 +336,12 @@ func (t transport) identity(ctx context.Context) (Identity, error) {
 	if t.nativeProfile != "" {
 		args = append(args, t.nativeProfile)
 	}
-	t.recipe = t.startInput + t.recipe
+	if !t.claude {
+		t.recipe = t.startInput + t.recipe
+	}
 	values, err := t.guest(ctx, args...)
 	if err != nil {
-		if t.claudeFixture {
+		if t.claude {
 			return Identity{}, contracts.WithCause(codeSetupRequired, "Claude fixture preflight failed; verify the prepared Lima guest, pinned Claude Code and Python 3", err)
 		}
 		if t.nativeProfile != "" {
@@ -344,7 +350,7 @@ func (t transport) identity(ctx context.Context) (Identity, error) {
 		return Identity{}, contracts.WithCause(codeSetupRequired, "guest user, cgroup, mount, or SSH preflight failed; verify the disposable VM setup", err)
 	}
 	claudeVersion := ""
-	if t.claudeFixture {
+	if t.claude {
 		claudeVersion = contracts.ClaudeSmokeVersion
 	}
 	if !bootPattern.MatchString(values["boot_id"]) || values["guest"] != "ubuntu-24.04" || values["systemd"] != "255" ||
@@ -362,11 +368,12 @@ func (t transport) identity(ctx context.Context) (Identity, error) {
 // ValidateLaunchTransport requires a prepared profile and policy pin for the
 // relay. The supervisor checks the evaluated grant before dispatch.
 func (r Runner) ValidateLaunchTransport(request contracts.LaunchRequest) error {
-	if err := r.validateClaudeFixture(); err != nil {
+	if err := r.validateClaudeProfile(); err != nil {
 		return err
 	}
 	if (request.Kind == contracts.KindClaudeSmoke) != r.ClaudeFixture ||
-		(r.ClaudeFixture && request.ProfileSHA256 != r.NativeProfileSHA256) {
+		(request.Kind == contracts.KindClaudeReviewer) != r.ClaudeReviewer ||
+		(r.claudeProfile() != "" && request.ProfileSHA256 != r.NativeProfileSHA256) {
 		return contracts.Reject(contracts.CodeConflict, "Claude fixture launch requires the exact dedicated runner and profile")
 	}
 	check := request.Verification
@@ -420,7 +427,13 @@ func (r Runner) operation(ctx context.Context, operation string, launch contract
 	if err != nil {
 		return contracts.RunnerObservation{}, err
 	}
-	if operation == "start" && launch.Request.Prepared != nil {
+	if operation == "start" && r.ClaudeReviewer {
+		input, err := r.PreparedClaude.input(launch.Request)
+		if err != nil {
+			return contracts.RunnerObservation{}, err
+		}
+		t.startInput = input
+	} else if operation == "start" && launch.Request.Prepared != nil {
 		if !PreparedModelMatches(launch.Request.Prepared.ConfigSHA256, launch.Request.NativeModel()) {
 			return contracts.RunnerObservation{}, contracts.Reject(contracts.CodeConflict, "prepared config differs from the authorized native model")
 		}
@@ -455,7 +468,7 @@ func (t transport) operation(ctx context.Context, operation string, launch contr
 	if t.id != request.RunnerID {
 		return contracts.RunnerObservation{}, contracts.Reject(contracts.CodeConflict, "Lima runner identity differs from the launch")
 	}
-	if ((contracts.IsNativeKind(request.Kind) || request.Kind == contracts.KindClaudeSmoke) && request.ProfileSHA256 != t.nativeProfile) || !unitPattern.MatchString(launch.UnitName) ||
+	if ((contracts.IsNativeKind(request.Kind) || t.claude) && request.ProfileSHA256 != t.nativeProfile) || !unitPattern.MatchString(launch.UnitName) ||
 		!bootPattern.MatchString(request.BootID) || !contracts.IsDigest(launch.RequestDigest) ||
 		request.FixtureSeconds < 0 || request.FixtureSeconds > 60 || request.OutputLimit < 1 || request.OutputLimit > 65536 ||
 		request.Deadline.Unix() < 0 {
@@ -484,7 +497,7 @@ func (t transport) operation(ctx context.Context, operation string, launch contr
 	}
 	args := []string{operation, launch.UnitName, request.BootID, launch.RequestDigest,
 		strconv.FormatInt(request.Deadline.Unix(), 10), strconv.Itoa(request.FixtureSeconds), strconv.Itoa(request.OutputLimit)}
-	if contracts.IsNativeKind(request.Kind) || request.Kind == contracts.KindClaudeSmoke {
+	if contracts.IsNativeKind(request.Kind) || t.claude {
 		args = append(args, t.nativeProfile)
 	} else if request.Kind == contracts.KindCandidateEdit {
 		if t.nativeProfile != "" {
@@ -507,7 +520,11 @@ func (t transport) operation(ctx context.Context, operation string, launch contr
 		args = append(args, "candidate-check", digest, check.SourceSHA256, contracts.SHA256([]byte(source)))
 	}
 	if p := request.Prepared; p != nil {
-		if _, ok := preparedFixtures[p.SubjectRevision]; !ok {
+		if request.Kind == contracts.KindClaudeReviewer {
+			if !claudeReviewRevision.MatchString(p.SubjectRevision) {
+				return contracts.RunnerObservation{}, contracts.Reject(contracts.CodeInvalid, "review subject revision is not a supported Git object ID")
+			}
+		} else if _, ok := preparedFixtures[p.SubjectRevision]; !ok {
 			return contracts.RunnerObservation{}, contracts.Reject(contracts.CodeConflict, "prepared launch requires the pinned synthetic revision")
 		}
 		args = append(args, p.ManifestSHA256, p.SubjectRevision, p.ConfigSHA256)
@@ -675,8 +692,15 @@ func observationForCheck(launch contracts.LaunchInvocation, values map[string]st
 			o.Native.Result = &contracts.NativeResult{ArtifactSHA256: artifact, Model: contracts.CodexSmokeModel, UsageSource: "synthetic", InputTokens: 12, OutputTokens: 4}
 		}
 	}
-	if launch.Request.Kind == contracts.KindClaudeSmoke {
+	switch launch.Request.Kind {
+	case contracts.KindClaudeSmoke:
 		claude, err := claudeReadback(values)
+		if err != nil {
+			return o, err
+		}
+		o.Claude = claude
+	case contracts.KindClaudeReviewer:
+		claude, err := claudeReviewerReadback(values)
 		if err != nil {
 			return o, err
 		}

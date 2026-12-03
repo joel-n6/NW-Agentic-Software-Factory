@@ -2,6 +2,7 @@ package contracts
 
 const (
 	KindClaudeSmoke      = "claude-smoke-offline"
+	KindClaudeReviewer   = "claude-review-offline"
 	ClaudeSmokeModel     = "claude-sonnet-4-6"
 	ClaudeSmokeProtocol  = "anthropic-messages"
 	ClaudeSmokeVersion   = "2.1.332"
@@ -16,6 +17,7 @@ const (
 type ClaudeFixtureObservation struct {
 	ProfileSHA256 string               `json:"profile_sha256"`
 	Result        *ClaudeFixtureResult `json:"result,omitempty"`
+	Review        *ClaudeReviewResult  `json:"review,omitempty"`
 }
 
 // ClaudeFixtureResult records only measured points from the local synthetic
@@ -43,7 +45,7 @@ type ClaudeFixtureUsage struct {
 
 func (o RunnerObservation) validateClaude(in LaunchInvocation) error {
 	c := o.Claude
-	if in.Request.Kind != KindClaudeSmoke {
+	if in.Request.Kind != KindClaudeSmoke && in.Request.Kind != KindClaudeReviewer {
 		if c != nil {
 			return Reject(CodeConflict, "Claude fixture evidence belongs to a different launch kind")
 		}
@@ -56,6 +58,18 @@ func (o RunnerObservation) validateClaude(in LaunchInvocation) error {
 		return Reject(CodeConflict, "Claude fixture evidence does not match the selected profile")
 	}
 	completed := o.State == LaunchExited && o.ExitCode != nil && *o.ExitCode == 0 && o.StopProof.Complete()
+	if in.Request.Kind == KindClaudeReviewer {
+		if completed && c.Review == nil {
+			return Reject(CodeUnknown, "Claude reviewer exited successfully without a verified result")
+		}
+		if c.Result != nil || (c.Review != nil && (!completed || !c.Review.valid(in.Request))) {
+			return Reject(CodeConflict, "Claude reviewer evidence does not match the prepared role and ordered scoped turns")
+		}
+		return nil
+	}
+	if c.Review != nil {
+		return Reject(CodeConflict, "Claude reviewer evidence belongs to a different launch kind")
+	}
 	if completed && c.Result == nil {
 		return Reject(CodeUnknown, "Claude fixture exited successfully without a verified result")
 	}
