@@ -6,6 +6,43 @@ The trusted host CLI calls the controller policy package and the worker supervis
 
 Embedding OPA adds no running service. With Go 1.27.4 on macOS arm64, the stripped `factory-worker` binary measured 3.6 MiB before this change and 22.0 MiB with the evaluator. The host evaluates the rule once for each fresh managed launch.
 
+## Inspect the next delivery before authorizing it
+
+`factory delivery pre-run` shows the enrolled repository and base, the pinned
+builder harness and model, the required local checks, permitted writes, and
+the next owner decision. Run it first with only the enrollment, delivery
+configuration, and manifest. To inspect an existing child, also pass its
+owner socket and exact run ID.
+
+```sh
+factory delivery pre-run --enrollment "$enrollment" --delivery-config "$delivery_config" \
+  --manifest "$manifest" --socket "$operator_socket" --run-id "$child_run_id"
+```
+
+For a public-file task waiting for its launch plan, save the full
+[prepare-attempt](delivery-fixture.md#deliver-an-enrolled-public-python-file-through-the-synthetic-route)
+output without supplying `--grant`. Pass that owner-private file as a
+`--prepared-attempt`. The command verifies the request against the current
+owner status and enrolled configuration. Any stored plan must agree with the
+prepared request.
+
+```sh
+factory delivery pre-run --enrollment "$enrollment" --delivery-config "$delivery_config" \
+  --manifest "$manifest" --socket "$operator_socket" --run-id "$child_run_id" \
+  --prepared-attempt "$prepared_json" --spend-enrollment "$spend_json" \
+  --spend-enrollment-sha256 "$reviewed_spend_file_sha256"
+```
+
+Supply a separately reviewed [spend enrollment](model-gateway-fixture.md#review-the-exact-pending-callback)
+and the SHA-256 of its exact file bytes to include a quoted ceiling. The quote
+must match the launch, worker journal, model and projected task. A current
+quote describes the upper bound for **one call** in integer micro-USD. The
+view marks a preview-only quote and leaves the amount unavailable when an
+applicable quote is missing or outside its window. It does not inspect the
+available balance, authorize dispatch, or check the guest's live state.
+Local handoff requires independent behavioral verification, the exact Git
+bundle, and owner approval. GitHub publication has its own evidence and approval.
+
 ## Exercise the reviewed synthetic fixture
 
 Follow the [worker setup](worker-fixture.md) through native doctor readback. Build the factory and worker from the same revision. The commands below create a disposable fixture, give its request a five-minute window and inspect the facts the host would evaluate. Inspection never schedules a launch.
