@@ -9,11 +9,13 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import runpy
 import secrets
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import tarfile
 import tempfile
@@ -35,6 +37,63 @@ TARGETS = ("a", "b")
 def require(condition, message):
     if not condition:
         raise RuntimeError(message)
+
+
+def recovery_program_pins(data, programs):
+    inventory = json.loads(data)
+    require(isinstance(inventory, dict) and inventory.get("spdxVersion") == "SPDX-2.3"
+            and isinstance(inventory.get("files"), list), "expected the verified distribution SPDX inventory")
+    pins = {}
+    for name in programs:
+        rows = [row for row in inventory["files"] if isinstance(row, dict) and row.get("fileName") == f"bin/{name}"]
+        require(len(rows) == 1 and isinstance(rows[0].get("checksums"), list),
+                f"expected one SPDX file entry for {name}")
+        values = [value.get("checksumValue") for value in rows[0]["checksums"]
+                  if isinstance(value, dict) and value.get("algorithm") == "SHA256"]
+        require(len(values) == 1 and isinstance(values[0], str) and re.fullmatch(r"[a-f0-9]{64}", values[0]),
+                f"expected one SHA-256 for {name} in the verified inventory")
+        pins[name] = values[0]
+    return pins
+
+
+def private_store_inventory(root):
+    """Record relative paths, modes and file content without following links."""
+    entries = {}
+    objects = set()
+
+    def visit(path):
+        info = path.lstat()
+        relative = path.relative_to(root).as_posix()
+        require(info.st_uid == os.geteuid(), "restore store has a foreign owner")
+        objects.add((info.st_dev, info.st_ino))
+        mode = stat.S_IMODE(info.st_mode)
+        if stat.S_ISDIR(info.st_mode):
+            entries[relative] = ("directory", mode)
+            for child in sorted(path.iterdir()):
+                visit(child)
+        elif stat.S_ISREG(info.st_mode):
+            with path.open("rb") as stream:
+                digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            entries[relative] = ("file", mode, info.st_size, digest)
+        else:
+            raise RuntimeError("restore store contains a link or a special file")
+
+    info = root.lstat()
+    require(stat.S_ISDIR(info.st_mode) and not info.st_mode & 0o077,
+            "restore store root must be a private directory")
+    visit(root)
+    return entries, objects
+
+
+def cold_copy_store(source, destination, expected, original_objects):
+    require(private_store_inventory(source)[0] == expected, "cold copy source changed")
+    # A copy never resolves links or reuses destination files. The inventories
+    # also establish that the copied files do not alias the withheld originals.
+    shutil.copytree(source, destination, symlinks=True)
+    entries, objects = private_store_inventory(destination)
+    require(entries == expected and objects.isdisjoint(original_objects),
+            "cold copy differs from its filesystem inventory")
+    return objects
 
 
 def free_ports(count):
@@ -249,16 +308,26 @@ class Lab:
         probe = runpy.run_path(str(Path(__file__).with_name("check-supervised-gateway.py")))
         preview = self.root / "preview.json"
         fixture = (args.pending_lima_home, args.pending_gateway_bin)
-        result = probe["check"](*fixture, text_only=True, projected_sha="preview", preview_export=str(preview))
+        programs = None
+        if args.packaged_sbom is not None:
+            inventory = args.packaged_sbom.read_bytes()
+            programs = (self.factory, recovery_program_pins(inventory, probe["RECOVERY_PROGRAMS"]))
+        result = probe["check"](*fixture, text_only=True, projected_sha="preview",
+                                preview_export=str(preview), recovery_programs=programs)
         projection = result["results"][0]["projected_request"]["reviewed_semantic_sha256"]
         self.prepare(args)
         self.start_temporal()
         self.cli("operator", "namespace", "create", "--namespace", "default", "--retention", "72h")
         result = probe["check"](*fixture, text_only=True, projected_sha=projection, delivery_check=True,
-                                paired_delivery="separate", installed=True, postgres=self)
+                                paired_delivery="separate", installed=True, postgres=self, recovery_programs=programs)
         require(result["synthetic_only"] and result["delivery"]["installed_ownership"], "expected one installed synthetic pair")
-        return {"versions": {"server": SERVER, "cli": CLI, "postgres": POSTGRES},
-                "installed_pending_review": result["delivery"]["physical_pending_recovery"]}
+        receipt = {"versions": {"server": SERVER, "cli": CLI, "postgres": POSTGRES},
+                   "installed_pending_review": result["delivery"]["physical_pending_recovery"]}
+        if programs is not None:
+            receipt["spdx_sha256"] = hashlib.sha256(inventory).hexdigest()
+            receipt["packaged_program_sha256"] = result["packaged_program_sha256"]
+            receipt["installed_program_sha256"] = result["installed_program_sha256"]
+        return receipt
 
     def recover_pending(self, primary, peer, read_pool):
         flows = (primary, peer)
@@ -275,9 +344,10 @@ class Lab:
             flow.stop_poller()
         histories = [self.parent_history(ref) for ref in (*parents, *children)]
         ledger = read_pool()
-        journal = self.worker_receipts(primary)
+        journal = self.worker_receipts(primary, peer)
         require(len(ledger["reservations"]) == 2 and len(journal) == 4, "expected two preserved reservations and four worker receipts")
         self.snapshot("pending-with-completed-peer")
+        stores = self.back_up_pending_stores(flows)
 
         self.restore("before-paired-admissions")
         before = [self.parent_history(ref) for ref in parents]
@@ -289,7 +359,7 @@ class Lab:
                     "older copy did not report an original child missing")
         require(set(self.processes) == {"postgres", "temporal"} and
                 before == [self.parent_history(ref) for ref in parents] and
-                ledger == read_pool() and journal == self.worker_receipts(primary),
+                ledger == read_pool() and journal == self.worker_receipts(primary, peer),
                 "older-copy refusal started effects or changed the retained records")
 
         self.restore("pending-with-completed-peer")
@@ -298,9 +368,11 @@ class Lab:
                 "restored installed histories differ before polling")
         checkpoint = self.root / "pending-peer-checkpoint.json"
         checkpoint.write_text(json.dumps(saved[1]))
-        peer_result = self.run(peer.bin, "restore-check", *peer.args, "--checkpoint", checkpoint,
-                               "--candidate-root", peer.work / "candidates")
-        require(json.loads(peer_result.stdout) == saved[1], "completed peer did not pass cold bundle readback")
+        cold_stores = self.restore_pending_stores(stores, peer, saved[1], checkpoint)
+        require(set(self.processes) == {"postgres", "temporal"} and
+                histories == [self.parent_history(ref) for ref in (*parents, *children)] and
+                ledger == read_pool() and journal == self.worker_receipts(primary, peer),
+                "cold store recovery changed history, spend or worker receipts before polling")
         for flow in flows:
             flow.start_poller()
         for flow, expected in zip(flows, saved):
@@ -311,13 +383,84 @@ class Lab:
                        note="Synthetic negative check after PostgreSQL restart.",
                        foreign_receipt=saved[1]["delivery"]["receipt"])
         require(primary.invoke("status") == saved[0], "foreign review moved the recovered pending run")
-        require(ledger == read_pool() and journal == self.worker_receipts(primary),
+        require(ledger == read_pool() and journal == self.worker_receipts(primary, peer),
                 "reattachment changed launch receipts or reservations")
-        return parents, children, saved, histories, ledger, journal
+        return parents, children, saved, histories, ledger, journal, cold_stores
+
+    def back_up_pending_stores(self, flows):
+        require(not self.processes, "stop PostgreSQL and Temporal before copying pending delivery stores")
+        require(all(flow.poller.poll() is not None for flow in flows), "stop both delivery pollers before copying stores")
+        stores = {}
+        for label, flow in zip(TARGETS, flows, strict=True):
+            work = flow.work.resolve(strict=True)
+            config = json.loads(flow.config.read_bytes())
+            enrollment = json.loads(flow.enrollment.read_bytes())
+            require(Path(config["candidate_root"]) == flow.work / "candidates" and
+                    Path(enrollment["evidence_root"]) == flow.evidence and
+                    flow.evidence.is_relative_to(work / "targets"), "delivery stores must use their generated fixture paths")
+            for kind, path in (("evidence", flow.evidence), ("candidates", work / "candidates")):
+                require(path == path.resolve(strict=True) and all(
+                    not path.is_relative_to(other) and not other.is_relative_to(path)
+                    for other, *_ in stores.values()), "delivery stores must be separate canonical paths")
+                backup = self.root / f"backup-{label}-{kind}"
+                entries, objects = private_store_inventory(path)
+                require(any(entry[0] == "file" for entry in entries.values()), f"empty {label} {kind} store")
+                backup_objects = cold_copy_store(path, backup, entries, objects)
+                stores[label, kind] = (path, backup, entries, objects | backup_objects)
+        for (label, kind), (path, *_) in stores.items():
+            path.rename(self.root / f"withheld-{label}-{kind}")
+        return stores
+
+    def restore_pending_stores(self, stores, peer, expected, checkpoint):
+        for path, backup, entries, objects in stores.values():
+            cold_copy_store(backup, path, entries, objects)
+
+        def inspect():
+            return self.run(peer.bin, "restore-check", *peer.args, "--checkpoint", checkpoint,
+                            "--candidate-root", stores["b", "candidates"][0], check=False)
+
+        review = expected["delivery"]["receipt"]["review_input"]
+        missing = {}
+        for kind, artifact, code, message in (
+            ("evidence", expected["artifact"], "evidence_lost", "open admitted evidence directory"),
+            ("candidates", review["bundle"], "unknown", "cannot open stored snapshot"),
+        ):
+            path, backup, entries, objects = stores["b", kind]
+            artifact_path = Path(artifact["relative_path"])
+            recorded = entries.get(artifact_path.as_posix())
+            require(recorded and recorded[0] == "file" and recorded[2:] == (artifact["size"], artifact["sha256"]),
+                    f"peer's admitted {kind} artifact is absent from the checked backup")
+            relative = artifact_path.parent
+            require(relative != Path("."), "cannot withhold the entire installed store for an artifact probe")
+            target = path / relative
+            _, withheld = private_store_inventory(target)
+            target.rename(self.root / f"withheld-restored-peer-{kind}")
+            denied = inspect()
+            require(denied.returncode == 1 and not denied.stdout and
+                    json.loads(denied.stderr) == {"code": code, "message": message},
+                    f"cold peer readback did not refuse the missing {kind} artifact")
+            missing[kind] = code
+            source = backup / relative
+            snapshot, _ = private_store_inventory(source)
+            cold_copy_store(source, target, snapshot, objects | withheld)
+
+        result = inspect()
+        require(result.returncode == 0 and json.loads(result.stdout) == expected,
+                "completed peer did not pass cold bundle readback from reconstructed stores")
+        manifests = {}
+        for (label, kind), (path, _, entries, objects) in stores.items():
+            restored, restored_objects = private_store_inventory(path)
+            require(restored == entries and restored_objects.isdisjoint(objects),
+                    f"cold readback changed restored {label} {kind}")
+            manifests[f"{label}_{kind}"] = hashlib.sha256(json.dumps(entries, sort_keys=True).encode()).hexdigest()
+        return {"inventory_sha256": manifests, "peer_missing_evidence": missing["evidence"],
+                "peer_missing_candidate_snapshot": missing["candidates"]}
 
     @staticmethod
-    def worker_receipts(flow):
-        root = Path(flow.cfg["state_root"])
+    def worker_receipts(primary, peer):
+        root = Path(primary.cfg["state_root"])
+        require(root == Path(peer.cfg["state_root"]), "expected the enrolled pair to share one worker journal")
+        scopes = {json.dumps(flow.admitted["scope"], sort_keys=True): [] for flow in (primary, peer)}
         receipts = {}
         for path in root.glob("*/receipt.json"):
             body = path.read_bytes()
@@ -325,7 +468,14 @@ class Lab:
             require(not receipt["lease_occupied"] and receipt["observation"]["stop_proof"] ==
                     {"unit_absent": True, "cgroup_absent": True, "start_fenced": True},
                     "pending-review checkpoint has an unconfirmed worker stop")
+            scope = json.dumps(receipt["ref"]["scope"], sort_keys=True)
+            require(scope in scopes, "worker journal contains a receipt outside the two enrolled scopes")
+            scopes[scope].append(receipt["ref"]["run"])
             receipts[path.parent.name] = hashlib.sha256(body).hexdigest()
+        for flow in (primary, peer):
+            scope = json.dumps(flow.admitted["scope"], sort_keys=True)
+            require(scopes[scope] == [flow.admitted["run"]] * 2,
+                    "worker journal must contain two stopped launches for each exact admitted run")
         return receipts
 
     @staticmethod
@@ -335,7 +485,7 @@ class Lab:
                 event.get("eventType", "").lower().replace("_", "")]
 
     def confirm_pending(self, primary, peer, read_pool, checkpoint):
-        parents, children, saved, histories, ledger, journal = checkpoint
+        parents, children, saved, histories, ledger, journal, cold_stores = checkpoint
         finished = primary.invoke("status")
         require(finished["state"] == "SUCCEEDED" and finished["run"] == children[0] and
                 finished["delivery"]["receipt"]["review_input"] == saved[0]["delivery"]["receipt"]["review_input"],
@@ -354,13 +504,14 @@ class Lab:
         handoff = json.loads(base64.b64decode(args, validate=True)) if isinstance(args, str) else args
         require(handoff["call"] == finished["delivery"]["call"] and handoff["action"] == "start",
                 "resumed activity did not execute the exact approved handoff")
-        require(ledger == read_pool() and journal == self.worker_receipts(primary),
+        require(ledger == read_pool() and journal == self.worker_receipts(primary, peer),
                 "continuation changed a worker receipt or a reservation")
         return {"parent_runs": parents, "child_runs": children, "pending_before_stop": "WAITING_DECISION",
                 "pending_child_resumed": finished["run"], "completed_peer_unchanged": True,
                 "pollers_during_cold_readback": 0, "older_copy_temporal_children_not_found": True,
                 "older_copy_pollers_not_started": True, "retained_reservations": len(ledger["reservations"]),
                 "retained_worker_receipts": len(journal), "additional_activity_calls": ["handoff", "write-evidence"],
+                "cold_stores": cold_stores,
                 "resumed_bundle_sha256": finished["delivery"]["receipt"]["review_input"]["bundle"]["sha256"]}
 
     def rehearsal(self, args):
@@ -510,7 +661,14 @@ def main():
     modes.add_argument("--delivery-seed", type=Path, help="run the completed-delivery drill with the compiled integration test")
     modes.add_argument("--pending-lima-home", type=Path, help="run the installed pending-review drill with this disposable Lima home")
     parser.add_argument("--pending-gateway-bin", type=Path, help="pinned macOS Agentgateway binary for pending review")
+    parser.add_argument("--packaged-sbom", type=Path, metavar="FILE",
+                        help="take the four pending-review executables from --factory-bin and match their bytes "
+                             "to this previously verified SPDX inventory")
     args = parser.parse_args()
+    if args.packaged_sbom and not args.pending_lima_home:
+        parser.error("--packaged-sbom requires the pending-review drill")
+    if args.pending_lima_home and not __debug__:
+        parser.error("the pending-review drill requires Python assertions enabled")
     if bool(args.pending_lima_home) != bool(args.pending_gateway_bin):
         parser.error("pending review requires both guest and gateway paths")
     if platform.system() != "Darwin" or platform.machine() != "arm64" or os.geteuid() == 0:

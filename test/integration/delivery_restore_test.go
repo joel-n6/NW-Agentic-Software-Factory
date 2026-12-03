@@ -39,10 +39,11 @@ func coldDeliveryRestore(t *testing.T, clarify bool) {
 	repo := strings.TrimSpace(string(command(t, ".", "git", "rev-parse", "--show-toplevel")))
 	binary := filepath.Join(work, "factory")
 	command(t, repo, "go", "build", "-o", binary, "./cmd/factory")
-	port := freePort(t)
+	ports := chooseTemporalFixturePorts(t)
+	port := ports.grpc
 	address := net.JoinHostPort("127.0.0.1", port)
 	server := func() *process {
-		return start(t, ctx, repo, filepath.Join(repo, "scripts", "start-temporal.sh"), filepath.Join(work, "temporal"), port)
+		return startTemporal(t, ctx, repo, filepath.Join(work, "temporal"), ports)
 	}
 	first := server()
 	c := dial(t, ctx, address)

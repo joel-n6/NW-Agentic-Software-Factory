@@ -38,9 +38,10 @@ func TestDraftFeedbackCLI(t *testing.T) {
 	}
 	controlCLI := filepath.Join(work, "factory")
 	command(t, repo, "go", "build", "-o", controlCLI, "./cmd/factory")
-	port := freePort(t)
+	ports := chooseTemporalFixturePorts(t)
+	port := ports.grpc
 	addr := net.JoinHostPort("127.0.0.1", port)
-	start(t, ctx, repo, filepath.Join(repo, "scripts", "start-temporal.sh"), filepath.Join(work, "temporal"), port)
+	startTemporal(t, ctx, repo, filepath.Join(work, "temporal"), ports)
 	temporal := dial(t, ctx, addr)
 	command(t, work, "temporal", "--disable-config-env", "--disable-config-file", "--address", addr,
 		"operator", "namespace", "update", "--namespace", namespace, "--retention", contracts.MinRetention.String())
