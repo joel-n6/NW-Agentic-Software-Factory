@@ -84,8 +84,8 @@ The output records the expected identities, actual matched check status and
 observed completion time when confirmed. It contains no evidence about push
 or pull-request execution safety, required approvals, or publisher authority.
 Live Actions policy inspection, required environment approvals, draft writes,
-and review feedback remain in F09. Read-only reconciliation is available below.
-
+and effective protected human review remain in F09. Read-only reconciliation
+is available below.
 
 
 ## Inspect check feedback after a verified handoff
@@ -117,6 +117,38 @@ action. Use GitHub to confirm any actual pending approval. [Check statuses](http
 These observations leave the successful handoff and its evidence intact.
 The allowed next action is inspection only. Publication, rerunning checks,
 and requesting changes after a draft each need separate authority.
+
+### Read the draft's review feedback
+
+Add `--reviews` to `draft-feedback` to include `observation.reviews` when the
+draft and both branch tips still match the reviewed target after the read.
+The observer reads
+the public review list twice within the same 15-second window. Each list can
+span four pages of 50 reviews, and the whole command makes at most 18
+anonymous GETs. Unavailable, changing, or incomplete review data returns
+`unconfirmed` with no exact review entries. CI and review remain independent
+observations. A full page without a recognized continuation also leaves the
+inventory unconfirmed.
+
+`exact` gives the GitHub review ID, reviewer account ID, state, submission
+time, and reviewed commit for each reported exact comment or disposition.
+The observer excludes pending reviews and GitHub Bot accounts. For each
+GitHub User account, the newest submitted approval, changes request, or
+dismissal replaces its earlier dispositions. A dismissal suppresses earlier
+dispositions. A comment does not supersede them. Tied latest timestamps
+from the same account leave the review state unconfirmed. A disposition for a
+different commit contributes no exact approval or changes request, even when
+the pull request number is the same. The receipt omits review text and links
+supplied by the response.
+
+An exact changes request points to `inspect_review_changes` when the check
+passes. Exact approvals and requests from different accounts together point
+to `inspect_conflicting_reviews`. An observed approval is a record from the
+public list. Reviewer eligibility, code-owner or team requirements, resolved
+conversations, and effective protected merge status require a separate
+inspection in GitHub. GitHub account type does not prove human control.
+[List reviews for a pull request](https://docs.github.com/en/rest/pulls/reviews#list-reviews-for-a-pull-request)
+· [Required reviews on protected branches](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches#require-pull-request-reviews-before-merging)
 
 ## Preflight before creating a branch or draft
 
@@ -173,9 +205,139 @@ transport bounds and cannot authorize either write.
 · [Organization runner groups](https://docs.github.com/en/rest/actions/self-hosted-runner-groups)
 · [Git references](https://docs.github.com/en/rest/git/refs#list-matching-references)
 
+## Prepare the two disposable Actions targets
+
+The [fixture workflow](../examples/github-draft-fixture/factory-fixture.yml)
+is for two independently enrolled disposable public repositories. In each
+repository, use the reviewed file as the sole `.github/workflows/factory-fixture.yml`
+entry on the protected `main` branch before enrolling the base. Under the
+fixture, pushes to `factory-fixture/**` produce `Factory fixture push`, and
+open, synchronize and reopen events for pull requests to `main` produce
+`Factory fixture draft`. The single job selects its name from the event type,
+so a branch push cannot supply the PR check. When the owner marks the same
+revision ready for review, the existing PR check remains the event signal.
+Its conclusion shows that a workflow ran. Candidate correctness comes from
+the independent verifier and owner review.
+
+The workflow runs a literal command on the standard `ubuntu-24.04` GitHub-hosted
+runner. It requests no token permissions and does not check out a repository,
+call an action or a reusable workflow, read secrets, access an environment,
+or use candidate-controlled input in the shell. No fixture workflow runs on
+the factory repository. [Workflow syntax and permissions](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax)
+· [Actions event behavior](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows)
+
+### Verify the local handoff before either write
+
+Use the operator-reviewed factory checkout for the inspection script and
+template. Start with an exact, successful delivery checkout checkpoint and
+the previously enrolled target. Compare `base` and `head` in this receipt
+with the reviewed `base_sha` and `head_sha` in the same repository's
+`draft-preflight` target. That preflight also checks its current remote
+base and candidate branch. Use a fresh private directory for each repository.
+
+```sh
+(
+  set -eu
+  state=$(mktemp -d)
+  factory restore-check --enrollment "$enrollment" --receipt "$receipt" \
+    --manifest "$manifest" --checkpoint "$checkpoint" \
+    --candidate-root "$candidate_root" > "$state/handoff.json"
+
+  review='.delivery.receipt.review_input'
+  base=$(jq -er "$review.base_revision" "$state/handoff.json")
+  head=$(jq -er "$review.candidate_revision" "$state/handoff.json")
+  bundle_path=$(jq -er "$review.bundle.relative_path" "$state/handoff.json")
+  digest=$(jq -er "$review.bundle.sha256" "$state/handoff.json")
+  cp "$candidate_root/$bundle_path" "$state/candidate.bundle"
+  hash_line=$(shasum -a 256 "$state/candidate.bundle")
+  test "${hash_line%% *}" = "$digest"
+  git clone --quiet --bare --template= -- "$state/candidate.bundle" "$state/objects.git"
+  python3 -I scripts/check-github-draft-workflow.py --repository "$state/objects.git" \
+    --base "$base" --head "$head"
+)
+```
+
+The offline check reads both exact commit trees, including the directory modes
+and the only workflow's path, mode and bytes. It refuses changed, added,
+absent, aliased or nonregular workflow entries. It returns `fixture_workflow_bytes_match`,
+the base and candidate tree IDs, and the approved file digest. It never calls
+GitHub and supplies neither effective configuration evidence nor write authority.
+Both repositories may use the same supported Git object format. The
+[fixture tests](../tests/test_github_draft_workflow.py) use both SHA-1 and
+SHA-256 bundles for coverage. They also exercise changed runner, permissions,
+secret, checkout and trigger settings, and invalid tree layouts.
+
+Check both targets' effective settings and inheritance with the repository
+owner before dispatch. Confirm Actions is enabled, defaults are read-only,
+Actions cannot approve PRs, no self-hosted runner or runner group is eligible,
+and no added or centrally imposed automation, service hook or deployment can
+execute candidate code or receive disposable writes. Review repository,
+organization and inherited secret and environment access. Confirm the
+publisher's scoped App permissions, absent bypass, and an independently
+protected base. Keep any setting that cannot be independently confirmed
+unqualified. On the protected branch, pin the PR check name to the observed
+GitHub Actions App ID, keep it unique across workflows, and retain the
+separate human approval rule. A similarly named check or a matching App ID
+alone cannot establish a specific workflow or event. [Protected checks and expected sources](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches)
+
+### Read the two actual workflow receipts
+
+After a push or PR has run, use `factory draft-workflow` to verify which
+Actions run, attempt, job and check supplied the result. Read the workflow ID
+from its GitHub Actions API record. Record the run ID and attempt for the event
+you expect. Use the same enrollment and exact candidate branch and SHA you
+reviewed for publication. For the PR event, include its numeric PR ID and
+number, both repository IDs, base and head in the target.
+
+Create a local workflow-run JSON file for each event. For example, a PR record
+for the disposable fixture has the following shape. Replace the example IDs
+with the values from your target repository.
+
+```json
+{
+  "workflow_id": "123456",
+  "workflow_path": ".github/workflows/factory-fixture.yml",
+  "event": "pull_request",
+  "run_id": "234567",
+  "run_attempt": 1,
+  "runner_label": "ubuntu-24.04"
+}
+```
+
+In the push record set `event` to `push` and supply the branch run's ID and
+attempt. In the two target files set `check_name` to `Factory fixture push`
+and `Factory fixture draft` respectively. Pin the expected GitHub Actions App
+ID in both. Run the two observations separately.
+
+```sh
+factory draft-workflow --enrollment "$enrollment" --target "$push_target" \
+  --workflow-run "$push_run" > push-receipt.json
+factory draft-workflow --enrollment "$enrollment" --target "$draft_target" \
+  --workflow-run "$pr_run" > pr-receipt.json
+```
+
+Check the `state` in each receipt. Only `success` means that the workflow,
+the selected job and its check all succeeded. The command also returns receipts
+for pending, failed and inconclusive observations. The factory reads the
+run from the public GitHub API, selects the uniquely named job in the specified
+attempt, verifies its check and producer, and confirms the run again. A PR event
+also needs an exact PR association. A check attributed to a generated merge
+commit needs independent confirmation of that SHA from the matching open PR.
+Missing evidence, a superseded attempt or a different check producer prevents
+success. A skipped job is inconclusive even when the overall workflow passed.
+
+These receipts record GitHub's reported event, job and runner metadata at
+readback. Use `draft-observe` to check the current draft and refs. Keep the
+separate base-and-candidate workflow inspection, runner eligibility review,
+independent candidate verification and protected human approval.
+[Workflow runs](https://docs.github.com/en/rest/actions/workflow-runs)
+· [Jobs in an exact run attempt](https://docs.github.com/en/rest/actions/workflow-jobs#list-jobs-for-a-workflow-run-attempt)
+· [GitHub check runs](https://docs.github.com/en/rest/checks/runs)
+
 ## Read back a previously requested draft
 
-Use `factory draft-reconcile` only to look up an already requested draft.
+Use `factory draft-reconcile` when the outcome of a branch push or draft
+request is uncertain, even if the publisher stopped between the two steps.
 Before any dispatch, retain the independently reviewed intent and record the
 SHA-256 of its file bytes. The intent wraps the same `target` described above,
 with both draft IDs omitted. It supplies `schema_version: 1`, the App bot's
@@ -209,12 +371,36 @@ factory draft-reconcile --enrollment "$enrollment" --intent "$reviewed_intent" \
   --draft-number "$returned_pr_number" --draft-id "$returned_pr_id"
 ```
 
-The command performs at most six anonymous GETs under the same HTTPS limits.
 Both paths return the same `intent_binding_sha256`. An exact open draft
-reports `draft_observed`. The
-`observed_draft` field contains IDs read back from GitHub after a complete
-match. The output omits the remote body and marker. Anonymous visibility
-limits the readback to public data, including after the original deadline.
+reports `draft_observed`. The `observed_draft` field contains IDs read back
+from GitHub after a complete match. An exact match takes five anonymous GETs
+with retained IDs or six with head discovery. The output omits the remote
+body and marker. Anonymous visibility limits the readback to public data,
+including after the original deadline.
+
+### When the branch is visible and the draft is uncertain
+
+After a lost response, read `state` and `reason` first. A complete PR list
+can return zero or multiple entries, or a numbered PR can return 404. In
+those cases `branch_observation` reports the base and head independently.
+The factory reads each exact ref and confirms the repository's numeric ID
+and full name again before returning either observation.
+
+| Ref state | What GitHub returned |
+| --- | --- |
+| `matches_intent` | The named branch pointed to the approved commit. The receipt includes its SHA. |
+| `differs_from_intent` | The named branch pointed to a different commit. The receipt includes the observed SHA. |
+| `not_observed` | The exact ref returned 404. Whether the branch ever existed remains unknown. |
+| `unconfirmed` | Access, transport, or ref identity prevented a reliable reading. See the ref's `reason`. |
+
+For example, `no_draft_observed` with a head that `matches_intent` means
+the PR list was empty and a later ref read found the candidate on the branch.
+Keep the original intent pending and inspect the publication records before
+deciding what happened. Different refs can move between reads. If the final
+repository check fails, the receipt reports the repository failure and omits
+both ref observations. An incomplete PR inventory also leaves the branch
+observations unset. The longest path uses seven GETs within the same
+15-second window when a discovered PR disappears on the final read.
 
 The bot author, editable body marker and current refs correlate the draft
 as observed. The readback cannot establish the installation or credential,
@@ -223,10 +409,7 @@ cannot establish dispatch or clear an uncertain write for retry.
 [GitHub list, get and update pull requests](https://docs.github.com/en/rest/pulls/pulls?apiVersion=2026-03-10)
 
 For a future live qualification, enroll two disposable targets and verify the
-App installation on each. Restrict each short-lived installation token to the
-single selected repository ID and the minimum permissions for its effect. A
-branch push uses Contents write and a draft creation uses Pull requests write.
-Keep the App out of ruleset bypass lists. Independently verify the effective
-push and PR workflows and runner, token, secret and required-check policies
-before either write. Ordinary anonymous readback requires no App credential or
-organization administration. [GitHub installation access tokens](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/authenticating-as-a-github-app-installation#generating-an-installation-access-token)
+App installation on each. Independently verify the effective push and PR
+workflows and runner, token, secret and required-check policies before either
+write. Ordinary anonymous readback requires no App credential or organization
+administration. [GitHub App setup and scope check](github-app-setup.md)

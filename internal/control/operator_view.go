@@ -42,15 +42,11 @@ func (c *Controller) OperatorWork(ctx context.Context, r contracts.EnrollmentRec
 		}
 		item := operatorWork(m, current, c.now(), funded)
 		if current.State == "WAITING_DECISION" && current.Delivery != nil && current.Delivery.Receipt != nil {
-			var deadline time.Time
-			stage := current.Delivery.Receipt
-			value, err := c.client.QueryWorkflow(ctx, current.Run.WorkflowID, current.Run.RunID,
-				workflows.DeliveryDecisionDeadlineQuery, stage.CallSHA256, stage.EvidenceSHA256)
-			if err != nil || value.Get(&deadline) != nil || deadline.IsZero() || deadline.After(c.enrollment.ExpiresAt) {
+			deadline := c.decisionDeadline(ctx, current.Run, *current.Delivery.Receipt)
+			if deadline.IsZero() {
 				item.Reason = "the current owner decision window could not be confirmed"
 				item.PermittedNextActions = []string{}
 			} else {
-				deadline = deadline.UTC()
 				item.Deadline = &deadline
 				if !c.now().Before(deadline) {
 					item.Reason = "the owner decision window expired"
@@ -67,6 +63,18 @@ func (c *Controller) OperatorWork(ctx context.Context, r contracts.EnrollmentRec
 		return contracts.OperatorWorkPage{}, contracts.Reject(contracts.CodeConflict, "admission page is not ordered and bounded")
 	}
 	return page, nil
+}
+
+// decisionDeadline returns zero when the exact review decision is unavailable,
+// was recorded, or is outside the enrollment window.
+func (c *Controller) decisionDeadline(ctx context.Context, run contracts.RunRef, stage contracts.DeliveryStageResult) time.Time {
+	value, err := c.client.QueryWorkflow(ctx, run.WorkflowID, run.RunID,
+		workflows.DeliveryDecisionDeadlineQuery, stage.CallSHA256, stage.EvidenceSHA256)
+	var deadline time.Time
+	if err != nil || value.Get(&deadline) != nil || deadline.IsZero() || deadline.After(c.enrollment.ExpiresAt) {
+		return time.Time{}
+	}
+	return deadline.UTC()
 }
 
 func operatorWork(m contracts.Manifest, a contracts.Admission, now time.Time, funded bool) contracts.OperatorWork {
@@ -171,5 +179,9 @@ func projectDeliveryWork(w *contracts.OperatorWork, d *contracts.DeliveryProgres
 		w.PermittedNextActions = []string{"reconcile"}
 	case "SUCCEEDED":
 		w.State, w.Reason = "handed-off", "Temporal recorded the reviewed handoff. Use evidence or restore-check to verify retained artifacts."
+	}
+	if d.Receipt != nil && d.Receipt.FailureReason == contracts.PythonStdoutLimit &&
+		(d.State == "WAITING_DECISION" || d.State == "FAILED" && d.Call.Attempt == 2) {
+		w.Reason = "candidate stdout exceeded the 256-byte limit"
 	}
 }
