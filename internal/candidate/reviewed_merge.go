@@ -3,6 +3,7 @@ package candidate
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -35,10 +36,18 @@ type ReviewedMergeProof struct {
 // VerifyReviewedMerge links a reviewed Git bundle to the exact objects of an
 // independently observed merge. It writes only within a private temporary
 // directory. GitHub authorization and artifact provenance are separate checks.
-func VerifyReviewedMerge(ctx context.Context, input ReviewedMerge) (ReviewedMergeProof, error) {
+func VerifyReviewedMerge(ctx context.Context, input ReviewedMerge) (_ ReviewedMergeProof, resultErr error) {
 	ctx, stop := context.WithTimeout(ctx, workspaceTimeout)
 	defer stop()
 	ctx = context.WithValue(ctx, installedGitKey{}, installedGitOptions{cancelProcessGroup: true})
+	defer func() {
+		switch {
+		case errors.Is(resultErr, context.Canceled):
+			resultErr = contracts.WithCause(contracts.CodeCanceled, "reviewed merge verification was canceled", resultErr)
+		case errors.Is(resultErr, context.DeadlineExceeded):
+			resultErr = contracts.WithCause(contracts.CodeExpired, "reviewed merge verification deadline elapsed", resultErr)
+		}
+	}()
 	if !filepath.IsAbs(input.Bundle) || !contracts.IsDigest(input.BundleSHA256) ||
 		!objectID(input.Base) || !objectID(input.Candidate) || !objectID(input.Merge) ||
 		input.Base == input.Candidate || input.Base == input.Merge || input.Candidate == input.Merge {

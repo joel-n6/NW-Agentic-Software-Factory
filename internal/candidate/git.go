@@ -253,7 +253,11 @@ func runGitConfigured(ctx context.Context, directory string, stdin io.Reader, st
 		"GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG_SYSTEM=" + os.DevNull, "GIT_CONFIG_NOSYSTEM=1",
 		"GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0", "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL="}
 	cmd.Env = append(cmd.Env, env...)
-	return cmd.Run()
+	err := cmd.Run()
+	if err != nil && options.cancelProcessGroup && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
 }
 
 func cancelGitProcessGroup(cmd *exec.Cmd) {
