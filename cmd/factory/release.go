@@ -1,0 +1,72 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/control"
+)
+
+func releaseCommand(ctx context.Context, args []string, help io.Writer) (control.ReleaseGeneration, error) {
+	var result control.ReleaseGeneration
+	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" {
+		fmt.Fprintln(help, "Usage: factory release <status|activate|rollback> [options]")
+		return result, flag.ErrHelp
+	}
+	operation := args[0]
+	flags := flag.NewFlagSet(operation, flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	flags.Usage = func() {}
+	var root string
+	var change control.ReleaseSwitch
+	flags.StringVar(&root, "root", "", "Canonical private installation root")
+	switch operation {
+	case "status":
+	case "activate":
+		flags.StringVar(&change.FactoryPath, "factory", "", "Absolute factory executable from the verified release")
+		flags.StringVar(&change.FactoryDPath, "factoryd", "", "Absolute factoryd executable from the verified release")
+		flags.StringVar(&change.FactorySHA256, "factory-sha256", "", "Verified SHA-256 of factory")
+		flags.StringVar(&change.FactoryDSHA256, "factoryd-sha256", "", "Verified SHA-256 of factoryd")
+	case "rollback":
+		flags.StringVar(&change.RollbackGenerationSHA256, "to-generation", "", "Previously activated generation in this installation")
+	default:
+		return result, contracts.Reject(contracts.CodeInvalid, "unknown release operation")
+	}
+	if operation != "status" {
+		flags.StringVar(&change.ExpectedGenerationSHA256, "expect-generation", "", "Expected current generation SHA-256")
+	}
+	if err := flags.Parse(args[1:]); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			flags.SetOutput(help)
+			fmt.Fprintf(help, "Usage: factory release %s [options]\n", operation)
+			flags.PrintDefaults()
+			return result, err
+		}
+		return result, contracts.Reject(contracts.CodeInvalid, err.Error())
+	}
+	if flags.NArg() != 0 || root == "" || (operation != "status" && !contracts.IsDigest(change.ExpectedGenerationSHA256)) ||
+		(operation == "activate" && (change.FactoryPath == "" || change.FactoryDPath == "" ||
+			!contracts.IsDigest(change.FactorySHA256) || !contracts.IsDigest(change.FactoryDSHA256))) ||
+		(operation == "rollback" && !contracts.IsDigest(change.RollbackGenerationSHA256)) {
+		return result, contracts.Reject(contracts.CodeInvalid, "supply the required release paths and SHA-256 pins")
+	}
+	installation, release, err := control.PinRunningInstallation(ctx, "factory")
+	if err != nil {
+		return result, err
+	}
+	if operation == "status" {
+		defer release()
+		return control.ReadRelease(ctx, root)
+	}
+	release()
+	// The exclusive switch rechecks the expected generation under its own lock.
+	// The installed caller can supply only the generation it just validated.
+	if installation != nil && (root != installation.Root() || change.ExpectedGenerationSHA256 != installation.GenerationSHA256()) {
+		return result, contracts.Reject(contracts.CodeConflict, "installed release changes require the current generation of this installation")
+	}
+	return control.SwitchRelease(ctx, root, change)
+}

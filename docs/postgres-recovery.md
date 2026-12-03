@@ -28,6 +28,8 @@ Keep the enrollment, receipt, original task manifest, and a separately saved
 successful `factory status` response. Keep the scoped evidence directory and
 managed candidate snapshot store with the recovery inputs. Restart Temporal
 with the recovered state and leave the factory pollers and guests stopped.
+For an installed enrollment, use the recovered installation's `factory`
+launcher after checking its release selection against the recovery checkpoint.
 
 ```sh
 factory restore-check --enrollment "$enrollment" --receipt "$receipt" \
@@ -106,9 +108,10 @@ python3 -I scripts/check-postgres-restore.py \
 
 The drill copies PostgreSQL after both enrollments and before either task.
 It takes another cold copy while A awaits approval for its verified
-candidate and B has completed its handoff. It retains the installation
-registry, worker journals, synthetic reservations, candidate bundles and
-review evidence outside the database.
+candidate and B has completed its handoff. It retains the installation,
+worker journals, synthetic reservations, candidate bundles and review
+evidence outside the database. This drill copies PostgreSQL. The installation
+and other local stores stay at their original paths during the rehearsal.
 
 The pinned Temporal CLI reports both original children missing from the older
 copy. The rehearsal keeps both factory pollers off after that result. On
@@ -138,25 +141,34 @@ Namespace retention does not remove factory files. Choose local evidence and
 backup retention together according to how long a run must remain inspectable.
 [Admission limits and retry behavior](fixture.md#retry-and-recovery-rules)
 
-1. The installation owner pauses new submissions and stops pollers and other
-   writers. Use the [worker recovery procedure](worker-fixture.md) to account
-   for running or uncertain launches. A stopped poller proves only that the
-   poller stopped.
+1. The installation owner pauses new submissions, stops pollers and other
+   writers, and finishes any release transition. Use the
+   [worker recovery procedure](worker-fixture.md) to account for running or
+   uncertain launches. A stopped poller proves only that the poller stopped.
 2. Save the exact status JSON for each run you expect to recover. For an
    installed run waiting for owner approval, retain its original parent and
    child histories as well as the reviewed candidate, approvals already
    recorded, worker stop receipts and spend ledger. The rehearsal above
    covers that wait after confirmed worker stops. Record the installation,
    enrollment and child identities, backup generation, component versions
-   and the checksums needed for comparison. Keep the checkpoint
+   and the checksums needed for comparison. For a generation-aware
+   installation, save the output of
+   `factory release status --root "$installation"` with the checkpoint. It
+   identifies the active generation, its predecessor and both executable
+   digests. Keep the checkpoint
    independently of the backup under the installation owner's access
    control. Local checks can miss a coherent rollback of all copies.
 3. Copy the whole stopped PostgreSQL cluster using the physical procedure
-   exercised above. Retain the matching state from the table below and
-   preserve permissions and configuration paths. Keep provider credentials
-   in their separate custody and backup process.
-4. Restore into an isolated environment. Run the documented `restore-check`
-   against each expected success before starting any factory poller. For the
+   exercised above. The drill uses one database directory. Include all
+   tablespace and WAL locations if the cluster spans directories or disks.
+   Copy the entire matching installation directory as one unit. Preserve
+   file contents, ownership, permissions, configuration paths and symbolic
+   links. Keep provider credentials in their separate custody and backup
+   process. [PostgreSQL physical backup guidance](https://www.postgresql.org/docs/18/backup-file.html)
+4. Restore into an isolated environment with pollers stopped. Check
+   `factory release status --root "$installation"` against the independent
+   checkpoint before resuming a generation-aware installation. Run the
+   documented `restore-check` against each expected success. For the
    tested installed owner wait, verify the exact parent and child histories
    against the independent checkpoint before restarting the original
    pollers. Check the same candidate and its remaining decision window
@@ -169,7 +181,7 @@ backup retention together according to how long a run must remain inspectable.
 
 | Keep with the recovery set | What it lets the owner verify |
 | --- | --- |
-| Installation ID, installed binaries, `writable-ownership.json`, and `writable-ownership.lock` | The same writable owner and enrollment. When restoring the lock witness, preserve its file contents as well as its permissions. |
+| Whole installation directory, including the fixed launchers, the relative `bin/current` link, retained `bin/releases` directories, the `release-generation` marker, `writable-ownership.json`, and `writable-ownership.lock` | The exact active pair and retained rollback lineage, along with the same writable owner and enrollment. Preserve the marker and ownership witness contents and permissions after the installed processes stop. Older flat installations require their original binaries and alias links. [Release selection](fixture.md#switch-the-installed-release) |
 | Original source checkout and pinned base, enrollment config, active receipt and scoped bootstrap intent, and exact task manifest | The identity that Temporal admitted, including its namespace and run. A new checkout or epoch cannot stand in for missing lineage. |
 | Scoped evidence root, including approval and clarification records, plus the managed candidate snapshot store for deliveries | Evidence bytes and the Git bundle that the completed child recorded. A success or `handed-off` status records the decision; independently checking the files establishes availability. |
 | Applicable worker and capacity journals, guest launch evidence, spend ledger and dispatch references | Outstanding execution, slots and spend. The pending-review drill retains these records and checks that verified stop receipts and synthetic reservations stay unchanged. Recovering these stores independently is a separate operation. |
@@ -216,7 +228,8 @@ Two clean checkouts of protected revision
 produced matching binary hashes on macOS arm64 with Go 1.27.4, separate Go
 build caches, and a shared verified module cache. From a clean checkout of
 the revision under review, use the pinned Go distribution and a populated
-module cache. Build outside the checkout.
+module cache. Build outside the checkout. The installation check below
+uses a generation-aware build.
 
 ```sh
 set -eu
@@ -244,16 +257,36 @@ for name in factory factoryd factory-worker factory-beads factory-spend-authz; d
   '
 done
 
-"$out/bin/factory" install --root "$out/installation" --factoryd "$out/bin/factoryd"
-for name in factory factoryd; do
-  cmp "$out/bin/$name" "$out/installation/bin/$name"
-done
+"$out/bin/factory" install --root "$out/installation" --factoryd "$out/bin/factoryd" > "$out/install.json"
+"$out/installation/bin/factory" release status --root "$out/installation" > "$out/installed-release.json"
+python3 - "$out" "$revision" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+output = Path(sys.argv[1])
+install = json.loads((output / "install.json").read_text())
+selected = json.loads((output / "installed-release.json").read_text())
+checksums = {
+    name: digest for digest, name in
+    (line.split() for line in (output / "SHA256SUMS").read_text().splitlines())
+}
+if (
+    selected["installation_id"] != install["installation_id"]
+    or selected["generation_sha256"] != install["generation_sha256"]
+    or selected["revision"] != sys.argv[2]
+    or selected["factory_sha256"] != checksums["factory"]
+    or selected["factoryd_sha256"] != checksums["factoryd"]
+):
+    raise SystemExit("the active installation differs from the verified build")
+PY
 ```
 
 Repeat the build from a second clean checkout of the same revision and compare
 the two `SHA256SUMS` files. The same-revision check precedes installation.
-The installer copies the controller and poller. The Lima supervisor, optional
-Beads intake and optional gateway spend guard remain separate host binaries.
+The installer copies the controller and poller into the selected generation.
+The Lima supervisor, optional Beads intake and optional gateway spend guard
+remain separate host binaries.
 
 The local checksums and embedded Go module metadata describe the payloads
 built here. A distributed release requires a complete SBOM and signed build
