@@ -41,6 +41,7 @@ func TestRepairFeedbackRequiresCurrentPublishedDraft(t *testing.T) {
 		draftChange, checkChange, reviewChange                                                  string
 		corruptFinalDraft, moveBranch, replaceCheckDuringRead                                   bool
 		noPin, wrongApp, wrongCheck, wrongAssertion, noAnnotation, changedAnnotation, botReview bool
+		changeFeedbackDuringReadback                                                            bool
 	}{
 		{name: "generated merge check", wantOK: true},
 		{name: "current human change request", review: true, wantOK: true, noPin: true},
@@ -54,14 +55,16 @@ func TestRepairFeedbackRequiresCurrentPublishedDraft(t *testing.T) {
 		{name: "setup failure is not code feedback", checkChange: "startup_failure"},
 		{name: "superseded check", checkChange: "success"},
 		{name: "check replaced during read", replaceCheckDuringRead: true},
+		{name: "check replaced during draft readback", changeFeedbackDuringReadback: true},
 		{name: "App bot does not match", draftChange: `"user":{"id":102,"type":"Bot"}`},
 		{name: "publisher correlation removed", corruptFinalDraft: true},
 		{name: "head ref moved", moveBranch: true},
 		{name: "review dismissed", review: true, reviewChange: "DISMISSED"},
+		{name: "review dismissed during draft readback", review: true, changeFeedbackDuringReadback: true},
 		{name: "draft moved outside original publication approval", draftChange: `"created_at":"` + expiresAt.Add(time.Second).Format(time.RFC3339) + `"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var reads, mergeChecks, annotationReads, apiCalls atomic.Int32
+			var reads, mergeChecks, annotationReads, apiCalls, repositoryReads atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				apiCalls.Add(1)
 				if r.Method != "GET" || r.Header.Get("Authorization") != "" {
@@ -69,6 +72,7 @@ func TestRepairFeedbackRequiresCurrentPublishedDraft(t *testing.T) {
 				}
 				switch r.URL.Path {
 				case testRepo:
+					repositoryReads.Add(1)
 					fmt.Fprint(w, `{"id":9007199254740993,"full_name":"fixture/example"}`)
 				case testRepo + "/pulls/3":
 					readNumber := reads.Add(1)
@@ -94,6 +98,9 @@ func TestRepairFeedbackRequiresCurrentPublishedDraft(t *testing.T) {
 					state := "CHANGES_REQUESTED"
 					if tc.reviewChange != "" {
 						state = tc.reviewChange
+					}
+					if tc.changeFeedbackDuringReadback && repositoryReads.Load() >= 2 {
+						state = "DISMISSED"
 					}
 					reviewerType := "User"
 					if tc.botReview {
@@ -122,7 +129,8 @@ func TestRepairFeedbackRequiresCurrentPublishedDraft(t *testing.T) {
 					if tc.checkChange != "" {
 						check = strings.Replace(check, `"failure"`, fmt.Sprintf("%q", tc.checkChange), 1)
 					}
-					if tc.replaceCheckDuringRead && checkNumber == 2 {
+					if tc.replaceCheckDuringRead && checkNumber == 2 ||
+						tc.changeFeedbackDuringReadback && repositoryReads.Load() >= 2 {
 						check = strings.Replace(check, `"id":66`, `"id":67`, 1)
 					}
 					fmt.Fprintf(w, `{"total_count":1,"check_runs":[%s]}`, check)
@@ -150,6 +158,9 @@ func TestRepairFeedbackRequiresCurrentPublishedDraft(t *testing.T) {
 			proof, err := observeRepairFeedback(t.Context(), e, intent, ids, kind, 66, pin, approvedAt, expiresAt, "minutes.py", selected, server.Client(), server.URL, func() time.Time { return observedTime })
 			if (tc.noPin && !tc.review || tc.wrongApp) && apiCalls.Load() != 0 {
 				t.Fatalf("repair with absent or forbidden pin performed %d GitHub reads", apiCalls.Load())
+			}
+			if tc.changeFeedbackDuringReadback && repositoryReads.Load() != 2 {
+				t.Fatalf("feedback must be checked across both repository reads, got %d", repositoryReads.Load())
 			}
 			if !tc.wantOK {
 				if err == nil || proof != (contracts.DraftRepairFeedback{}) {
