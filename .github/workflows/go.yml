@@ -45,7 +45,20 @@ jobs:
           tar -xzf "$archive" -C "$tool_dir" temporal
           printf '%s\n' "$tool_dir" >> "$GITHUB_PATH"
       - name: Exercise recovery against Temporal
-        run: make check-integration
+        env:
+          FACTORY_INTEGRATION_EVIDENCE: ${{ runner.temp }}/factory-integration
+        run: |
+          mkdir -m 700 "$FACTORY_INTEGRATION_EVIDENCE"
+          git rev-parse HEAD > "$FACTORY_INTEGRATION_EVIDENCE/checkout"
+          make check-integration
+      - name: Summarize Go integration evidence
+        if: ${{ always() }}
+        continue-on-error: true
+        env:
+          FACTORY_INTEGRATION_EVIDENCE: ${{ runner.temp }}/factory-integration
+          PR_CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
+          CI_CHECK_RUN_ID: ${{ job.check_run_id }}
+        run: python3 -I scripts/go-integration-evidence.py summary "$FACTORY_INTEGRATION_EVIDENCE" >> "$GITHUB_STEP_SUMMARY"
 
   gateway-check:
     name: Model gateway fixture

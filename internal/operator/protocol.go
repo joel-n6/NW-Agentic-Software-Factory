@@ -31,32 +31,35 @@ const (
 	Clarify             = "clarify"
 	Export              = "export"
 	ReviewSource        = "review-source"
+	FailedVerification  = "failed-verification"
 )
 
 // Request targets an existing admitted child. The connection selects the
 // operator and the server selects the enrollment and receipt.
 type Request struct {
-	SchemaVersion  int                              `json:"schema_version"`
-	Operation      string                           `json:"operation"`
-	RunID          string                           `json:"run_id"`
-	Manifest       contracts.Manifest               `json:"manifest"`
-	Review         *contracts.OperatorReview        `json:"review,omitempty"`
-	Clarification  *contracts.OperatorClarification `json:"clarification,omitempty"`
-	EvidenceSHA256 string                           `json:"evidence_sha256,omitempty"`
+	SchemaVersion   int                              `json:"schema_version"`
+	Operation       string                           `json:"operation"`
+	RunID           string                           `json:"run_id"`
+	Manifest        contracts.Manifest               `json:"manifest"`
+	Review          *contracts.OperatorReview        `json:"review,omitempty"`
+	Clarification   *contracts.OperatorClarification `json:"clarification,omitempty"`
+	EvidenceSHA256  string                           `json:"evidence_sha256,omitempty"`
+	RetainedHandoff bool                             `json:"retained_handoff,omitempty"`
 }
 
 func (r Request) Validate() error {
 	if r.SchemaVersion != contracts.Version || len(r.RunID) == 0 || len(r.RunID) > 128 || strings.IndexFunc(r.RunID, func(c rune) bool { return c < 33 || c > 126 }) >= 0 {
 		return contracts.Reject(contracts.CodeInvalid, "operator request requires an exact child run")
 	}
-	if r.Operation != ReviewSource && r.EvidenceSHA256 != "" {
-		return contracts.Reject(contracts.CodeInvalid, "operator evidence digest requires review-source")
+	if (r.Operation != ReviewSource && r.RetainedHandoff) ||
+		(r.Operation != ReviewSource && r.Operation != FailedVerification && r.EvidenceSHA256 != "") {
+		return contracts.Reject(contracts.CodeInvalid, "operator evidence options require the matching read operation")
 	}
 	switch r.Operation {
-	case ReviewSource:
+	case ReviewSource, FailedVerification:
 		if !r.Manifest.DeliverCandidate || r.Review != nil || r.Clarification != nil ||
 			!contracts.IsDigest(r.EvidenceSHA256) {
-			return contracts.Reject(contracts.CodeInvalid, "review source requires candidate delivery and its exact evidence digest")
+			return contracts.Reject(contracts.CodeInvalid, "candidate delivery requires its exact evidence digest")
 		}
 	case Status, Cancel, Reconcile, Export:
 		if r.Review != nil || r.Clarification != nil {
@@ -270,6 +273,18 @@ func Call(ctx context.Context, socket string, action Request) (contracts.Admissi
 		return contracts.Admission{}, contracts.Reject(contracts.CodeUnknown, "operator response did not match the requested child")
 	}
 	return *result.Admission, nil
+}
+
+// CallFailedVerification confirms a rejected stage against the retained verifier receipt.
+func CallFailedVerification(ctx context.Context, socket string, request Request) error {
+	if request.Operation != FailedVerification {
+		return contracts.Reject(contracts.CodeInvalid, "expected a failed verification read")
+	}
+	admission, err := Call(ctx, socket, request)
+	if err != nil {
+		return err
+	}
+	return admission.CheckFailedVerification(request.EvidenceSHA256)
 }
 
 // List returns one bounded, enrollment-local page without selecting a run.

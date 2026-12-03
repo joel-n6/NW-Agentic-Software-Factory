@@ -120,6 +120,36 @@ opens both project sockets with the installed CLI and tests access from a
 second OS account. It uses two synthetic tasks and exits without requesting
 model or tracker credentials.
 
+## Read the reviewer report
+
+Use the enrolled owner socket, task manifest and exact child run ID to get a
+ranked report for a candidate delivery. It identifies the repository scope,
+attempt, base and candidate, and shows failed or unconfirmed required checks
+before passing checks.
+
+```bash
+review_dir="$(mktemp -d)"
+factory operator review-summary --socket "$operator_socket" --manifest "$manifest" \
+  --run-id "$run_id" > "$review_dir/report.json"
+jq '{decision, attempt, base_revision, candidate_revision, checks, diff}' "$review_dir/report.json"
+```
+
+The default report omits source text and private paths. To inspect the actual
+change, add `--include-source` and read `.unified_diff` in the private output.
+The daemon checks the open review window and retained Git objects. For a
+completed handoff it checks the recorded decision, evidence and bundle again.
+A missing bundle leaves the historical handoff recorded and makes the current
+diff unavailable. A rejected verification gets a failed result when the
+factory can prove the check ran. Missing proof is reported as unconfirmed.
+Per-test results are available only from runners that recorded them.
+
+For a factory-generated draft, the PR body links the exact Git comparison and
+the candidate checks. The factory repository's Go workflow also summarizes
+the two integration commands in GitHub Actions. It lists failures, missing
+results and explicit skips before passing counts, identifies the candidate
+and tested checkout, and links the job log for test output and skip reasons.
+The report and links do not grant approval.
+
 ## Review a delivery candidate
 
 Start the enrolled delivery poller with its reviewed `--delivery-config`, `--operator-socket` and `--operator-receipt`. Once the independent verifier passes, inspect the changed file while the delivery awaits clarification or an owner decision. Pin the evidence digest from that child's status. Keep the output in a private directory.
