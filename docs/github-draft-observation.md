@@ -250,30 +250,55 @@ alone cannot establish a specific workflow or event. [Protected checks and expec
 
 ### Read the two actual workflow receipts
 
-For an authorized live qualification, have the owner read the effective
-workflow, then retain each actual run ID and attempt. Use `push` and
-`pull_request` separately. Use the created draft's identity to identify the
-PR run. Never infer a draft signal from a branch run on the same commit.
+After a push or PR has run, use `factory draft-workflow` to verify which
+Actions run, attempt, job and check supplied the result. Read the workflow ID
+from its GitHub Actions API record. Record the run ID and attempt for the event
+you expect. Use the same enrollment and exact candidate branch and SHA you
+reviewed for publication. For the PR event, include its numeric PR ID and
+number, both repository IDs, base and head in the target.
 
-```sh
-gh api "repos/$repo/actions/workflows/factory-fixture.yml"
-gh api --paginate "repos/$repo/actions/workflows/factory-fixture.yml/runs?event=push&per_page=100"
-gh api --paginate "repos/$repo/actions/workflows/factory-fixture.yml/runs?event=pull_request&per_page=100"
-gh api "repos/$repo/actions/runs/$run_id"
-gh api --paginate "repos/$repo/actions/runs/$run_id/attempts/$attempt/jobs?per_page=100"
-gh api "repos/$repo/check-runs/$check_run_id"
+Create a local workflow-run JSON file for each event. For example, a PR record
+for the disposable fixture has the following shape. Replace the example IDs
+with the values from your target repository.
+
+```json
+{
+  "workflow_id": "123456",
+  "workflow_path": ".github/workflows/factory-fixture.yml",
+  "event": "pull_request",
+  "run_id": "234567",
+  "run_attempt": 1,
+  "runner_label": "ubuntu-24.04"
+}
 ```
 
-Check the numeric repository and workflow IDs, event, run ID and attempt,
-head repository, ref and revision, applicable PR identity, and non-skipped
-conclusion. Obtain the check run ID from the selected job's `check_run_url`.
-Verify the job name and runner labels, the check's numeric App ID, and event
-and candidate association. A PR can run on a generated merge commit. Use
-the exact PR association and the [observer](#observe-an-existing-public-github-draft)
-with the reviewed head and base to interpret that result. Keep a missing or
-ambiguous association unresolved. Record push success, draft success,
-approval required and failure separately. The offline check proves none of
-these live observations. [Workflow runs](https://docs.github.com/en/rest/actions/workflow-runs)
+In the push record set `event` to `push` and supply the branch run's ID and
+attempt. In the two target files set `check_name` to `Factory fixture push`
+and `Factory fixture draft` respectively. Pin the expected GitHub Actions App
+ID in both. Run the two observations separately.
+
+```sh
+factory draft-workflow --enrollment "$enrollment" --target "$push_target" \
+  --workflow-run "$push_run" > push-receipt.json
+factory draft-workflow --enrollment "$enrollment" --target "$draft_target" \
+  --workflow-run "$pr_run" > pr-receipt.json
+```
+
+Check the `state` in each receipt. Only `success` means that the workflow,
+the selected job and its check all succeeded. The command also returns receipts
+for pending, failed and inconclusive observations. The factory reads the
+run from the public GitHub API, selects the uniquely named job in the specified
+attempt, verifies its check and producer, and confirms the run again. A PR event
+also needs an exact PR association. A check attributed to a generated merge
+commit needs independent confirmation of that SHA from the matching open PR.
+Missing evidence, a superseded attempt or a different check producer prevents
+success. A skipped job is inconclusive even when the overall workflow passed.
+
+These receipts record GitHub's reported event, job and runner metadata at
+readback. Use `draft-observe` to check the current draft and refs. Keep the
+separate base-and-candidate workflow inspection, runner eligibility review,
+independent candidate verification and protected human approval.
+[Workflow runs](https://docs.github.com/en/rest/actions/workflow-runs)
 · [Jobs in an exact run attempt](https://docs.github.com/en/rest/actions/workflow-jobs#list-jobs-for-a-workflow-run-attempt)
 · [GitHub check runs](https://docs.github.com/en/rest/checks/runs)
 
