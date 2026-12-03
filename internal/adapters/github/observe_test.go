@@ -55,12 +55,14 @@ type testReply struct {
 	body string
 	next bool
 	code int
+	link string
 }
 
 type wireScenario struct {
 	firstPR, finalPR, repo, baseRef, headRef string
 	suiteCount                               int
 	pages                                    []testReply
+	reviews                                  [][]testReply
 }
 
 func simulate(t *testing.T, e contracts.Enrollment, target Target, steps wireScenario, now time.Time) (Observation, error) {
@@ -80,7 +82,7 @@ func simulate(t *testing.T, e contracts.Enrollment, target Target, steps wireSce
 	if steps.headRef == "" {
 		steps.headRef = headSHA
 	}
-	var prs int
+	var prs, reviewReads int
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" ||
 			r.Header.Get("X-GitHub-Api-Version") != "2026-03-10" {
@@ -97,6 +99,29 @@ func simulate(t *testing.T, e contracts.Enrollment, target Target, steps wireSce
 			} else {
 				fmt.Fprint(w, steps.finalPR)
 			}
+		case testRepo + "/pulls/3/reviews":
+			q := r.URL.Query()
+			page, _ := strconv.Atoi(q.Get("page"))
+			if page == 1 {
+				reviewReads++
+			}
+			if q.Get("per_page") != "50" || reviewReads < 1 || reviewReads > len(steps.reviews) ||
+				page < 1 || page > len(steps.reviews[reviewReads-1]) {
+				t.Errorf("unexpected review query: %s", r.URL.RawQuery)
+				http.NotFound(w, r)
+				return
+			}
+			reply := steps.reviews[reviewReads-1][page-1]
+			if reply.link != "" {
+				w.Header().Set("Link", reply.link)
+			} else if reply.next {
+				w.Header().Set("Link", `<https://outside.invalid/untrusted>; rel="next"`)
+			}
+			if reply.code != 0 {
+				w.Header().Set("Location", "https://outside.invalid/untrusted")
+				w.WriteHeader(reply.code)
+			}
+			fmt.Fprint(w, strings.ReplaceAll(reply.body, "DRAFT_ORIGIN", "http://"+r.Host+testRepo+"/pulls/3"))
 		case testRepo + "/commits/" + headSHA + "/check-suites":
 			fmt.Fprintf(w, `{"total_count":%d,"check_suites":[]}`, steps.suiteCount)
 		case testRepo + "/commits/" + headSHA + "/check-runs":
@@ -132,7 +157,7 @@ func simulate(t *testing.T, e contracts.Enrollment, target Target, steps wireSce
 	defer s.Close()
 	client := s.Client()
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return observe(t.Context(), e, target, client, s.URL, func() time.Time { return now })
+	return observeDraft(t.Context(), e, target, client, s.URL, func() time.Time { return now }, steps.reviews != nil)
 }
 
 func checks(total int, list ...string) string {
@@ -228,11 +253,11 @@ func TestObserveRefusesForeignEnrollmentAndUnsupportedForkBeforeRequests(t *test
 	e, plan := inputs(t)
 	foreign := e
 	foreign.Scope.RepositoryID = "other"
-	if _, err := observe(t.Context(), foreign, plan, nil, apiOrigin, time.Now); err == nil {
+	if _, err := observeDraft(t.Context(), foreign, plan, nil, apiOrigin, time.Now, false); err == nil {
 		t.Fatal("foreign enrollment was accepted")
 	}
 	plan.HeadRepositoryID++
-	got, err := observe(t.Context(), e, plan, nil, apiOrigin, time.Now)
+	got, err := observeDraft(t.Context(), e, plan, nil, apiOrigin, time.Now, false)
 	if err != nil || got.State != "unsupported" || got.Reason != "fork_head" || got.APIRequests != 0 {
 		t.Fatalf("unexpected fork result %+v %v", got, err)
 	}
