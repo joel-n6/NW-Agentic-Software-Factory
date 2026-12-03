@@ -88,6 +88,7 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 	var installRoot, installDaemon string
 	var enrollmentFile, receiptFile, manifestFile, checkpointFile, candidateRoot string
 	var contextConfigFile, contextRequestFile, draftTargetFile string
+	var draftReviews bool
 	switch command {
 	case "context":
 		flags.StringVar(&contextConfigFile, "config", "", "Operator-reviewed role, Git pins, source paths, and read grants JSON")
@@ -105,6 +106,7 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 	case "validate", "enroll", "submit", "status", "cancel", "reconcile", "evidence", "restore-check", "draft-feedback":
 		if command == "draft-feedback" {
 			flags.StringVar(&draftTargetFile, "target", "", "Operator-reviewed existing draft and check identity JSON")
+			flags.BoolVar(&draftReviews, "reviews", false, "Also observe public reviews for the verified draft candidate")
 		}
 		if command == "restore-check" || command == "draft-feedback" {
 			flags.StringVar(&checkpointFile, "checkpoint", "", "Saved successful status from an independent recovery record")
@@ -241,7 +243,7 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 		if err != nil || command == "restore-check" {
 			return confirmed, err
 		}
-		return draftFeedback(ctx, enrollment, confirmed, draftTargetFile)
+		return draftFeedback(ctx, enrollment, confirmed, draftTargetFile, draftReviews)
 	case "submit":
 		return controller.Submit(ctx, receipt, manifest)
 	case "status":
