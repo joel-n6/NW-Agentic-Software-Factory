@@ -203,11 +203,44 @@ verify that missing history refuses a replacement.
 | Persistent recovery rehearsal | macOS arm64, Temporal Server and SQL Tool 1.32.2, CLI 1.10.1, PostgreSQL 18.7, and Python 3.11 or later for the drill. It exercises cold physical restore on one host with retained stores, including completed and installed pending-review synthetic delivery. |
 | Isolated native route | The exercised worker uses Lima 2.2.1 with VZ, the digest-pinned Ubuntu 24.04 arm64 guest image, and Codex 0.173.0. The live trial adds Agentgateway 1.8.0 in a separate Linux custodian and uses one reviewed OpenAI task. [Worker fixture](worker-fixture.md) · [Live route](model-gateway-fixture.md#first-live-gateway-result) |
 
-These are reproduction profiles for tested slices. A distributed alpha
-release still requires an exact source revision, artifact checksums,
-dependency inventory, and an end-to-end support statement. Recovery after
+The [signed macOS evaluation candidate](release-candidate-attestations.md)
+records its source, archive checksum, and dependency inventory. The
+[alpha milestone](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/43)
+tracks end-to-end support. Recovery after
 losing all local state, upgrading persisted state, or restoring a running
 or uncertain worker remains separate qualification. [Release practices](engineering.md#dependencies-compatibility-and-releases)
+
+### What the persistent host services cost in the two-repository fixture
+
+Two fresh installations of the signed `9af7270` archive each enrolled two
+projects, started one poller per repository, and completed two deterministic
+tasks. Both runs stopped the services, copied the PostgreSQL directory to a
+backup, restored it to a fresh path, and verified both original task records
+and their evidence with the pollers stopped. The host was a 10-core Apple M4
+with 16 GiB of RAM on macOS 27.2.1. The measurements used the persistent
+recovery versions above and locally cached, digest-verified tool archives.
+
+| Wall-clock observation | First installation | Second installation |
+| --- | ---: | ---: |
+| Install the packaged CLI and daemon into an empty root | 0.55 s | 0.33 s |
+| Stage cached Temporal tools, initialize PostgreSQL and set up both schemas | 2.53 s | 2.57 s |
+| Start Temporal and wait for cluster health | 0.91 s | 1.07 s |
+| Create the namespace, prepare two repositories and enroll both | 0.83 s | 1.05 s |
+| Start both pollers, submit two tasks and observe both completions | 11.03 s | 11.17 s |
+| Copy the stopped PostgreSQL directory to backup | 0.36 s | 0.35 s |
+| Copy from backup, start both services and verify both original tasks | 1.01 s | 1.03 s |
+
+At approximately 3, 6 and 9 seconds after task completion, the sum of process
+resident sizes was 414.1–414.5 MiB in the first run and 497.4–497.6 MiB in
+the second. The samples included Temporal Server, PostgreSQL and its children,
+and the two factory pollers. Summing RSS can count shared pages more than once.
+The stopped PostgreSQL directory occupied 74.8 and 74.7 MiB respectively,
+as reported by `du -sk`.
+
+These observations cover the host control services with two completed tasks.
+Downloads, Lima guests, model inference and active human setup time were outside
+the measurement. A larger history or an off-host restore needs its own measurement.
+[Signed build and two-project install](https://github.com/joel-n6/NW-Agentic-Software-Factory/actions/runs/47027277796/attempts/1)
 
 ### Rebuild and verify the local bootstrap
 
