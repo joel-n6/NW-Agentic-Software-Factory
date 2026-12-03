@@ -31,6 +31,7 @@ gateway_fixture = runpy.run_path(str(REPO / "scripts/check-model-gateway.py"))
 native_fixture = runpy.run_path(str(REPO / "internal/adapters/lima/native.py"))
 profile_fixture = runpy.run_path(str(REPO / "scripts/check-native-profile-fixture.py"))
 distribution_tools = runpy.run_path(str(REPO / "scripts/build-distribution.py"))
+distribution_sbom = runpy.run_path(str(REPO / "scripts/build-distribution-sbom.py"))
 
 
 def require(condition, detail=None):
@@ -82,16 +83,14 @@ def stage_verified_distribution(work, archive, expected_digest, *, source=REPO):
     digest = distribution_tools["digest"]
     require(digest(snapshot) == expected_digest, "distribution archive checksum differs")
     programs = distribution_tools["PROGRAMS"]
-    binary_paths = {"bin/" + name for name in programs}
-    selected = binary_paths | {"REVISION", "SHA256SUMS"}
-    digests = {}
+    selected = {"REVISION", "SHA256SUMS"}
     with tarfile.open(snapshot, "r:gz") as payload:
         members = {}
         for member in payload:
             if member.name in selected:
                 require(member.isfile() and member.name not in members, "unexpected or repeated distribution member")
                 members[member.name] = member
-        require(members.keys() == selected, "distribution is missing its revision, checksums, or executables")
+        require(members.keys() == selected, "distribution is missing its revision or checksums")
         with payload.extractfile(members["REVISION"]) as record:
             expected_revision = (revision + "\n").encode()
             require(record.read(len(expected_revision) + 1) == expected_revision,
@@ -103,16 +102,18 @@ def stage_verified_distribution(work, archive, expected_digest, *, source=REPO):
                 require(sep and re.fullmatch(r"[0-9a-f]{64}", checksum) and name not in expected,
                         "invalid or repeated payload checksum")
                 expected[name] = checksum
-        for name in programs:
-            member = members["bin/" + name]
-            require(member.mode & 0o100, f"distribution program {name} is not executable")
-            target = work / name
-            with payload.extractfile(member) as content, target.open("xb") as output:
-                shutil.copyfileobj(content, output)
-            digests[name] = digest(target)
-            require(digests[name] == expected.get(member.name), f"distribution program checksum differs for {name}")
-        for name in programs:
-            (work / name).chmod(0o700)
+    staged = work / "distribution-programs"
+    staged.mkdir(mode=0o700)
+    files = distribution_sbom["stage_binaries"](snapshot, staged)
+    require(files.keys() == {"bin/" + name for name in programs}, "distribution program allowlists differ")
+    digests = {}
+    for name in programs:
+        path = "bin/" + name
+        digests[name] = files[path]
+        require(digests[name] == expected.get(path), f"distribution program checksum differs for {name}")
+    for name in programs:
+        target = (staged / "bin" / name).rename(work / name)
+        target.chmod(0o700)
     return {"source_revision": revision, "archive_sha256": expected_digest, "program_sha256": digests}
 
 
