@@ -279,7 +279,8 @@ these live observations. [Workflow runs](https://docs.github.com/en/rest/actions
 
 ## Read back a previously requested draft
 
-Use `factory draft-reconcile` only to look up an already requested draft.
+Use `factory draft-reconcile` when the outcome of a branch push or draft
+request is uncertain, even if the publisher stopped between the two steps.
 Before any dispatch, retain the independently reviewed intent and record the
 SHA-256 of its file bytes. The intent wraps the same `target` described above,
 with both draft IDs omitted. It supplies `schema_version: 1`, the App bot's
@@ -313,12 +314,36 @@ factory draft-reconcile --enrollment "$enrollment" --intent "$reviewed_intent" \
   --draft-number "$returned_pr_number" --draft-id "$returned_pr_id"
 ```
 
-The command performs at most six anonymous GETs under the same HTTPS limits.
 Both paths return the same `intent_binding_sha256`. An exact open draft
-reports `draft_observed`. The
-`observed_draft` field contains IDs read back from GitHub after a complete
-match. The output omits the remote body and marker. Anonymous visibility
-limits the readback to public data, including after the original deadline.
+reports `draft_observed`. The `observed_draft` field contains IDs read back
+from GitHub after a complete match. An exact match takes five anonymous GETs
+with retained IDs or six with head discovery. The output omits the remote
+body and marker. Anonymous visibility limits the readback to public data,
+including after the original deadline.
+
+### When the branch is visible and the draft is uncertain
+
+After a lost response, read `state` and `reason` first. A complete PR list
+can return zero or multiple entries, or a numbered PR can return 404. In
+those cases `branch_observation` reports the base and head independently.
+The factory reads each exact ref and confirms the repository's numeric ID
+and full name again before returning either observation.
+
+| Ref state | What GitHub returned |
+| --- | --- |
+| `matches_intent` | The named branch pointed to the approved commit. The receipt includes its SHA. |
+| `differs_from_intent` | The named branch pointed to a different commit. The receipt includes the observed SHA. |
+| `not_observed` | The exact ref returned 404. Whether the branch ever existed remains unknown. |
+| `unconfirmed` | Access, transport, or ref identity prevented a reliable reading. See the ref's `reason`. |
+
+For example, `no_draft_observed` with a head that `matches_intent` means
+the PR list was empty and a later ref read found the candidate on the branch.
+Keep the original intent pending and inspect the publication records before
+deciding what happened. Different refs can move between reads. If the final
+repository check fails, the receipt reports the repository failure and omits
+both ref observations. An incomplete PR inventory also leaves the branch
+observations unset. The longest path uses seven GETs within the same
+15-second window when a discovered PR disappears on the final read.
 
 The bot author, editable body marker and current refs correlate the draft
 as observed. The readback cannot establish the installation or credential,
