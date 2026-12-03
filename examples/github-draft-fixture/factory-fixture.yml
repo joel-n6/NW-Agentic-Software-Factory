@@ -1,0 +1,20 @@
+name: Factory draft fixture
+
+on:
+  push:
+    branches: ['factory-fixture/**']
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+
+permissions: {}
+
+jobs:
+  signal:
+    name: ${{ github.event_name == 'pull_request' && 'Factory fixture draft' || 'Factory fixture push' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Emit fixed event signal
+        shell: bash
+        run: printf '%s\n' 'Disposable factory workflow ran'
