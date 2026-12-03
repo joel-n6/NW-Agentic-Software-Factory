@@ -1,9 +1,13 @@
 package contracts
 
 import (
+	"errors"
 	"strings"
 	"time"
 )
+
+// ErrDeliveryHandoffComplete identifies a verified terminal decision conflict.
+var ErrDeliveryHandoffComplete = errors.New("delivery handoff is already complete")
 
 const (
 	DeliveryAttemptID   = "delivery-1"
