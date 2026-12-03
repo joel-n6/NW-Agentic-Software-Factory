@@ -122,9 +122,23 @@ model or tracker credentials.
 
 ## Review a delivery candidate
 
-Start the enrolled delivery poller with its reviewed `--delivery-config`, `--operator-socket` and `--operator-receipt`. Read the exact child through `factory operator status`. The review input identifies the base, candidate, approved file, observed behavioral check and the bundle digest. Restore that bundle independently and inspect its diff before recording findings.
+Start the enrolled delivery poller with its reviewed `--delivery-config`, `--operator-socket` and `--operator-receipt`. Once the independent verifier passes, inspect the changed file while the delivery awaits clarification or an owner decision. Pin the evidence digest from that child's status. Keep the output in a private directory.
 
-Save the following shape as a private review file. Copy the values identifying the run, candidate and evidence from the same status response. Choose a fresh decision ID for each distinct decision.
+```sh
+review_dir="$(mktemp -d)"
+factory operator status --socket "$operator_socket" --manifest "$manifest" \
+  --run-id "$run_id" > "$review_dir/status.json"
+evidence="$(jq -er '.delivery.receipt.evidence_sha256' "$review_dir/status.json")"
+factory operator review-source --socket "$operator_socket" --manifest "$manifest" \
+  --run-id "$run_id" --evidence-sha256 "$evidence" > "$review_dir/source.json"
+jq -j '.before' "$review_dir/source.json" > "$review_dir/before"
+jq -j '.after'  "$review_dir/source.json" > "$review_dir/after"
+diff -u "$review_dir/before" "$review_dir/after"
+```
+
+The daemon restores the retained Git bundle into a fresh object database and reads the file from the base and candidate commits. Before returning either file, it checks that the same evidence is still pending and the review window is open. The result includes both file contents, their hashes, and the original review input identifying the candidate, verification and bundle. Give an independent reviewer the private result and retain control of the owner socket. A stale digest, a closed review window or a damaged bundle returns an error. You can also [inspect the Git objects independently](delivery-fixture.md#inspect-the-candidate-and-decide).
+
+After inspecting the change, save the following shape as a private review file. Use the run, manifest digest, candidate revision and evidence digest from the review you inspected. Choose a fresh decision ID for each distinct decision.
 
 ```json
 {
