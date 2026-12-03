@@ -2,6 +2,8 @@ package candidate
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -77,6 +79,11 @@ func TestInspectReviewSourceUsesRetainedBundle(t *testing.T) {
 				if before != "" || after != "" {
 					t.Fatal("failed inspection returned source")
 				}
+				err = WithReviewedCandidate(ctx, root, e, ref, view, func(context.Context, string, string) error {
+					t.Fatal("consumer received an unverified bundle")
+					return nil
+				})
+				assertCode(t, err, code)
 			}
 			p := prepare(ref)
 			scope := ProposalScope{SchemaVersion: contracts.Version, Launch: ref, EnrollmentSHA256: p.Binding.EnrollmentSHA256,
@@ -141,6 +148,33 @@ func TestInspectReviewSourceUsesRetainedBundle(t *testing.T) {
 			if err != nil || before != string(base) || after != string(text) {
 				t.Fatalf("exact reviewed source unavailable: %v", err)
 			}
+			var restored string
+			done := errors.New("consumer finished")
+			err = WithReviewedCandidate(ctx, root, enrollment, ref, view, func(_ context.Context, dir, objectFormat string) error {
+				if objectFormat != format || run(dir, "rev-parse", "--is-bare-repository") != "true" ||
+					run(dir, "rev-parse", view.CandidateRevision+"^{tree}") != view.Tree {
+					t.Fatal("consumer did not receive the exact restored bare Git repository")
+				}
+				restored = dir
+				return done
+			})
+			if !errors.Is(err, done) || restored == "" {
+				t.Fatalf("verified candidate consumer did not run: %v", err)
+			}
+			if _, err := os.Stat(restored); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("verification left the temporary object directory behind: %v", err)
+			}
+			t.Run("installed publication ignores shell Git lookup", func(t *testing.T) {
+				t.Setenv("PATH", t.TempDir())
+				called := false
+				err := WithReviewedCandidate(t.Context(), root, enrollment, ref, view, func(context.Context, string, string) error {
+					called = true
+					return nil
+				})
+				if err != nil || !called {
+					t.Fatalf("installed Git could not restore the bundle independently of PATH: %v", err)
+				}
+			})
 			for _, alter := range []func(*contracts.DeliveryReviewInput){
 				func(input *contracts.DeliveryReviewInput) { input.Tree = input.BaseRevision },
 				func(input *contracts.DeliveryReviewInput) { input.BlobSHA256 = contracts.SHA256(base) },

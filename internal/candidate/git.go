@@ -193,12 +193,20 @@ func runGit(ctx context.Context, directory string, stdin io.Reader, stdout io.Wr
 	return runGitConfigured(ctx, directory, stdin, stdout, nil, args...)
 }
 
+// An installed publisher restores the same object database it will send.
+// Use the trusted host Git for those reads as well as the network transfer.
+type installedGitKey struct{}
+
 func runGitConfigured(ctx context.Context, directory string, stdin io.Reader, stdout io.Writer, env []string, args ...string) error {
 	command := append([]string{"--no-replace-objects", "--literal-pathspecs",
 		"-c", "core.hooksPath=" + os.DevNull, "-c", "core.fsmonitor=false", "-c", "maintenance.auto=false"}, args...)
-	cmd := exec.CommandContext(ctx, "git", command...)
+	binary, path := "git", os.Getenv("PATH")
+	if installed, _ := ctx.Value(installedGitKey{}).(bool); installed {
+		binary, path = "/usr/bin/git", "/usr/bin:/bin"
+	}
+	cmd := exec.CommandContext(ctx, binary, command...)
 	cmd.Dir, cmd.Stdin, cmd.Stdout, cmd.WaitDelay = directory, stdin, stdout, time.Second
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "LC_ALL=C",
+	cmd.Env = []string{"PATH=" + path, "LC_ALL=C",
 		"GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG_SYSTEM=" + os.DevNull, "GIT_CONFIG_NOSYSTEM=1",
 		"GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0", "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL="}
 	cmd.Env = append(cmd.Env, env...)

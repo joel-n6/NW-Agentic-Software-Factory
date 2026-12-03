@@ -91,7 +91,7 @@ def allowed_imports(package):
     if package == GITHUB or package.startswith(f"{GITHUB}/"):
         return CONTRACT_IMPORTS | {
             CONTRACTS, "context", "encoding/base64", "encoding/json/jsontext", "encoding/json/v2",
-            "io", "net/http", "strconv",
+            "io", "net/http", "os", "os/exec", "path/filepath", "strconv", "syscall",
         }
     if package == BEADS or package.startswith(f"{BEADS}/"):
         return BEADS_IMPORTS

@@ -22,7 +22,7 @@ internal/
   candidate/              Trusted local checkout preparation, fixture import, and revision readback
   adapters/lima/          Pinned guest transport and systemd lifecycle evidence
   adapters/beads/         Qualified read-only task-source inspection
-  adapters/github/        GitHub observations and scoped draft creation for staged fixtures
+  adapters/github/        Public GitHub observations, create-only Git push and draft creation
   activities/             Typed evidence and supervised process operations
   profiles/               Compiles pinned Codex settings and scoped skill files
   context/                Pinned role/skill resolution and cited Git retrieval

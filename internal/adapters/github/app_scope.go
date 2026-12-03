@@ -134,6 +134,7 @@ func withAppScope(ctx context.Context, e contracts.Enrollment, t Target, p AppIn
 	if remaining <= 0 {
 		return out, contracts.Reject(contracts.CodeExpired, "App scope verification deadline expired while reading credentials")
 	}
+	dispatchContext := ctx
 	ctx, cancel := context.WithTimeout(ctx, min(timeout, remaining))
 	defer cancel()
 	requests := appScopeHTTP{client: client, origin: origin, version: version}
@@ -270,7 +271,15 @@ func withAppScope(ctx context.Context, e contracts.Enrollment, t Target, p AppIn
 	}
 	out.State, out.Reason = "verified", "app_scope_verified_and_revoked"
 	if execute != nil {
-		if err := execute(ctx, &requests, minted.Token, expiry); err != nil {
+		effectContext := ctx
+		if effect == "push" {
+			// Scope verification has its own deadline. The branch dispatcher
+			// still needs a fresh ref check and a bounded Git command.
+			var stop context.CancelFunc
+			effectContext, stop = context.WithTimeout(dispatchContext, t.Deadline.Sub(now()))
+			defer stop()
+		}
+		if err := execute(effectContext, &requests, minted.Token, expiry); err != nil {
 			return out, err
 		}
 	}

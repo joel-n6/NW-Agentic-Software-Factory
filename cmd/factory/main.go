@@ -30,10 +30,15 @@ func main() {
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
-		fmt.Fprintln(stdout, "Usage: factory <install|release|fixture|context|profile|candidate|delivery|operator|draft-preflight|draft-observe|draft-workflow|draft-reconcile|draft-feedback|draft-app-check|draft-create|doctor|validate|enroll|submit|status|cancel|reconcile|evidence|restore-check> [options]")
+		fmt.Fprintln(stdout, "Usage: factory <install|release|fixture|context|profile|candidate|delivery|operator|draft-preflight|draft-observe|draft-workflow|draft-reconcile|draft-feedback|draft-app-check|branch-create|branch-reconcile|draft-create|doctor|validate|enroll|submit|status|cancel|reconcile|evidence|restore-check> [options]")
 		return 0
 	}
-	ctx, cancel := context.WithTimeout(ctx, commandTimeout)
+	limit := commandTimeout
+	if args[0] == "branch-create" {
+		// The push covers local bundle restoration, Git transfer and readback.
+		limit = 90 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 
 	result, err := execute(ctx, args, stdout)
@@ -76,11 +81,11 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 		return candidateCommand(ctx, args[1:], help)
 	}
 	switch command {
-	case "draft-create":
-		return draftCreateCommand(ctx, args[1:], help, os.Stdin, installation)
+	case "draft-create", "branch-create":
+		return createPublicationCommand(ctx, command, args[1:], help, os.Stdin, installation)
 	case "draft-app-check":
 		return draftAppCommand(ctx, args[1:], help, os.Stdin)
-	case "draft-observe", "draft-preflight", "draft-workflow", "draft-reconcile":
+	case "draft-observe", "draft-preflight", "draft-workflow", "draft-reconcile", "branch-reconcile":
 		return draftCommand(ctx, command, args[1:], help)
 	}
 	if command == "delivery" {

@@ -1,8 +1,8 @@
 # ADR-0016: Reserve a draft creation attempt in installation state
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-03
-Decision authority: Pending maintainer review
+Decision authority: Joel Nelson, maintainer, accepted the staged draft reservation by merging [PR #90](https://github.com/joel-n6/NW-Agentic-Software-Factory/pull/90) on 2026-12-03.
 
 ## Context
 
