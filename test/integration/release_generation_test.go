@@ -48,7 +48,7 @@ func TestInstalledReleaseGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 	repo := strings.TrimSpace(string(command(t, ".", "git", "rev-parse", "--show-toplevel")))
-	first, second := buildFixtureReleases(t, repo, work)
+	first, second := buildFixtureReleases(t, ctx, repo, work)
 	installation := filepath.Join(work, "installation")
 	if err := os.Mkdir(installation, 0o700); err != nil {
 		t.Fatal(err)
@@ -262,7 +262,7 @@ func TestInstalledReleaseGeneration(t *testing.T) {
 		initial.Generation, upgraded.Generation, reverted.Generation)
 }
 
-func buildFixtureReleases(t *testing.T, repo, work string) (releaseBuild, releaseBuild) {
+func buildFixtureReleases(t *testing.T, ctx context.Context, repo, work string) (releaseBuild, releaseBuild) {
 	t.Helper()
 	source := filepath.Join(work, "source")
 	if err := os.Mkdir(source, 0o700); err != nil {
@@ -311,7 +311,12 @@ func buildFixtureReleases(t *testing.T, repo, work string) (releaseBuild, releas
 		if err := os.Mkdir(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		command(t, source, "go", "build", "-trimpath", "-buildvcs=true", "-o", dir, "./cmd/factory", "./cmd/factoryd")
+		// A cold compilation can take longer than an individual CLI operation.
+		// Both builds share the deadline of the complete upgrade and rollback test.
+		output, err := invoke(ctx, source, "go", "build", "-trimpath", "-buildvcs=true", "-o", dir, "./cmd/factory", "./cmd/factoryd")
+		if err != nil {
+			t.Fatalf("build fixture release %s: %v: %s", label, err, output)
+		}
 		factory, daemon := filepath.Join(dir, "factory"), filepath.Join(dir, "factoryd")
 		for _, path := range []string{factory, daemon} {
 			info, err := buildinfo.ReadFile(path)
