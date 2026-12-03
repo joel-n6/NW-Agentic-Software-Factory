@@ -10,6 +10,7 @@ contains no matched manual run or prospective timing.
 | Live factory run, public `percent.py` clamp | One reviewed model dispatch produced a candidate that passed independent checks. The owner separately approved that exact candidate through the authenticated socket. Temporal recorded the first-attempt handoff with zero repairs, and a fresh restore reproduced its reviewed Git bundle. | Elapsed task time and active operator time are unknown. Reported usage was 96 input and 21 output tokens, with zero cached input and reasoning tokens. The durable pre-dispatch hold was $4.617680 and remained reserved pending reconciliation. The list-price estimate was $0.000402. Actual billed cost is unknown. [Live receipt](model-gateway-fixture.md#first-live-gateway-result) |
 | Credential-free delivery exercise | The verifier rejected the first synthetic proposal. One owner-authorized repair passed and yielded a verified bundle. | No paid model dispatch. Comparable task and operator times were not measured. [Delivery fixture](delivery-fixture.md#reproduce-failure-repair-and-handoff) |
 | Credential-free gateway fault exercises | Synthetic rejection, outage and interrupted-stream cases exercised dispatch and retained-reservation behavior. These are transport tests with no task outcome. | No paid model dispatch. Comparable time was not measured. [Gateway fixture](model-gateway-fixture.md) |
+| Recorder rehearsal on an already-solved public `minutes.py` task | A signed factory installation handed off a verified Git bundle after one synthetic repair. The clock started before submission and stopped after independent bundle verification and cold readback. The manual arm was unstarted. | 37.64 seconds elapsed, two synthetic dispatches, zero paid requests. Human effort and billed cost were recorded as unknown. This rehearsal is excluded from the comparison. [Signed factory build](https://github.com/joel-n6/NW-Agentic-Software-Factory/actions/runs/47027277796) |
 | Earlier macOS gateway release drill | Seatbelt rejected the exact public-IP rules. The tested external route moved to a separate Linux gateway guest. | Blocked before a paid task run. No comparable time. [External transport release](model-gateway-fixture.md#prepare-a-future-external-transport-release) |
 | Independent direct-provider route | Qualification remains open. No comparable task run is recorded. | Usage, billed spend and time unavailable. [Direct route qualification](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/29) |
 | Manually operated single-agent comparator | No prospective comparator was run. The independent reviewer verified the factory candidate. | Acceptance, rework, usage, spend and time are unknown. |
@@ -77,3 +78,71 @@ handoff violations. Report a failure of any condition, or an inconclusive
 result if evidence cannot resolve it. Publish both arms even if the factory
 underperforms. The current comparison stays open until eligible tasks and
 both measured arms are available.
+
+## Record a comparison
+
+Use the research scripts from a checkout of the factory. One directory holds the assignments, clock records, and evidence for both arms. Keep it outside the repositories being compared. Use the same directory when collecting each session so the report can show which assignments never started.
+
+Freeze the task, checks, comparison rules and planned arm order before revealing the task. For the first task, set `disposable_repo` to its pinned checkout and `frozen_manifest` to the file describing those frozen inputs. The example assigns one task to both arms.
+
+```sh
+umask 077
+study=$(mktemp -d)
+base=$(git -C "$disposable_repo" rev-parse --verify 'HEAD^{commit}')
+python3 - "$study" "$base" "$frozen_manifest" <<'PY'
+import hashlib
+import json
+from pathlib import Path
+import sys
+
+directory, base, manifest = sys.argv[1:]
+task = {
+    "id": "sample",
+    "base_revision": base,
+    "manifest_sha256": hashlib.sha256(Path(manifest).read_bytes()).hexdigest(),
+    "first_arm": "manual",
+}
+(Path(directory) / "study.json").write_text(json.dumps({"version": 1, "tasks": [task]}) + "\n")
+PY
+```
+
+List every assigned task before opening the first clock. Each clock binds to the exact bytes of `study.json`. Run the clock on an awake host and use a separate terminal for the work itself. Run the recorder with the assigned task ID and arm.
+
+```sh
+python3 scripts/comparison_clock.py record "$study" sample manual
+```
+
+Enter `start` when the operator receives the task. Mark work as it happens with `begin PERSON ACTIVITY` and `end PERSON ACTIVITY`. For example, `begin p1 review` and `end p1 review` record a review interval for one person. Use the same pseudonym for their prompting, review and repair work in that arm. The report counts concurrent activities by one person once and adds the time contributed by separate people. Time spent waiting for a model contributes to elapsed time.
+
+At the endpoint, enter `finish accepted complete` if the handoff was accepted and all human intervals were recorded. An observed failure can end with `finish failed complete`. Use `unknown` instead of `complete` when someone’s time was missed or a scripted rehearsal had no human observer. Other terminal outcomes are `abandoned`, `budget_exhausted`, and `unresolved`. Enter `blocked` for an assigned run that could not start. An interrupted recorder leaves its observations available for inspection. Keep that record. A fresh attempt requires its own preregistered assignment.
+
+Collect the other arm with the same command and `factory` as the final argument. Independently verify each accepted candidate and handoff using the frozen checks. Keep a verification receipt and a handoff receipt that identify the exact candidate and bundle. Each receipt can contain up to 64 KiB. Store a larger Git bundle separately and include its digest in the handoff receipt. Copy their bytes into the study under `sample.manual.verification` and `sample.manual.handoff` for this example. Add their SHA-256 values and any measured accounting in `sample.manual.observations.json`. Use the corresponding arm name for each run.
+
+```sh
+python3 - "$study" <<'PY'
+import hashlib
+import json
+from pathlib import Path
+import sys
+
+directory = Path(sys.argv[1])
+def digest(name):
+    return hashlib.sha256((directory / name).read_bytes()).hexdigest()
+
+observed = {
+    "study_sha256": digest("study.json"),
+    "task": "sample",
+    "arm": "manual",
+    "verification_sha256": digest("sample.manual.verification"),
+    "handoff_sha256": digest("sample.manual.handoff"),
+}
+(directory / "sample.manual.observations.json").write_text(json.dumps(observed) + "\n")
+PY
+python3 scripts/comparison_report.py "$study"
+```
+
+The report checks the two receipt digests for each claimed acceptance. The independent reviewer establishes what the receipt proves. Keep the original task, model and harness identities, check results, run IDs, and provider usage records with the study. Optional numeric observations are `dispatches`, `repairs`, `input_tokens`, `output_tokens`, `billed_microusd`, `estimated_microusd`, and `reserved_microusd`. A micro-USD is one millionth of a US dollar. Enter zero only when the source establishes zero. Omit an unknown value. When billing settles, update the observations from the invoice and regenerate the report.
+
+Each task’s pairing status shows whether both arms reached a recorded endpoint. The report flags incomplete pairs, uncertain acceptances and deviations from the planned order. Read elapsed seconds and person-minutes per accepted handoff alongside the per-arm counts.
+
+A timer records the interval between operator declarations. The researcher is responsible for the accuracy of the human intervals and for matching conditions between arms. Use the frozen decision rule to interpret the per-arm results.

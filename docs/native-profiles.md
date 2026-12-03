@@ -1,10 +1,10 @@
-# Prepare a Codex launch profile
+# Prepare a native launch profile
 
 `factory profile` turns a reviewed Git role and selected skills into files that the worker can mount for one launch. It writes a native configuration, role instructions, skill files and a manifest under an operator-owned directory. Compilation runs locally with Git and Go.
 
-The profile selects Codex CLI 0.173.0 for Linux arm64, the pinned executable digest, the OpenAI Responses HTTPS route, API-key authentication, and the requested model `gpt-6.2-sol`. MCP is disabled for this profile. The command records a policy digest supplied by the operator. Policy evaluation and authorization belong to the controller.
+The Codex profile selects Codex CLI 0.173.0 for Linux arm64, the pinned executable digest, the OpenAI Responses HTTPS route, API-key authentication, and the requested model `gpt-6.2-sol`. MCP is disabled for this profile. The command records a policy digest supplied by the operator. Policy evaluation and authorization belong to the controller.
 
-## Try a disposable profile
+## Try a disposable Codex profile
 
 Run the example in [the context guide](context.md) first. It creates the context configuration and query used below. From the same checkout, run:
 
@@ -115,3 +115,41 @@ LIMA_HOME="$lab/lima" limactl stop factory-f03
 The fixture checks the settings reported by the pinned Codex binary, initiates one turn against a loopback responder, and checks which instructions and skills reach that responder. A separate control exposes a synthetic system configuration to show that the readback detects it. The offline turn uses synthetic authentication. Live provider routes, general candidate execution and controller policy enforcement require separate qualification. [Live route decision](adr/0011-gateway-first-live-qualification.md)
 
 The qualified fixture used Codex CLI 0.173.0 on Linux arm64 and a Git SHA-256 checkout. The masked run observed the expected subject commit, matched every mounted input digest, loaded only `factory-review` and `project-review`, and reported zero hooks and MCP servers. The candidate startup-hook marker stayed absent after the turn. Each JSON receipt records the launch identity, manifest and input digests, effective configuration, subject commit and observed harness version. The control runs without an inference turn.
+
+## Prepare an offline Claude reviewer
+
+A project can select a reviewer role from the factory and one skill from each of two Git repositories. The context config pins both commits. The profile compiler assigns scope-specific command names such as `factory-change-discipline` and `project-change-discipline`, even when the underlying skills share a name. It records the source path and revision, the hash of the staged file, and the hash of its skill body. The body hash trims ASCII spaces, tabs and line feeds at the edges and preserves interior text. This profile supports reviewed, static instructions and a tool-free session.
+
+Run the preparation check from the factory checkout. It creates two disposable projects with different instructions for the same project skill. The output directory must be new. This portion also runs in hosted CI through `make check-profile-rollout`.
+
+```bash
+lab=$(mktemp -d)
+go build -o "$lab/" ./cmd/factory ./cmd/factory-worker
+python3 -I scripts/check-claude-reviewer.py \
+  --factory "$lab/factory" --out "$lab/prepared"
+```
+
+For native execution, prepare the disposable Lima guest on the supported macOS arm64 host and supply the pinned Linux arm64 Claude executable. The worker and the local responder run without a provider key.
+
+```bash
+scripts/worker-lab.sh "$lab/lima"
+scripts/install-lab-claude.sh "$lab/lima" "$claude_linux_arm64"
+python3 -I scripts/check-claude-reviewer.py \
+  --factory "$lab/factory" --worker "$lab/factory-worker" \
+  --lima-home "$lab/lima" --out "$lab/native"
+LIMA_HOME="$lab/lima" limactl stop factory-f03
+```
+
+The script writes each project's profile config, launch request and terminal receipt under its own directory. It enrolls the recipe reported by `factory-worker doctor` using `claude_reviewer` and `native_profile_sha256`. Both `inspect` and a fresh `start` verify the same inputs. To inspect the completed project's request, run the command below with the guest running and the files from the native exercise.
+
+```bash
+"$lab/factory-worker" inspect --config "$lab/native/worker-review.json" \
+  --request "$lab/native/review-b/launch.json" \
+  --profile-config "$lab/native/review-b/profile.json" \
+  --context-request "$lab/native/review-b/context.json" \
+  --profile-root "$lab/native/review-b/profiles"
+```
+
+The worker stages the selected role, settings and skills. The pinned CLI receives each skill as a separate command in the same session. The loopback Messages responder checks the role and the newly expanded skill's alias, directory and complete body on each turn. Separate commands matter because headless Claude Code expands only the first skill in a combined message. [Claude Code skill invocation](https://code.claude.com/docs/en/skills#stack-several-skills-in-one-message)
+
+The drill cancels one project between turns while its peer completes. A fresh worker process must recover each original receipt. The completed Linux arm64 run bound both skill bodies to the project's manifest, reported zero callable tools and MCP servers, and listed three built-in plugins. The receipt counts the two skills invoked. The pinned CLI also lists bundled skills at startup. The two synthetic replies reported 22 input and 8 output tokens in total. Live Anthropic inference, candidate review quality and end-to-end delivery remain open qualifications. [F12 qualification](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/79)

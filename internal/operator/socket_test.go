@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 )
@@ -157,5 +158,57 @@ func TestOperatorRejectsForeignPeerAndUntrustedFields(t *testing.T) {
 		if rec.Code != tc.want {
 			t.Fatalf("got %d, want %d", rec.Code, tc.want)
 		}
+	}
+}
+
+func TestShutdownWaitsForOwnerOperation(t *testing.T) {
+	path := filepath.Join(socketDir(t), "operator.sock")
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	finish, release := context.WithCancel(ctx)
+	defer release()
+	started := make(chan struct{})
+	s, err := Bind(ctx, path, func(_ context.Context, _ uint32, request Request) (contracts.Admission, error) {
+		close(started)
+		<-finish.Done()
+		digest, _ := contracts.Digest(request.Manifest)
+		return contracts.Admission{SchemaVersion: contracts.Version, Scope: request.Manifest.Scope, RequestDigest: digest,
+			Run: contracts.RunRef{WorkflowID: request.Manifest.WorkflowID(), RunID: request.RunID}}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	serving := make(chan error, 1)
+	go func() { serving <- s.Serve() }()
+	called := make(chan error, 1)
+	go func() {
+		manifest := contracts.Manifest{Scope: contracts.Scope{ProjectID: "fixture", RepositoryID: "repo", SourceID: "native"}}
+		_, err := Call(ctx, path, Request{SchemaVersion: contracts.Version, Operation: Status, RunID: "existing-run", Manifest: manifest})
+		called <- err
+	}()
+	select {
+	case <-started:
+	case err := <-called:
+		t.Fatalf("owner callback did not run: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	drained := make(chan error, 1)
+	go func() { drained <- s.Shutdown(ctx) }()
+	if err := <-serving; err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-drained:
+		t.Fatalf("shutdown returned with an active owner callback: %v", err)
+	default:
+	}
+	release()
+	if err := <-called; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-drained; err != nil {
+		t.Fatal(err)
 	}
 }
