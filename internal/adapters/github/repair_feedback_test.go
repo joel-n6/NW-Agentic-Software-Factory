@@ -34,6 +34,8 @@ func TestRepairFeedbackRequiresCurrentPublishedDraft(t *testing.T) {
 		`"head_sha":"`+headSHA+`"`, `"head_sha":"`+newSHA+`"`, 1)
 	mergedCheck = strings.ReplaceAll(mergedCheck, "review / build", dedicated.Name)
 	const checkPath = testRepo + "/commits/" + newSHA + "/check-runs"
+	const mergeCommitPath = testRepo + "/git/commits/" + newSHA
+	const reviewBody = "Inspect the rounding boundary."
 
 	for _, tc := range []struct {
 		name                                                                                    string
@@ -44,9 +46,13 @@ func TestRepairFeedbackRequiresCurrentPublishedDraft(t *testing.T) {
 		changeFeedbackDuringReadback                                                            bool
 		moveBaseDuringFinalFeedback, moveHeadDuringFinalFeedback, closeDraftDuringFinalFeedback bool
 		moveBaseDuringFinalRepositoryRead                                                       bool
+		staleMergeBase, changedReviewBody, missingReviewBody                                    bool
 	}{
 		{name: "generated merge check", wantOK: true},
+		{name: "stable generated merge from an older base", staleMergeBase: true},
 		{name: "current human change request", review: true, wantOK: true, noPin: true},
+		{name: "review body changed without a new review ID", review: true, changedReviewBody: true},
+		{name: "missing review body cannot prove the owner's version", review: true, missingReviewBody: true},
 		{name: "legacy signal has no reviewed code check", noPin: true},
 		{name: "GitHub Actions fixture signal cannot be pinned", wrongApp: true},
 		{name: "another check name is outside authority", wrongCheck: true},
@@ -108,7 +114,7 @@ func TestRepairFeedbackRequiresCurrentPublishedDraft(t *testing.T) {
 					}
 					fmt.Fprint(w, wireRef(target.HeadBranch, sha))
 				case testRepo + "/pulls/3/reviews":
-					reviewReads.Add(1)
+					readNumber := reviewReads.Add(1)
 					state := "CHANGES_REQUESTED"
 					if tc.reviewChange != "" {
 						state = tc.reviewChange
@@ -120,8 +126,22 @@ func TestRepairFeedbackRequiresCurrentPublishedDraft(t *testing.T) {
 					if tc.botReview {
 						reviewerType = "Bot"
 					}
-					fmt.Fprintf(w, `[{"id":66,"state":%q,"commit_id":%q,"submitted_at":%q,"pull_request_url":%q,"user":{"id":73,"type":%q},"body":"external prose"}]`,
-						state, headSHA, observedTime.Add(-time.Second).Format(time.RFC3339), "http://"+r.Host+testRepo+"/pulls/3", reviewerType)
+					body := reviewBody
+					if tc.changedReviewBody && readNumber == 2 {
+						body = "Inspect negative input."
+					}
+					var bodyField string
+					if !tc.missingReviewBody {
+						bodyField = fmt.Sprintf(`,"body":%q`, body)
+					}
+					fmt.Fprintf(w, `[{"id":66,"state":%q,"commit_id":%q,"submitted_at":%q,"pull_request_url":%q,"user":{"id":73,"type":%q}%s}]`,
+						state, headSHA, observedTime.Add(-time.Second).Format(time.RFC3339), "http://"+r.Host+testRepo+"/pulls/3", reviewerType, bodyField)
+				case mergeCommitPath:
+					parent := baseSHA
+					if tc.staleMergeBase {
+						parent = stagedBaseTree
+					}
+					fmt.Fprintf(w, `{"sha":%q,"tree":{"sha":%q},"parents":[{"sha":%q},{"sha":%q}]}`, newSHA, stagedHeadTree, parent, headSHA)
 				case testRepo + "/commits/" + headSHA + "/check-suites", testRepo + "/commits/" + newSHA + "/check-suites":
 					fmt.Fprint(w, `{"total_count":1}`)
 				case testRepo + "/commits/" + headSHA + "/check-runs":
@@ -190,6 +210,10 @@ func TestRepairFeedbackRequiresCurrentPublishedDraft(t *testing.T) {
 			if err != nil || proof.PublicationSHA256 != pin || proof.EvidenceID != "66" || proof.HeadRevision != headSHA || proof.Kind != kind ||
 				!contracts.IsDigest(proof.EvidenceSHA256) {
 				t.Fatalf("exact feedback refused: %+v, %v", proof, err)
+			}
+			if tc.review && proof.ReviewBodySHA256 != contracts.SHA256([]byte(reviewBody)) ||
+				!tc.review && proof.ReviewBodySHA256 != "" {
+				t.Fatalf("unexpected review-body digest: %+v", proof)
 			}
 		})
 	}

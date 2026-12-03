@@ -207,7 +207,7 @@ neither the notes nor their digests.
 
 Use this command when a first-build handoff from the installed public-file fixture has an open draft and the owner has identified a correction within the original task. Its two-build allowance covers the entire task, including any repair done before handoff. The fixed clamp and single-dispatch funded profiles have separate authorizations and cannot use this command.
 
-Inspect the [draft feedback](github-draft-observation.md#inspect-check-feedback-after-a-verified-handoff). For a code check, inspect the failed assertion and affected file from the dedicated CI App. For a review, read the exact current changes request. Write the correction in your own words. The builder receives that instruction and the reviewed file. External review text and job logs stay out of its prompt.
+Inspect the [draft feedback](github-draft-observation.md#inspect-check-feedback-after-a-verified-handoff). For a code check, inspect the failed assertion and affected file from the dedicated CI App. A check on GitHub’s generated test merge must use a commit whose first parent is the enrolled base and whose second parent is the exact draft head. For a review, use `draft-feedback --reviews` and copy the selected change request’s `body_sha256` as `review_body_sha256` in the owner correction. Read that version of the review and write the correction in your own words. The builder receives that instruction and the reviewed file. External review text and job logs stay out of its prompt.
 
 For CI-driven repair, the **original draft publication approval** must include a `repair_code_check` object like the example below. Supply the trusted CI App's numeric ID, the check it produces and the exact assertion title it uses in failure annotations. The controller requires a current failed check and exactly one matching failure annotation on the enrolled file. It rereads both before admitting the repair. The disposable GitHub Actions job only signals that publication triggered a workflow. A draft whose approval omitted the CI pin can still qualify through an exact review requesting changes.
 
@@ -231,6 +231,7 @@ Save these fields in a private JSON file. Copy the handoff digest from the origi
   "pull_request_number": "7",
   "feedback_kind": "changes_requested",
   "feedback_id": "67890",
+  "review_body_sha256": "<selected change request body_sha256>",
   "correction": "Round partial hours up using integer arithmetic so the result stays exact for large inputs."
 }
 ```
@@ -248,4 +249,4 @@ Keep the exact intent, approval and independently recorded checksum from the ori
 
 The authority to start the repair lasts up to five minutes and ends sooner if the enrollment expires. If the daemon stops after saving the owner record but before Temporal accepts it, an identical retry can finish admission inside that window. After expiry, inspect the original enrollment and its durable evidence before further action. Preserve the record during reconciliation. Retrying the same files cannot extend the recorded deadline.
 
-Use the returned `run.run_id` with the original manifest to [prepare a fresh builder attempt](delivery-fixture.md) and approve its grant. Inspect the new verification evidence and use `operator review-source` to review the change from the enrolled base. The review identifies the prior draft as `parent_revision`. Complete the new owner decision before handing off the corrected bundle. The original run ID still retrieves the first handoff. Publishing the successor requires a new approval for each GitHub write.
+Use the returned `run.run_id` with the original manifest to [prepare a fresh builder attempt](delivery-fixture.md) and approve its grant. Inspect the new verification evidence and use `operator review-source` to review the change from the enrolled base. The review identifies the prior draft as `parent_revision`. Complete the new owner decision before handing off the corrected bundle. The original run ID still retrieves the first handoff. To publish the successor, choose a fresh candidate branch and put the verified `parent_revision` in `repair_parent_sha` in both new intents. Obtain a separate approval for each GitHub write.

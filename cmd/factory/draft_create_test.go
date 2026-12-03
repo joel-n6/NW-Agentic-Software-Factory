@@ -116,6 +116,25 @@ func TestDraftApprovalBindsInstalledHandoff(t *testing.T) {
 	if err := valid.Validate(installed, e, receipt, saved, intent); err != nil {
 		t.Fatalf("valid approval refused: %v", err)
 	}
+	parent := strings.Repeat("c", len(base))
+	repaired := saved
+	repaired.DraftRepair = &contracts.DraftRepair{OriginalReview: contracts.DeliveryReviewInput{CandidateRevision: parent}}
+	for _, match := range []struct {
+		handoff  contracts.Admission
+		parent   string
+		accepted bool
+	}{
+		{repaired, parent, true},
+		{repaired, "", false},
+		{repaired, strings.Repeat("d", len(base)), false},
+		{saved, parent, false},
+	} {
+		i := intent
+		i.RepairParentSHA = match.parent
+		if err := valid.Validate(installed, e, receipt, match.handoff, i); (err == nil) != match.accepted {
+			t.Fatalf("unexpected result for parent %q: %v", match.parent, err)
+		}
+	}
 	if !valid.Current(now) || valid.Current(now.Add(-time.Nanosecond)) || valid.Current(valid.ExpiresAt) {
 		t.Fatal("invalid approval window boundaries")
 	}

@@ -319,14 +319,20 @@ func checkDraftRepairPromptRefusal(t *testing.T, ctx context.Context, temporal c
 		AppInstallation: github.AppInstallationTarget{SchemaVersion: contracts.Version, AppID: 1, InstallationID: 2, AccountID: 3},
 		ApprovedAt:      now.Add(-time.Minute), ExpiresAt: now.Add(2 * time.Minute),
 		EffectiveActionsReviewed: true, NoPublisherBypass: true, ExclusiveRefCustody: true})
-	_, err := operator.Call(ctx, socket, operator.Request{SchemaVersion: contracts.Version, Operation: operator.RepairDraft,
+	request := operator.Request{SchemaVersion: contracts.Version, Operation: operator.RepairDraft,
 		RunID: original.Run.RunID, Manifest: m, DraftRepair: &contracts.OperatorDraftRepair{
 			Proposal: contracts.DraftRepairProposal{SchemaVersion: contracts.Version, HandoffEvidenceSHA256: original.Artifact.SHA256,
 				PullRequestID: 80, PullRequestNumber: 2, FeedbackKind: contracts.DraftRepairChangesRequested, FeedbackID: 92,
 				Correction: strings.Repeat("x", contracts.MaxMessage)},
 			PublicationIntent: intent, PublicationApproval: approval, PublicationSHA256: contracts.SHA256(approval),
-		}})
+		}}
 	var refused *contracts.Error
+	if _, err := operator.Call(ctx, socket, request); !errors.As(err, &refused) || refused.Code != contracts.CodeInvalid ||
+		strings.Contains(refused.Message, "Shorten the correction") {
+		t.Fatalf("fresh unpinned review repair was not refused before preparing its prompt: %v", err)
+	}
+	request.DraftRepair.Proposal.ReviewBodySHA256 = contracts.SHA256([]byte("Review the oversized correction."))
+	_, err := operator.Call(ctx, socket, request)
 	if !errors.As(err, &refused) || refused.Code != contracts.CodeInvalid ||
 		!strings.Contains(refused.Message, "Shorten the correction to at most") || !strings.Contains(refused.Message, "UTF-8 bytes") {
 		t.Fatalf("oversized repair prompt did not return the owner's correction limit: %v", err)
