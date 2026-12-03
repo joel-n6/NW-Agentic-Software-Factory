@@ -1,6 +1,6 @@
 # Isolated worker fixture
 
-The F03 worker runs a deterministic process and an optional keyless Codex smoke inside a dedicated Lima guest. Its operator CLI records launch intent before dispatch, reports bounded evidence, and preserves uncertainty across retries. Temporal can [supervise a deterministic launch](#run-through-native-admission) across controller restarts. Live provider access, broader writable-task isolation and full concurrent repository qualification remain open. F22 tracks gateway-mediated live access and F30 tracks direct access. [Live route decision](adr/0011-gateway-first-live-qualification.md)
+The worker runs deterministic processes and two optional offline harness fixtures inside a dedicated Lima guest. The operator CLI records launch intent before dispatch, reports bounded evidence, and preserves uncertainty across retries. Temporal can [supervise a deterministic launch](#run-through-native-admission) across controller restarts. F22 tracks gateway-mediated live access and F30 tracks direct access. [Live route decision](adr/0011-gateway-first-live-qualification.md)
 
 The supported experiment uses one macOS arm64 host, Lima 2.2.1 with VZ, and the pinned Ubuntu 24.04 arm64 image in [the guest profile](../deploy/local/worker-lima.yaml). The observed host was macOS 27.2.1; the guest reported Linux 6.8.0-142-generic, systemd 255, and Git 2.43.0. Other host and guest combinations have not been qualified. The setup script does not modify personal Lima state or install tools globally.
 
@@ -108,6 +108,29 @@ PY
 Codex and the fixed local Responses responder share an isolated loopback-only network. The runner starts them as separate systemd units, records both invocation IDs, and checks both units and cgroups before releasing the lease. The responder accepts a fixed synthetic prompt and uses a synthetic token. A verified result includes the SHA-256 of `FACTORY_SMOKE_OK` and synthetic input/output counts of 12 and 4. An exit without `native.result` provides process evidence only. The responder has no provider client, so its counts are unrelated to provider usage or spend.
 
 The native fixture uses a separate 1 MiB per-file guest limit for Codex state, including SQLite files and raw temporary console staging. The request still caps combined retained console summaries at up to 64 KiB. Only hashes and sizes from retained prefixes reach the host receipt. This fixture supplies no aggregate disk quota.
+
+## Optional offline Claude Code smoke
+
+Use the prepared Lima guest and a separate worker configuration. Obtain the stock Claude Code 2.1.332 Linux arm64 executable. The install script verifies the copied file before making it executable inside the guest. The factory relies on the operator to supply the binary. [Claude Code release manifest](https://downloads.claude.ai/claude-code-releases/2.1.332/manifest.json)
+
+```bash
+scripts/install-lab-claude.sh /private/tmp/factory-worker-lima "$claude_linux_arm64"
+```
+
+Set `claude_fixture` to `true` in a copy of the base worker config. Set `native_profile_sha256` to `claude_available_profile_sha256` from the base doctor output. Run `doctor` with that copy and use its runner, boot and profile identity for the launch. The [launch example](#launch-observe-and-cancel) works with a new synthetic scope and run reference, `kind: claude-smoke-offline`, the selected `profile_sha256`, and an `output_limit` of at least 1024 bytes. Use `fixture_seconds: 0` for completion, or delay the synthetic response to exercise cancellation. Use the same Claude configuration for `start`, `status`, `cancel` and retries. Keep the original request and reference files.
+
+The supervisor runs Claude Code and the synthetic responder inside one systemd unit and one private loopback network. The pinned executable issues one streaming Messages request for `claude-sonnet-4-6` with a 256-token cap. The responder checks the fixed prompt and role marker, and the receipt records zero tools, MCP servers and skills and three built-in plugin entries. A verified success records the SHA-256 of the fixed reply and binds the typed result to captured stdout. The usual unit-absence, cgroup-absence and start-fence proofs govern lease release. A reported count of 11 input and 4 output tokens comes from the synthetic stream. A null usage object records unknown counts.
+
+Run the ordinary CLI conformance drill against a running disposable guest with the binary already staged. Give it a new absolute evidence directory. It starts two projects with colliding local identifiers, waits until the first project's native CLI has sent its request, and cancels it. In the second project it temporarily withholds the output of a successfully exited process, then restores the same file for reconciliation.
+
+```bash
+evidence_root=$(mktemp -d)
+python3 -I scripts/check-claude-worker.py \
+  "$PWD/.factory-local/bin/factory-worker" \
+  /private/tmp/factory-worker-lima "$evidence_root/claude"
+```
+
+The local Lima 2.2.1 run confirmed distinct units and exact retry without redispatch. The wrong runner left the first lease occupied and the matching runner recovered the original invocation. Cancellation fenced that unit. The peer remained unknown while its output was missing. Restoring the captured bytes recovered its original invocation and verified synthetic result. Both cgroups were absent and a fresh worker process reread both terminal receipts. A separate Codex check handed an in-flight run between the preceding signed worker and the updated worker in each direction. Each retained both systemd invocation IDs, the final result and stop proof. The [prepared Claude reviewer](native-profiles.md#prepare-an-offline-claude-reviewer) exercises two reviewed skills through a separate recipe. Beta still requires the live Claude provider route and full delivery and recovery suite. [F12 qualification](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/79)
 
 ## Supervise a prepared profile
 

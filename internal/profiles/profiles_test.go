@@ -224,13 +224,13 @@ func TestCompileAcceptsF04OptionalContextOutcomes(t *testing.T) {
 func TestSkillDescriptionRejectsUnsupportedYAMLAndRendersQuotedProse(t *testing.T) {
 	for _, value := range []string{"[some, values]", "&anchor description", "!custom description", "|", "true", "'unsupported quoting'"} {
 		skill := resolved.Skill{Name: "sample", Content: "---\nname: sample\ndescription: " + value + "\n---\nSkill body.\n"}
-		_, err := renderSkill(skill, "factory-sample")
+		_, err := renderSkill(skill, "factory-sample", false)
 		requireCode(t, err, contracts.CodeInvalid)
 	}
 	for _, value := range []string{`"role: evidence & tools"`, "role: evidence & tools"} {
 		skill := resolved.Skill{Name: "sample", Content: "---\nname: sample\ndescription: " + value + "\n---\nSkill body.\n"}
 		want := "---\nname: factory-sample\ndescription: \"role: evidence \\u0026 tools\"\n---\nSkill body.\n"
-		got, err := renderSkill(skill, "factory-sample")
+		got, err := renderSkill(skill, "factory-sample", false)
 		if err != nil || got != want {
 			t.Fatalf("quoted native description = %q, %v", got, err)
 		}
