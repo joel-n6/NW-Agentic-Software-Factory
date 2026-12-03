@@ -144,6 +144,27 @@ release remains scoped to the separately approved clamp task.
 ### Preview the cost of a public-file request
 
 An owner can inspect the cost assumptions for an enrolled Sol file task before funding it.
+To bind a price basis to a reviewed public task, export its proof and the exact request
+bodies locally. Set `task` to the absolute path of the public task JSON.
+
+```bash
+umask 077
+review_dir=$(mktemp -d)
+factory-spend-authz public-task-projection --input "$task" > "$review_dir/proof.json"
+factory-spend-authz public-task-projection --input "$task" --format generation > "$review_dir/generation.json"
+factory-spend-authz public-task-projection --input "$task" --format input-tokens > "$review_dir/count.json"
+```
+
+The SHA-256 of the generation file equals `request_sha256` in the proof. Both body
+files contain the public source and task instructions. Keep them in the review directory.
+Hash the exported bytes directly. The token-count body carries the same `model`, `input`,
+`tools`, `tool_choice`, and `parallel_tool_calls` values. Those five fields form the
+body for a separately authorized `POST /v1/responses/input_tokens`. Exporting the files
+requires no network access. A provider count measures the submitted input at that time.
+Record its body digest, model, time and result if one is obtained. A paid launch still
+needs an independently established ceiling and rates applicable to the actual route,
+tier and cache-write policy. [Provider token-counting guide](https://developers.openai.com/api/docs/guides/token-counting)
+
 Start the authorizer with both `--public-task-gateway` and `--preview-reviewed-gateway`.
 In its private enrollment set `preview_only` to true and supply the reviewed task projection,
 quote, route file and TLS policy. The quote must cover the grant lifetime. The reservation
@@ -169,6 +190,36 @@ TLS peer to observe the exact projected request and its 512-token output limit. 
 test cases check the returned file. The second run previews a separate launch against the same
 projection. The owner sees the quote, the peer sees zero requests, and the ledger contents match
 their pre-preview state. All rates and usage in this exercise are synthetic.
+
+To preview your own public task, pass two additional absolute, canonical paths.
+The second file supplies the assumptions to display. Set `projected_request_sha256`
+to the 64-character lowercase digest from the proof. The following example uses
+synthetic rates in integer micro-USD per million tokens.
+
+```json
+{
+  "model": "gpt-6.2-sol",
+  "projected_request_sha256": "<request_sha256 from proof.json>",
+  "max_input_tokens": 1000,
+  "input_micro_usd_per_million": 1,
+  "cache_write_micro_usd_per_million": 2,
+  "output_micro_usd_per_million": 1,
+  "source": "Synthetic fixture"
+}
+```
+
+```bash
+python3 -I scripts/check-supervised-gateway.py \
+  "$lima_home" "$agentgateway" --public-task-quote-preview "$task" "$price_basis"
+```
+
+The fixture checks the digest before starting the worker and binds the exact price
+file to the quote. It uses a disposable ledger sized to display one hypothetical
+request, including up to 512 output tokens. The native worker presents the task
+through the owner socket. This mode always denies approval, checks for zero upstream
+requests, and compares the ledger bytes before and after. It uses no provider
+credential and reserves no operator funds. The existing paid release still covers
+only its previously approved clamp task.
 
 ### Exercise the exact egress compartment
 
