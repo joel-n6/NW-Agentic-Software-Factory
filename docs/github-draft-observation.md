@@ -173,6 +173,110 @@ transport bounds and cannot authorize either write.
 · [Organization runner groups](https://docs.github.com/en/rest/actions/self-hosted-runner-groups)
 · [Git references](https://docs.github.com/en/rest/git/refs#list-matching-references)
 
+## Prepare the two disposable Actions targets
+
+The [fixture workflow](../examples/github-draft-fixture/factory-fixture.yml)
+is for two independently enrolled disposable public repositories. In each
+repository, use the reviewed file as the sole `.github/workflows/factory-fixture.yml`
+entry on the protected `main` branch before enrolling the base. Under the
+fixture, pushes to `factory-fixture/**` produce `Factory fixture push`, and
+open, synchronize and reopen events for pull requests to `main` produce
+`Factory fixture draft`. The single job selects its name from the event type,
+so a branch push cannot supply the PR check. When the owner marks the same
+revision ready for review, the existing PR check remains the event signal.
+Its conclusion shows that a workflow ran. Candidate correctness comes from
+the independent verifier and owner review.
+
+The workflow runs a literal command on the standard `ubuntu-24.04` GitHub-hosted
+runner. It requests no token permissions and does not check out a repository,
+call an action or a reusable workflow, read secrets, access an environment,
+or use candidate-controlled input in the shell. No fixture workflow runs on
+the factory repository. [Workflow syntax and permissions](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax)
+· [Actions event behavior](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows)
+
+### Verify the local handoff before either write
+
+Use the operator-reviewed factory checkout for the inspection script and
+template. Start with an exact, successful delivery checkout checkpoint and
+the previously enrolled target. Compare `base` and `head` in this receipt
+with the reviewed `base_sha` and `head_sha` in the same repository's
+`draft-preflight` target. That preflight also checks its current remote
+base and candidate branch. Use a fresh private directory for each repository.
+
+```sh
+(
+  set -eu
+  state=$(mktemp -d)
+  factory restore-check --enrollment "$enrollment" --receipt "$receipt" \
+    --manifest "$manifest" --checkpoint "$checkpoint" \
+    --candidate-root "$candidate_root" > "$state/handoff.json"
+
+  review='.delivery.receipt.review_input'
+  base=$(jq -er "$review.base_revision" "$state/handoff.json")
+  head=$(jq -er "$review.candidate_revision" "$state/handoff.json")
+  bundle_path=$(jq -er "$review.bundle.relative_path" "$state/handoff.json")
+  digest=$(jq -er "$review.bundle.sha256" "$state/handoff.json")
+  cp "$candidate_root/$bundle_path" "$state/candidate.bundle"
+  hash_line=$(shasum -a 256 "$state/candidate.bundle")
+  test "${hash_line%% *}" = "$digest"
+  git clone --quiet --bare --template= -- "$state/candidate.bundle" "$state/objects.git"
+  python3 -I scripts/check-github-draft-workflow.py --repository "$state/objects.git" \
+    --base "$base" --head "$head"
+)
+```
+
+The offline check reads both exact commit trees, including the directory modes
+and the only workflow's path, mode and bytes. It refuses changed, added,
+absent, aliased or nonregular workflow entries. It returns `fixture_workflow_bytes_match`,
+the base and candidate tree IDs, and the approved file digest. It never calls
+GitHub and supplies neither effective configuration evidence nor write authority.
+Both repositories may use the same supported Git object format. The
+[fixture tests](../tests/test_github_draft_workflow.py) use both SHA-1 and
+SHA-256 bundles for coverage. They also exercise changed runner, permissions,
+secret, checkout and trigger settings, and invalid tree layouts.
+
+Check both targets' effective settings and inheritance with the repository
+owner before dispatch. Confirm Actions is enabled, defaults are read-only,
+Actions cannot approve PRs, no self-hosted runner or runner group is eligible,
+and no added or centrally imposed automation, service hook or deployment can
+execute candidate code or receive disposable writes. Review repository,
+organization and inherited secret and environment access. Confirm the
+publisher's scoped App permissions, absent bypass, and an independently
+protected base. Keep any setting that cannot be independently confirmed
+unqualified. On the protected branch, pin the PR check name to the observed
+GitHub Actions App ID, keep it unique across workflows, and retain the
+separate human approval rule. A similarly named check or a matching App ID
+alone cannot establish a specific workflow or event. [Protected checks and expected sources](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches)
+
+### Read the two actual workflow receipts
+
+For an authorized live qualification, have the owner read the effective
+workflow, then retain each actual run ID and attempt. Use `push` and
+`pull_request` separately. Use the created draft's identity to identify the
+PR run. Never infer a draft signal from a branch run on the same commit.
+
+```sh
+gh api "repos/$repo/actions/workflows/factory-fixture.yml"
+gh api --paginate "repos/$repo/actions/workflows/factory-fixture.yml/runs?event=push&per_page=100"
+gh api --paginate "repos/$repo/actions/workflows/factory-fixture.yml/runs?event=pull_request&per_page=100"
+gh api "repos/$repo/actions/runs/$run_id"
+gh api --paginate "repos/$repo/actions/runs/$run_id/attempts/$attempt/jobs?per_page=100"
+gh api "repos/$repo/check-runs/$check_run_id"
+```
+
+Check the numeric repository and workflow IDs, event, run ID and attempt,
+head repository, ref and revision, applicable PR identity, and non-skipped
+conclusion. Obtain the check run ID from the selected job's `check_run_url`.
+Verify the job name and runner labels, the check's numeric App ID, and event
+and candidate association. A PR can run on a generated merge commit. Use
+the exact PR association and the [observer](#observe-an-existing-public-github-draft)
+with the reviewed head and base to interpret that result. Keep a missing or
+ambiguous association unresolved. Record push success, draft success,
+approval required and failure separately. The offline check proves none of
+these live observations. [Workflow runs](https://docs.github.com/en/rest/actions/workflow-runs)
+· [Jobs in an exact run attempt](https://docs.github.com/en/rest/actions/workflow-jobs#list-jobs-for-a-workflow-run-attempt)
+· [GitHub check runs](https://docs.github.com/en/rest/checks/runs)
+
 ## Read back a previously requested draft
 
 Use `factory draft-reconcile` only to look up an already requested draft.
