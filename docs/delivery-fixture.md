@@ -146,6 +146,101 @@ checks cover scoped custody, exact decision binding and isolated behavior.
 A reviewed live milestone requires substantive independent findings,
 an authenticated human decision, and its own qualified provider route.
 
+## Prepare your own public Python task
+
+Start with the ordinary source enrollment `$draft` for an exact Git commit
+in a disposable checkout of a public repository. Choose one existing
+tracked `.py` file whose behavior can be checked with only that file and the
+guest's Python runtime. The source file must be UTF-8, at most 8 KiB, and
+end in a newline. The public instructions and exact original file reach the
+builder. Keep private test cases, expected output, and reviewer notes in
+operator-owned files.
+
+For example, for a tracked `tools/units.py` module, your public instructions
+could ask it to round nonnegative minute counts down to whole hours while
+preserving the `whole_hours(minutes)` signature. Save the public instructions
+at `$instructions` and the private check definition at `$check`.
+
+```json
+{
+  "schema_version": 2,
+  "file": "tools/units.py",
+  "driver": "import runpy, sys\nmodule = runpy.run_path(sys.argv[1])\nprint(module['whole_hours'](int(sys.stdin.read())))\n",
+  "cases": [
+    {"args": [], "stdin": "59", "expected_stdout": "0\n", "expected_exit": 0},
+    {"args": [], "stdin": "60", "expected_stdout": "1\n", "expected_exit": 0}
+  ]
+}
+```
+
+Omit `driver` for a file with its own CLI and supply each case's arguments,
+stdin, expected stdout and exit status. The driver receives the absolute
+candidate path as its first argument and runs alongside the candidate. Keep
+secrets and expected results out of the driver. The host uses the private
+check definitions to compare observations. [Python check and driver format](candidate-worktree.md#exercise-a-module-or-test-with-a-python-driver)
+
+The command reads the original file from the enrolled Git commit and hashes
+the reviewed check. It preserves the public instructions byte for byte,
+including a trailing newline. The JSON output contains the path, public
+instructions and both digests.
+
+```bash
+umask 077
+factory delivery prepare-task --enrollment "$draft" --instructions "$instructions" \
+  --check "$check" > "$public_task"
+```
+
+Use separate owner-only directories for the worker journal, candidate
+checkouts and plans. Keep them outside the source checkout, Lima state and
+evidence directory. Both worker configurations use the same journal and the
+same `capacity_sha256` returned by [capacity enrollment](worker-fixture.md#optional-local-capacity-pool).
+Start from the trusted worker configuration for the pinned local lab.
+
+- Set `public_task_gateway` to `true` in the builder configuration. Run
+  `factory-worker doctor --config "$native_worker"` before adding a native
+  profile pin, then copy `native_available_profile_sha256` to
+  `native_profile_sha256`. Prepare the owner-managed synthetic relay for
+  this task and run doctor again. Use this final builder receipt for the
+  target identity. For the Luna fixture, set `public_task_model` before the
+  first doctor check and use the same model in the prepared profile.
+  [Synthetic public-file route](model-gateway-fixture.md#exercise-an-operator-pinned-public-file-task)
+- Keep the verifier's gateway and native profile fields unset. Install
+  the same private check under its `python_check` field and run
+  `factory-worker doctor --config "$verifier_worker"`. Its receipt measures
+  the verifier recipe and check. The builder and verifier have distinct
+  `identity.runner_id` values and share the same `journal_id` and
+  `capacity_sha256`.
+
+Save the final doctor receipts at `$native_doctor` and `$verifier_doctor`.
+Set `$candidate_root` and `$plans_root` to the existing absolute private
+directories. Assemble the private config and validate it with the daemon's
+normal enrollment-binding command.
+
+```bash
+jq -n --slurpfile source "$draft" --slurpfile task "$public_task" \
+  --slurpfile builder "$native_worker" --slurpfile verifier "$verifier_worker" \
+  --slurpfile builder_doctor "$native_doctor" --slurpfile verifier_doctor "$verifier_doctor" \
+  --arg candidates "$candidate_root" --arg plans "$plans_root" '
+    def target(d): {
+      runner_id: d.identity.runner_id, boot_id: d.identity.boot_id,
+      journal_id: d.journal_id, capacity_sha256: d.capacity_sha256
+    };
+    {
+      schema_version: 1, source_enrollment: $source[0], public_task: $task[0],
+      candidate_root: $candidates, plans_root: $plans,
+      native_worker: $builder[0], verifier_worker: $verifier[0],
+      native_target: target($builder_doctor[0]), verifier_target: target($verifier_doctor[0])
+    }
+  ' > "$config"
+factoryd --bind-delivery --enrollment "$draft" --delivery-config "$config" > "$enrollment"
+```
+
+Keep the config private because it embeds the verifier's cases. The bound
+enrollment pins the config and the task. Continue with normal enrollment,
+admission and owner review using that same config. The custom-task route
+uses the local synthetic gateway and separate launch approval.
+[Admit and follow the task](#follow-an-admitted-run)
+
 ## Deliver an enrolled public Python file through the synthetic route
 
 The opt-in single-file mode uses the regular installed delivery queue, owner

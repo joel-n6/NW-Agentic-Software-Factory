@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/candidate"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/control"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/control/launchpolicy"
@@ -17,8 +18,11 @@ import (
 
 func deliveryPlanCommand(ctx context.Context, args []string, help io.Writer) (any, error) {
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" {
-		fmt.Fprintln(help, "Usage: factory delivery prepare-attempt [options]")
+		fmt.Fprintln(help, "Usage: factory delivery <prepare-task|prepare-attempt> [options]")
 		return nil, flag.ErrHelp
+	}
+	if args[0] == "prepare-task" {
+		return prepareTaskCommand(ctx, args[1:], help)
 	}
 	if args[0] != "prepare-attempt" {
 		return nil, contracts.Reject(contracts.CodeInvalid, "unknown delivery operation")
@@ -76,4 +80,36 @@ func deliveryPlanCommand(ctx context.Context, args []string, help io.Writer) (an
 		return nil, err
 	}
 	return control.PrepareDeliveryPlan(ctx, e, cfg, a, input, grant)
+}
+
+func prepareTaskCommand(ctx context.Context, args []string, help io.Writer) (any, error) {
+	flags := flag.NewFlagSet("prepare-task", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	base := flags.String("enrollment", "", "Ordinary source enrollment JSON at the reviewed Git revision")
+	instructions := flags.String("instructions", "", "Public UTF-8 instructions file (up to 4096 bytes)")
+	check := flags.String("check", "", "Reviewed private Python CLI check JSON")
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			flags.SetOutput(help)
+			flags.PrintDefaults()
+			return nil, err
+		}
+		return nil, contracts.Reject(contracts.CodeInvalid, "invalid prepare-task options")
+	}
+	if flags.NArg() != 0 || *base == "" || *instructions == "" || *check == "" {
+		return nil, contracts.Reject(contracts.CodeInvalid, "prepare-task requires --enrollment, --instructions and --check")
+	}
+	enrollment, err := control.LoadEnrollment(*base)
+	if err != nil {
+		return nil, err
+	}
+	public, err := jsoninput.ReadUTF8(*instructions)
+	if err != nil {
+		return nil, err
+	}
+	var private contracts.PythonCLICheck
+	if err := jsoninput.Load(*check, &private); err != nil {
+		return nil, err
+	}
+	return candidate.PreparePublicFileTask(ctx, enrollment, string(public), private)
 }
