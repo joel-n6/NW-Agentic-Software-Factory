@@ -26,22 +26,25 @@ PUBLIC_INSTRUCTIONS = ("Report whole hours rounded up for nonnegative minutes. "
 CLAMP_BASE = "def clamp_percent(value):\n    return value\n"
 
 
-def public_check_definition():
+def public_check_definition(*, output_limit=False):
     # This definition stays with the independent verifier on the host.
     cases = [(0, 0), (1, 1), (59, 1), (60, 1), (61, 2), (119, 2), (120, 2), (121, 3)]
-    return {"schema_version": 1, "file": PUBLIC_FILE,
+    return {"schema_version": 2 if output_limit else 1, "file": PUBLIC_FILE,
             "cases": [{"args": [], "stdin": f"{minutes}\n", "expected_stdout": f"{hours}\n", "expected_exit": 0}
                       for minutes, hours in cases]}
 
 
-def public_task_input():
+def public_task_input(*, output_limit=False):
+    check = public_check_definition(output_limit=output_limit)
     task = {"schema_version": 1, "file": PUBLIC_FILE, "preimage_sha256": digest(PUBLIC_BASE.encode()),
-            "instructions": PUBLIC_INSTRUCTIONS, "check_sha256": digest(canonical(public_check_definition()))}
+            "instructions": PUBLIC_INSTRUCTIONS, "check_sha256": digest(canonical(check))}
     return {"task": task, "preimage": PUBLIC_BASE}
 
 
 class DeliveryFixture:
-    def __init__(self, repo, work, cfg, port, save, run, *, public_task=False):
+    overflow_candidate = 'import sys\n\nsys.stdout.write("x" * 257)\n'
+
+    def __init__(self, repo, work, cfg, port, save, run, *, public_task=False, output_limit=False):
         self.repo = repo
         self.work, self.cfg, self.port, self.save, self.run = work, cfg, port, save, run
         self.bin = work / "factory"
@@ -53,12 +56,15 @@ class DeliveryFixture:
         self.notes = {}
         self.clarification = None
         self.statuses = []
-        self.public_task = public_task_input() if public_task else None
+        self.output_limit = output_limit
+        self.public_task = public_task_input(output_limit=output_limit) if public_task else None
         self.file = PUBLIC_FILE if public_task else "percent.py"
         self.baseline = PUBLIC_BASE if public_task else CLAMP_BASE
         self.repair_note = ("Synthetic repair review: the initial CLI output disagreed with the expected hours."
                             if public_task else
                             "Synthetic repair review: the initial percent.py result returned 99 for an input above 100.")
+        if output_limit:
+            self.repair_note = "Synthetic repair review: candidate stdout exceeded the 256-byte limit."
 
     def invoke(self, command):
         return json.loads(self.run(self.bin, command, *self.args))
@@ -82,7 +88,7 @@ class DeliveryFixture:
         ver.pop("public_task_gateway", None)
         ver.pop("public_task_model", None)
         if self.public_task:
-            ver["python_check"] = public_check_definition()
+            ver["python_check"] = public_check_definition(output_limit=self.output_limit)
         ver_file = save(work / "verifier.json", ver)
         worker = work / "factory-worker"
         def target(doctor):
@@ -204,7 +210,7 @@ class DeliveryFixture:
         raise RuntimeError(f"delivery did not reach {state}/{stage}/{attempt}: {recent}")
 
     def decide(self, p, action, *, note="", identity=None, expected_error=False, change_digest=False,
-               wrong_candidate=False, foreign_receipt=None):
+               wrong_candidate=False, foreign_receipt=None, expected_code=None):
         call, receipt = p["call"], p["receipt"]
         value = {"decision_id": identity or action, "action": action, "run": call["run"],
                  "request_sha256": call["request_sha256"], "candidate_revision": receipt["candidate_revision"],
@@ -223,8 +229,9 @@ class DeliveryFixture:
             self.run(self.bin, *args)
         except subprocess.CalledProcessError as error:
             assert expected_error, action
-            if foreign_receipt is not None:
-                assert json.loads(error.stderr.splitlines()[-1])["code"] == "conflict", error.stderr
+            code = expected_code or ("conflict" if foreign_receipt is not None else None)
+            if code:
+                assert json.loads(error.stderr.splitlines()[-1])["code"] == code, error.stderr
         else:
             assert not expected_error, action
         if not expected_error:
@@ -522,6 +529,53 @@ class DeliveryFixture:
                            "evidence_sha256": stage["predecessor_sha256"], "prior_sha256": prior["artifact_sha256"],
                            "prior": raw.decode()}}
 
+    def read_verifier(self, progress):
+        call = progress["call"]
+        attempt = call["attempt"]
+        ref = {"scope": call["scope"], "run": call["run"],
+               "step_id": "verifier" if attempt == 1 else "verifier-repair",
+               "attempt_id": "one" if attempt == 1 else "two", "launch_id": "public-file"}
+        ref_file = self.save(self.work / f"verifier-attempt-{attempt}-ref.json", ref)
+        raw = self.run(self.work / "factory-worker", "status", "--config", self.work / "verifier.json", "--ref", ref_file)
+        receipt = json.loads(raw)
+        observation = receipt["observation"]
+        output = observation["output"]
+        proof = observation["verification"]
+        assert receipt["ref"] == ref and receipt["state"] == "exited" and not receipt["lease_occupied"]
+        assert observation["stop_proof"] == {"unit_absent": True, "cgroup_absent": True, "start_fenced": True}
+        assert observation["exit_code"] == 0 and output["status"] == "captured" and not output["truncated"]
+        assert 0 < output["stdout_bytes"] <= 4096
+        assert receipt["authorization"]["request_sha256"] == receipt["request_digest"]
+        assert proof["observed_sha256"] == output["stdout_sha256"]
+        return receipt
+
+    def confirm_output_limit(self, progress):
+        run = progress["call"]["run"]
+        result = progress["receipt"]
+        args = ("operator", "status", "--socket", self.socket, "--manifest", self.manifest, "--run-id")
+        details = json.loads(self.run(self.bin, *args, run["run_id"]))
+        assert details["state"] == "WAITING_DECISION" and details["delivery"] == progress
+        try:
+            self.run(self.bin, *args, "foreign-child")
+        except subprocess.CalledProcessError as error:
+            assert json.loads(error.stderr)["code"] == "conflict", error.stderr
+        else:
+            raise AssertionError("the owner readback accepted another run ID")
+        page = json.loads(self.run(self.bin, "operator", "list", "--socket", self.socket))
+        assert page["scope"] == self.admitted["scope"] and len(page["items"]) == 1
+        item = page["items"][0]
+        assert item["run"] == run and item["candidate_revision"] == result["candidate_revision"]
+        assert item["evidence_sha256"] == result["evidence_sha256"] and item["state"] == "waiting-for-review"
+        assert item["reason"] == "candidate stdout exceeded the 256-byte limit"
+        assert item["permitted_next_actions"] == ["request-changes", "cancel"]
+        receipt = self.read_verifier(progress)
+        proof = receipt["observation"]["verification"]
+        assert result["failure_reason"] == proof["failure_reason"] == "stdout_limit"
+        assert proof["verdict"] == "failed" and result["evidence_sha256"] == digest(canonical(receipt))
+        candidate = self.first_builder["receipt"]["observation"]["native"]["provider_result"]
+        assert base64.b64decode(candidate["artifact"], validate=True) == self.overflow_candidate.encode()
+        return {"worker": receipt, "operator_work": item}
+
     def exercise(self, builder, read_pool, guest):
         self.guest = guest
         try:
@@ -531,11 +585,15 @@ class DeliveryFixture:
             failed = self.await_status("WAITING_DECISION", "verify", 1)
             assert failed["receipt"]["outcome"] == "rejected"
             self.statuses.append(failed)
-            self.decide(failed, "approve", expected_error=True, identity="failed-verify",
+            overflow = self.confirm_output_limit(failed) if self.output_limit else None
+            expected_code = "conflict" if self.output_limit else None
+            self.decide(failed, "approve", expected_error=True, identity="failed-verify", expected_code=expected_code,
                         note="Synthetic negative test: attempt approval after a failed verifier.")
             self.stop_poller()
             self.start_poller()
             assert self.await_status("WAITING_DECISION", "verify", 1) == failed
+            if overflow:
+                assert self.confirm_output_limit(failed) == overflow
             self.decide(failed, "request-changes",
                         note=self.repair_note)
             results.append(builder(self.await_status("WAITING_PLAN" if self.public_task else "RUNNING", "build", 2)))
@@ -545,14 +603,26 @@ class DeliveryFixture:
             self.statuses.append(review)
             self.decide(failed, "request-changes",
                         note=self.repair_note)
-            self.decide(failed, "approve", expected_error=True, identity="stale-candidate",
+            self.decide(failed, "approve", expected_error=True, identity="stale-candidate", expected_code=expected_code,
                         note="Synthetic negative test: replay an approval for the superseded candidate.")
             self.decide(review, "approve", expected_error=True, identity="missing-findings")
             self.decide(review, "approve", expected_error=True, identity="findings-changed",
                         note="Synthetic negative test: change the text after computing its digest.", change_digest=True)
             self.decide(review, "approve", expected_error=True, identity="foreign-candidate",
                         note="Synthetic negative test: approve an unrelated revision.", wrong_candidate=True)
-            return results, self.finish(review, read_pool())
+            if overflow:
+                self.decide(failed, "request-changes", expected_error=True, expected_code="conflict",
+                            identity="stale-repair", note=self.repair_note)
+                repaired = self.read_verifier(review)
+                proof = repaired["observation"]["verification"]
+                assert proof["verdict"] == "passed" and "failure_reason" not in proof
+                assert review["receipt"]["review_input"]["verification_sha256"] == digest(canonical(repaired))
+                assert repaired["request_digest"] != overflow["worker"]["request_digest"]
+                overflow["repaired_worker"] = repaired
+            report = self.finish(review, read_pool())
+            if overflow:
+                report["stdout_limit_repair"] = overflow
+            return results, report
         finally:
             self.close()
 

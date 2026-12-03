@@ -473,7 +473,7 @@ func (t transport) operation(ctx context.Context, operation string, launch contr
 		}
 		source := candidateCheckSource
 		if t.pythonCheck != nil {
-			source = pythonCheckSource
+			source = pythonCheckRecipe(t.pythonCheck)
 		}
 		args = append(args, "candidate-check", digest, check.SourceSHA256, contracts.SHA256([]byte(source)))
 	}
@@ -567,10 +567,17 @@ func observationForCheck(launch contracts.LaunchInvocation, values map[string]st
 			return o, errors.New("guest returned malformed candidate observations")
 		}
 		matches := false
+		failureReason := ""
+		observed := contracts.SHA256(data)
 		if definition == nil {
 			matches = matchesCandidateCheck(data)
 		} else {
-			matches, err = matchesPythonCheck(data, definition)
+			if definition.SchemaVersion == contracts.PythonCLICheckOutputLimitVersion &&
+				(values["output"] != contracts.OutputCaptured || values["truncated"] != "false" ||
+					values["stdout_bytes"] != strconv.Itoa(len(data)) || values["stdout_sha256"] != observed) {
+				return o, errors.New("Python CLI observations differ from the captured output")
+			}
+			matches, failureReason, err = classifyPythonCheck(data, definition)
 			if err != nil {
 				return o, err
 			}
@@ -580,7 +587,7 @@ func observationForCheck(launch contracts.LaunchInvocation, values map[string]st
 			verdict = "passed"
 		}
 		o.Verification = &contracts.CandidateCheckResult{BindingSHA256: values["candidate_check_binding"],
-			Verdict: verdict, ObservedSHA256: contracts.SHA256(data)}
+			Verdict: verdict, ObservedSHA256: observed, FailureReason: failureReason}
 	}
 	if contracts.IsNativeKind(launch.Request.Kind) {
 		companion := values["companion_invocation_id"]
