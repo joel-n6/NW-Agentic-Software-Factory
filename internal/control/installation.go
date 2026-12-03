@@ -63,6 +63,24 @@ type ownershipRegistry struct {
 	Owners         []repositoryOwner `json:"owners"`
 }
 
+type releaseSnapshot struct {
+	file   *os.File
+	size   int64
+	sha256 string
+}
+
+type releasePair struct {
+	cli, daemon releaseSnapshot
+}
+
+func (p releasePair) close() {
+	for _, snapshot := range []releaseSnapshot{p.cli, p.daemon} {
+		if snapshot.file != nil {
+			snapshot.file.Close()
+		}
+	}
+}
+
 // Install creates the installation and embeds its pins in the names of two
 // private executable copies. Operators invoke their fixed local aliases.
 func Install(ctx context.Context, root, daemon string) (Installation, error) {
@@ -103,18 +121,29 @@ func Install(ctx context.Context, root, daemon string) (Installation, error) {
 		return result, err
 	}
 	if tempRoot == root || strings.HasPrefix(tempRoot, root+string(filepath.Separator)) {
-		tempRoot = "/tmp"
+		tempRoot, err = filepath.EvalSymlinks("/tmp")
+		if err != nil {
+			return result, err
+		}
 	}
-	staged, err := os.MkdirTemp(tempRoot, "factory-install-")
+	stagePath, err := os.MkdirTemp(tempRoot, "factory-install-")
 	if err != nil {
 		return result, err
 	}
-	defer os.RemoveAll(staged)
-	cliSnapshot, daemonSnapshot := filepath.Join(staged, "factory"), filepath.Join(staged, "factoryd")
-	if err := stageInstallPair(self, daemon, cliSnapshot, daemonSnapshot); err != nil {
+	defer os.Remove(stagePath)
+	stage, err := privateInstallRoot(stagePath)
+	if err != nil {
 		return result, err
 	}
-	if _, err := gitWith(ctx, installedGit, root, "rev-parse", "--git-dir"); err == nil {
+	defer stage.Close()
+	defer stage.Remove("factory")
+	defer stage.Remove("factoryd")
+	pair, err := stageInstallPair(self, daemon, stage)
+	defer pair.close()
+	if err != nil {
+		return result, err
+	}
+	if _, err := gitWithTempDir(ctx, installedGit, root, tempRoot, "rev-parse", "--git-dir"); err == nil {
 		return result, contracts.Reject(contracts.CodeInvalid, "install outside Git repositories")
 	}
 	var id [32]byte
@@ -136,10 +165,11 @@ func Install(ctx context.Context, root, daemon string) (Installation, error) {
 	if err := dir.Mkdir("bin", 0o700); err != nil {
 		return result, err
 	}
-	for _, bin := range []struct{ name, source string }{{"factory", cliSnapshot}, {"factoryd", daemonSnapshot}} {
-		if err := result.installBinary(dir, bin.name, bin.source); err != nil {
-			return result, err
-		}
+	if err := result.installBinary(dir, "factory", pair.cli); err != nil {
+		return result, err
+	}
+	if err := result.installBinary(dir, "factoryd", pair.daemon); err != nil {
+		return result, err
 	}
 	if err := syncDirectory(filepath.Join(root, "bin")); err != nil {
 		return result, err
@@ -147,43 +177,44 @@ func Install(ctx context.Context, root, daemon string) (Installation, error) {
 	return result, saveRegistry(dir, lock, ownershipRegistry{contracts.Version, result.ID, []repositoryOwner{}})
 }
 
-func stageInstallPair(cli, daemon, cliSnapshot, daemonSnapshot string) error {
-	file, size, err := snapshotRelease(daemon, daemonSnapshot)
+func stageInstallPair(cli, daemon string, stage *os.Root) (releasePair, error) {
+	var pair releasePair
+	var err error
+	pair.daemon, err = snapshotRelease(daemon, stage, "factoryd")
 	if err != nil {
-		return err
+		return pair, err
 	}
-	defer file.Close()
-	daemonBuild, err := verifyDaemon(file, size)
+	daemonBuild, err := verifyDaemon(pair.daemon.file, pair.daemon.size)
 	if err != nil {
-		return err
+		return pair, err
 	}
-	file, _, err = snapshotRelease(cli, cliSnapshot)
+	pair.cli, err = snapshotRelease(cli, stage, "factory")
 	if err != nil {
-		return err
+		return pair, err
 	}
-	defer file.Close()
-	cliBuild, err := buildinfo.Read(file)
+	cliBuild, err := buildinfo.Read(pair.cli.file)
 	if err != nil || cliBuild.Path != factoryCLIPackage {
-		return contracts.Reject(contracts.CodeInvalid, "factory must be a compatible release binary")
+		return pair, contracts.Reject(contracts.CodeInvalid, "factory must be a compatible release binary")
 	}
-	return verifyInstallPair(cliBuild, daemonBuild)
+	return pair, verifyInstallPair(cliBuild, daemonBuild)
 }
 
-func snapshotRelease(path, snapshot string) (*os.File, int64, error) {
+func snapshotRelease(path string, root *os.Root, name string) (releaseSnapshot, error) {
 	source, info, err := openReleaseBinary(path)
 	if err != nil {
-		return nil, 0, err
+		return releaseSnapshot{}, err
 	}
 	defer source.Close()
-	staged, err := os.OpenFile(snapshot, os.O_RDWR|os.O_CREATE|os.O_EXCL|unix.O_NOFOLLOW, 0o500)
+	staged, err := root.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL|unix.O_NOFOLLOW, 0o500)
 	if err != nil {
-		return nil, 0, err
+		return releaseSnapshot{}, err
 	}
-	if err := copyRelease(staged, source, info.Size()); err != nil {
+	hash := sha256.New()
+	if err := copyRelease(io.MultiWriter(staged, hash), source, info.Size()); err != nil {
 		staged.Close()
-		return nil, 0, err
+		return releaseSnapshot{}, err
 	}
-	return staged, info.Size(), nil
+	return releaseSnapshot{file: staged, size: info.Size(), sha256: hex.EncodeToString(hash.Sum(nil))}, nil
 }
 
 func copyRelease(out io.Writer, in io.Reader, size int64) error {
@@ -225,18 +256,25 @@ func verifyInstallPair(cli, daemon *buildinfo.BuildInfo) error {
 	}
 	if cli.GoVersion != daemon.GoVersion || cli.Main.Path != factoryModule || daemon.Main.Path != factoryModule ||
 		cli.Main.Version != daemon.Main.Version || cli.Main.Sum != daemon.Main.Sum {
-		return contracts.Reject(contracts.CodeInvalid, "factory and factoryd must have matching Go and module build metadata")
+		return contracts.Reject(contracts.CodeInvalid, "factory and factoryd must have matching Go and main module build metadata")
 	}
+	stamped := false
 	for _, key := range []string{"vcs", "vcs.revision", "vcs.time", "vcs.modified"} {
-		if cliSettings[key] != daemonSettings[key] {
+		cliValue, cliPresent := cliSettings[key]
+		daemonValue, daemonPresent := daemonSettings[key]
+		if cliPresent != daemonPresent || cliValue != daemonValue {
 			return contracts.Reject(contracts.CodeInvalid, "factory and factoryd must have matching source build metadata")
 		}
+		stamped = stamped || cliPresent
 	}
-	vcs, revision := cliSettings["vcs"], cliSettings["vcs.revision"]
-	modified, commitTime := cliSettings["vcs.modified"], cliSettings["vcs.time"]
-	if (vcs != "" || revision != "" || modified != "" || commitTime != "") &&
-		(vcs == "" || revision == "" || (modified != "true" && modified != "false")) {
-		return contracts.Reject(contracts.CodeInvalid, "factory and factoryd source build metadata is incomplete")
+	if stamped {
+		revision, modified := cliSettings["vcs.revision"], cliSettings["vcs.modified"]
+		_, revisionErr := hex.DecodeString(revision)
+		_, timeErr := time.Parse(time.RFC3339Nano, cliSettings["vcs.time"])
+		if cliSettings["vcs"] != "git" || revision == "" || revisionErr != nil || revision != strings.ToLower(revision) ||
+			timeErr != nil || (modified != "true" && modified != "false") {
+			return contracts.Reject(contracts.CodeInvalid, "factory and factoryd source build metadata is incomplete or invalid")
+		}
 	}
 	return nil
 }
@@ -268,12 +306,7 @@ func verifyDaemon(binary *os.File, size int64) (*buildinfo.BuildInfo, error) {
 	return nil, incompatible
 }
 
-func (i Installation) installBinary(root *os.Root, name, source string) error {
-	f, info, err := openReleaseBinary(source)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
+func (i Installation) installBinary(root *os.Root, name string, snapshot releaseSnapshot) error {
 	temp := "bin/.copy-" + rand.Text()
 	out, err := root.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_EXCL|unix.O_NOFOLLOW, 0o500)
 	if err != nil {
@@ -281,11 +314,14 @@ func (i Installation) installBinary(root *os.Root, name, source string) error {
 	}
 	defer root.Remove(temp)
 	hash := sha256.New()
-	err = copyRelease(io.MultiWriter(out, hash), f, info.Size())
+	err = copyRelease(io.MultiWriter(out, hash), io.NewSectionReader(snapshot.file, 0, snapshot.size), snapshot.size)
 	if copyErr := errors.Join(err, out.Sync(), out.Close()); copyErr != nil {
 		return copyErr
 	}
-	path := name + "-" + i.ID + "-" + hex.EncodeToString(hash.Sum(nil))
+	if hex.EncodeToString(hash.Sum(nil)) != snapshot.sha256 {
+		return contracts.Reject(contracts.CodeInvalid, "release binary changed after validation")
+	}
+	path := name + "-" + i.ID + "-" + snapshot.sha256
 	if err := root.Rename(temp, "bin/"+path); err != nil {
 		return err
 	}

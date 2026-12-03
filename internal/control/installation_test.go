@@ -182,7 +182,7 @@ func TestInstallPairBuildMetadata(t *testing.T) {
 		}
 		if stamped {
 			info.Settings = append(info.Settings, debug.BuildSetting{Key: "vcs", Value: "git"},
-				debug.BuildSetting{Key: "vcs.revision", Value: "fixture-revision"},
+				debug.BuildSetting{Key: "vcs.revision", Value: "ab1234"},
 				debug.BuildSetting{Key: "vcs.time", Value: "2026-12-02T00:00:00Z"},
 				debug.BuildSetting{Key: "vcs.modified", Value: "false"})
 		}
@@ -207,7 +207,7 @@ func TestInstallPairBuildMetadata(t *testing.T) {
 		{name: "same unstamped", accepted: true},
 		{name: "one unstamped", cli: true},
 		{name: "different revision", cli: true, daemon: true, modify: func(_, b *debug.BuildInfo) {
-			set(b, "vcs.revision", "other-revision")
+			set(b, "vcs.revision", "beef21")
 		}},
 		{name: "different modification status", cli: true, daemon: true, modify: func(_, b *debug.BuildInfo) {
 			set(b, "vcs.modified", "true")
@@ -220,10 +220,30 @@ func TestInstallPairBuildMetadata(t *testing.T) {
 			set(a, "vcs.revision", "")
 			set(b, "vcs.revision", "")
 		}},
+		{name: "empty stamp key present", modify: func(a, b *debug.BuildInfo) {
+			for _, info := range []*debug.BuildInfo{a, b} {
+				info.Settings = append(info.Settings, debug.BuildSetting{Key: "vcs", Value: ""})
+			}
+		}},
+		{name: "missing commit time", cli: true, daemon: true, modify: func(a, b *debug.BuildInfo) {
+			for _, info := range []*debug.BuildInfo{a, b} {
+				set(info, "vcs.time", "")
+			}
+		}},
+		{name: "invalid commit time", cli: true, daemon: true, modify: func(a, b *debug.BuildInfo) {
+			for _, info := range []*debug.BuildInfo{a, b} {
+				set(info, "vcs.time", "not-a-timestamp")
+			}
+		}},
+		{name: "invalid Git revision", cli: true, daemon: true, modify: func(a, b *debug.BuildInfo) {
+			for _, info := range []*debug.BuildInfo{a, b} {
+				set(info, "vcs.revision", "not-a-git-revision")
+			}
+		}},
 		{name: "different Go version", modify: func(_, b *debug.BuildInfo) {
 			b.GoVersion = "different-go"
 		}},
-		{name: "different module version", modify: func(_, b *debug.BuildInfo) {
+		{name: "different main module version", modify: func(_, b *debug.BuildInfo) {
 			b.Main.Version = "v1.0.0"
 		}},
 		{name: "wrong CLI platform", modify: func(a, _ *debug.BuildInfo) {
