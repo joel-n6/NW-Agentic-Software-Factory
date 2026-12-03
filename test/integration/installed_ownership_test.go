@@ -179,10 +179,7 @@ func TestInstalledOwnership(t *testing.T) {
 	impostor.TemporalAddress = "192.0.2.1:7233"
 	write(t, bad, impostor)
 	reject(t, work, contracts.CodeInvalid, bins.Factory, "doctor", "--enrollment", bad)
-	daemonBinary, err := filepath.EvalSymlinks(bins.Daemon)
-	if err != nil {
-		t.Fatal(err)
-	}
+	daemonBinary := installedFixtureProgram(t, installation, readiness.FactoryDSHA256)
 	held := daemonBinary + ".held"
 	if err := os.Rename(daemonBinary, held); err != nil {
 		t.Fatal(err)
@@ -190,7 +187,7 @@ func TestInstalledOwnership(t *testing.T) {
 	if err := os.WriteFile(daemonBinary, []byte("synthetic changed daemon"), 0o500); err != nil {
 		t.Fatal(err)
 	}
-	reject(t, work, contracts.CodeMissingLineage, bins.Factory, "doctor", "--enrollment", a.Enrollment)
+	reject(t, work, contracts.CodeUnknown, bins.Factory, "doctor", "--enrollment", a.Enrollment)
 	if err := os.Rename(held, daemonBinary); err != nil {
 		t.Fatal(err)
 	}

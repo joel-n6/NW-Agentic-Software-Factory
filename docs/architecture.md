@@ -61,6 +61,9 @@ Separate writable workspaces and Git metadata, homes, context, caches and creden
 
 The first real target is the factory's own repository. A pinned reviewed release evaluates an isolated candidate; candidate edits cannot redefine its active controller, policy, skills, required checks or publisher. Merge and release activation are separate effects. F27 records meaningful self-development plus compatible upgrade/rollback before the second application's first run. See [the full contract and proving order](repository-isolation.md). No runtime capability is claimed by these requirements.
 
+The [proposed installed release protocol](adr/0014-installed-release-generations.md) binds the selected CLI and daemon to one generation. A single-host switch requires drained pollers and an exact expected generation. Rollback selects retained code while preserving the installation's data.
+
+
 ## Portable capability profiles
 
 [ADR-0007](adr/0007-independent-gateways.md) separates the model and MCP profiles. The credential-free fixture needs neither. MCP and shared gateway deployment qualify independently of F22. [ADR-0008](adr/0008-versioned-harness-profiles.md) defines a thin native-configuration layer for factory-owned and enrolled project-owned skills. Pin source/configuration digests and record effective capabilities for each run. Resolve required capabilities and suppress unreviewed configuration and startup hooks before launch or credential exposure; project packs and auto-discovered tools cannot expand authority. Normal profile updates apply to new runs, while emergency credential or policy revocation explicitly restricts active actions.

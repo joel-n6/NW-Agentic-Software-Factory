@@ -424,6 +424,7 @@
     },
     {
       "key": "F27",
+      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/74",
       "title": "Prove factory self-development before external adoption",
       "milestone": "M4",
       "priority": "high",

@@ -151,7 +151,7 @@ Missing registry evidence, an unconfirmed bootstrap, or a mismatch between
 the registry and its persistent lock witness blocks a replacement.
 
 For installation recovery, first stop writers. Keep the installation ID,
-private bin directory, `writable-ownership.json`, and
+entire private bin directory, the `release-generation` marker for a generation-aware install, `writable-ownership.json`, and
 `writable-ownership.lock` with the Temporal backup, unchanged enrollment
 inputs, bootstrap intents, receipts, and scoped evidence. Restore these
 records together and compare them with an independently retained recovery
@@ -169,6 +169,34 @@ already serving its own task.
 
 ```sh
 go test -tags integration -run '^TestInstalledOwnership$' -count=1 ./test/integration
+```
+
+## Switch the installed release
+
+`factory release status` reports the selected generation, the CLI and daemon hashes and the previous generation. Fresh installations support this command. Older flat installations require a separate migration before they can switch releases in place. [Proposed activation protocol](adr/0014-installed-release-generations.md)
+
+Before an upgrade, verify the candidate archive and its source revision, rehearse compatibility with outstanding histories, and retain a backup of the installation and evidence. Take the two executable checksums from the verified archive inventory. Record the selected generation before making a change.
+
+```sh
+"$install_root/bin/factory" release status --root "$install_root"
+```
+
+Drain or reconcile ongoing work, stop the installation's pollers and allow active CLI and owner-socket operations to finish. The factory refuses a switch while another installed process holds the installation lock. Use the saved generation as `previous` and the extracted directory as `candidate`.
+
+```sh
+"$install_root/bin/factory" release activate --root "$install_root" \
+  --expect-generation "$previous" \
+  --factory "$candidate/bin/factory" --factory-sha256 "$factory_sha256" \
+  --factoryd "$candidate/bin/factoryd" --factoryd-sha256 "$factoryd_sha256"
+```
+
+Read back the generation and both digests. Restart each poller through the installation's stable `bin/factoryd` launcher. Verify existing run evidence and submit a new disposable task through the selected pair. If a switch is interrupted or reports an unknown outcome, leave pollers stopped. Run `release status` to verify the selected pair and flush the directory that contains the selection. Resume from the generation it reports only after that command succeeds.
+
+To roll back, drain the pollers again and use the observed current generation as `selected`. The rollback result identifies a fresh generation of the previously verified bytes. Restart the pollers, verify evidence produced under both releases and confirm that new work completes. A rollback preserves the current database and ownership records.
+
+```sh
+"$install_root/bin/factory" release rollback --root "$install_root" \
+  --expect-generation "$selected" --to-generation "$previous"
 ```
 
 ## Retry and recovery rules

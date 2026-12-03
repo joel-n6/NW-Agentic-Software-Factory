@@ -65,10 +65,20 @@ def check(archive, expected, temporal, work):
     installed = work / "installed"
     installed.mkdir(mode=0o700)
     raw = package / "bin"
-    installed_id = result(raw / "factory", "install", "--root", installed, "--factoryd", raw / "factoryd")["installation_id"]
+    install = result(raw / "factory", "install", "--root", installed, "--factoryd", raw / "factoryd")
+    installed_id = install["installation_id"]
     cli, daemon = (installed / "bin" / name for name in ("factory", "factoryd"))
+    generation = install.get("generation_sha256")
+    if generation is not None:
+        status = result(cli, "release", "status", "--root", installed)
+        require(status["generation_sha256"] == generation and status["installation_id"] == installed_id,
+                "selected release differs from the installed generation")
     for binary in (cli, daemon):
-        require(file_hash(binary) == file_hash(raw / binary.name), "installed executable differs from archive")
+        executable = installed / "bin/current" / (binary.name + "-v2") if generation is not None else binary
+        archived = file_hash(raw / binary.name)
+        require(file_hash(executable) == archived, "installed executable differs from archive")
+        if generation is not None:
+            require(status[binary.name + "_sha256"] == archived, "release status differs from archive")
 
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
