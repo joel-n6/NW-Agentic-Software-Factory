@@ -98,11 +98,11 @@ Use a fresh disposable fixture and the same pinned Temporal server when
 testing [installed ownership](adr/0012-installation-writable-repository-ownership.md).
 Build both binaries from the same reviewed checkout. Before creating
 installation state, the installer checks the CLI and daemon package and host
-platform, the daemon installation protocol, and matching Go and module build
-metadata. When Go includes a source stamp, both binaries must identify the
-same revision and report the same commit time and modification status.
-An intentionally unstamped developer pair, such as a pair built with
-`-buildvcs=false`, can still install with matching Go and module metadata.
+platform, the daemon installation protocol, and matching Go version and main
+module build metadata. When Go includes Git source metadata, both binaries
+must have the same valid revision, commit time, and modification status.
+A developer pair built without any VCS fields, such as with
+`-buildvcs=false`, can still install with matching Go and main module metadata.
 An unstamped pair carries no revision identity, and a modified stamp carries
 no hash of uncommitted source. Use the [verified archive procedure](distribution.md#verify-and-install)
 to establish release provenance.
