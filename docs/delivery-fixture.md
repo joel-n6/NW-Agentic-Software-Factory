@@ -164,6 +164,18 @@ stock gateway from this runbook.
 python3 -I scripts/check-supervised-gateway.py "$lima_home" "$agentgateway" --public-task-delivery
 ```
 
+To exercise a hosted candidate, first [verify the archive signatures](release-candidate-attestations.md)
+and obtain its verified SHA-256. Run from a clean checkout of the signed revision.
+The fixture checks the archive, embedded revision, and all five packaged
+program digests before launch. It installs the CLI and daemon, checks their
+installed digests, and uses the packaged worker and spend authorizer in the
+same delivery exercise. The receipt includes the archive and program digests.
+
+```sh
+python3 -I scripts/check-supervised-gateway.py "$lima_home" "$agentgateway" \
+  --public-task-delivery --verified-distribution "$archive" "$archive_sha256"
+```
+
 The calibration enrolls a small `minutes.py` command. The native worker
 receives its candidate text from a synthetic loopback Responses upstream.
 The first candidate fails an isolated stdin/stdout check. Use the owner
