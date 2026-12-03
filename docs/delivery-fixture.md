@@ -98,7 +98,7 @@ replacement.
 
 At `WAITING_DECISION` with stage `review-input`, the status receipt gives the
 reviewer the exact base, candidate, tree, sole changed file, blob digest,
-passing observed check digest and bundle checksum and size. Resolve
+passing observed check digest and bundle checksum and size. The [owner review command](operator.md#review-a-delivery-candidate) returns both versions of the changed file from that bundle and binds them to the selected evidence. To inspect the Git objects yourself, resolve
 `review_input.bundle.relative_path` under the configured candidate root.
 Restore the bundle into a separate Git object database of the same object
 format, check its size and SHA-256, and inspect the source diff from the
@@ -175,6 +175,12 @@ stopping the poller. To rehearse a slower owner review, replace
 waits 95 seconds on the first attempt, proves the worker and spend state are
 still empty, and then installs the approved plan through the normal owner
 command.
+
+To exercise the reviewer's source inspection, run the same command with
+`--public-task-review-source`. The fixture compares both returned file
+versions with an independently restored Git bundle before the simulated
+owner approves the repair. It also checks the readback after a daemon
+restart and after restoring a deliberately withheld bundle.
 
 For an already admitted public-file task, use the owner's socket to prepare the
 current builder attempt. Supply the reviewed delivery configuration, the
