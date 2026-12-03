@@ -17,20 +17,62 @@ import (
 )
 
 const (
-	draftJournalName = "draft-publication.json"
-	draftWitnessName = "draft-publication.sha256"
-	maxDraftAttempts = 64
+	draftJournalName             = "draft-publication.json"
+	draftWitnessName             = "draft-publication.sha256"
+	maxPublicationAttempts       = 64
+	draftOnlyJournalVersion      = 1
+	branchAndDraftJournalVersion = 2
 )
 
 type draftJournal struct {
-	SchemaVersion  int            `json:"schema_version"`
-	InstallationID string         `json:"installation_id"`
-	Attempts       []draftAttempt `json:"attempts"`
+	SchemaVersion  int                  `json:"schema_version"`
+	InstallationID string               `json:"installation_id"`
+	DraftAttempts  []publicationAttempt `json:"attempts"`
+	BranchAttempts []publicationAttempt `json:"branch_attempts,omitempty"`
+}
+
+type publicationEffect string
+
+const (
+	draftEffect  publicationEffect = "draft"
+	branchEffect publicationEffect = "branch"
+)
+
+// Never rewrite a draft-only journal merely because a new binary opened it.
+// Once it contains a branch attempt, an older reader must refuse publication.
+func (j draftJournal) valid() bool {
+	if !validPublicationAttempts(j.DraftAttempts) {
+		return false
+	}
+	switch j.SchemaVersion {
+	case draftOnlyJournalVersion:
+		return j.BranchAttempts == nil
+	case branchAndDraftJournalVersion:
+		if len(j.BranchAttempts) == 0 || !validPublicationAttempts(j.BranchAttempts) {
+			return false
+		}
+		for _, draft := range j.DraftAttempts {
+			branch, exists := findPublicationAttempt(j.BranchAttempts, draft.key())
+			if exists && branch.EnrollmentSHA256 != draft.EnrollmentSHA256 {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+func (j *draftJournal) attempts(effect publicationEffect) *[]publicationAttempt {
+	if effect == branchEffect {
+		return &j.BranchAttempts
+	}
+	return &j.DraftAttempts
 }
 
 var draftBranchPart = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$`)
 
-type draftAttempt struct {
+type publicationAttempt struct {
 	RepositoryID     uint64 `json:"repository_id,string"`
 	BaseBranch       string `json:"base_branch"`
 	HeadBranch       string `json:"head_branch"`
@@ -38,16 +80,16 @@ type draftAttempt struct {
 	ApprovalSHA256   string `json:"approval_sha256"`
 }
 
-type draftAttemptKey struct {
+type publicationAttemptKey struct {
 	RepositoryID uint64
 	HeadBranch   string
 }
 
-func (d draftAttempt) key() draftAttemptKey {
-	return draftAttemptKey{d.RepositoryID, d.HeadBranch}
+func (d publicationAttempt) key() publicationAttemptKey {
+	return publicationAttemptKey{d.RepositoryID, d.HeadBranch}
 }
 
-func (d draftAttempt) valid() bool {
+func (d publicationAttempt) valid() bool {
 	return d.RepositoryID != 0 && d.BaseBranch == "main" && validDraftBranch(d.HeadBranch) &&
 		contracts.IsDigest(d.ApprovalSHA256) && contracts.IsDigest(d.EnrollmentSHA256)
 }
@@ -65,11 +107,11 @@ func validDraftBranch(branch string) bool {
 	return true
 }
 
-func validDraftAttempts(attempts []draftAttempt) bool {
-	if attempts == nil || len(attempts) > maxDraftAttempts {
+func validPublicationAttempts(attempts []publicationAttempt) bool {
+	if attempts == nil || len(attempts) > maxPublicationAttempts {
 		return false
 	}
-	seen := make(map[draftAttemptKey]bool, len(attempts))
+	seen := make(map[publicationAttemptKey]bool, len(attempts))
 	for _, attempt := range attempts {
 		if !attempt.valid() || seen[attempt.key()] {
 			return false
@@ -79,11 +121,35 @@ func validDraftAttempts(attempts []draftAttempt) bool {
 	return true
 }
 
+func findPublicationAttempt(attempts []publicationAttempt, key publicationAttemptKey) (publicationAttempt, bool) {
+	for _, attempt := range attempts {
+		if attempt.key() == key {
+			return attempt, true
+		}
+	}
+	return publicationAttempt{}, false
+}
+
+// BranchReserved checks the exact branch publication binding without
+// preparing a new write. An existing attempt can be reconciled.
+func (i *Installation) BranchReserved(ctx context.Context, e contracts.Enrollment, namespaceID string,
+	repositoryID uint64, baseBranch, headBranch, approvalSHA256 string) (bool, error) {
+	return i.publicationReservation(ctx, e, namespaceID, repositoryID, baseBranch, headBranch, approvalSHA256, branchEffect, false)
+}
+
+// ReserveBranch records a single branch creation attempt before dispatch.
+// An ambiguous or failed outcome retains the original reservation.
+func (i *Installation) ReserveBranch(ctx context.Context, e contracts.Enrollment, namespaceID string,
+	repositoryID uint64, baseBranch, headBranch, approvalSHA256 string) error {
+	_, err := i.publicationReservation(ctx, e, namespaceID, repositoryID, baseBranch, headBranch, approvalSHA256, branchEffect, true)
+	return err
+}
+
 // DraftReserved checks exact publication and installed ownership before the
 // caller reads signing credentials. An existing attempt can be reconciled.
 func (i *Installation) DraftReserved(ctx context.Context, e contracts.Enrollment, namespaceID string,
 	repositoryID uint64, baseBranch, headBranch, approvalSHA256 string) (bool, error) {
-	return i.draftReservation(ctx, e, namespaceID, repositoryID, baseBranch, headBranch, approvalSHA256, false)
+	return i.publicationReservation(ctx, e, namespaceID, repositoryID, baseBranch, headBranch, approvalSHA256, draftEffect, false)
 }
 
 // ReserveDraft records the publication attempt before the network request.
@@ -91,12 +157,12 @@ func (i *Installation) DraftReserved(ctx context.Context, e contracts.Enrollment
 // later readback cannot determine whether GitHub created the draft.
 func (i *Installation) ReserveDraft(ctx context.Context, e contracts.Enrollment, namespaceID string,
 	repositoryID uint64, baseBranch, headBranch, approvalSHA256 string) error {
-	_, err := i.draftReservation(ctx, e, namespaceID, repositoryID, baseBranch, headBranch, approvalSHA256, true)
+	_, err := i.publicationReservation(ctx, e, namespaceID, repositoryID, baseBranch, headBranch, approvalSHA256, draftEffect, true)
 	return err
 }
 
-func (i *Installation) draftReservation(ctx context.Context, e contracts.Enrollment, namespaceID string,
-	repositoryID uint64, baseBranch, headBranch, approvalSHA256 string, reserve bool) (bool, error) {
+func (i *Installation) publicationReservation(ctx context.Context, e contracts.Enrollment, namespaceID string,
+	repositoryID uint64, baseBranch, headBranch, approvalSHA256 string, effect publicationEffect, reserve bool) (bool, error) {
 	if i == nil || i.ID == "" {
 		return false, unavailableOwnership()
 	}
@@ -107,10 +173,10 @@ func (i *Installation) draftReservation(ctx context.Context, e contracts.Enrollm
 	if err != nil {
 		return false, err
 	}
-	attempt := draftAttempt{RepositoryID: repositoryID, BaseBranch: baseBranch, HeadBranch: headBranch,
+	attempt := publicationAttempt{RepositoryID: repositoryID, BaseBranch: baseBranch, HeadBranch: headBranch,
 		EnrollmentSHA256: owner.EnrollmentDigest, ApprovalSHA256: approvalSHA256}
 	if !attempt.valid() {
-		return false, contracts.Reject(contracts.CodeInvalid, "draft reservation requires the exact fixture repository, branches and approval")
+		return false, contracts.Reject(contracts.CodeInvalid, "publication reservation requires the exact fixture repository, branches and approval")
 	}
 
 	var found bool
@@ -127,18 +193,19 @@ func (i *Installation) draftReservation(ctx context.Context, e contracts.Enrollm
 			return err
 		}
 		defer witness.Close()
-		for _, prior := range journal.Attempts {
-			if prior.key() != attempt.key() {
-				continue
-			}
+		attempts := journal.attempts(effect)
+		if prior, exists := findPublicationAttempt(*attempts, attempt.key()); exists {
 			if !reserve && prior == attempt {
 				found = true
 				return nil
 			}
-			return contracts.Reject(contracts.CodeConflict, "draft publication was already reserved for this repository and branch; reconcile the original attempt")
+			return contracts.Reject(contracts.CodeConflict, string(effect)+" publication was already reserved for this repository and branch; reconcile the original attempt")
 		}
-		if len(journal.Attempts) >= maxDraftAttempts {
-			return contracts.Reject(contracts.CodeCapacity, "single-host installation supports at most 64 draft attempts")
+		if err := journal.checkOtherEffect(effect, attempt); err != nil {
+			return err
+		}
+		if len(*attempts) >= maxPublicationAttempts {
+			return contracts.Reject(contracts.CodeCapacity, "single-host installation supports at most 64 attempts for "+string(effect)+" publication")
 		}
 		if !reserve {
 			return nil
@@ -149,14 +216,29 @@ func (i *Installation) draftReservation(ctx context.Context, e contracts.Enrollm
 		if err := e.Validate(time.Now().UTC()); err != nil {
 			return err
 		}
-		journal.Attempts = append(journal.Attempts, attempt)
+		*attempts = append(*attempts, attempt)
+		if effect == branchEffect {
+			journal.SchemaVersion = branchAndDraftJournalVersion
+		}
 		return saveDraftJournal(root, witness, journal)
 	})
 	return found, err
 }
 
+func (j draftJournal) checkOtherEffect(effect publicationEffect, attempt publicationAttempt) error {
+	if effect == branchEffect {
+		if _, exists := findPublicationAttempt(j.DraftAttempts, attempt.key()); exists {
+			return contracts.Reject(contracts.CodeConflict, "an earlier draft used this branch; reconcile the original draft")
+		}
+	} else if branch, exists := findPublicationAttempt(j.BranchAttempts, attempt.key()); exists &&
+		branch.EnrollmentSHA256 != attempt.EnrollmentSHA256 {
+		return contracts.Reject(contracts.CodeConflict, "the branch reservation belongs to a different installed enrollment")
+	}
+	return nil
+}
+
 func unavailableDraftJournal() error {
-	return contracts.Reject(contracts.CodeMissingLineage, "draft publication journal or witness is unavailable; use the original installation and reconcile before dispatch")
+	return contracts.Reject(contracts.CodeMissingLineage, "publication journal or witness is unavailable; use the original installation and reconcile before dispatch")
 }
 
 // Initialize only while creating an installation from an empty root. Opening
@@ -166,7 +248,7 @@ func initializeDraftJournal(root *os.Root, installationID string) error {
 	if err != nil {
 		return unavailableDraftJournal()
 	}
-	journal := draftJournal{SchemaVersion: contracts.Version, InstallationID: installationID, Attempts: []draftAttempt{}}
+	journal := draftJournal{SchemaVersion: draftOnlyJournalVersion, InstallationID: installationID, DraftAttempts: []publicationAttempt{}}
 	return errors.Join(saveDraftJournal(root, witness, journal), witness.Close())
 }
 
@@ -189,8 +271,7 @@ func loadDraftJournal(root *os.Root, installationID string) (draftJournal, *os.F
 	}
 	defer state.Close()
 	data, err := io.ReadAll(io.LimitReader(state, jsoninput.MaxBytes+1))
-	if err != nil || jsoninput.Decode(data, &journal) != nil || journal.SchemaVersion != contracts.Version ||
-		journal.InstallationID != installationID || !validDraftAttempts(journal.Attempts) {
+	if err != nil || jsoninput.Decode(data, &journal) != nil || journal.InstallationID != installationID || !journal.valid() {
 		return draftJournal{}, nil, unavailableDraftJournal()
 	}
 

@@ -2,6 +2,7 @@ package control
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -79,6 +80,140 @@ func TestDraftReservationPersistsAcrossConcurrentCallsAndRestart(t *testing.T) {
 	}
 }
 
+func TestBranchReservationCompetesAcrossOwnersAndAllowsOneDraft(t *testing.T) {
+	installed, a, b := newDraftReservationFixture(t, false)
+	branchApproval := contracts.SHA256([]byte("branch approval"))
+	draftApproval := contracts.SHA256([]byte("draft approval"))
+	const head = "factory-fixture/candidate"
+	ready := make(chan struct{})
+	type attemptResult struct {
+		owner contracts.Enrollment
+		err   error
+	}
+	results := make(chan attemptResult, 2)
+	var contenders sync.WaitGroup
+	for _, enrollment := range []contracts.Enrollment{a, b} {
+		contenders.Go(func() {
+			<-ready
+			err := installed.ReserveBranch(t.Context(), enrollment, "test-namespace", 55, "main", head, branchApproval)
+			results <- attemptResult{owner: enrollment, err: err}
+		})
+	}
+	close(ready)
+	contenders.Wait()
+	close(results)
+
+	var winner, loser contracts.Enrollment
+	for result := range results {
+		if result.err == nil {
+			if winner.EpochID != "" {
+				t.Fatal("more than one branch publication was reserved for the same remote head")
+			}
+			winner = result.owner
+		} else {
+			expectCode(t, result.err, contracts.CodeConflict)
+			loser = result.owner
+		}
+	}
+	if winner.EpochID == "" || loser.EpochID == "" {
+		t.Fatal("expected one winning and one blocked branch reservation")
+	}
+
+	reopened := &Installation{root: installed.root, ID: installed.ID}
+	branchReserved, err := reopened.BranchReserved(t.Context(), winner, "test-namespace", 55, "main", head, branchApproval)
+	if err != nil || !branchReserved {
+		t.Fatalf("reopened installation lost the winning branch reservation: %t, %v", branchReserved, err)
+	}
+	_, err = reopened.BranchReserved(t.Context(), winner, "test-namespace", 55, "main", head, draftApproval)
+	expectCode(t, err, contracts.CodeConflict)
+	_, err = reopened.BranchReserved(t.Context(), loser, "test-namespace", 55, "main", head, branchApproval)
+	expectCode(t, err, contracts.CodeConflict)
+	expectCode(t, reopened.ReserveDraft(t.Context(), loser, "test-namespace", 55, "main", head, draftApproval), contracts.CodeConflict)
+	draftReserved, err := reopened.DraftReserved(t.Context(), winner, "test-namespace", 55, "main", head, draftApproval)
+	if err != nil || draftReserved {
+		t.Fatalf("branch reservation consumed the independent draft approval: %t, %v", draftReserved, err)
+	}
+	if err := reopened.ReserveDraft(t.Context(), winner, "test-namespace", 55, "main", head, draftApproval); err != nil {
+		t.Fatalf("the same enrollment could not reserve its draft: %v", err)
+	}
+
+	expectCode(t, reopened.ReserveBranch(t.Context(), winner, "test-namespace", 55, "main", head, branchApproval), contracts.CodeConflict)
+	expectCode(t, reopened.ReserveDraft(t.Context(), winner, "test-namespace", 55, "main", head, draftApproval), contracts.CodeConflict)
+	branchReserved, err = reopened.BranchReserved(t.Context(), winner, "test-namespace", 55, "main", head, branchApproval)
+	if err != nil || !branchReserved {
+		t.Fatalf("the later draft reset the branch readback: %t, %v", branchReserved, err)
+	}
+	draftReserved, err = reopened.DraftReserved(t.Context(), winner, "test-namespace", 55, "main", head, draftApproval)
+	if err != nil || !draftReserved {
+		t.Fatalf("draft reservation was not retained: %t, %v", draftReserved, err)
+	}
+}
+
+func TestBranchPublicationUpgradeRetainsLegacyDraftReservation(t *testing.T) {
+	installed, a, _ := newDraftReservationFixture(t, false)
+	// This is the exact draft-only shape and strict decoder used by the previous
+	// release. That release must refuse a journal with any branch records.
+	type previousJournal struct {
+		SchemaVersion  int                  `json:"schema_version"`
+		InstallationID string               `json:"installation_id"`
+		Attempts       []publicationAttempt `json:"attempts"`
+	}
+	var old previousJournal
+	draftApproval := contracts.SHA256([]byte("prior draft approval"))
+	branchApproval := contracts.SHA256([]byte("new branch approval"))
+	const head = "factory-fixture/existing-draft"
+	finalHead := "factory-fixture/new-branch"
+	enrollment, err := contracts.Digest(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := previousJournal{SchemaVersion: 1, InstallationID: installed.ID, Attempts: []publicationAttempt{{
+		RepositoryID: 55, BaseBranch: "main", HeadBranch: head,
+		EnrollmentSHA256: enrollment, ApprovalSHA256: draftApproval,
+	}}}
+	path := filepath.Join(installed.root, draftJournalName)
+	witness := filepath.Join(installed.root, draftWitnessName)
+	data, err := json.Marshal(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(witness, []byte(contracts.SHA256(data)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	read := func() []byte {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	reserved, err := installed.DraftReserved(t.Context(), a, "test-namespace", 55, "main", head, draftApproval)
+	if err != nil || !reserved {
+		t.Fatalf("new binary did not read exact legacy draft state: %t, %v", reserved, err)
+	}
+	expectCode(t, installed.ReserveBranch(t.Context(), a, "test-namespace", 55, "main", head, branchApproval), contracts.CodeConflict)
+	if !bytes.Equal(read(), data) || jsoninput.Decode(read(), &old) != nil || old.SchemaVersion != 1 {
+		t.Fatal("reading the legacy journal or rejecting a collision changed its wire format")
+	}
+	if err := installed.ReserveBranch(t.Context(), a, "test-namespace", 55, "main", finalHead, branchApproval); err != nil {
+		t.Fatal(err)
+	}
+	if err := jsoninput.Decode(read(), &old); err == nil {
+		t.Fatal("the previous release could read and rewrite a journal containing branch dispatch state")
+	}
+	if fresh, err := installed.own(t.Context(), a, "test-namespace", false); err != nil || fresh {
+		t.Fatalf("ordinary repository ownership failed after journal upgrade: fresh=%t, err=%v", fresh, err)
+	}
+	reopened := &Installation{root: installed.root, ID: installed.ID}
+	expectCode(t, reopened.ReserveDraft(t.Context(), a, "test-namespace", 55, "main", head, draftApproval), contracts.CodeConflict)
+	expectCode(t, reopened.ReserveBranch(t.Context(), a, "test-namespace", 55, "main", finalHead, branchApproval), contracts.CodeConflict)
+}
+
 func TestDraftReservationPreservesOwnershipThroughPartialAndCompleteRecovery(t *testing.T) {
 	installed, a, _ := newDraftReservationFixture(t, false)
 	files := func(name string) string { return filepath.Join(installed.root, name) }
@@ -99,6 +234,13 @@ func TestDraftReservationPreservesOwnershipThroughPartialAndCompleteRecovery(t *
 	registryBefore, lockBefore := read(registryName), read(registryLock)
 	journalBefore, witnessBefore := read(draftJournalName), read(draftWitnessName)
 	approval := contracts.SHA256([]byte("approval"))
+	branchApproval := contracts.SHA256([]byte("branch approval"))
+	reserveBranch := func() error {
+		return installed.ReserveBranch(t.Context(), a, "test-namespace", 55, "main", "factory-fixture/candidate", branchApproval)
+	}
+	if err := reserveBranch(); err != nil {
+		t.Fatal(err)
+	}
 	reserve := func() error {
 		return installed.ReserveDraft(t.Context(), a, "test-namespace", 55, "main", "factory-fixture/candidate", approval)
 	}
@@ -135,6 +277,7 @@ func TestDraftReservationPreservesOwnershipThroughPartialAndCompleteRecovery(t *
 	} {
 		write(tc.name, tc.older)
 		expectCode(t, reserve(), contracts.CodeMissingLineage)
+		expectCode(t, reserveBranch(), contracts.CodeMissingLineage)
 		checkOwner()
 		write(tc.name, tc.saved)
 
@@ -142,6 +285,7 @@ func TestDraftReservationPreservesOwnershipThroughPartialAndCompleteRecovery(t *
 			t.Fatal(err)
 		}
 		expectCode(t, reserve(), contracts.CodeMissingLineage)
+		expectCode(t, reserveBranch(), contracts.CodeMissingLineage)
 		if _, err := os.Stat(files(tc.name)); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("missing draft state was recreated: %v", err)
 		}
@@ -155,6 +299,7 @@ func TestDraftReservationPreservesOwnershipThroughPartialAndCompleteRecovery(t *
 		t.Fatalf("complete restore lost the reservation: %t, %v", reserved, err)
 	}
 	expectCode(t, reserve(), contracts.CodeConflict)
+	expectCode(t, reserveBranch(), contracts.CodeConflict)
 }
 
 func TestExistingInstallWithoutDraftJournalCanWorkButCannotPublish(t *testing.T) {
@@ -166,6 +311,8 @@ func TestExistingInstallWithoutDraftJournalCanWorkButCannotPublish(t *testing.T)
 	_, err := installed.DraftReserved(t.Context(), a, "test-namespace", 55, "main", "factory-fixture/candidate", approval)
 	expectCode(t, err, contracts.CodeMissingLineage)
 	err = installed.ReserveDraft(t.Context(), a, "test-namespace", 55, "main", "factory-fixture/candidate", approval)
+	expectCode(t, err, contracts.CodeMissingLineage)
+	err = installed.ReserveBranch(t.Context(), a, "test-namespace", 55, "main", "factory-fixture/candidate", approval)
 	expectCode(t, err, contracts.CodeMissingLineage)
 	for _, name := range []string{draftJournalName, draftWitnessName} {
 		if _, err := os.Stat(filepath.Join(installed.root, name)); !errors.Is(err, os.ErrNotExist) {
