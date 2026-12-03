@@ -115,6 +115,11 @@ The test builds the three binaries, starts its own loopback Temporal server, and
 
 On a disposable Linux guest, run `go test -run '^TestOtherLocalUID$' -v ./internal/operator` as root to verify the private socket denies a connection from a separate unprivileged UID.
 
+On macOS arm64, the [two-account installation check](distribution.md#exercise-the-installed-archive)
+opens both project sockets with the installed CLI and tests access from a
+second OS account. It uses two synthetic tasks and exits without requesting
+model or tracker credentials.
+
 ## Review a delivery candidate
 
 Start the enrolled delivery poller with its reviewed `--delivery-config`, `--operator-socket` and `--operator-receipt`. Read the exact child through `factory operator status`. The review input identifies the base, candidate, approved file, observed behavioral check and the bundle digest. Restore that bundle independently and inspect its diff before recording findings.
