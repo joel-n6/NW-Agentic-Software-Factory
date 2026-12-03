@@ -32,6 +32,7 @@ native_fixture = runpy.run_path(str(REPO / "internal/adapters/lima/native.py"))
 profile_fixture = runpy.run_path(str(REPO / "scripts/check-native-profile-fixture.py"))
 distribution_tools = runpy.run_path(str(REPO / "scripts/build-distribution.py"))
 distribution_sbom = runpy.run_path(str(REPO / "scripts/build-distribution-sbom.py"))
+verify_installed_pair = runpy.run_path(str(REPO / "scripts/check_installed_pair.py"))["verify_installed_pair"]
 
 
 def require(condition, detail=None):
@@ -873,26 +874,23 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
             build_worker(work, with_delivery=delivery_check)
         installation = None
         installed_digests = {}
+        release = None
         if installed:
             require(paired_delivery or (public_task and delivery_check))
             root = (work / "installation").resolve()
             root.mkdir(mode=0o700)
             installation = json.loads(run(work / "factory", "install", "--root", root,
                                           "--factoryd", (work / "factoryd").resolve()))
+            if distribution is not None or recovery_programs is not None:
+                pins = distribution["program_sha256"] if distribution is not None else recovery_programs[1]
+                installed_digests, release = verify_installed_pair(
+                    root, installation, pins, lambda *args: json.loads(run(*args)))
             for name in ("factory", "factoryd"):
-                # Reuse the existing fixture paths. Both projects resolve to
-                # the trusted installed copies returned by the real installer.
+                # Both projects use the installed entry points. The fixture
+                # verifies the selected executable bytes separately.
                 built = work / name
                 built.rename(work / (name + "-uninstalled"))
                 built.symlink_to(Path(installation[name]))
-                if recovery_programs is not None:
-                    installed_digests[name] = program_digest(built)
-                    require(installed_digests[name] == recovery_programs[1][name],
-                            f"installed executable differs from packaged input: {name}")
-            if distribution:
-                for name in ("factory", "factoryd"):
-                    require(distribution_tools["digest"](work / name) == distribution["program_sha256"][name],
-                            f"installed program checksum differs for {name}")
         journal = work / "journal"
         journal.mkdir(mode=0o700)
         config = {"schema_version": 1, "state_root": str(journal), "lima_path": lima,
@@ -1090,8 +1088,10 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
             report = {"synthetic_only": True, "host_route_sha256": route_hash, "pool": pool, "results": results}
             if recovery_programs is not None:
                 report["packaged_program_sha256"] = recovery_programs[1]
-                if installed:
-                    report["installed_program_sha256"] = installed_digests
+            if installed_digests:
+                report["installed_program_sha256"] = installed_digests
+            if release is not None:
+                report["release_generation"] = release
             if delivery_check:
                 report["delivery"] = delivery_report
             if distribution:
