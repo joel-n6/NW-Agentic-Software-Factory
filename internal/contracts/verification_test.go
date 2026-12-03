@@ -32,6 +32,11 @@ func TestCandidateCheckBindsScopeAndVerdict(t *testing.T) {
 	if err := observation.validateVerification(launch); err != nil {
 		t.Fatal(err)
 	}
+	observation.Verification.FailureReason = PythonStdoutLimit
+	if observation.validateVerification(launch) == nil {
+		t.Fatal("fixed-function verifier accepted CLI overflow evidence")
+	}
+	observation.Verification.FailureReason = ""
 	observation.Verification.Verdict = "passed"
 	observation.Verification.ObservedSHA256 = ""
 	if observation.validateVerification(launch) == nil {
@@ -45,5 +50,33 @@ func TestCandidateCheckBindsScopeAndVerdict(t *testing.T) {
 	check.Builder.Scope.RepositoryID = "peer"
 	if req.Validate() == nil {
 		t.Fatal("foreign builder scope accepted")
+	}
+}
+
+func TestDeliveryOutputLimitReasonRequiresRejectedFileCheck(t *testing.T) {
+	for _, tc := range []struct {
+		name, stage, file, outcome, reason string
+		valid                              bool
+	}{
+		{"rejected file check", DeliveryVerify, "minutes.py", DeliveryRejected, PythonStdoutLimit, true},
+		{"legacy rejection", DeliveryVerify, "", DeliveryRejected, "", true},
+		{"fixed function check", DeliveryVerify, "", DeliveryRejected, PythonStdoutLimit, false},
+		{"passing check", DeliveryVerify, "minutes.py", DeliveryAccepted, PythonStdoutLimit, false},
+		{"stopped check", DeliveryVerify, "minutes.py", DeliveryStopped, PythonStdoutLimit, false},
+		{"review rejection", DeliveryReview, "minutes.py", DeliveryRejected, PythonStdoutLimit, false},
+		{"unknown reason", DeliveryVerify, "minutes.py", DeliveryRejected, "unconfirmed", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			call := DeliveryCall{Stage: tc.stage, File: tc.file, Candidate: "reviewed-candidate"}
+			digest, err := Digest(call)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result := DeliveryStageResult{CallSHA256: digest, Candidate: call.Candidate, Outcome: tc.outcome,
+				EvidenceSHA256: SHA256([]byte("worker receipt")), FailureReason: tc.reason}
+			if err := call.CheckResult(result); (err == nil) != tc.valid {
+				t.Fatalf("accepted = %v, want %v: %v", err == nil, tc.valid, err)
+			}
+		})
 	}
 }

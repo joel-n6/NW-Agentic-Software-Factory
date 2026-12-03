@@ -7,6 +7,7 @@ import (
 
 const (
 	CheckFixturePath        = "percent.py"
+	PythonStdoutLimit       = "stdout_limit"
 	MaxCandidateCheckSource = 8 * 1024
 )
 
@@ -40,6 +41,7 @@ type CandidateCheckResult struct {
 	BindingSHA256  string `json:"binding_sha256"`
 	Verdict        string `json:"verdict"`
 	ObservedSHA256 string `json:"observed_sha256"`
+	FailureReason  string `json:"failure_reason,omitempty"`
 }
 
 func (o RunnerObservation) validateVerification(in LaunchInvocation) error {
@@ -53,6 +55,9 @@ func (o RunnerObservation) validateVerification(in LaunchInvocation) error {
 	}
 	if check == nil || o.State != LaunchExited || !o.StopProof.Complete() || o.ExitCode == nil {
 		return Reject(CodeConflict, "candidate verification requires the exact completed launch and stop proof")
+	}
+	if result.FailureReason != "" && (result.FailureReason != PythonStdoutLimit || check.File == "" || result.Verdict != "failed") {
+		return Reject(CodeConflict, "stdout limit evidence requires a failed Python CLI check")
 	}
 	digest, err := Digest(check)
 	observed := *o.ExitCode == 0 && IsDigest(result.ObservedSHA256) && result.ObservedSHA256 == o.Output.StdoutSHA256 &&

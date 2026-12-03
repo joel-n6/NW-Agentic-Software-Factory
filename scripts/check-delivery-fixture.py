@@ -26,22 +26,25 @@ PUBLIC_INSTRUCTIONS = ("Report whole hours rounded up for nonnegative minutes. "
 CLAMP_BASE = "def clamp_percent(value):\n    return value\n"
 
 
-def public_check_definition():
+def public_check_definition(*, output_limit=False):
     # This definition stays with the independent verifier on the host.
     cases = [(0, 0), (1, 1), (59, 1), (60, 1), (61, 2), (119, 2), (120, 2), (121, 3)]
-    return {"schema_version": 1, "file": PUBLIC_FILE,
+    return {"schema_version": 2 if output_limit else 1, "file": PUBLIC_FILE,
             "cases": [{"args": [], "stdin": f"{minutes}\n", "expected_stdout": f"{hours}\n", "expected_exit": 0}
                       for minutes, hours in cases]}
 
 
-def public_task_input():
+def public_task_input(*, output_limit=False):
+    check = public_check_definition(output_limit=output_limit)
     task = {"schema_version": 1, "file": PUBLIC_FILE, "preimage_sha256": digest(PUBLIC_BASE.encode()),
-            "instructions": PUBLIC_INSTRUCTIONS, "check_sha256": digest(canonical(public_check_definition()))}
+            "instructions": PUBLIC_INSTRUCTIONS, "check_sha256": digest(canonical(check))}
     return {"task": task, "preimage": PUBLIC_BASE}
 
 
 class DeliveryFixture:
-    def __init__(self, repo, work, cfg, port, save, run, *, public_task=False):
+    overflow_candidate = 'import sys\n\nsys.stdout.write("x" * 257)\n'
+
+    def __init__(self, repo, work, cfg, port, save, run, *, public_task=False, output_limit=False, review_source=False):
         self.repo = repo
         self.work, self.cfg, self.port, self.save, self.run = work, cfg, port, save, run
         self.bin = work / "factory"
@@ -53,12 +56,16 @@ class DeliveryFixture:
         self.notes = {}
         self.clarification = None
         self.statuses = []
-        self.public_task = public_task_input() if public_task else None
+        self.output_limit = output_limit
+        self.public_task = public_task_input(output_limit=output_limit) if public_task else None
+        self.check_review_source = review_source
         self.file = PUBLIC_FILE if public_task else "percent.py"
         self.baseline = PUBLIC_BASE if public_task else CLAMP_BASE
         self.repair_note = ("Synthetic repair review: the initial CLI output disagreed with the expected hours."
                             if public_task else
                             "Synthetic repair review: the initial percent.py result returned 99 for an input above 100.")
+        if output_limit:
+            self.repair_note = "Synthetic repair review: candidate stdout exceeded the 256-byte limit."
 
     def invoke(self, command):
         return json.loads(self.run(self.bin, command, *self.args))
@@ -82,7 +89,7 @@ class DeliveryFixture:
         ver.pop("public_task_gateway", None)
         ver.pop("public_task_model", None)
         if self.public_task:
-            ver["python_check"] = public_check_definition()
+            ver["python_check"] = public_check_definition(output_limit=self.output_limit)
         ver_file = save(work / "verifier.json", ver)
         worker = work / "factory-worker"
         def target(doctor):
@@ -93,8 +100,6 @@ class DeliveryFixture:
                             "plans_root": str(work / "plans"), "native_worker": cfg, "verifier_worker": ver,
                             "native_target": target(json.loads((work / "doctor.json").read_text())),
                             "verifier_target": target(json.loads(run(worker, "doctor", "--config", ver_file)))}
-        if self.public_task:
-            config["public_task"] = self.public_task["task"]
         self.endpoint = f"127.0.0.1:{self.port}"
         if start_temporal:
             logs = (self.forensic / "temporal.log").open("wb")
@@ -132,6 +137,14 @@ class DeliveryFixture:
         old["base_revision"] = base
         original = save(work / "ordinary-enrollment.json", old)
         config["source_enrollment"] = old
+        if self.public_task:
+            instructions = work / "public-instructions.txt"
+            instructions.write_text(self.public_task["task"]["instructions"], encoding="utf-8")
+            check = save(work / "python-check.json", ver["python_check"])
+            config["public_task"] = json.loads(run(
+                self.bin, "delivery", "prepare-task", "--enrollment", original,
+                "--instructions", instructions, "--check", check))
+            assert config["public_task"] == self.public_task["task"], "prepared task differs from fixture"
         self.config = save(work / "delivery.json", config)
         if self.public_task:
             task = self.public_task["task"]
@@ -204,7 +217,7 @@ class DeliveryFixture:
         raise RuntimeError(f"delivery did not reach {state}/{stage}/{attempt}: {recent}")
 
     def decide(self, p, action, *, note="", identity=None, expected_error=False, change_digest=False,
-               wrong_candidate=False, foreign_receipt=None):
+               wrong_candidate=False, foreign_receipt=None, expected_code=None):
         call, receipt = p["call"], p["receipt"]
         value = {"decision_id": identity or action, "action": action, "run": call["run"],
                  "request_sha256": call["request_sha256"], "candidate_revision": receipt["candidate_revision"],
@@ -223,8 +236,9 @@ class DeliveryFixture:
             self.run(self.bin, *args)
         except subprocess.CalledProcessError as error:
             assert expected_error, action
-            if foreign_receipt is not None:
-                assert json.loads(error.stderr.splitlines()[-1])["code"] == "conflict", error.stderr
+            code = expected_code or ("conflict" if foreign_receipt is not None else None)
+            if code:
+                assert json.loads(error.stderr.splitlines()[-1])["code"] == code, error.stderr
         else:
             assert not expected_error, action
         if not expected_error:
@@ -232,7 +246,7 @@ class DeliveryFixture:
         self.decisions.append({"action": action, "decision_id": value["decision_id"],
                                "candidate": value["candidate_revision"], "accepted": not expected_error})
 
-    def clarify(self, progress):
+    def clarify(self, progress, *, review_source=None):
         question = progress["clarification_question"]
         identity = progress["clarification_question_sha256"]
         assert question["candidate_revision"] == progress["receipt"]["candidate_revision"]
@@ -247,8 +261,16 @@ class DeliveryFixture:
         self.stop_poller()
         self.start_poller()
         assert old != self.poller and self.await_status("WAITING_CLARIFICATION", "review-input", question["attempt"]) == progress
-        note = "Synthetic owner clarification: 0 and 100 are inclusive; continue this exact read-only candidate."
-        active = {"reply_id": "clarify-clamp", "action": "continue-current-candidate", "question_sha256": identity}
+        if review_source is not None:
+            assert self.review_source(progress) == review_source, "review source changed on poller restart"
+        if self.public_task:
+            reply_id = "clarify-minutes"
+            note = ("Synthetic owner clarification: round up partial hours and report zero hours for zero minutes. "
+                    "Continue this exact read-only candidate.")
+        else:
+            reply_id = "clarify-clamp"
+            note = "Synthetic owner clarification: 0 and 100 are inclusive; continue this exact read-only candidate."
+        active = {"reply_id": reply_id, "action": "continue-current-candidate", "question_sha256": identity}
         def reply(value, text, expected, args=call_args):
             submission = self.save(self.work / "operator-clarification.json", {"reply": value, "notes": text})
             try:
@@ -277,11 +299,11 @@ class DeliveryFixture:
         self.poller.wait(timeout=15)
         assert not self.socket.exists(), "poller did not remove its owner socket"
 
-    def inspect_bundle(self, review):
+    def inspect_bundle(self, review, *, directory="independent"):
         artifact = review["bundle"]
         source = self.work / "candidates" / artifact["relative_path"]
         assert digest(source.read_bytes()) == artifact["sha256"] and source.stat().st_size == artifact["size"]
-        restore = self.work / "independent"
+        restore = self.work / directory
         self.git("init", "--bare", "--template=", "--object-format=sha256", str(restore))
         actual = self.git("-C", restore, "bundle", "unbundle", source).decode().strip()
         revision = review["candidate_revision"]
@@ -296,6 +318,73 @@ class DeliveryFixture:
         for repo, original in ((self.target, self.base), (self.peer, self.peer_base)):
             assert self.git("-C", repo, "rev-parse", "HEAD").decode().strip() == original
             assert self.git("-C", repo, "status", "--porcelain") == b""
+        return restore
+
+    def review_source(self, progress, *, evidence=None, run_id=None, rejected=()):
+        receipt = progress["receipt"]
+        args = ("operator", "review-source", "--socket", self.socket, "--manifest", self.manifest,
+                "--run-id", run_id or progress["call"]["run"]["run_id"],
+                "--evidence-sha256", evidence or receipt["evidence_sha256"])
+        try:
+            response = self.run(self.bin, *args)
+        except subprocess.CalledProcessError as error:
+            assert error.returncode == 1 and not error.stdout, error
+            code = json.loads(error.stderr)["code"]
+            assert code in rejected, (code, error.stderr)
+            return code
+        assert not rejected, "review source unexpectedly exposed the candidate"
+        source = json.loads(response)
+        assert source["review_input"] == receipt["review_input"]
+        assert source["evidence_sha256"] == receipt["evidence_sha256"]
+        assert source["request_sha256"] == self.admitted["request_digest"]
+        assert source["run"] == self.admitted["run"] and source["scope"] == self.admitted["scope"]
+        return source
+
+    def review_observations(self, read_pool):
+        run = self.admitted["run"]
+        history = json.loads(self.run("temporal", "--address", self.endpoint, "workflow", "show",
+                                      "--workflow-id", run["workflow_id"], "--run-id", run["run_id"],
+                                      "--output", "json"))
+        activities = [event for event in history["events"]
+                      if event.get("eventType", "").lower().replace("_", "").endswith("activitytaskscheduled")]
+        assert activities, "expected existing delivery activities"
+        journal = {path.parent.name: digest(path.read_bytes())
+                   for path in Path(self.cfg["state_root"]).glob("*/receipt.json")}
+        assert journal, "expected existing supervised worker receipts"
+        return self.invoke("status"), activities, read_pool(), journal
+
+    def inspect_pending_review_source(self, progress, failed):
+        source = self.review_source(progress)
+        review = progress["receipt"]["review_input"]
+        restore = self.inspect_bundle(review, directory="review-source-objects")
+        before = self.git("-C", restore, "show", self.base + ":" + self.file)
+        after = self.git("-C", restore, "show", review["candidate_revision"] + ":" + self.file)
+        assert before.decode() == source["before"] == PUBLIC_BASE
+        assert after.decode() == source["after"] and after != before
+        assert source["before_sha256"] == digest(before)
+        assert review["blob_sha256"] == digest(after)
+        stale = self.review_source(progress, evidence=failed["receipt"]["evidence_sha256"], rejected=("conflict",))
+        parent_run_id = json.loads(self.receipt.read_bytes())["run_id"]
+        assert parent_run_id != self.admitted["run"]["run_id"]
+        foreign = self.review_source(progress, run_id=parent_run_id, rejected=("conflict",))
+
+        bundle = self.work / "candidates" / review["bundle"]["relative_path"]
+        original = bundle.read_bytes()
+        retained = bundle.with_name("retained-review-bundle")
+        bundle.rename(retained)
+        try:
+            missing = self.review_source(progress, rejected=("unknown",))
+            with bundle.open("xb") as modified:
+                modified.write(original[:-1] + bytes([original[-1] ^ 1]))
+            corrupt = self.review_source(progress, rejected=("conflict", "unknown"))
+        finally:
+            bundle.unlink(missing_ok=True)
+            retained.rename(bundle)
+        assert self.review_source(progress) == source, "restoring original bundle changed the review source"
+        return source, {"source_verified_from_independent_git": True, "before_sha256": digest(before),
+                        "after_sha256": digest(after), "evidence_sha256": source["evidence_sha256"],
+                        "stale_evidence": stale, "foreign_child": foreign, "missing_bundle": missing,
+                        "damaged_bundle": corrupt, "recovered_original_bundle": True}
 
     def verify_owner_records(self, attempts):
         records = {}
@@ -398,6 +487,8 @@ class DeliveryFixture:
                 "review_authority": "authenticated-local-owner-simulated-by-fixture", "owner_evidence": owner, "independent_restore": True, "synthetic_reservations": attempts,
                 "enrolled_source_unchanged": True, "unenrolled_peer_unchanged": True}
         if self.public_task:
+            if self.check_review_source:
+                result["post_handoff_review_source"] = self.review_source(p, rejected=("conflict",))
             review = p["receipt"]["review_input"]
             redacted = json.loads(self.run(self.bin, "operator", "export", "--socket", self.socket,
                                            "--manifest", self.manifest, "--run-id", retry["run"]["run_id"]))
@@ -522,6 +613,53 @@ class DeliveryFixture:
                            "evidence_sha256": stage["predecessor_sha256"], "prior_sha256": prior["artifact_sha256"],
                            "prior": raw.decode()}}
 
+    def read_verifier(self, progress):
+        call = progress["call"]
+        attempt = call["attempt"]
+        ref = {"scope": call["scope"], "run": call["run"],
+               "step_id": "verifier" if attempt == 1 else "verifier-repair",
+               "attempt_id": "one" if attempt == 1 else "two", "launch_id": "public-file"}
+        ref_file = self.save(self.work / f"verifier-attempt-{attempt}-ref.json", ref)
+        raw = self.run(self.work / "factory-worker", "status", "--config", self.work / "verifier.json", "--ref", ref_file)
+        receipt = json.loads(raw)
+        observation = receipt["observation"]
+        output = observation["output"]
+        proof = observation["verification"]
+        assert receipt["ref"] == ref and receipt["state"] == "exited" and not receipt["lease_occupied"]
+        assert observation["stop_proof"] == {"unit_absent": True, "cgroup_absent": True, "start_fenced": True}
+        assert observation["exit_code"] == 0 and output["status"] == "captured" and not output["truncated"]
+        assert 0 < output["stdout_bytes"] <= 4096
+        assert receipt["authorization"]["request_sha256"] == receipt["request_digest"]
+        assert proof["observed_sha256"] == output["stdout_sha256"]
+        return receipt
+
+    def confirm_output_limit(self, progress):
+        run = progress["call"]["run"]
+        result = progress["receipt"]
+        args = ("operator", "status", "--socket", self.socket, "--manifest", self.manifest, "--run-id")
+        details = json.loads(self.run(self.bin, *args, run["run_id"]))
+        assert details["state"] == "WAITING_DECISION" and details["delivery"] == progress
+        try:
+            self.run(self.bin, *args, "foreign-child")
+        except subprocess.CalledProcessError as error:
+            assert json.loads(error.stderr)["code"] == "conflict", error.stderr
+        else:
+            raise AssertionError("the owner readback accepted another run ID")
+        page = json.loads(self.run(self.bin, "operator", "list", "--socket", self.socket))
+        assert page["scope"] == self.admitted["scope"] and len(page["items"]) == 1
+        item = page["items"][0]
+        assert item["run"] == run and item["candidate_revision"] == result["candidate_revision"]
+        assert item["evidence_sha256"] == result["evidence_sha256"] and item["state"] == "waiting-for-review"
+        assert item["reason"] == "candidate stdout exceeded the 256-byte limit"
+        assert item["permitted_next_actions"] == ["request-changes", "cancel"]
+        receipt = self.read_verifier(progress)
+        proof = receipt["observation"]["verification"]
+        assert result["failure_reason"] == proof["failure_reason"] == "stdout_limit"
+        assert proof["verdict"] == "failed" and result["evidence_sha256"] == digest(canonical(receipt))
+        candidate = self.first_builder["receipt"]["observation"]["native"]["provider_result"]
+        assert base64.b64decode(candidate["artifact"], validate=True) == self.overflow_candidate.encode()
+        return {"worker": receipt, "operator_work": item}
+
     def exercise(self, builder, read_pool, guest):
         self.guest = guest
         try:
@@ -530,29 +668,64 @@ class DeliveryFixture:
                 self.first_builder = results[0]
             failed = self.await_status("WAITING_DECISION", "verify", 1)
             assert failed["receipt"]["outcome"] == "rejected"
+            source_checks = {}
+            if self.check_review_source:
+                source_checks["failed_verifier"] = self.review_source(failed, rejected=("conflict",))
             self.statuses.append(failed)
-            self.decide(failed, "approve", expected_error=True, identity="failed-verify",
+            overflow = self.confirm_output_limit(failed) if self.output_limit else None
+            expected_code = "conflict" if self.output_limit else None
+            self.decide(failed, "approve", expected_error=True, identity="failed-verify", expected_code=expected_code,
                         note="Synthetic negative test: attempt approval after a failed verifier.")
             self.stop_poller()
             self.start_poller()
             assert self.await_status("WAITING_DECISION", "verify", 1) == failed
+            if overflow:
+                assert self.confirm_output_limit(failed) == overflow
             self.decide(failed, "request-changes",
                         note=self.repair_note)
             results.append(builder(self.await_status("WAITING_PLAN" if self.public_task else "RUNNING", "build", 2)))
             pending = self.await_status("WAITING_CLARIFICATION", "review-input", 2)
-            review = self.clarify(pending)
+            source = None
+            if self.check_review_source:
+                unchanged = self.review_observations(read_pool)
+                source, proof = self.inspect_pending_review_source(pending, failed)
+                assert self.review_observations(read_pool) == unchanged, "inspection changed pending delivery state"
+                source_checks.update(proof)
+                source_checks["clarification_wait"] = True
+            review = self.clarify(pending, review_source=source)
+            if source is not None:
+                unchanged = self.review_observations(read_pool)
+                assert self.review_source(review) == source
+                assert self.review_source(review) == source, "repeated inspection changed the review source"
+                assert self.review_observations(read_pool) == unchanged, "inspection changed reviewed delivery state"
+                source_checks.update(decision_wait=True, same_after_poller_restart=True,
+                                     exact_retry=True, activities_reservations_and_worker_receipts_unchanged=True)
             assert review["receipt"]["candidate_revision"] != failed["receipt"]["candidate_revision"]
             self.statuses.append(review)
             self.decide(failed, "request-changes",
                         note=self.repair_note)
-            self.decide(failed, "approve", expected_error=True, identity="stale-candidate",
+            self.decide(failed, "approve", expected_error=True, identity="stale-candidate", expected_code=expected_code,
                         note="Synthetic negative test: replay an approval for the superseded candidate.")
             self.decide(review, "approve", expected_error=True, identity="missing-findings")
             self.decide(review, "approve", expected_error=True, identity="findings-changed",
                         note="Synthetic negative test: change the text after computing its digest.", change_digest=True)
             self.decide(review, "approve", expected_error=True, identity="foreign-candidate",
                         note="Synthetic negative test: approve an unrelated revision.", wrong_candidate=True)
-            return results, self.finish(review, read_pool())
+            if overflow:
+                self.decide(failed, "request-changes", expected_error=True, expected_code="conflict",
+                            identity="stale-repair", note=self.repair_note)
+                repaired = self.read_verifier(review)
+                proof = repaired["observation"]["verification"]
+                assert proof["verdict"] == "passed" and "failure_reason" not in proof
+                assert review["receipt"]["review_input"]["verification_sha256"] == digest(canonical(repaired))
+                assert repaired["request_digest"] != overflow["worker"]["request_digest"]
+                overflow["repaired_worker"] = repaired
+            report = self.finish(review, read_pool())
+            if overflow:
+                report["stdout_limit_repair"] = overflow
+            if self.check_review_source:
+                report["review_source"] = source_checks
+            return results, report
         finally:
             self.close()
 
