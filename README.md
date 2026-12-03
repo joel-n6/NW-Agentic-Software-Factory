@@ -34,4 +34,4 @@ Start here:
 
 Run `make check` for the documentation, `make check-go` for Go checks, and `make check-go-deps` for dependency checks. See [Contributing](CONTRIBUTING.md) for review expectations and [Security](SECURITY.md) for private reporting.
 
-An independent [NW Agentic](https://nwagentic.ai/) project. Licensed under [Apache-2.0](LICENSE). See [NOTICE](NOTICE).
+An independent [NW Agentic](https://nwagentic.ai/) project. [Project credits](CREDITS.md) name the people and projects behind the factory’s software and design. Licensed under [Apache-2.0](LICENSE). See [NOTICE](NOTICE).
