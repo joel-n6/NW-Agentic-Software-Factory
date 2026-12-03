@@ -171,6 +171,9 @@ func safeFailure(err error) *failure {
 		case contracts.CodeInvalid:
 			return &failure{coded.Code, "request is invalid for the enrolled task"}
 		case contracts.CodeConflict:
+			if errors.Is(err, contracts.ErrDeliveryHandoffComplete) {
+				return &failure{coded.Code, contracts.ErrDeliveryHandoffComplete.Error()}
+			}
 			return &failure{coded.Code, "request differs from enrolled task or child identity"}
 		case contracts.CodeExpired:
 			return &failure{coded.Code, "operator decision deadline has passed"}
