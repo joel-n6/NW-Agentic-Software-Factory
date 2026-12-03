@@ -22,29 +22,42 @@ const (
 	endpoint     = "/v1/operate"
 	listEndpoint = "/v1/work"
 	maxWire      = 16 << 10
-	Status       = "status"
-	Cancel       = "cancel"
-	Reconcile    = "reconcile"
-	Clarify      = "clarify"
-	Export       = "export"
+	// Review source carries two bounded 8 KiB text blobs and the exact
+	// review input. Only this response gets the larger limit.
+	maxReviewSourceWire = 48 << 10
+	Status              = "status"
+	Cancel              = "cancel"
+	Reconcile           = "reconcile"
+	Clarify             = "clarify"
+	Export              = "export"
+	ReviewSource        = "review-source"
 )
 
 // Request targets an existing admitted child. The connection selects the
 // operator and the server selects the enrollment and receipt.
 type Request struct {
-	SchemaVersion int                              `json:"schema_version"`
-	Operation     string                           `json:"operation"`
-	RunID         string                           `json:"run_id"`
-	Manifest      contracts.Manifest               `json:"manifest"`
-	Review        *contracts.OperatorReview        `json:"review,omitempty"`
-	Clarification *contracts.OperatorClarification `json:"clarification,omitempty"`
+	SchemaVersion  int                              `json:"schema_version"`
+	Operation      string                           `json:"operation"`
+	RunID          string                           `json:"run_id"`
+	Manifest       contracts.Manifest               `json:"manifest"`
+	Review         *contracts.OperatorReview        `json:"review,omitempty"`
+	Clarification  *contracts.OperatorClarification `json:"clarification,omitempty"`
+	EvidenceSHA256 string                           `json:"evidence_sha256,omitempty"`
 }
 
 func (r Request) Validate() error {
 	if r.SchemaVersion != contracts.Version || len(r.RunID) == 0 || len(r.RunID) > 128 || strings.IndexFunc(r.RunID, func(c rune) bool { return c < 33 || c > 126 }) >= 0 {
 		return contracts.Reject(contracts.CodeInvalid, "operator request requires an exact child run")
 	}
+	if r.Operation != ReviewSource && r.EvidenceSHA256 != "" {
+		return contracts.Reject(contracts.CodeInvalid, "operator evidence digest requires review-source")
+	}
 	switch r.Operation {
+	case ReviewSource:
+		if !r.Manifest.DeliverCandidate || r.Review != nil || r.Clarification != nil ||
+			!contracts.IsDigest(r.EvidenceSHA256) {
+			return contracts.Reject(contracts.CodeInvalid, "review source requires candidate delivery and its exact evidence digest")
+		}
 	case Status, Cancel, Reconcile, Export:
 		if r.Review != nil || r.Clarification != nil {
 			return contracts.Reject(contracts.CodeInvalid, "unexpected review on a lifecycle operation")
@@ -71,11 +84,12 @@ type listRequest struct {
 }
 
 type response struct {
-	SchemaVersion int                         `json:"schema_version"`
-	Admission     *contracts.Admission        `json:"admission,omitempty"`
-	Work          *contracts.OperatorWorkPage `json:"work,omitempty"`
-	Evidence      *contracts.EvidenceExport   `json:"evidence,omitempty"`
-	Error         *failure                    `json:"error,omitempty"`
+	SchemaVersion int                             `json:"schema_version"`
+	Admission     *contracts.Admission            `json:"admission,omitempty"`
+	Work          *contracts.OperatorWorkPage     `json:"work,omitempty"`
+	Evidence      *contracts.EvidenceExport       `json:"evidence,omitempty"`
+	ReviewSource  *contracts.OperatorReviewSource `json:"review_source,omitempty"`
+	Error         *failure                        `json:"error,omitempty"`
 }
 
 type failure struct {
@@ -89,8 +103,9 @@ type Handler func(context.Context, uint32, Request) (contracts.Admission, error)
 
 // ViewHandlers provide read-only views from the server's configured enrollment.
 type ViewHandlers struct {
-	List   func(context.Context, string) (contracts.OperatorWorkPage, error)
-	Export func(context.Context, Request) (contracts.EvidenceExport, error)
+	List         func(context.Context, string) (contracts.OperatorWorkPage, error)
+	Export       func(context.Context, Request) (contracts.EvidenceExport, error)
+	ReviewSource func(context.Context, Request) (contracts.OperatorReviewSource, error)
 }
 
 type peerKey struct{}
@@ -155,6 +170,23 @@ func handle(owner uint32, operation Handler, views ViewHandlers) http.Handler {
 			writeValue(w, http.StatusOK, response{SchemaVersion: contracts.Version, Evidence: &exported})
 			return
 		}
+		if request.Operation == ReviewSource {
+			if views.ReviewSource == nil {
+				writeResponse(w, http.StatusBadRequest, nil, &failure{contracts.CodeInvalid, "operator review source is unavailable"})
+				return
+			}
+			source, err := views.ReviewSource(ctx, request)
+			if err != nil {
+				writeResponse(w, http.StatusConflict, nil, safeFailure(err))
+				return
+			}
+			if !source.CheckFor(request.Manifest, request.RunID, request.EvidenceSHA256) {
+				writeResponse(w, http.StatusInternalServerError, nil, &failure{contracts.CodeEvidenceLost, "operator review source identities are unavailable"})
+				return
+			}
+			writeValue(w, http.StatusOK, response{SchemaVersion: contracts.Version, ReviewSource: &source})
+			return
+		}
 		value, err := operation(ctx, p.uid, request)
 		if err != nil {
 			writeResponse(w, http.StatusConflict, nil, safeFailure(err))
@@ -188,8 +220,20 @@ func writeResponse(w http.ResponseWriter, status int, value *contracts.Admission
 }
 
 func writeValue(w http.ResponseWriter, status int, value response) {
-	data, err := json.Marshal(value)
-	if err != nil || len(data) > maxWire {
+	var data []byte
+	var err error
+	limit := maxWire
+	if value.ReviewSource != nil {
+		limit = maxReviewSourceWire
+		var buffer bytes.Buffer
+		encoder := json.NewEncoder(&buffer)
+		encoder.SetEscapeHTML(false)
+		err = encoder.Encode(value)
+		data = buffer.Bytes()
+	} else {
+		data, err = json.Marshal(value)
+	}
+	if err != nil || len(data) > limit {
 		status = http.StatusInternalServerError
 		data = []byte(`{"schema_version":1,"error":{"code":"unknown","message":"operator response is unavailable"}}`)
 	}
@@ -201,6 +245,9 @@ func writeValue(w http.ResponseWriter, status int, value response) {
 
 // Call performs one bounded operation over a direct Unix-domain connection.
 func Call(ctx context.Context, socket string, action Request) (contracts.Admission, error) {
+	if action.Operation == ReviewSource {
+		return contracts.Admission{}, contracts.Reject(contracts.CodeInvalid, "use the review source request path")
+	}
 	if err := action.Validate(); err != nil {
 		return contracts.Admission{}, err
 	}
@@ -208,11 +255,11 @@ func Call(ctx context.Context, socket string, action Request) (contracts.Admissi
 	if err != nil {
 		return contracts.Admission{}, contracts.Reject(contracts.CodeInvalid, "operator task cannot be encoded")
 	}
-	result, err := exchange(ctx, socket, endpoint, action)
+	result, err := exchange(ctx, socket, endpoint, action, maxWire)
 	if err != nil {
 		return contracts.Admission{}, err
 	}
-	if result.Admission == nil || result.Work != nil || result.Evidence != nil || result.Admission.Run.RunID != action.RunID ||
+	if result.Admission == nil || result.Work != nil || result.Evidence != nil || result.ReviewSource != nil || result.Admission.Run.RunID != action.RunID ||
 		result.Admission.SchemaVersion != contracts.Version || result.Admission.Scope != action.Manifest.Scope ||
 		result.Admission.EpochID != action.Manifest.EpochID || result.Admission.TaskID != action.Manifest.TaskID ||
 		result.Admission.SubmissionID != action.Manifest.SubmissionID || result.Admission.RequestDigest != digest ||
@@ -227,11 +274,11 @@ func List(ctx context.Context, socket, after string) (contracts.OperatorWorkPage
 	if !contracts.ValidOperatorCursor(after) {
 		return contracts.OperatorWorkPage{}, contracts.Reject(contracts.CodeInvalid, "invalid operator page cursor")
 	}
-	result, err := exchange(ctx, socket, listEndpoint, listRequest{SchemaVersion: contracts.Version, After: after})
+	result, err := exchange(ctx, socket, listEndpoint, listRequest{SchemaVersion: contracts.Version, After: after}, maxWire)
 	if err != nil {
 		return contracts.OperatorWorkPage{}, err
 	}
-	if result.Admission != nil || result.Evidence != nil || result.Work == nil || !result.Work.CheckCursor(after) {
+	if result.Admission != nil || result.Evidence != nil || result.ReviewSource != nil || result.Work == nil || !result.Work.CheckCursor(after) {
 		return contracts.OperatorWorkPage{}, contracts.Reject(contracts.CodeUnknown, "invalid operator work page")
 	}
 	return *result.Work, nil
@@ -245,17 +292,37 @@ func CallExport(ctx context.Context, socket string, action Request) (contracts.E
 	if err := action.Validate(); err != nil {
 		return contracts.EvidenceExport{}, err
 	}
-	result, err := exchange(ctx, socket, endpoint, action)
+	result, err := exchange(ctx, socket, endpoint, action, maxWire)
 	if err != nil {
 		return contracts.EvidenceExport{}, err
 	}
-	if result.Admission != nil || result.Work != nil || result.Evidence == nil || !result.Evidence.CheckFor(action.Manifest, action.RunID) {
+	if result.Admission != nil || result.Work != nil || result.ReviewSource != nil || result.Evidence == nil || !result.Evidence.CheckFor(action.Manifest, action.RunID) {
 		return contracts.EvidenceExport{}, contracts.Reject(contracts.CodeUnknown, "operator export did not match the requested child")
 	}
 	return *result.Evidence, nil
 }
 
-func exchange(ctx context.Context, socket, route string, action any) (response, error) {
+// CallReviewSource reads two bounded blobs from one exact owner review.
+func CallReviewSource(ctx context.Context, socket string, action Request) (contracts.OperatorReviewSource, error) {
+	if action.Operation != ReviewSource {
+		return contracts.OperatorReviewSource{}, contracts.Reject(contracts.CodeInvalid, "operator request is not a source review")
+	}
+	if err := action.Validate(); err != nil {
+		return contracts.OperatorReviewSource{}, err
+	}
+	result, err := exchange(ctx, socket, endpoint, action, maxReviewSourceWire)
+	if err != nil {
+		return contracts.OperatorReviewSource{}, err
+	}
+	source := result.ReviewSource
+	if result.Admission != nil || result.Work != nil || result.Evidence != nil || source == nil ||
+		!source.CheckFor(action.Manifest, action.RunID, action.EvidenceSHA256) {
+		return contracts.OperatorReviewSource{}, contracts.Reject(contracts.CodeUnknown, "operator review source did not match the requested child")
+	}
+	return *source, nil
+}
+
+func exchange(ctx context.Context, socket, route string, action any, responseLimit int64) (response, error) {
 	if !filepath.IsAbs(socket) {
 		return response{}, contracts.Reject(contracts.CodeInvalid, "operator socket path must be absolute")
 	}
@@ -290,11 +357,11 @@ func exchange(ctx context.Context, socket, route string, action any) (response, 
 	}
 	defer out.Body.Close()
 	var result response
-	body, err := io.ReadAll(io.LimitReader(out.Body, maxWire+1))
-	if err != nil || len(body) > maxWire || jsoninput.Decode(body, &result) != nil || result.SchemaVersion != contracts.Version {
+	body, err := io.ReadAll(io.LimitReader(out.Body, responseLimit+1))
+	if err != nil || int64(len(body)) > responseLimit || jsoninput.Decode(body, &result) != nil || result.SchemaVersion != contracts.Version {
 		return response{}, contracts.Reject(contracts.CodeUnknown, "invalid operator response")
 	}
-	if out.StatusCode != http.StatusOK && result.Admission == nil && result.Work == nil && result.Evidence == nil && result.Error != nil {
+	if out.StatusCode != http.StatusOK && result.Admission == nil && result.Work == nil && result.Evidence == nil && result.ReviewSource == nil && result.Error != nil {
 		return response{}, contracts.Reject(result.Error.Code, result.Error.Message)
 	}
 	if out.StatusCode != http.StatusOK || result.Error != nil {

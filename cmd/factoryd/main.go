@@ -110,6 +110,19 @@ func run(path, workerConfig, deliveryConfig string, bindDelivery bool, socket, r
 	if err != nil {
 		return err
 	}
+	views := operator.ViewHandlers{
+		List: func(call context.Context, after string) (contracts.OperatorWorkPage, error) {
+			return c.OperatorWork(call, receipt, after)
+		},
+		Export: func(call context.Context, request operator.Request) (contracts.EvidenceExport, error) {
+			return c.OperatorExport(call, receipt, request.Manifest, request.RunID)
+		},
+	}
+	if deliveryConfig != "" {
+		views.ReviewSource = func(call context.Context, request operator.Request) (contracts.OperatorReviewSource, error) {
+			return c.OperatorReviewSource(call, receipt, request.Manifest, request.RunID, request.EvidenceSHA256, delivery)
+		}
+	}
 	server, err := operator.BindWithViews(ctx, socket, func(call context.Context, uid uint32, request operator.Request) (contracts.Admission, error) {
 		if request.Operation == operator.Status {
 			return c.OperatorStatus(call, receipt, request.Manifest, request.RunID)
@@ -124,14 +137,7 @@ func run(path, workerConfig, deliveryConfig string, bindDelivery bool, socket, r
 			return c.SignalOperatorDelivery(call, receipt, request.Manifest, request.RunID, request.Operation)
 		}
 		return c.SignalOperatorProcess(call, receipt, request.Manifest, request.RunID, request.Operation == operator.Cancel)
-	}, operator.ViewHandlers{
-		List: func(call context.Context, after string) (contracts.OperatorWorkPage, error) {
-			return c.OperatorWork(call, receipt, after)
-		},
-		Export: func(call context.Context, request operator.Request) (contracts.EvidenceExport, error) {
-			return c.OperatorExport(call, receipt, request.Manifest, request.RunID)
-		},
-	})
+	}, views)
 	if err != nil {
 		return err
 	}

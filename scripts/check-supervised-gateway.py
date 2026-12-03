@@ -763,9 +763,11 @@ def correlate_gateway(work, results):
 
 def check(lima_home, gateway_binary, recovery_check=False, text_only=False, projected_sha=None, preview_export=None,
           linux_gateway=None, custodian_home=None, delivery_check=False, paired_delivery=None, installed=False,
-          postgres=None, public_task=False, public_task_model=None, wait_for_plan=False):
+          postgres=None, public_task=False, public_task_model=None, wait_for_plan=False, review_source=False):
     require(postgres is None or bool(paired_delivery))
     require(public_task_model is None or (public_task and public_task_model == LUNA))
+    require(not review_source or __debug__, "review-source conformance requires Python assertions")
+    require(not review_source or (public_task and delivery_check and installed and not paired_delivery))
     require(not public_task or (text_only and not projected_sha and not linux_gateway and not paired_delivery))
     require(os.uname().sysname == "Darwin" and os.uname().machine == "arm64")
     if (not lima_home.is_absolute() or not gateway_binary.is_absolute()
@@ -963,6 +965,8 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
                             delivery_report["installed_ownership"] = True
                     else:
                         task_flags = {"public_task": True} if public_task else {}
+                        if review_source:
+                            task_flags["review_source"] = True
                         flow = delivery_probe["DeliveryFixture"](REPO, work, config, workflow_port, save, run, **task_flags)
                         results, delivery_report = flow.exercise(lambda p: builder(flow, p), read_reservations, guest)
                         if public_task:
@@ -1012,8 +1016,8 @@ if __name__ == "__main__":
             (len(option) == 3 and option[0] != "--reviewed-routed-gateway") or
             (len(option) == 2 and option[0] not in ("--preview-public-clamp", "--reviewed-linux-gateway", "--paired-delivery", "--installed-paired-delivery")) or
             (option[0] in ("--paired-delivery", "--installed-paired-delivery") and (len(option) != 2 or option[1] not in ("shared", "separate"))) or
-            (len(option) == 1 and option[0] not in ("", "--recovery", "--text-only", "--reviewed-provider", "--delivery", "--public-task", "--public-task-delivery", "--public-task-luna", "--public-task-luna-delivery", "--public-task-plan-wait"))):
-        raise SystemExit("Usage: python3 -I scripts/check-supervised-gateway.py ABS_LIMA_HOME ABS_AGENTGATEWAY [--recovery|--text-only|--reviewed-provider|--delivery|--public-task|--public-task-delivery|--public-task-luna|--public-task-luna-delivery|--public-task-plan-wait|--paired-delivery shared|separate|--installed-paired-delivery shared|separate|--preview-public-clamp ABS_EXPORT|--reviewed-linux-gateway ABS_LINUX_BIN|--reviewed-routed-gateway ABS_LINUX_BIN ABS_GATEWAY_HOME]")
+            (len(option) == 1 and option[0] not in ("", "--recovery", "--text-only", "--reviewed-provider", "--delivery", "--public-task", "--public-task-delivery", "--public-task-luna", "--public-task-luna-delivery", "--public-task-plan-wait", "--public-task-review-source"))):
+        raise SystemExit("Usage: python3 -I scripts/check-supervised-gateway.py ABS_LIMA_HOME ABS_AGENTGATEWAY [--recovery|--text-only|--reviewed-provider|--delivery|--public-task|--public-task-delivery|--public-task-luna|--public-task-luna-delivery|--public-task-plan-wait|--public-task-review-source|--paired-delivery shared|separate|--installed-paired-delivery shared|separate|--preview-public-clamp ABS_EXPORT|--reviewed-linux-gateway ABS_LINUX_BIN|--reviewed-routed-gateway ABS_LINUX_BIN ABS_GATEWAY_HOME]")
     fixture_args = tuple(map(Path, sys.argv[1:3]))
     if option[0] == "--preview-public-clamp":
         receipt = check(*fixture_args, text_only=True, projected_sha="preview", preview_export=option[1])
@@ -1033,11 +1037,14 @@ if __name__ == "__main__":
             receipt = check(*fixture_args, text_only=True, projected_sha=projected_sha,
                             linux_gateway=linux, custodian_home=custodian,
                             delivery_check=option[0] == "--delivery" or bool(paired), paired_delivery=paired, installed=installed)
-    elif option[0] in ("--public-task", "--public-task-delivery", "--public-task-luna", "--public-task-luna-delivery", "--public-task-plan-wait"):
-        delivery = option[0].endswith("-delivery") or option[0] == "--public-task-plan-wait"
+    elif option[0] in ("--public-task", "--public-task-delivery", "--public-task-luna", "--public-task-luna-delivery",
+                       "--public-task-plan-wait", "--public-task-review-source"):
+        review_source = option[0] == "--public-task-review-source"
+        delivery = option[0].endswith("-delivery") or option[0] == "--public-task-plan-wait" or review_source
         model = LUNA if "-luna" in option[0] else None
         receipt = check(*fixture_args, text_only=True, public_task=True, delivery_check=delivery,
-                        installed=delivery, public_task_model=model, wait_for_plan=option[0] == "--public-task-plan-wait")
+                        installed=delivery, public_task_model=model, wait_for_plan=option[0] == "--public-task-plan-wait",
+                        review_source=review_source)
     else:
         receipt = check(*fixture_args, recovery_check=option[0] == "--recovery", text_only=option[0] == "--text-only")
     print(json.dumps(receipt, sort_keys=True))
