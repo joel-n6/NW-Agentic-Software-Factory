@@ -63,7 +63,7 @@ class DistributionTest(unittest.TestCase):
             with self.assertRaisesRegex(AssertionError, "revision differs"):
                 stage(work, foreign, BUILD["digest"](foreign), source=source)
             (source / "untracked-helper.py").touch()
-            with self.assertRaisesRegex(AssertionError, "clean, full checkout"):
+            with self.assertRaisesRegex(ValueError, "pristine checkout"):
                 stage(work, archive, expected, source=source)
 
     def test_archive_uses_fixed_metadata_and_checksums(self):
