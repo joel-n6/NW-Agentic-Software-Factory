@@ -23,9 +23,15 @@ check-go-deps:
 	go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
 	go run github.com/google/go-licenses/v2@v2.0.1 check --include_tests --allowed_licenses=Apache-2.0,BSD-2-Clause,BSD-3-Clause,ISC,MIT ./...
 
+ifdef FACTORY_INTEGRATION_EVIDENCE
+integration_test = python3 -I scripts/go-integration-evidence.py record "$(FACTORY_INTEGRATION_EVIDENCE)" $(1) $(2)
+else
+integration_test = go test $(2)
+endif
+
 check-integration:
-	go test -tags integration -count=1 -timeout 180s -skip '^TestInstalledReleaseGeneration$$' -v ./test/integration/...
-	go test -tags integration -count=1 -timeout 150s -run '^TestInstalledReleaseGeneration$$' -v ./test/integration
+	$(call integration_test,temporal,-tags integration -count=1 -timeout 180s -skip '^TestInstalledReleaseGeneration$$' -v ./test/integration/...)
+	$(call integration_test,release-generation,-tags integration -count=1 -timeout 150s -run '^TestInstalledReleaseGeneration$$' -v ./test/integration)
 
 check-profile-rollout:
 	@set -eu; \

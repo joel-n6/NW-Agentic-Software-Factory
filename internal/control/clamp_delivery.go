@@ -69,7 +69,7 @@ func (d ClampDelivery) Advance(ctx context.Context, step contracts.DeliveryStep)
 	case contracts.DeliveryCommit:
 		return d.commit(ctx, step, ref)
 	case contracts.DeliveryVerify:
-		return d.verify(ctx, step, ref)
+		return d.verify(ctx, step)
 	case contracts.DeliveryReview, contracts.DeliveryHandoff:
 		return d.review(ctx, step, ref)
 	default:
@@ -240,24 +240,32 @@ func (d ClampDelivery) readProposal(ctx context.Context, c contracts.DeliveryCal
 	return p, nil
 }
 
-func (d ClampDelivery) verify(ctx context.Context, step contracts.DeliveryStep, ref contracts.LaunchRef) (contracts.DeliveryStageResult, error) {
-	c := step.Call
-	p, err := d.readProposal(ctx, c, ref)
+func (d ClampDelivery) verificationRequest(ctx context.Context, c contracts.DeliveryCall) (contracts.LaunchRequest, error) {
+	p, err := d.readProposal(ctx, c, deliveryLaunch(c, "builder"))
 	if err != nil {
-		return contracts.DeliveryStageResult{}, err
+		return contracts.LaunchRequest{}, err
 	}
 	digest, _ := contracts.Digest(p)
 	if digest != c.Predecessor {
-		return contracts.DeliveryStageResult{}, contracts.Reject(contracts.CodeConflict, "candidate commit receipt changed before verification")
+		return contracts.LaunchRequest{}, contracts.Reject(contracts.CodeConflict, "candidate commit receipt changed before verification")
 	}
 	check := d.candidateCheck(p)
 	verifyRef := deliveryLaunch(c, "verifier")
 	target := d.VerificationTarget
-	request := contracts.LaunchRequest{
+	return contracts.LaunchRequest{
 		SchemaVersion: contracts.Version, Ref: verifyRef, Kind: contracts.KindFixture, IssuedAt: c.IssuedAt,
 		Deadline: c.Deadline, RunnerID: target.RunnerID, BootID: target.BootID, OutputLimit: 4096,
 		Verification: &check, PolicySHA256: policy.Digest(),
+	}, nil
+}
+
+func (d ClampDelivery) verify(ctx context.Context, step contracts.DeliveryStep) (contracts.DeliveryStageResult, error) {
+	c := step.Call
+	request, err := d.verificationRequest(ctx, c)
+	if err != nil {
+		return contracts.DeliveryStageResult{}, err
 	}
+	verifyRef, target := request.Ref, d.VerificationTarget
 	service := d.verifier()
 	if step.Action == contracts.DeliveryCancel || step.Action == contracts.DeliveryObserve && !time.Now().Before(c.Deadline) {
 		digest, _ := contracts.Digest(c)
@@ -321,7 +329,7 @@ func (d ClampDelivery) verify(ctx context.Context, step contracts.DeliveryStep, 
 	if r.State == contracts.LaunchStopped && r.Observation != nil && r.Observation.StopProof.Complete() {
 		return stageResult(c, contracts.DeliveryStopped, c.Candidate, r), nil
 	}
-	result, err := verifiedCheck(r, check)
+	result, err := verifiedCheck(r, *request.Verification)
 	if err != nil {
 		return contracts.DeliveryStageResult{}, err
 	}

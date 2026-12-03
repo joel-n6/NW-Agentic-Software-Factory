@@ -49,6 +49,7 @@ func createDraft(ctx context.Context, e contracts.Enrollment, intent DraftIntent
 		return out, err
 	}
 
+	repoURL := "https://github.com/" + t.Owner + "/" + t.Repository
 	payload, err := json.Marshal(struct {
 		Title               string `json:"title"`
 		Head                string `json:"head"`
@@ -58,7 +59,11 @@ func createDraft(ctx context.Context, e contracts.Enrollment, intent DraftIntent
 		MaintainerCanModify bool   `json:"maintainer_can_modify"`
 	}{
 		Title: "Factory fixture candidate", Head: t.HeadBranch, Base: t.BaseBranch, Draft: true,
-		Body: "Factory fixture candidate: `" + t.HeadSHA + "`.\n\n<!-- factory-draft-intent: " + intent.Marker + " -->\n",
+		Body: "**At draft creation, the required PR check is awaiting observation.** " +
+			"[View candidate checks](" + repoURL + "/commit/" + t.HeadSHA + "/checks).\n\n" +
+			"The expected check is `" + fixtureDraftCheck + "`.\n\n" +
+			"[Compare the reviewed base and candidate](" + repoURL + "/compare/" + t.BaseSHA + "..." + t.HeadSHA + "). " +
+			"Candidate commit `" + t.HeadSHA + "`.\n\n<!-- factory-draft-intent: " + intent.Marker + " -->\n",
 	})
 	if err != nil {
 		return out, err

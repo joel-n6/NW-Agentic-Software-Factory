@@ -362,6 +362,40 @@ class DeliveryFixture:
         assert journal, "expected existing supervised worker receipts"
         return self.invoke("status"), activities, read_pool(), journal
 
+    def review_summary(self, progress, *options):
+        run = progress["call"]["run"]
+        report = json.loads(self.run(self.bin, "operator", "review-summary", "--socket", self.socket,
+                                     "--manifest", self.manifest, "--run-id", run["run_id"], *options))
+        assert report["run"] == run and report["scope"] == self.admitted["scope"]
+        assert report["request_sha256"] == self.admitted["request_digest"]
+        assert report["base_revision"] == self.base and report["attempt"] == progress["call"]["attempt"]
+        assert report["candidate_revision"] == progress["receipt"]["candidate_revision"]
+        return report
+
+    def inspect_failed_summary(self, failed):
+        report = self.review_summary(failed)
+        first = report["checks"][0]
+        assert first["status"] == "failed" and first["evidence_sha256"] == failed["receipt"]["evidence_sha256"]
+        assert report["decision"] == "hold" and "unified_diff" not in report
+        # Remove only this disposable run's verifier receipt, then restore it.
+        records = []
+        for path in Path(self.cfg["state_root"]).glob("*/receipt.json"):
+            ref = json.loads(path.read_bytes())["ref"]
+            if ref["run"] == report["run"] and ref["step_id"] == "verifier":
+                records.append(path)
+        assert len(records) == 1
+        path = records[0]
+        held = path.with_name("held-verifier-receipt")
+        path.rename(held)
+        try:
+            unknown = self.review_summary(failed)["checks"][0]
+            assert unknown["name"] == first["name"] and unknown["status"] == "unconfirmed"
+        finally:
+            held.rename(path)
+        assert self.review_summary(failed) == report
+        return {"with_receipt": first["status"], "without_receipt": unknown["status"],
+                "verification_sha256": first["evidence_sha256"]}
+
     def inspect_pending_review_source(self, progress, failed):
         source = self.review_source(progress)
         review = progress["receipt"]["review_input"]
@@ -370,6 +404,16 @@ class DeliveryFixture:
         after = self.git("-C", restore, "show", review["candidate_revision"] + ":" + self.file)
         assert before.decode() == source["before"] == PUBLIC_BASE
         assert after.decode() == source["after"] and after != before
+        redacted = self.review_summary(progress)
+        private = self.review_summary(progress, "--include-source")
+        assert "unified_diff" not in redacted and redacted["diff"]["access"] == "review-source"
+        patch = private["unified_diff"].encode()
+        assert digest(patch) == private["unified_diff_sha256"]
+        work = self.work / "reviewer-patch"
+        work.mkdir(mode=0o700)
+        (work / self.file).write_bytes(before)
+        subprocess.run(["git", "-C", str(work), "apply", "--no-index", "-"], input=patch, check=True)
+        assert (work / self.file).read_bytes() == after
         assert source["before_sha256"] == digest(before)
         assert review["blob_sha256"] == digest(after)
         stale = self.review_source(progress, evidence=failed["receipt"]["evidence_sha256"], rejected=("conflict",))
@@ -393,7 +437,8 @@ class DeliveryFixture:
         return source, {"source_verified_from_independent_git": True, "before_sha256": digest(before),
                         "after_sha256": digest(after), "evidence_sha256": source["evidence_sha256"],
                         "stale_evidence": stale, "foreign_child": foreign, "missing_bundle": missing,
-                        "damaged_bundle": corrupt, "recovered_original_bundle": True}
+                        "damaged_bundle": corrupt, "recovered_original_bundle": True,
+                        "diff_applies_to_exact_base": private["unified_diff_sha256"]}
 
     def verify_owner_records(self, attempts):
         records = {}
@@ -498,6 +543,20 @@ class DeliveryFixture:
         if self.public_task:
             if self.check_review_source:
                 result["post_handoff_review_source"] = self.review_source(p, rejected=("conflict",))
+                completed = self.review_summary(final, "--include-source")
+                assert completed["decision"] == "local_handoff_recorded" and completed["diff"]["access"] == "retained-handoff"
+                bundle = self.work / "candidates" / p["receipt"]["review_input"]["bundle"]["relative_path"]
+                held = bundle.with_name("held-handoff-bundle")
+                bundle.rename(held)
+                try:
+                    missing = self.review_summary(final)
+                    assert missing["decision"] == "local_handoff_recorded" and missing["diff"]["access"] == "unavailable"
+                    assert missing["checks"][0]["status"] == "unconfirmed"
+                finally:
+                    held.rename(bundle)
+                assert self.review_summary(final, "--include-source") == completed
+                result["completed_summary"] = {"diff_sha256": completed["unified_diff_sha256"],
+                                               "without_bundle": missing["diff"]["access"]}
             review = p["receipt"]["review_input"]
             redacted = json.loads(self.run(self.bin, "operator", "export", "--socket", self.socket,
                                            "--manifest", self.manifest, "--run-id", retry["run"]["run_id"]))
@@ -693,6 +752,9 @@ class DeliveryFixture:
             assert failed["receipt"]["outcome"] == "rejected"
             source_checks = {}
             if self.check_review_source:
+                before = self.review_observations(read_pool)
+                source_checks["failed_summary"] = self.inspect_failed_summary(failed)
+                assert self.review_observations(read_pool) == before
                 source_checks["failed_verifier"] = self.review_source(failed, rejected=("conflict",))
             self.statuses.append(failed)
             overflow = self.confirm_output_limit(failed) if self.output_limit else None
