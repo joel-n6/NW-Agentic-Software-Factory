@@ -171,46 +171,50 @@ func (n clampNative) readPlan(ctx context.Context, call contracts.DeliveryCall, 
 		case <-timer.C:
 		}
 	}
+	return plan, n.validatePlan(call, ref, plan)
+}
+
+func (n clampNative) validatePlan(call contracts.DeliveryCall, ref contracts.LaunchRef, plan ClampNativePlan) error {
 	stage := plan.Call
 	if plan.SchemaVersion != contracts.Version || stage.Validate() != nil || stage.Stage != contracts.DeliveryBuild ||
 		stage.Scope != call.Scope || stage.Run != call.Run || stage.RequestSHA256 != call.RequestSHA256 ||
 		stage.ConfigSHA256 != call.ConfigSHA256 || stage.BaseRevision != call.BaseRevision || stage.Attempt != call.Attempt ||
 		stage.File != call.File || stage.TaskSHA256 != call.TaskSHA256 {
-		return plan, contracts.Reject(contracts.CodeConflict, "native plan differs from enrolled public task and builder")
+		return contracts.Reject(contracts.CodeConflict, "native plan differs from enrolled public task and builder")
 	}
 	expectedStage, _ := contracts.Digest(stage)
 	actualStage, _ := contracts.Digest(call)
 	if call.Stage == contracts.DeliveryBuild && expectedStage != actualStage {
-		return plan, contracts.Reject(contracts.CodeConflict, "native plan differs from the scheduled build stage")
+		return contracts.Reject(contracts.CodeConflict, "native plan differs from the scheduled build stage")
 	}
 	r := plan.Request
 	if r.Ref != ref || r.RunnerID != n.target.RunnerID || r.BootID != n.target.BootID ||
 		r.ProfileSHA256 != n.config.NativeProfileSHA256 || r.PolicySHA256 != policy.Digest() || r.Prepared == nil ||
 		!r.IssuedAt.Equal(stage.IssuedAt) || !r.Deadline.Equal(stage.Deadline) || r.Validate() != nil {
-		return plan, contracts.Reject(contracts.CodeConflict, "native request differs from the scheduled stage and reviewed worker")
+		return contracts.Reject(contracts.CodeConflict, "native request differs from the scheduled stage and reviewed worker")
 	}
 	prompt, base := contracts.ReviewedClampPrompt, contracts.SHA256([]byte(clampBase))
 	if n.task == nil {
 		if r.Kind != contracts.KindReviewedCodex || r.PublicTask != nil || stage.TaskSHA256 != "" {
-			return plan, contracts.Reject(contracts.CodeConflict, "legacy native request differs from the reviewed clamp")
+			return contracts.Reject(contracts.CodeConflict, "legacy native request differs from the reviewed clamp")
 		}
 	} else {
 		digest, _ := contracts.Digest(*n.task)
 		if r.Kind != contracts.KindPublicTaskCodex || r.PublicTask == nil || r.PublicTask.Task != *n.task || r.PublicTask.Model != n.config.PublicTaskModel ||
 			r.PublicTask.FundedPublicTask != n.config.FundedPublicTaskGateway ||
 			stage.File != n.task.File || stage.TaskSHA256 != digest {
-			return plan, contracts.Reject(contracts.CodeConflict, "native request differs from the enrolled public task")
+			return contracts.Reject(contracts.CodeConflict, "native request differs from the enrolled public task")
 		}
 		if repair := r.PublicTask.Repair; repair != nil &&
 			(repair.CandidateRevision != stage.Candidate || repair.EvidenceSHA256 != stage.Predecessor || repair.Reason != stage.RepairReason) {
-			return plan, contracts.Reject(contracts.CodeConflict, "native repair differs from the scheduled candidate and decision")
+			return contracts.Reject(contracts.CodeConflict, "native repair differs from the scheduled candidate and decision")
 		}
 		prompt, base = r.PublicTask.Prompt(), n.task.PreimageSHA256
 	}
 	if plan.PromptSHA256 != contracts.SHA256([]byte(prompt)) || plan.BaseSHA256 != base {
-		return plan, contracts.Reject(contracts.CodeConflict, "native plan differs from the exact task prompt and preimage")
+		return contracts.Reject(contracts.CodeConflict, "native plan differs from the exact task prompt and preimage")
 	}
-	return plan, nil
+	return nil
 }
 
 func readPrivatePlan(root, name string, out any) error {

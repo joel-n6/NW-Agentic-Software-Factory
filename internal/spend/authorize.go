@@ -85,12 +85,20 @@ func LoadGrant(path string) (Grant, error) {
 }
 
 func loadPrivate(path string, value any) error {
+	return loadPrivatePinned(path, "", value)
+}
+
+func loadPrivatePinned(path, sha256 string, value any) error {
 	file, err := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return errors.New("cannot open reviewed spend configuration")
 	}
 	defer file.Close()
-	if err := decodePrivate(file, value); err != nil {
+	if err := decodePrivatePinned(file, sha256, value); err != nil {
+		var coded *contracts.Error
+		if errors.As(err, &coded) && coded.Code == contracts.CodeConflict {
+			return err
+		}
 		return errors.New("reviewed spend configuration must be private and valid")
 	}
 	return nil

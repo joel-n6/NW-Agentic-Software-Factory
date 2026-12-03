@@ -276,6 +276,10 @@ func privateRoot(path string) (*os.Root, error) {
 }
 
 func decodePrivate(f *os.File, value any) error {
+	return decodePrivatePinned(f, "", value)
+}
+
+func decodePrivatePinned(f *os.File, sha256 string, value any) error {
 	info, err := f.Stat()
 	if err != nil || !privateFile(info) {
 		return ErrUnavailable
@@ -283,6 +287,9 @@ func decodePrivate(f *os.File, value any) error {
 	raw, err := io.ReadAll(io.LimitReader(f, jsoninput.MaxBytes+1))
 	if err != nil {
 		return err
+	}
+	if sha256 != "" && contracts.SHA256(raw) != sha256 {
+		return contracts.Reject(contracts.CodeConflict, "private JSON differs from the reviewed SHA-256 digest")
 	}
 	return jsoninput.Decode(raw, value)
 }

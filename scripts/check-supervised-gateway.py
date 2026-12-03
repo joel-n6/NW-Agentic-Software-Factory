@@ -429,6 +429,57 @@ def fixture_file_sha256(path):
         return hashlib.file_digest(data, "sha256").hexdigest()
 
 
+def check_pre_run_quote(delivery, directory, work, pool_dir, state, progress, prepared, enrollment, limits, projection):
+    launch = prepared["request"]
+    ledger = pool_dir / "reservations.json"
+    before = ledger.read_bytes()
+    plans = delivery.work / "plans"
+    require(not list(plans.iterdir()) and state["received"] == 0)
+    preview = save(directory / "pre-run-preparation.json", prepared)
+    quote = {**enrollment, "terms": dict(enrollment["terms"]), "preview_only": True}
+    add_reviewed_quote(work, quote, limits, launch, projection["request_sha256"], 1_050_000)
+    for key, source in quote["reviewed_files"].items():
+        sealed = directory / f"pre-run-{key}"
+        sealed.write_bytes(Path(source).read_bytes())
+        sealed.chmod(0o400)
+        quote["reviewed_files"][key] = str(sealed.resolve())
+    terms = save(directory / "pre-run-spend.json", quote)
+    flags = ("delivery", "pre-run", "--enrollment", delivery.enrollment, "--delivery-config", delivery.config,
+             "--manifest", delivery.manifest, "--socket", delivery.socket, "--run-id", delivery.admitted["run"]["run_id"])
+    proposal = ("--prepared-attempt", preview)
+    budget = ("--spend-enrollment", terms, "--spend-enrollment-sha256", fixture_file_sha256(terms))
+    unpriced = json.loads(run(delivery.bin, *flags, *proposal))
+    require(unpriced["spend"]["state"] == "quote_unavailable" and "one_call_ceiling_micro_usd" not in unpriced["spend"])
+    observed = json.loads(run(delivery.bin, *flags, *proposal, *budget))
+    require(observed["scope"] == delivery.admitted["scope"] and observed["run"] == delivery.admitted["run"]
+            and observed["base_revision"] == delivery.base and observed["state"] == "WAITING_PLAN"
+            and observed["stage"] == "build" and observed["next_human_decision"] == "review_exact_launch_grant")
+    require(observed["builder"]["source"] == "prepared_request" and observed["builder"]["harness"] == "codex"
+            and observed["builder"]["model"] == quote["terms"]["model"]
+            and observed["builder"]["request_sha256"] == enrollment["worker"]["request_sha256"])
+    cost = observed["spend"]
+    require(cost["state"] == "preview_only_quote" and cost["one_call_ceiling_micro_usd"] == 3
+            and cost["available_balance"] == "not_inspected" and cost["dispatch_authorization"] == "not_inspected")
+    require(observed["required_local_checks"][0]["sha256"] == launch["public_task"]["task"]["check_sha256"]
+            and observed["allowed_effects"]["source_checkout_write"] == "denied"
+            and observed["allowed_effects"]["github_write"] == "separate_publication_approval")
+    foreign = {**prepared, "request": {**launch, "ref": {**launch["ref"], "run": {
+        **launch["ref"]["run"], "run_id": "foreign-run",
+    }}}}
+    bad = save(directory / "pre-run-foreign-preparation.json", foreign)
+    try:
+        run(delivery.bin, *flags, "--prepared-attempt", bad, *budget)
+    except subprocess.CalledProcessError as error:
+        require(not error.stdout and json.loads(error.stderr)["code"] == "conflict")
+    else:
+        raise RuntimeError("pre-run accepted a foreign prepared launch")
+    require(delivery.invoke("status")["delivery"] == progress and not list(plans.iterdir())
+            and ledger.read_bytes() == before and state["received"] == 0)
+    return {"state": observed["state"], "one_call_ceiling_micro_usd": cost["one_call_ceiling_micro_usd"],
+            "missing_quote_visible": True, "foreign_preparation_refused": True,
+            "reservations_unchanged": True, "upstream_requests": 0, "plan_written": False}
+
+
 def fund_fixture_task(work, directory, pool_dir, envelope, compartment, launch, gateway_sha256):
     """Debit and read back an isolated parent pool with a synthetic quote."""
     authz = work / "factory-spend-authz"
@@ -826,6 +877,9 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
     elif projected_sha and mode != "preview":
         add_reviewed_quote(work, enrollment, limits, launch, projected_sha, 32768)
     envelope = save(directory / "enrollment.json", enrollment)
+    pre_run = None
+    if delivery and delivery.check_review_source and progress["call"]["attempt"] == 1:
+        pre_run = check_pre_run_quote(delivery, directory, work, pool_dir, state, progress, prepared, enrollment, limits, projection)
     before = read_pool(pool_dir)
     if reviewed_preview:
         require(before["reservations"] == [] and not before.get("pending"))
@@ -1043,6 +1097,8 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
                 "synthetic_provider_request_id": state.get("provider_request_id")}
         if waiting is not None:
             result["before_plan_approval"] = waiting
+        if pre_run is not None:
+            result["pre_run_review"] = pre_run
         if compartment is not None and mode == "loss":
             result["gateway_and_authorizer_restart_replay_denied"] = True
         if foreign_review is not None:

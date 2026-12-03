@@ -44,6 +44,18 @@ func LoadPendingEnrollment(path string) (PendingEnrollment, error) {
 	return enrollment, enrollment.validate()
 }
 
+// LoadPinnedPendingEnrollment binds a reviewed private spend enrollment to its exact bytes.
+func LoadPinnedPendingEnrollment(path, sha256 string) (PendingEnrollment, error) {
+	var enrollment PendingEnrollment
+	if !contracts.IsDigest(sha256) {
+		return enrollment, contracts.Reject(contracts.CodeInvalid, "spend enrollment requires a reviewed SHA-256 digest")
+	}
+	if err := loadPrivatePinned(path, sha256, &enrollment); err != nil {
+		return enrollment, err
+	}
+	return enrollment, enrollment.validate()
+}
+
 func (e PendingEnrollment) validate() error {
 	if !contracts.IsDigest(e.HostRouteSHA256) || e.Terms.RequestBytes != 0 || e.Terms.RequestSHA256 != "" {
 		return errors.New("pending review requires an exact host route and unset request fingerprint")
