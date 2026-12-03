@@ -10,6 +10,10 @@ We follow DORA’s software delivery recommendations when people or agents chang
 - Use short-lived branches and integrate ready changes into protected `main` frequently. When several agents have open PRs, review and land completed dependencies before starting more work on top of them. [Trunk-based development](https://dora.dev/capabilities/trunk-based-development/)
 - Run fast, deterministic checks on each PR. If an integrated change breaks the build, prioritize a fix or revert. The offline fixtures give contributors feedback without model credentials. [Continuous integration](https://dora.dev/capabilities/continuous-integration/) · [Tests and CI](#tests-and-ci)
 
+![Detailed DORA Core Model. Working in small batches supports fast flow. Continuous integration and test automation provide fast feedback. These capabilities contribute to delivery performance and reliability.](images/dora-core-v2.1.0-detail.png)
+
+*DORA Core Model v2.1.0, detail. Unmodified graphic by DORA / Google LLC, licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The four measures shown here precede the five in the current guide below.* [Original graphic](https://dora.dev/research/core/assets/dora-core-v2.1.0-detail.png) · [DORA Core Model](https://dora.dev/research/)
+
 ### Measuring delivery
 
 Use DORA’s five delivery metrics to improve one application or service over time. Change lead time runs from commit to production. Deployment frequency counts production deployments over a stated period. Failed deployment recovery time runs from a failed deployment to restored service. Change fail rate is the share of deployments that need immediate intervention. Deployment rework rate is the share of deployments made in unplanned response to a production incident. Interpret these measures together and in the context of the service. [DORA’s software delivery performance metrics](https://dora.dev/guides/dora-metrics/)
