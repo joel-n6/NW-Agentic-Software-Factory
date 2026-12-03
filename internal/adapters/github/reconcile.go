@@ -27,14 +27,28 @@ type DraftIDs struct {
 }
 
 type DraftReconciliation struct {
-	SchemaVersion       int       `json:"schema_version"`
-	IntentBindingSHA256 string    `json:"intent_binding_sha256"`
-	Target              Target    `json:"target"`
-	ObservedDraft       *DraftIDs `json:"observed_draft,omitempty"`
-	State               string    `json:"state"`
-	Reason              string    `json:"reason"`
-	ObservedAt          time.Time `json:"observed_at"`
-	APIRequests         int       `json:"api_requests"`
+	SchemaVersion       int                     `json:"schema_version"`
+	IntentBindingSHA256 string                  `json:"intent_binding_sha256"`
+	Target              Target                  `json:"target"`
+	ObservedDraft       *DraftIDs               `json:"observed_draft,omitempty"`
+	BranchObservation   *DraftBranchObservation `json:"branch_observation,omitempty"`
+	State               string                  `json:"state"`
+	Reason              string                  `json:"reason"`
+	ObservedAt          time.Time               `json:"observed_at"`
+	APIRequests         int                     `json:"api_requests"`
+}
+
+// DraftBranchObservation reports separate, point-in-time ref observations
+// when the draft remains unresolved.
+type DraftBranchObservation struct {
+	Base DraftBranchRef `json:"base"`
+	Head DraftBranchRef `json:"head"`
+}
+
+type DraftBranchRef struct {
+	State  string `json:"state"`
+	SHA    string `json:"sha,omitempty"`
+	Reason string `json:"reason,omitempty"`
 }
 
 type reconciledPull struct {
@@ -82,21 +96,30 @@ func reconcileDraft(ctx context.Context, e contracts.Enrollment, intent DraftInt
 		result("unsupported", "fork_head")
 		return out, nil
 	}
+	if len(target.HeadSHA) != len(e.BaseRevision) {
+		return out, contracts.Reject(contracts.CodeInvalid, "same-repository head requires a full revision in the enrolled base's object format")
+	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	root := "/repos/" + target.Owner + "/" + target.Repository
-	var repo repository
-	if _, reason := requests.get(ctx, root, &repo); reason != "" {
-		result("unconfirmed", "repository_"+reason)
+	if state, reason := checkDraftRepository(ctx, &requests, root, target); reason != "" {
+		result(state, reason)
 		return out, nil
 	}
-	if repo.ID == 0 || repo.FullName == "" {
-		result("unconfirmed", "repository_identity_unconfirmed")
-		return out, nil
+	confirmBranches := func(observation DraftBranchObservation) {
+		// Ref responses do not include a repository ID. Recheck the name's
+		// identity before reporting any ref or draft observations.
+		if state, reason := checkDraftRepository(ctx, &requests, root, target); reason != "" {
+			result(state, reason)
+			return
+		}
+		out.BranchObservation = &observation
 	}
-	if repo.ID != target.RepositoryID || !strings.EqualFold(repo.FullName, target.Owner+"/"+target.Repository) {
-		result("blocked", "repository_identity_changed")
-		return out, nil
+	readUnresolvedBranches := func() {
+		confirmBranches(DraftBranchObservation{
+			Base: readDraftBranch(ctx, &requests, root, target.BaseBranch, target.BaseSHA),
+			Head: readDraftBranch(ctx, &requests, root, target.HeadBranch, target.HeadSHA),
+		})
 	}
 
 	lookup := retained
@@ -105,6 +128,9 @@ func reconcileDraft(ctx context.Context, e contracts.Enrollment, intent DraftInt
 		lookup, state, reason = findDraft(ctx, &requests, root, target)
 		if reason != "" {
 			result(state, reason)
+			if reason == "no_draft_observed" || reason == "multiple_pull_requests_for_head" {
+				readUnresolvedBranches()
+			}
 			return out, nil
 		}
 	}
@@ -133,28 +159,35 @@ func reconcileDraft(ctx context.Context, e contracts.Enrollment, intent DraftInt
 		return p.pull, true
 	}
 	if _, ok := readDraft(); !ok {
+		if out.Reason == "draft_resource_unavailable" {
+			readUnresolvedBranches()
+		}
 		return out, nil
 	}
-	for _, branch := range []struct{ name, sha, changed string }{
-		{target.BaseBranch, target.BaseSHA, "draft_base_changed"},
-		{target.HeadBranch, target.HeadSHA, "draft_head_changed"},
+	var branches DraftBranchObservation
+	for _, branch := range []struct {
+		name, sha, changed string
+		observation        *DraftBranchRef
+	}{
+		{target.BaseBranch, target.BaseSHA, "draft_base_changed", &branches.Base},
+		{target.HeadBranch, target.HeadSHA, "draft_head_changed", &branches.Head},
 	} {
-		var ref reference
-		if _, reason := requests.get(ctx, root+"/git/ref/heads/"+branch.name, &ref); reason != "" {
-			result("unconfirmed", "branch_"+reason)
+		ref := readDraftBranch(ctx, &requests, root, branch.name, branch.sha)
+		if ref.Reason != "" {
+			result("unconfirmed", "branch_"+ref.Reason)
 			return out, nil
 		}
-		if !ref.valid() || ref.Name != "refs/heads/"+branch.name {
-			result("unconfirmed", "branch_identity_unconfirmed")
-			return out, nil
-		}
-		if ref.Object.SHA != branch.sha {
+		if ref.State == "differs_from_intent" {
 			result("blocked", branch.changed)
 			return out, nil
 		}
+		*branch.observation = ref
 	}
 	p, ok := readDraft()
 	if !ok {
+		if out.Reason == "draft_resource_unavailable" {
+			confirmBranches(branches)
+		}
 		return out, nil
 	}
 	out.ObservedDraft = &DraftIDs{Number: p.Number, ID: p.ID}
@@ -164,6 +197,37 @@ func reconcileDraft(ctx context.Context, e contracts.Enrollment, intent DraftInt
 	}
 	result("draft_observed", "exact_open_draft_observed")
 	return out, nil
+}
+
+func checkDraftRepository(ctx context.Context, requests *probe, root string, target Target) (state, reason string) {
+	var repo repository
+	if _, reason := requests.get(ctx, root, &repo); reason != "" {
+		return "unconfirmed", "repository_" + reason
+	}
+	if repo.ID == 0 || repo.FullName == "" {
+		return "unconfirmed", "repository_identity_unconfirmed"
+	}
+	if repo.ID != target.RepositoryID || !strings.EqualFold(repo.FullName, target.Owner+"/"+target.Repository) {
+		return "blocked", "repository_identity_changed"
+	}
+	return "", ""
+}
+
+func readDraftBranch(ctx context.Context, requests *probe, root, branch, expectedSHA string) DraftBranchRef {
+	var ref reference
+	if _, reason := requests.get(ctx, root+"/git/ref/heads/"+branch, &ref); reason != "" {
+		if reason == "resource_unavailable" {
+			return DraftBranchRef{State: "not_observed", Reason: reason}
+		}
+		return DraftBranchRef{State: "unconfirmed", Reason: reason}
+	}
+	if !ref.valid() || ref.Name != "refs/heads/"+branch || len(ref.Object.SHA) != len(expectedSHA) {
+		return DraftBranchRef{State: "unconfirmed", Reason: "identity_unconfirmed"}
+	}
+	if ref.Object.SHA != expectedSHA {
+		return DraftBranchRef{State: "differs_from_intent", SHA: ref.Object.SHA}
+	}
+	return DraftBranchRef{State: "matches_intent", SHA: ref.Object.SHA}
 }
 
 type pullIdentity struct {

@@ -167,6 +167,12 @@ func (s *Server) Serve() error {
 	return nil
 }
 
+// Shutdown stops accepting requests and waits for active handlers. Close
+// retires the socket inode and ownership lock after the handlers have drained.
+func (s *Server) Shutdown(ctx context.Context) error {
+	return s.http.Shutdown(ctx)
+}
+
 // Close keeps the ownership lock until cleanup of the exact bound inode.
 func (s *Server) Close() error {
 	var err error

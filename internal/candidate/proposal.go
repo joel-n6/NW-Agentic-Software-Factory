@@ -11,14 +11,13 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 	"golang.org/x/sys/unix"
 )
 
 const (
-	MaxProposalBytes = 8 << 10
+	MaxProposalBytes = contracts.MaxCandidateCheckSource
 	OperatorProposal = "operator-supplied"
 	WorkerProposal   = "supervised-worker"
 	proposalIntent   = "proposal-intent.json"
@@ -90,8 +89,7 @@ func ReadOperatorProposal(path string, ref contracts.LaunchRef) (ProposalArtifac
 }
 
 func proposalText(data []byte) bool {
-	return len(data) > 0 && len(data) <= MaxProposalBytes && utf8.Valid(data) &&
-		!bytes.ContainsFunc(data, func(r rune) bool { return r != '\n' && r != '\t' && (r < 32 || r == 127) })
+	return contracts.ValidProposalText(string(data))
 }
 
 // ApplyProposal creates a commit using Git objects and an isolated index. It
@@ -321,19 +319,27 @@ func proposeCommit(ctx context.Context, attempt *os.Root, checkout string, recei
 
 func verifyProposalCommit(ctx context.Context, checkout string, receipt ProposalReceipt) error {
 	revision := receipt.CandidateRevision
-	lineage, err := gitText(ctx, checkout, "rev-list", "--parents", "-n", "1", revision)
-	if err != nil || lineage != revision+" "+receipt.Scope.BaseRevision {
+	if matches, err := matchesProposalParent(ctx, checkout, receipt.Scope.BaseRevision, revision); err != nil || !matches {
 		return storageError("candidate commit differs from the reviewed parent", err)
 	}
 	tree, err := gitText(ctx, checkout, "rev-parse", "--verify", revision+"^{tree}")
 	if err != nil || tree != receipt.Tree {
 		return storageError("candidate tree differs from the proposal receipt", err)
 	}
-	changed, err := gitOutput(ctx, checkout, 1024, "diff-tree", "--no-commit-id", "--no-renames", "-r", "--name-status", "-z", receipt.Scope.BaseRevision, revision)
-	if err != nil || string(changed) != "M\x00"+receipt.Scope.File+"\x00" {
+	if matches, err := matchesProposalChangedFile(ctx, checkout, receipt.Scope.BaseRevision, revision, receipt.Scope.File); err != nil || !matches {
 		return storageError("candidate changed paths outside the exact approval", err)
 	}
 	return checkProposalFile(ctx, checkout, revision, receipt.Scope.File, receipt.OutputSHA256)
+}
+
+func matchesProposalParent(ctx context.Context, repo, base, candidate string) (bool, error) {
+	lineage, err := gitText(ctx, repo, "rev-list", "--parents", "-n", "1", candidate)
+	return lineage == candidate+" "+base, err
+}
+
+func matchesProposalChangedFile(ctx context.Context, repo, base, candidate, file string) (bool, error) {
+	changed, err := gitOutput(ctx, repo, 1024, "diff-tree", "--no-commit-id", "--no-renames", "-r", "--name-status", "-z", base, candidate)
+	return string(changed) == "M\x00"+file+"\x00", err
 }
 
 // ReadAppliedProposal verifies the published result without applying a new

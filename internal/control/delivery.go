@@ -3,10 +3,13 @@ package control
 import (
 	"context"
 	"errors"
+	"reflect"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/workflows"
+	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/converter"
 	"go.temporal.io/sdk/temporal"
 )
 
@@ -54,16 +57,55 @@ func (c *Controller) DecideDelivery(ctx context.Context, enrollment contracts.En
 		UpdateName: workflows.DeliveryDecisionUpdate, WaitForStage: client.WorkflowUpdateStageCompleted, Args: []any{decision},
 	})
 	if err != nil {
-		return contracts.DeliveryDecision{}, deliveryDecisionError(err)
+		return contracts.DeliveryDecision{}, c.classifyDeliveryUpdateError(ctx, enrollment, manifest, a, err)
 	}
 	var accepted contracts.DeliveryDecision
 	if err := handle.Get(ctx, &accepted); err != nil {
-		return contracts.DeliveryDecision{}, deliveryDecisionError(err)
+		return contracts.DeliveryDecision{}, c.classifyDeliveryUpdateError(ctx, enrollment, manifest, a, err)
 	}
 	if accepted != decision {
 		return contracts.DeliveryDecision{}, contracts.Reject(contracts.CodeConflict, "decision readback differs from the requested content")
 	}
 	return accepted, nil
+}
+
+func (c *Controller) classifyDeliveryUpdateError(ctx context.Context, r contracts.EnrollmentReceipt, m contracts.Manifest,
+	a contracts.Admission, updateErr error) error {
+	var app *temporal.ApplicationError
+	var missing *serviceerror.NotFound
+	if errors.As(updateErr, &app) || !errors.As(updateErr, &missing) {
+		return deliveryDecisionError(updateErr)
+	}
+	// Temporal returns NotFound for a new update on a closed workflow as well
+	// as for missing history. Let accepted retries return via the update ID,
+	// and read the exact histories because the child may have closed since Status.
+	unconfirmed := func(err error) error {
+		return contracts.WithCause(contracts.CodeUnknown, "cannot confirm delivery completion after the decision update", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return unconfirmed(err)
+	}
+	parent := contracts.RunRef{WorkflowID: r.WorkflowID, RunID: r.RunID}
+	result, err := c.completedChildResult(ctx, parent, a.Run)
+	if err != nil {
+		if errors.As(err, &missing) {
+			return err
+		}
+		return unconfirmed(err)
+	}
+	var completed contracts.DeliveryResult
+	input := contracts.FixtureInput{Enrollment: c.enrollment, Manifest: m, RequestDigest: a.RequestDigest,
+		InstallationID: c.installationID(), Admission: &parent}
+	if err := converter.GetDefaultDataConverter().FromPayloads(result, &completed); err != nil || completed.Evidence == nil ||
+		completed.Evidence.Size <= 0 || !contracts.IsDigest(completed.Evidence.SHA256) ||
+		completed.Progress.State != "SUCCEEDED" || completed.Progress.Validate(input, a.Run) != nil {
+		return unconfirmed(err)
+	}
+	if a.State == "SUCCEEDED" && (a.Artifact == nil || a.Delivery == nil ||
+		*completed.Evidence != *a.Artifact || !reflect.DeepEqual(completed.Progress, *a.Delivery)) {
+		return unconfirmed(nil)
+	}
+	return contracts.WithCause(contracts.CodeConflict, contracts.ErrDeliveryHandoffComplete.Error(), contracts.ErrDeliveryHandoffComplete)
 }
 
 func deliveryDecisionError(err error) error {
