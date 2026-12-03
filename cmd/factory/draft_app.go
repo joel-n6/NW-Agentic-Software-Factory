@@ -34,12 +34,9 @@ func draftAppCommand(ctx context.Context, args []string, help io.Writer, jwt io.
 		return nil, contracts.Reject(contracts.CodeInvalid, "supply --enrollment, --target, --installation, --effect push|draft and --app-jwt-stdin")
 	}
 
-	if file, ok := jwt.(*os.File); ok {
-		info, err := file.Stat()
-		if err != nil || info.Mode()&os.ModeCharDevice != 0 {
-			return nil, contracts.Reject(contracts.CodeInvalid, "pipe or redirect the signed App JWT to standard input")
-		}
-		jwt = signerInput{ctx: ctx, file: file}
+	jwt, err = draftJWTInput(ctx, jwt)
+	if err != nil {
+		return nil, err
 	}
 	e, err := control.LoadEnrollment(*enrollmentPath)
 	if err != nil {
@@ -54,6 +51,17 @@ func draftAppCommand(ctx context.Context, args []string, help io.Writer, jwt io.
 		return nil, err
 	}
 	return github.VerifyAppScope(ctx, e, target, installation, *effect, jwt)
+}
+
+func draftJWTInput(ctx context.Context, jwt io.Reader) (io.Reader, error) {
+	if file, ok := jwt.(*os.File); ok {
+		info, err := file.Stat()
+		if err != nil || info.Mode()&os.ModeCharDevice != 0 {
+			return nil, contracts.Reject(contracts.CodeInvalid, "pipe or redirect the signed App JWT to standard input")
+		}
+		return signerInput{ctx: ctx, file: file}, nil
+	}
+	return jwt, nil
 }
 
 // An external signer can stall before writing or before closing the pipe.

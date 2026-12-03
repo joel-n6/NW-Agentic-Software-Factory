@@ -25,7 +25,7 @@ func (p *appScopeHTTP) request(ctx context.Context, method, path, bearer, body s
 	if err != nil {
 		return nil, 0, "request_unavailable"
 	}
-	// The mint request must never be replayed by the HTTP transport.
+	// Effect requests must never be replayed by the HTTP transport.
 	req.GetBody = nil
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("Cache-Control", "no-cache")
