@@ -30,7 +30,7 @@ func main() {
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
-		fmt.Fprintln(stdout, "Usage: factory <install|fixture|context|profile|candidate|delivery|operator|draft-preflight|draft-observe|draft-reconcile|draft-feedback|doctor|validate|enroll|submit|status|cancel|reconcile|evidence|restore-check> [options]")
+		fmt.Fprintln(stdout, "Usage: factory <install|fixture|context|profile|candidate|delivery|operator|draft-preflight|draft-observe|draft-workflow|draft-reconcile|draft-feedback|doctor|validate|enroll|submit|status|cancel|reconcile|evidence|restore-check> [options]")
 		return 0
 	}
 	ctx, cancel := context.WithTimeout(ctx, commandTimeout)
@@ -71,7 +71,8 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 	if command == "candidate" {
 		return candidateCommand(ctx, args[1:], help)
 	}
-	if command == "draft-observe" || command == "draft-preflight" || command == "draft-reconcile" {
+	switch command {
+	case "draft-observe", "draft-preflight", "draft-workflow", "draft-reconcile":
 		return draftCommand(ctx, command, args[1:], help)
 	}
 	if command == "delivery" {
@@ -88,6 +89,7 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 	var installRoot, installDaemon string
 	var enrollmentFile, receiptFile, manifestFile, checkpointFile, candidateRoot string
 	var contextConfigFile, contextRequestFile, draftTargetFile string
+	var draftReviews bool
 	switch command {
 	case "context":
 		flags.StringVar(&contextConfigFile, "config", "", "Operator-reviewed role, Git pins, source paths, and read grants JSON")
@@ -105,6 +107,7 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 	case "validate", "enroll", "submit", "status", "cancel", "reconcile", "evidence", "restore-check", "draft-feedback":
 		if command == "draft-feedback" {
 			flags.StringVar(&draftTargetFile, "target", "", "Operator-reviewed existing draft and check identity JSON")
+			flags.BoolVar(&draftReviews, "reviews", false, "Also observe public reviews for the verified draft candidate")
 		}
 		if command == "restore-check" || command == "draft-feedback" {
 			flags.StringVar(&checkpointFile, "checkpoint", "", "Saved successful status from an independent recovery record")
@@ -241,7 +244,7 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 		if err != nil || command == "restore-check" {
 			return confirmed, err
 		}
-		return draftFeedback(ctx, enrollment, confirmed, draftTargetFile)
+		return draftFeedback(ctx, enrollment, confirmed, draftTargetFile, draftReviews)
 	case "submit":
 		return controller.Submit(ctx, receipt, manifest)
 	case "status":
