@@ -20,6 +20,15 @@ attestations with the repository. It creates no release, tag, or deployment.
 An attestation proves the archive's build identity and binds the inventory.
 Installation, qualification and activation have their own acceptance checks.
 
+The first verified candidate was built from protected commit
+`9af7270a4a8e572fc69817ef01ff67458be010b6fcc6947bc4b47829c5f468bd`.
+The hosted macOS arm64 archive and two independent local builds had SHA-256
+`a75abbdd58cb3a3d3a27df8b55f743db6a9197b4d912931422ca71b68f682e8e`.
+Both signatures identified the same workflow attempt. The signed SPDX inventory
+matched the download and all five binary hashes. An independent installation
+from the downloaded archive completed and verified a task in each of two
+separately enrolled projects. [Hosted build and signatures](https://github.com/joel-n6/NW-Agentic-Software-Factory/actions/runs/47027277796/attempts/1) · [Qualification record](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/43#issuecomment-7366594127)
+
 A public fork can run the workflow on its own protected default `main` after
 enabling Actions for that fork. Its attestations identify the fork and its
 workflow. The canonical verification below accepts only the canonical
@@ -33,12 +42,15 @@ shown in the run, including its attempt suffix. Run each command successfully
 before proceeding in a new directory.
 
 ```sh
+set -eu
 repo=joel-n6/NW-Agentic-Software-Factory
 archive=nw-agentic-software-factory-darwin-arm64.tar.gz
-artifact=release-candidate-darwin-arm64-1 # Set this to the build's exact artifact name.
+attempt=1 # Set this to the reviewed run attempt.
+artifact="release-candidate-darwin-arm64-$attempt"
 workflow="$repo/.github/workflows/release-candidate.yml"
+invocation="https://github.com/$repo/actions/runs/$run_id/attempts/$attempt"
 
-gh run view "$run_id" --repo "$repo" --json event,headSha,status,conclusion \
+gh run view "$run_id" --attempt "$attempt" --repo "$repo" --json event,headSha,status,conclusion \
   | jq -e --arg revision "$revision" \
     '.event == "workflow_dispatch" and .headSha == $revision and .status == "completed" and .conclusion == "success"'
 gh run download "$run_id" --repo "$repo" --name "$artifact"
@@ -46,13 +58,18 @@ shasum -a 256 "$archive" | cmp - "$archive.sha256"
 
 gh attestation verify "$archive" --repo "$repo" --signer-workflow "$workflow" \
   --source-ref refs/heads/main --source-digest "$revision" --signer-digest "$revision" \
-  --deny-self-hosted-runners
+  --deny-self-hosted-runners --predicate-type https://slsa.dev/provenance/v1 \
+  --format json > verified-provenance.json
+jq -e --arg run "$invocation" 'any(.[].verificationResult;
+  .signature.certificate.runInvocationURI == $run and
+  .statement.predicate.runDetails.metadata.invocationId == $run)' verified-provenance.json
 gh attestation verify "$archive" --repo "$repo" --signer-workflow "$workflow" \
   --source-ref refs/heads/main --source-digest "$revision" --signer-digest "$revision" \
   --deny-self-hosted-runners --predicate-type https://spdx.dev/Document/v2.3 \
   --format json > verified-sbom.json
-jq -e --slurpfile downloaded "$archive.spdx.json" \
-  'any(.[]; .verificationResult.statement.predicate == $downloaded[0])' verified-sbom.json
+jq -e --arg run "$invocation" --slurpfile downloaded "$archive.spdx.json" \
+  'any(.[].verificationResult; .signature.certificate.runInvocationURI == $run
+     and .statement.predicate == $downloaded[0])' verified-sbom.json
 ```
 
 Require both verification commands and the SBOM comparison to pass before
