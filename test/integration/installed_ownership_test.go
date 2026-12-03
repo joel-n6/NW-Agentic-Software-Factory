@@ -32,11 +32,17 @@ func TestInstalledOwnership(t *testing.T) {
 	raw := filepath.Join(work, "factory")
 	rawDaemon := filepath.Join(work, "factoryd")
 	for _, path := range []string{raw, rawDaemon} {
-		command(t, repo, "go", "build", "-o", path, "./cmd/"+filepath.Base(path))
+		command(t, repo, "go", "build", "-buildvcs=true", "-o", path, "./cmd/"+filepath.Base(path))
 	}
 	installation := filepath.Join(work, "installation")
 	if err := os.Mkdir(installation, 0o700); err != nil {
 		t.Fatal(err)
+	}
+	unstampedDaemon := filepath.Join(work, "unstamped-factoryd")
+	command(t, repo, "go", "build", "-buildvcs=false", "-o", unstampedDaemon, "./cmd/factoryd")
+	reject(t, work, contracts.CodeInvalid, raw, "install", "--root", installation, "--factoryd", unstampedDaemon)
+	if contents, err := os.ReadDir(installation); err != nil || len(contents) != 0 {
+		t.Fatalf("mixed CLI and daemon initialized the installation: %v, %v", contents, err)
 	}
 	type installed struct {
 		ID      string `json:"installation_id"`
