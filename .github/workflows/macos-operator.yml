@@ -1,0 +1,75 @@
+name: macOS operator
+
+on:
+  push:
+    branches: ['**']
+    paths: &operator-paths
+      - '.github/workflows/macos-operator.yml'
+      - '.github/workflows/release-candidate.yml'
+      - 'cmd/factory/**'
+      - 'cmd/factoryd/**'
+      - 'deploy/local/versions.env'
+      - 'go.mod'
+      - 'go.sum'
+      - 'internal/contracts/**'
+      - 'internal/control/controller*.go'
+      - 'internal/control/doctor*.go'
+      - 'internal/control/installation*.go'
+      - 'internal/control/operator*.go'
+      - 'internal/operator/**'
+      - 'scripts/check-distribution-install.py'
+      - 'test/integration/installed_ownership_test.go'
+      - 'test/integration/operator*_test.go'
+  pull_request:
+    branches: [main]
+    paths: *operator-paths
+
+permissions:
+  contents: read
+
+env:
+  GOENV: 'off'
+  GOTOOLCHAIN: local
+  GOWORK: 'off'
+
+jobs:
+  owner-socket:
+    name: Installed owner socket (macOS)
+    if: >-
+      (github.event_name == 'push' && github.ref_type == 'branch' && !github.event.deleted) ||
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Exercise the installed owner socket
+        shell: bash
+        run: |
+          test "$(uname -s)/$(uname -m)" = Darwin/arm64
+          work="$(mktemp -d "$RUNNER_TEMP/factory-owner.XXXXXX")"
+          mkdir -m 700 "$work/bin"
+          go build -o "$work/bin/" ./cmd/factory ./cmd/factoryd
+
+          # shellcheck source=/dev/null
+          source deploy/local/versions.env
+          asset="temporal_cli_${TEMPORAL_CLI_VERSION}_darwin_arm64.tar.gz"
+          (
+            cd "$work"
+            curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location --retry 3 \
+              --output "$asset" "https://github.com/temporalio/cli/releases/download/v${TEMPORAL_CLI_VERSION}/$asset"
+            printf '%s  %s\n' "$TEMPORAL_CLI_DARWIN_ARM64_SHA256" "$asset" | shasum -a 256 --check --strict
+            tar -xzf "$asset" temporal
+            chmod 0700 temporal
+          )
+          owner_check=--check-owner-socket
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            owner_check=--check-other-user
+          fi
+          env -i PATH="$PATH" LC_ALL=C python3 -I scripts/check-distribution-install.py \
+            --factory-bin "$work/bin" --temporal "$work/temporal" "$owner_check"
