@@ -28,7 +28,9 @@ const (
 	maxClaims            = 64
 	maxBinary            = 512 << 20
 	installedGit         = "/usr/bin/git"
-	factoryDaemonPackage = "github.com/joel-n6/NW-Agentic-Software-Factory/cmd/factoryd"
+	factoryModule        = "github.com/joel-n6/NW-Agentic-Software-Factory"
+	factoryCLIPackage    = factoryModule + "/cmd/factory"
+	factoryDaemonPackage = factoryModule + "/cmd/factoryd"
 )
 
 const DaemonInstallationProtocol = "nw-agentic-software-factory/installation-daemon/v1"
@@ -61,6 +63,24 @@ type ownershipRegistry struct {
 	Owners         []repositoryOwner `json:"owners"`
 }
 
+type releaseSnapshot struct {
+	file   *os.File
+	size   int64
+	sha256 string
+}
+
+type releasePair struct {
+	cli, daemon releaseSnapshot
+}
+
+func (p releasePair) close() {
+	for _, snapshot := range []releaseSnapshot{p.cli, p.daemon} {
+		if snapshot.file != nil {
+			snapshot.file.Close()
+		}
+	}
+}
+
 // Install creates the installation and embeds its pins in the names of two
 // private executable copies. Operators invoke their fixed local aliases.
 func Install(ctx context.Context, root, daemon string) (Installation, error) {
@@ -90,16 +110,40 @@ func Install(ctx context.Context, root, daemon string) (Installation, error) {
 	if !filepath.IsAbs(daemon) {
 		return result, contracts.Reject(contracts.CodeInvalid, "factoryd binary must have an absolute path")
 	}
-	binary, info, err := openReleaseBinary(daemon)
+	// Snapshot both inputs before initializing the root. The install then uses
+	// the same private bytes whose build metadata passed validation.
+	tempRoot, err := filepath.Abs(os.TempDir())
 	if err != nil {
 		return result, err
 	}
-	err = verifyDaemon(binary, info.Size())
-	binary.Close()
+	tempRoot, err = filepath.EvalSymlinks(tempRoot)
 	if err != nil {
 		return result, err
 	}
-	if _, err := gitWith(ctx, installedGit, root, "rev-parse", "--git-dir"); err == nil {
+	if tempRoot == root || strings.HasPrefix(tempRoot, root+string(filepath.Separator)) {
+		tempRoot, err = filepath.EvalSymlinks("/tmp")
+		if err != nil {
+			return result, err
+		}
+	}
+	stagePath, err := os.MkdirTemp(tempRoot, "factory-install-")
+	if err != nil {
+		return result, err
+	}
+	defer os.Remove(stagePath)
+	stage, err := privateInstallRoot(stagePath)
+	if err != nil {
+		return result, err
+	}
+	defer stage.Close()
+	defer stage.Remove("factory")
+	defer stage.Remove("factoryd")
+	pair, err := stageInstallPair(self, daemon, stage)
+	defer pair.close()
+	if err != nil {
+		return result, err
+	}
+	if _, err := gitWithTempDir(ctx, installedGit, root, tempRoot, "rev-parse", "--git-dir"); err == nil {
 		return result, contracts.Reject(contracts.CodeInvalid, "install outside Git repositories")
 	}
 	var id [32]byte
@@ -121,15 +165,67 @@ func Install(ctx context.Context, root, daemon string) (Installation, error) {
 	if err := dir.Mkdir("bin", 0o700); err != nil {
 		return result, err
 	}
-	for _, bin := range []struct{ name, source string }{{"factory", self}, {"factoryd", daemon}} {
-		if err := result.installBinary(dir, bin.name, bin.source); err != nil {
-			return result, err
-		}
+	if err := result.installBinary(dir, "factory", pair.cli); err != nil {
+		return result, err
+	}
+	if err := result.installBinary(dir, "factoryd", pair.daemon); err != nil {
+		return result, err
 	}
 	if err := syncDirectory(filepath.Join(root, "bin")); err != nil {
 		return result, err
 	}
 	return result, saveRegistry(dir, lock, ownershipRegistry{contracts.Version, result.ID, []repositoryOwner{}})
+}
+
+func stageInstallPair(cli, daemon string, stage *os.Root) (releasePair, error) {
+	var pair releasePair
+	var err error
+	pair.daemon, err = snapshotRelease(daemon, stage, "factoryd")
+	if err != nil {
+		return pair, err
+	}
+	daemonBuild, err := verifyDaemon(pair.daemon.file, pair.daemon.size)
+	if err != nil {
+		return pair, err
+	}
+	pair.cli, err = snapshotRelease(cli, stage, "factory")
+	if err != nil {
+		return pair, err
+	}
+	cliBuild, err := buildinfo.Read(pair.cli.file)
+	if err != nil || cliBuild.Path != factoryCLIPackage {
+		return pair, contracts.Reject(contracts.CodeInvalid, "factory must be a compatible release binary")
+	}
+	return pair, verifyInstallPair(cliBuild, daemonBuild)
+}
+
+func snapshotRelease(path string, root *os.Root, name string) (releaseSnapshot, error) {
+	source, info, err := openReleaseBinary(path)
+	if err != nil {
+		return releaseSnapshot{}, err
+	}
+	defer source.Close()
+	staged, err := root.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL|unix.O_NOFOLLOW, 0o500)
+	if err != nil {
+		return releaseSnapshot{}, err
+	}
+	hash := sha256.New()
+	if err := copyRelease(io.MultiWriter(staged, hash), source, info.Size()); err != nil {
+		staged.Close()
+		return releaseSnapshot{}, err
+	}
+	return releaseSnapshot{file: staged, size: info.Size(), sha256: hex.EncodeToString(hash.Sum(nil))}, nil
+}
+
+func copyRelease(out io.Writer, in io.Reader, size int64) error {
+	n, err := io.Copy(out, io.LimitReader(in, maxBinary+1))
+	if err != nil {
+		return err
+	}
+	if n != size {
+		return contracts.Reject(contracts.CodeInvalid, "release binary size changed while copying")
+	}
+	return nil
 }
 
 func openReleaseBinary(path string) (*os.File, os.FileInfo, error) {
@@ -145,20 +241,55 @@ func openReleaseBinary(path string) (*os.File, os.FileInfo, error) {
 	return f, info, nil
 }
 
+func buildSettings(build *buildinfo.BuildInfo) map[string]string {
+	settings := make(map[string]string, len(build.Settings))
+	for _, setting := range build.Settings {
+		settings[setting.Key] = setting.Value
+	}
+	return settings
+}
+
+func verifyInstallPair(cli, daemon *buildinfo.BuildInfo) error {
+	cliSettings, daemonSettings := buildSettings(cli), buildSettings(daemon)
+	if cliSettings["GOOS"] != runtime.GOOS || cliSettings["GOARCH"] != runtime.GOARCH {
+		return contracts.Reject(contracts.CodeInvalid, "installed factory targets a different host platform")
+	}
+	if cli.GoVersion != daemon.GoVersion || cli.Main.Path != factoryModule || daemon.Main.Path != factoryModule ||
+		cli.Main.Version != daemon.Main.Version || cli.Main.Sum != daemon.Main.Sum {
+		return contracts.Reject(contracts.CodeInvalid, "factory and factoryd must have matching Go and main module build metadata")
+	}
+	stamped := false
+	for _, key := range []string{"vcs", "vcs.revision", "vcs.time", "vcs.modified"} {
+		cliValue, cliPresent := cliSettings[key]
+		daemonValue, daemonPresent := daemonSettings[key]
+		if cliPresent != daemonPresent || cliValue != daemonValue {
+			return contracts.Reject(contracts.CodeInvalid, "factory and factoryd must have matching source build metadata")
+		}
+		stamped = stamped || cliPresent
+	}
+	if stamped {
+		revision, modified := cliSettings["vcs.revision"], cliSettings["vcs.modified"]
+		_, revisionErr := hex.DecodeString(revision)
+		_, timeErr := time.Parse(time.RFC3339Nano, cliSettings["vcs.time"])
+		if cliSettings["vcs"] != "git" || revision == "" || revisionErr != nil || revision != strings.ToLower(revision) ||
+			timeErr != nil || (modified != "true" && modified != "false") {
+			return contracts.Reject(contracts.CodeInvalid, "factory and factoryd source build metadata is incomplete or invalid")
+		}
+	}
+	return nil
+}
+
 // Verify the local daemon build without running a caller-selected executable.
 // The package and protocol distinguish an older raw factoryd from this release.
-func verifyDaemon(binary *os.File, size int64) error {
+func verifyDaemon(binary *os.File, size int64) (*buildinfo.BuildInfo, error) {
 	incompatible := contracts.Reject(contracts.CodeInvalid, "factoryd must be a compatible installation-aware release binary")
 	info, err := buildinfo.Read(binary)
 	if err != nil || info.Path != factoryDaemonPackage {
-		return incompatible
+		return nil, incompatible
 	}
-	target := map[string]string{}
-	for _, setting := range info.Settings {
-		target[setting.Key] = setting.Value
-	}
+	target := buildSettings(info)
 	if target["GOOS"] != runtime.GOOS || target["GOARCH"] != runtime.GOARCH {
-		return contracts.Reject(contracts.CodeInvalid, "installed factoryd targets a different host platform")
+		return nil, contracts.Reject(contracts.CodeInvalid, "installed factoryd targets a different host platform")
 	}
 	marker := []byte(DaemonInstallationProtocol)
 	const block = 64 << 10
@@ -166,21 +297,16 @@ func verifyDaemon(binary *os.File, size int64) error {
 	for off := int64(0); off < size; off += block {
 		n, err := binary.ReadAt(chunk, off)
 		if err != nil && !errors.Is(err, io.EOF) {
-			return incompatible
+			return nil, incompatible
 		}
 		if bytes.Contains(chunk[:n], marker) {
-			return nil
+			return info, nil
 		}
 	}
-	return incompatible
+	return nil, incompatible
 }
 
-func (i Installation) installBinary(root *os.Root, name, source string) error {
-	f, info, err := openReleaseBinary(source)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
+func (i Installation) installBinary(root *os.Root, name string, snapshot releaseSnapshot) error {
 	temp := "bin/.copy-" + rand.Text()
 	out, err := root.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_EXCL|unix.O_NOFOLLOW, 0o500)
 	if err != nil {
@@ -188,25 +314,14 @@ func (i Installation) installBinary(root *os.Root, name, source string) error {
 	}
 	defer root.Remove(temp)
 	hash := sha256.New()
-	n, err := io.Copy(io.MultiWriter(out, hash), io.LimitReader(f, maxBinary+1))
+	err = copyRelease(io.MultiWriter(out, hash), io.NewSectionReader(snapshot.file, 0, snapshot.size), snapshot.size)
 	if copyErr := errors.Join(err, out.Sync(), out.Close()); copyErr != nil {
 		return copyErr
 	}
-	if n != info.Size() {
-		return contracts.Reject(contracts.CodeInvalid, "release binary size changed while copying")
+	if hex.EncodeToString(hash.Sum(nil)) != snapshot.sha256 {
+		return contracts.Reject(contracts.CodeInvalid, "release binary changed after validation")
 	}
-	if name == "factoryd" {
-		binary, err := root.Open(temp)
-		if err != nil {
-			return err
-		}
-		err = verifyDaemon(binary, n)
-		binary.Close()
-		if err != nil {
-			return err
-		}
-	}
-	path := name + "-" + i.ID + "-" + hex.EncodeToString(hash.Sum(nil))
+	path := name + "-" + i.ID + "-" + snapshot.sha256
 	if err := root.Rename(temp, "bin/"+path); err != nil {
 		return err
 	}
@@ -255,7 +370,8 @@ func checkPinnedBinary(path string, daemon bool, expected string) error {
 		return unavailableOwnership()
 	}
 	if daemon {
-		return verifyDaemon(f, n)
+		_, err := verifyDaemon(f, n)
+		return err
 	}
 	return nil
 }

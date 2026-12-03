@@ -85,3 +85,23 @@ The JSON receipt reports the archive digest, installation verification and
 the count of independently completed project runs. Live model use, persistent
 recovery and factory self-development have separate qualification gates.
 [Implementation plan](implementation-plan.md)
+
+Add `--check-owner-socket` to inspect both completed tasks through their
+installed daemons. Each socket must list only its project’s task and return
+the exact submitted run. To check access from another account on a disposable
+Mac, use `--check-other-user` instead. The install runs under your ordinary
+account. The probe requires noninteractive permission to run the system Ruby
+as the built-in `nobody` user. Both application socket directories stay at
+`0700` and their sockets at `0600`. The second user must connect to a public
+control socket and receive `EACCES` at each private socket. The owner then
+rechecks the original socket identities, work lists and task results. This
+exercises the filesystem boundary before the daemon receives a request.
+
+The same check accepts `--factory-bin DIR` in place of the archive and its
+checksum when testing a source build. Its receipt records both executable
+hashes. The [macOS installation workflow](../.github/workflows/macos-operator.yml)
+uses this mode on a standard hosted runner. Repository branch pushes exercise
+the second account. When a branch changes the install check, it also tests
+the default branch’s executables with the revised check and records their
+hashes for comparison with a release inventory. Fork pull requests exercise
+the owner socket.

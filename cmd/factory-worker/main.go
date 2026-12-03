@@ -26,6 +26,13 @@ type config struct {
 	ManagedGrant *policy.Grant `json:"managed_grant,omitempty"`
 }
 
+func (c config) Validate() error {
+	if (c.ClaudeFixture || c.ClaudeReviewer) && c.ManagedGrant != nil {
+		return contracts.Reject(contracts.CodeInvalid, "Claude fixture does not accept a managed grant")
+	}
+	return c.WorkerConfig.Validate()
+}
+
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	code := run(ctx, os.Args[1:], os.Stdout, os.Stderr)
@@ -83,7 +90,7 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 			flags.StringVar(&preparation.config, "profile-config", "", "Reviewed synthetic profile configuration")
 			flags.StringVar(&preparation.request, "context-request", "", "Synthetic context selection")
 			flags.StringVar(&preparation.root, "profile-root", "", "Private root of the verified prepared profile")
-			flags.StringVar(&preparation.subjectBundle, "subject-bundle", "", "Pinned synthetic subject Git bundle")
+			flags.StringVar(&preparation.subjectBundle, "subject-bundle", "", "Pinned synthetic subject Git bundle for prepared Codex")
 		}
 		flags.StringVar(&candidateRoot, "candidate-root", "", "Private root of the prepared synthetic candidate")
 		flags.StringVar(&candidateEnrollment, "candidate-enrollment", "", "Reviewed enrollment for the synthetic candidate")
@@ -147,23 +154,31 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 		if err != nil {
 			return nil, err
 		}
+		auth := "unused"
+		if !cfg.ClaudeFixture && !cfg.ClaudeReviewer {
+			auth = apiAuthStatus()
+		}
 		return struct {
-			SchemaVersion                 int                   `json:"schema_version"`
-			FixtureReady                  bool                  `json:"fixture_ready"`
-			JournalID                     string                `json:"journal_id"`
-			CapacitySHA256                string                `json:"capacity_sha256,omitempty"`
-			Identity                      lima.Identity         `json:"identity"`
-			AvailablePolicySHA256         string                `json:"available_policy_sha256"`
-			NativeAvailableProfileSHA256  string                `json:"native_available_profile_sha256"`
-			AvailableCandidateCheckSHA256 string                `json:"available_candidate_check_sha256"`
-			APIAuth                       string                `json:"api_auth"`
-			LiveRoute                     string                `json:"live_route"`
-			WorkerEnrollment              *contracts.Enrollment `json:"worker_enrollment,omitempty"`
+			SchemaVersion                        int                   `json:"schema_version"`
+			FixtureReady                         bool                  `json:"fixture_ready"`
+			JournalID                            string                `json:"journal_id"`
+			CapacitySHA256                       string                `json:"capacity_sha256,omitempty"`
+			Identity                             lima.Identity         `json:"identity"`
+			AvailablePolicySHA256                string                `json:"available_policy_sha256"`
+			NativeAvailableProfileSHA256         string                `json:"native_available_profile_sha256"`
+			ClaudeAvailableProfileSHA256         string                `json:"claude_available_profile_sha256"`
+			ClaudeReviewerAvailableProfileSHA256 string                `json:"claude_reviewer_available_profile_sha256"`
+			AvailableCandidateCheckSHA256        string                `json:"available_candidate_check_sha256"`
+			APIAuth                              string                `json:"api_auth"`
+			LiveRoute                            string                `json:"live_route"`
+			WorkerEnrollment                     *contracts.Enrollment `json:"worker_enrollment,omitempty"`
 		}{
 			SchemaVersion: contracts.Version, FixtureReady: true, JournalID: journalID,
 			CapacitySHA256: cfg.CapacitySHA256, Identity: identity, AvailablePolicySHA256: policy.Digest(),
-			NativeAvailableProfileSHA256: cfg.Runner().ExpectedNativeProfileSHA256(), AvailableCandidateCheckSHA256: cfg.Runner().ExpectedCandidateCheckSHA256(),
-			APIAuth: apiAuthStatus(), LiveRoute: "unqualified",
+			NativeAvailableProfileSHA256: runner.ExpectedNativeProfileSHA256(), ClaudeAvailableProfileSHA256: lima.ClaudeFixtureProfileSHA256(),
+			ClaudeReviewerAvailableProfileSHA256: lima.ClaudeReviewerProfileSHA256(),
+			AvailableCandidateCheckSHA256:        runner.ExpectedCandidateCheckSHA256(),
+			APIAuth:                              auth, LiveRoute: "unqualified",
 			WorkerEnrollment: enrollment,
 		}, nil
 	}
@@ -210,6 +225,23 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 				service.Authorize = func(ctx context.Context, _ contracts.LaunchRequest) (*contracts.LaunchAuthorization, error) {
 					return launchpolicy.AuthorizeFacts(ctx, *cfg.ManagedGrant, facts)
 				}
+			}
+			return service.Start(ctx, request)
+		}
+		if request.Kind == contracts.KindClaudeReviewer {
+			if candidateRoot != "" || candidateEnrollment != "" {
+				return nil, contracts.Reject(contracts.CodeInvalid, "Claude review does not accept candidate inputs")
+			}
+			if command == "inspect" {
+				return preparation.inspectClaudeReview(ctx, runner, request)
+			}
+			service.Prepare = func(ctx context.Context, launch contracts.LaunchRequest) error {
+				prepared, err := preparation.prepareClaudeReview(ctx, launch)
+				if err != nil {
+					return err
+				}
+				runner.PreparedClaude = prepared.payload
+				return nil
 			}
 			return service.Start(ctx, request)
 		}
