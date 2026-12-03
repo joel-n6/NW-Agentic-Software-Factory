@@ -1,6 +1,7 @@
 package github
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -47,8 +48,13 @@ func TestRepairFeedbackRequiresCurrentPublishedDraft(t *testing.T) {
 		moveBaseDuringFinalFeedback, moveHeadDuringFinalFeedback, closeDraftDuringFinalFeedback bool
 		moveBaseDuringFinalRepositoryRead                                                       bool
 		staleMergeBase, changedReviewBody, missingReviewBody                                    bool
+		otherHeadCheck, wantCode                                                                string
+		refStatus                                                                               int
 	}{
 		{name: "generated merge check", wantOK: true},
+		{name: "unselected pre-draft check does not compete", otherHeadCheck: "pre-draft", wantOK: true},
+		{name: "selected pre-draft check is stale", otherHeadCheck: "selected pre-draft", wantCode: contracts.CodeConflict},
+		{name: "other current check competes", otherHeadCheck: "current", wantCode: contracts.CodeConflict},
 		{name: "stable generated merge from an older base", staleMergeBase: true},
 		{name: "current human change request", review: true, wantOK: true, noPin: true},
 		{name: "review body changed without a new review ID", review: true, changedReviewBody: true},
@@ -66,7 +72,10 @@ func TestRepairFeedbackRequiresCurrentPublishedDraft(t *testing.T) {
 		{name: "check replaced during draft readback", changeFeedbackDuringReadback: true},
 		{name: "App bot does not match", draftChange: `"user":{"id":102,"type":"Bot"}`},
 		{name: "publisher correlation removed", corruptFinalDraft: true},
-		{name: "head ref moved", moveBranch: true},
+		{name: "head ref moved", moveBranch: true, wantCode: contracts.CodeConflict},
+		{name: "head ref temporarily unavailable", refStatus: http.StatusServiceUnavailable, wantCode: contracts.CodeUnknown},
+		{name: "head ref rate limited", refStatus: http.StatusTooManyRequests, wantCode: contracts.CodeUnknown},
+		{name: "head ref not observed anonymously", refStatus: http.StatusNotFound, wantCode: contracts.CodeUnknown},
 		{name: "review dismissed", review: true, reviewChange: "DISMISSED"},
 		{name: "review dismissed during draft readback", review: true, changeFeedbackDuringReadback: true},
 		{name: "base moved during final feedback", review: true, moveBaseDuringFinalFeedback: true},
@@ -108,6 +117,10 @@ func TestRepairFeedbackRequiresCurrentPublishedDraft(t *testing.T) {
 					}
 					fmt.Fprint(w, wireRef("main", sha))
 				case testRepo + "/git/ref/heads/" + target.HeadBranch:
+					if tc.refStatus != 0 {
+						w.WriteHeader(tc.refStatus)
+						return
+					}
 					sha := headSHA
 					if tc.moveBranch || (tc.moveHeadDuringFinalFeedback && annotationReads.Load() == 2) {
 						sha = newSHA
@@ -145,7 +158,19 @@ func TestRepairFeedbackRequiresCurrentPublishedDraft(t *testing.T) {
 				case testRepo + "/commits/" + headSHA + "/check-suites", testRepo + "/commits/" + newSHA + "/check-suites":
 					fmt.Fprint(w, `{"total_count":1}`)
 				case testRepo + "/commits/" + headSHA + "/check-runs":
-					fmt.Fprint(w, `{"total_count":0,"check_runs":[]}`)
+					if tc.otherHeadCheck == "" {
+						fmt.Fprint(w, `{"total_count":0,"check_runs":[]}`)
+						return
+					}
+					checkID, completed := uint64(65), created.Add(-time.Second)
+					if tc.otherHeadCheck == "selected pre-draft" {
+						checkID = 66
+					}
+					if tc.otherHeadCheck == "current" {
+						completed = created.Add(time.Second)
+					}
+					check := wireCheck(checkID, dedicated.AppID, "completed", "failure", fmt.Sprintf("%q", completed.Format(time.RFC3339)), pr)
+					fmt.Fprintf(w, `{"total_count":1,"check_runs":[%s]}`, strings.ReplaceAll(check, "review / build", dedicated.Name))
 				case testRepo + "/check-runs/66/annotations":
 					annotationNumber := annotationReads.Add(1)
 					if tc.noAnnotation {
@@ -159,6 +184,10 @@ func TestRepairFeedbackRequiresCurrentPublishedDraft(t *testing.T) {
 					fmt.Fprintf(w, `[{"path":"minutes.py","start_line":1,"end_line":1,"annotation_level":"failure","title":%q,"message":"external prose"}]`, title)
 				case checkPath:
 					checkNumber := mergeChecks.Add(1)
+					if tc.otherHeadCheck == "selected pre-draft" {
+						fmt.Fprint(w, `{"total_count":0,"check_runs":[]}`)
+						return
+					}
 					check := mergedCheck
 					if tc.checkChange != "" {
 						check = strings.Replace(check, `"failure"`, fmt.Sprintf("%q", tc.checkChange), 1)
@@ -204,6 +233,10 @@ func TestRepairFeedbackRequiresCurrentPublishedDraft(t *testing.T) {
 			if !tc.wantOK {
 				if err == nil || proof != (contracts.DraftRepairFeedback{}) {
 					t.Fatalf("uncorroborated feedback authorized: %+v, %v", proof, err)
+				}
+				var rejection *contracts.Error
+				if tc.wantCode != "" && (!errors.As(err, &rejection) || rejection.Code != tc.wantCode) {
+					t.Fatalf("feedback ended with %v, want %s", err, tc.wantCode)
 				}
 				return
 			}

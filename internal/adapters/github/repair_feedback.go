@@ -133,8 +133,12 @@ func observeRepairFeedback(ctx context.Context, e contracts.Enrollment, intent D
 	}
 	verifyTarget := func() error {
 		for _, ref := range []struct{ name, revision string }{{t.BaseBranch, t.BaseSHA}, {t.HeadBranch, t.HeadSHA}} {
-			if observed := readDraftBranch(ctx, &requests, root, ref.name, ref.revision); observed.State != "matches_intent" {
-				return contracts.Reject(contracts.CodeConflict, "published draft branch moved or could not be corroborated")
+			switch readDraftBranch(ctx, &requests, root, ref.name, ref.revision).State {
+			case "matches_intent":
+			case "differs_from_intent":
+				return contracts.Reject(contracts.CodeConflict, "published draft branch moved")
+			default:
+				return contracts.Reject(contracts.CodeUnknown, "published draft branch could not be corroborated")
 			}
 		}
 		latest, err := read()
@@ -229,6 +233,12 @@ func readRepairCheckFailure(ctx context.Context, requests *probe, root string, t
 			// GitHub can report the same check on both commit endpoints.
 			if run.HeadSHA != t.HeadSHA && (pr.MergeCommitSHA == "" || run.HeadSHA != pr.MergeCommitSHA) {
 				return empty, contracts.Reject(contracts.CodeConflict, "draft check revision differs from the reviewed pull request")
+			}
+			// A completed run from before draft creation cannot compete with the
+			// selected feedback. A stale selection or unfinished run still blocks.
+			if run.ID != evidenceID && run.Status == "completed" && run.CompletedAt != nil &&
+				!run.CompletedAt.IsZero() && run.CompletedAt.Before(pr.CreatedAt) {
+				continue
 			}
 			check, state, _ := evaluateCheckAt(t, run, run.HeadSHA, now())
 			if run.ID != evidenceID || check == nil || state != "check_failed" || check.Conclusion != "failure" ||
