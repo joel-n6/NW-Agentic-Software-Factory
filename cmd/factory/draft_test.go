@@ -1,0 +1,37 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/fixture"
+)
+
+func TestDraftReconcileRejectsChangedIntentBeforeRead(t *testing.T) {
+	lab := t.TempDir()
+	pair, err := fixture.Create(t.Context(), fixture.Options{
+		Directory: filepath.Join(lab, "fixture"), ProjectMode: "shared", Port: fixture.DefaultPort,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(lab, "intent.json")
+	reviewed := []byte("{}")
+	if err := os.WriteFile(path, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, stderr bytes.Buffer
+	if code := run(t.Context(), []string{"draft-reconcile", "--enrollment", pair.Repositories[0].Enrollment,
+		"--intent", path, "--intent-sha256", contracts.SHA256(reviewed)}, &out, &stderr); code == 0 || out.Len() != 0 {
+		t.Fatalf("changed intent was accepted: %s", &out)
+	}
+	var rejected contracts.Error
+	if err := json.Unmarshal(stderr.Bytes(), &rejected); err != nil || rejected.Code != contracts.CodeConflict ||
+		rejected.Message != "input differs from the reviewed SHA-256 digest" {
+		t.Fatalf("wrong refusal: %s (%v)", &stderr, err)
+	}
+}
