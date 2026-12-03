@@ -48,10 +48,11 @@ func TestInstalledOwnership(t *testing.T) {
 		filepath.Dir(bins.Daemon) != filepath.Join(installation, "bin") {
 		t.Fatalf("invalid installed binaries: %+v", bins)
 	}
-	port := freePort(t)
+	ports := chooseTemporalFixturePorts(t)
+	port := ports.grpc
 	address := net.JoinHostPort("127.0.0.1", port)
 	startServer := func() *process {
-		return start(t, ctx, repo, filepath.Join(repo, "scripts", "start-temporal.sh"), filepath.Join(work, "temporal"), port)
+		return startTemporal(t, ctx, repo, filepath.Join(work, "temporal"), ports)
 	}
 	server := startServer()
 	c := dial(t, ctx, address)
