@@ -2,8 +2,9 @@
 
 `factory draft-observe` reads one existing same-repository draft and observes
 one expected check. It is a read-only part of [F09](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/50).
-The installed `draft-create` command can create one draft from an
-operator-staged candidate on the disposable profile. The local Git bundle
+The installed `branch-create` command can publish the exact reviewed commit.
+The separately approved `draft-create` command opens a draft from that branch
+or from an operator-staged candidate on the disposable profile. The local Git bundle
 path continues to work without a GitHub installation.
 
 Use the repository enrollment and a separate operator-reviewed target file.
@@ -281,14 +282,62 @@ GitHub Actions App ID, keep it unique across workflows, and retain the
 separate human approval rule. A similarly named check or a matching App ID
 alone cannot establish a specific workflow or event. [Protected checks and expected sources](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches)
 
+## Publish the reviewed candidate branch
+
+Use `factory branch-create` after the verified local handoff and the target
+policy review. Choose a fresh name under `factory-fixture/`. GitHub must allow
+creation and restrict updates and deletion for that name, with the publisher
+outside the bypass list. Keep control of both refs during the operation.
+
+Prepare the same intent and approval fields described in the [draft
+procedure below](#create-one-draft-from-an-operator-staged-candidate). For the
+branch approval add `"effect": "push"` before reviewing and pinning its exact
+bytes. Use a short-lived App JWT. The factory requests a token limited to
+Contents write on the selected repository.
+
+```sh
+sign_app_jwt | factory branch-create --enrollment "$enrollment" --receipt "$receipt" \
+  --manifest "$manifest" --checkpoint "$checkpoint" --candidate-root "$candidate_root" \
+  --intent "$reviewed_intent" --approval "$push_approval" --approval-sha256 "$push_approval_sha256" \
+  --app-jwt-stdin > branch-creation.json
+```
+
+The CLI restores the reviewed Git bundle into a temporary bare repository.
+It checks that the candidate directly descends from the enrolled base and
+changes only the reviewed regular file. It verifies the public base workflow,
+checks the Git object format against GitHub, and checks that the branch has
+never been used for a PR. It reserves the push and sends the exact commit to
+one ref with a Git lease requiring that ref to be absent. The receipt records
+the Git acknowledgment, App token revocation and independent public ref
+observation. [Git push leases](https://git-scm.com/docs/git-push)
+
+On a lost response, retain the original approval, intent and journal. Repeat
+the same command without the signer and `--app-jwt-stdin` to inspect the
+refs while the enrollment is current. If it has expired or the local handoff
+store is unavailable, use the standalone public observer with the original
+enrollment, intent, approval and approval digest.
+
+```sh
+factory branch-reconcile --enrollment "$enrollment" --intent "$reviewed_intent" \
+  --approval "$push_approval" --approval-sha256 "$push_approval_sha256"
+```
+
+The readback never resends the push.
+A matching head can be observed even if Git's response was lost or another
+actor created the same ref. Verify the original token's revocation or expiry
+and reconcile the branch before approving the draft. Use a separate draft
+approval file with `"effect": "draft"`. An older approval without an effect
+field is valid only for the draft step.
+
 ## Create one draft from an operator-staged candidate
 
 Use `factory draft-create` in a fresh installation made with a release that
 includes the draft publisher. The installer creates the publication journal
 and its witness. An earlier installation can still run ordinary local
 delivery after upgrading. Its existing state lacks the publication journal
-needed to dispatch a draft. The operator stages the exact reviewed candidate
-in the same public repository under `factory-fixture/**`. Follow the
+needed to dispatch a draft. Use the [branch publisher](#publish-the-reviewed-candidate-branch)
+or stage the exact reviewed candidate in the same public repository under
+`factory-fixture/**`. Follow the
 [local handoff and target checks above](#verify-the-local-handoff-before-either-write)
 before staging it. Keep the protected base on `main`, with an approval
 requirement and an up-to-date `Factory fixture draft` check from GitHub
@@ -371,7 +420,7 @@ Retain these files if you switch back to an older factory release. [Recovery set
 Local TLS tests exercise draft creation and reconciliation with synthetic
 credentials. Live App publication and observation of both event receipts on
 the two disposable repositories are still qualification work. The operator
-stages the branch and uses GitHub for readiness, review and protected merge.
+uses GitHub for readiness, review and protected merge.
 
 ## Read the two actual workflow receipts
 

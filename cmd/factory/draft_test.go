@@ -44,4 +44,19 @@ func TestDraftReconcileRejectsChangedIntentBeforeRead(t *testing.T) {
 		rejected.Message != "input differs from the reviewed SHA-256 digest" {
 		t.Fatalf("wrong refusal: %s (%v)", &stderr, err)
 	}
+	approval, err := json.Marshal(draftApproval{SchemaVersion: contracts.Version, Effect: "push", IntentSHA256: contracts.SHA256(reviewed)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	approvalPath := filepath.Join(lab, "push.json")
+	if err := os.WriteFile(approvalPath, approval, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stderr.Reset()
+	code := run(t.Context(), []string{"branch-reconcile", "--enrollment", pair.Repositories[0].Enrollment, "--intent", path,
+		"--approval", approvalPath, "--approval-sha256", contracts.SHA256(approval)}, &out, &stderr)
+	if code == 0 || out.Len() != 0 || json.Unmarshal(stderr.Bytes(), &rejected) != nil ||
+		rejected.Code != contracts.CodeConflict || rejected.Message != "input differs from the reviewed SHA-256 digest" {
+		t.Fatalf("branch observer did not require the original pinned intent: exit=%d, error=%s", code, &stderr)
+	}
 }

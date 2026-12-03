@@ -31,6 +31,22 @@ func ValidateRestoreRoute(e contracts.Enrollment, m contracts.Manifest, candidat
 // CheckRestore reads persisted history and local evidence without polling any
 // task queue. Keep effectful workers stopped until all expected runs reconcile.
 func (c *Controller) CheckRestore(ctx context.Context, r contracts.EnrollmentReceipt, m contracts.Manifest, saved contracts.Admission, candidateRoot string) (contracts.Admission, error) {
+	return c.checkRestore(ctx, r, m, saved, candidateRoot, nil)
+}
+
+// WithReviewedHandoff runs use against a freshly restored bare Git repository
+// after checking the completed delivery, owner decision and exact file change.
+func (c *Controller) WithReviewedHandoff(ctx context.Context, r contracts.EnrollmentReceipt, m contracts.Manifest, saved contracts.Admission,
+	candidateRoot string, use func(ctx context.Context, objectDirectory, objectFormat string) error) error {
+	if !m.DeliverCandidate || use == nil {
+		return contracts.Reject(contracts.CodeInvalid, "a completed delivery and candidate consumer are required")
+	}
+	_, err := c.checkRestore(ctx, r, m, saved, candidateRoot, use)
+	return err
+}
+
+func (c *Controller) checkRestore(ctx context.Context, r contracts.EnrollmentReceipt, m contracts.Manifest, saved contracts.Admission, candidateRoot string,
+	use func(context.Context, string, string) error) (contracts.Admission, error) {
 	if err := ValidateRestoreRoute(c.enrollment, m, candidateRoot); err != nil {
 		return saved, err
 	}
@@ -105,7 +121,7 @@ func (c *Controller) CheckRestore(ctx context.Context, r contracts.EnrollmentRec
 		if err := (evidence.Store{Root: c.enrollment.EvidenceRoot}).VerifyReview(ctx, saved, *approval); err != nil {
 			return saved, err
 		}
-		if err := verifyRestoredDeliveryBundle(ctx, c.enrollment, candidateRoot, *saved.Delivery); err != nil {
+		if err := verifyRestoredDeliveryBundle(ctx, c.enrollment, candidateRoot, *saved.Delivery, use); err != nil {
 			return saved, err
 		}
 	}
@@ -131,14 +147,19 @@ func (c *Controller) completedChildResult(ctx context.Context, parent, child con
 	return result, nil
 }
 
-func verifyRestoredDeliveryBundle(ctx context.Context, enrollment contracts.Enrollment, root string, progress contracts.DeliveryProgress) error {
+func verifyRestoredDeliveryBundle(ctx context.Context, enrollment contracts.Enrollment, root string, progress contracts.DeliveryProgress,
+	use func(context.Context, string, string) error) error {
 	call := progress.Call
 	view := progress.Receipt.Review
 	canonical, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		return contracts.WithCause(contracts.CodeEvidenceLost, "restored candidate root is unavailable", err)
 	}
-	snapshot, err := candidate.InspectSnapshot(ctx, canonical, enrollment, deliveryLaunch(call, "builder"), call.Candidate)
+	ref := deliveryLaunch(call, "builder")
+	if use != nil {
+		return candidate.WithReviewedCandidate(ctx, canonical, enrollment, ref, *view, use)
+	}
+	snapshot, err := candidate.InspectSnapshot(ctx, canonical, enrollment, ref, call.Candidate)
 	if err != nil {
 		return err
 	}

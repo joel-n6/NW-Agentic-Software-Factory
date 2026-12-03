@@ -5,6 +5,7 @@ package integration
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -80,6 +81,23 @@ func coldDeliveryRestore(t *testing.T, clarify bool) {
 	if !reflect.DeepEqual(result, saved) {
 		t.Fatalf("terminal handoff differed after cold restart: %+v", result)
 	}
+	publisher, err := control.Open(ctx, enrollment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer publisher.Close()
+	calls := 0
+	visit := func(_ context.Context, bare, format string) error {
+		calls++
+		tree := strings.TrimSpace(string(command(t, bare, "git", "rev-parse", saved.Delivery.Call.Candidate+"^{tree}")))
+		if tree != saved.Delivery.Receipt.Review.Tree || format != "sha256" {
+			return errors.New("publisher received different Git objects than the verified review")
+		}
+		return nil
+	}
+	if err := publisher.WithReviewedHandoff(ctx, receipt, read[contracts.Manifest](t, target.Manifest), saved, root, visit); err != nil || calls != 1 {
+		t.Fatalf("verified handoff did not reach the publisher: calls=%d, err=%v", calls, err)
+	}
 	after, err := os.Stat(attempt)
 	if err != nil || !before.ModTime().Equal(after.ModTime()) {
 		t.Fatalf("cold inspection modified the retained candidate directory: %v", err)
@@ -90,6 +108,9 @@ func coldDeliveryRestore(t *testing.T, clarify bool) {
 		t.Fatal(err)
 	}
 	putDeliveryFixtureFile(t, bundle, append(original, []byte("changed")...))
+	if err := publisher.WithReviewedHandoff(ctx, receipt, read[contracts.Manifest](t, target.Manifest), saved, root, visit); err == nil || calls != 1 {
+		t.Fatalf("tampered handoff reached publication: calls=%d, err=%v", calls, err)
+	}
 	if out, err := invoke(ctx, work, binary, restore...); err == nil {
 		t.Fatalf("tampered bundle passed cold inspection: %s", out)
 	}

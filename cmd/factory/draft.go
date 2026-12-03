@@ -15,10 +15,15 @@ func draftCommand(ctx context.Context, command string, args []string, help io.Wr
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	enrollmentPath := flags.String("enrollment", "", "Independent local repository enrollment JSON")
-	var inputPath, intentSHA256, workflowPath string
+	var inputPath, intentSHA256, workflowPath, approvalPath, approvalSHA256 string
 	var retained github.DraftIDs
 	required := "supply --enrollment and --target"
-	if command == "draft-reconcile" {
+	if command == "branch-reconcile" {
+		required = "supply --enrollment, --intent, --approval and --approval-sha256"
+		flags.StringVar(&inputPath, "intent", "", "Original branch publication intent JSON")
+		flags.StringVar(&approvalPath, "approval", "", "Original branch publication approval JSON")
+		flags.StringVar(&approvalSHA256, "approval-sha256", "", "Reviewed SHA-256 of the original approval file")
+	} else if command == "draft-reconcile" {
 		required = "supply --enrollment, --intent and --intent-sha256"
 		flags.StringVar(&inputPath, "intent", "", "Previously reviewed immutable draft intent JSON")
 		flags.StringVar(&intentSHA256, "intent-sha256", "", "SHA-256 of the reviewed intent file")
@@ -37,14 +42,32 @@ func draftCommand(ctx context.Context, command string, args []string, help io.Wr
 			flags.PrintDefaults()
 			return nil, err
 		}
+		if command == "branch-reconcile" {
+			return nil, contracts.Reject(contracts.CodeInvalid, required)
+		}
 		return nil, contracts.Reject(contracts.CodeInvalid, err.Error())
 	}
-	if flags.NArg() != 0 || *enrollmentPath == "" || inputPath == "" || (command == "draft-workflow" && workflowPath == "") {
+	if flags.NArg() != 0 || *enrollmentPath == "" || inputPath == "" || (command == "draft-workflow" && workflowPath == "") ||
+		command == "branch-reconcile" && (approvalPath == "" || !contracts.IsDigest(approvalSHA256)) {
 		return nil, contracts.Reject(contracts.CodeInvalid, required)
 	}
 	e, err := control.LoadEnrollment(*enrollmentPath)
 	if err != nil {
 		return nil, err
+	}
+	if command == "branch-reconcile" {
+		var approval draftApproval
+		if err := jsoninput.LoadPinned(approvalPath, approvalSHA256, &approval); err != nil {
+			return nil, err
+		}
+		if approval.SchemaVersion != contracts.Version || !approval.authorizes("branch-create") {
+			return nil, contracts.Reject(contracts.CodeConflict, "branch readback requires the original push approval")
+		}
+		var intent github.DraftIntent
+		if err := jsoninput.LoadPinned(inputPath, approval.IntentSHA256, &intent); err != nil {
+			return nil, err
+		}
+		return github.ObserveBranchPush(ctx, e, intent.Target, approval.AppInstallation)
 	}
 	if command == "draft-reconcile" {
 		var intent github.DraftIntent
