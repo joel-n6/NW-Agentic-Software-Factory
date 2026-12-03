@@ -327,6 +327,8 @@ class Lab:
             receipt["spdx_sha256"] = hashlib.sha256(inventory).hexdigest()
             receipt["packaged_program_sha256"] = result["packaged_program_sha256"]
             receipt["installed_program_sha256"] = result["installed_program_sha256"]
+            if "release_generation" in result:
+                receipt["release_generation"] = result["release_generation"]
         return receipt
 
     def recover_pending(self, primary, peer, read_pool):

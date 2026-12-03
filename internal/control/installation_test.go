@@ -202,8 +202,9 @@ func TestInstallPairBuildMetadata(t *testing.T) {
 		cli, daemon bool
 		modify      func(a, b *debug.BuildInfo)
 		accepted    bool
+		revision    string
 	}{
-		{name: "same stamped", cli: true, daemon: true, accepted: true},
+		{name: "same stamped", cli: true, daemon: true, accepted: true, revision: "ab1234"},
 		{name: "same unstamped", accepted: true},
 		{name: "one unstamped", cli: true},
 		{name: "different revision", cli: true, daemon: true, modify: func(_, b *debug.BuildInfo) {
@@ -259,6 +260,9 @@ func TestInstallPairBuildMetadata(t *testing.T) {
 			if tt.accepted {
 				if err != nil {
 					t.Fatal(err)
+				}
+				if revision := cleanReleaseRevision(cli); revision != tt.revision {
+					t.Fatalf("release revision = %q, expected %q", revision, tt.revision)
 				}
 				return
 			}

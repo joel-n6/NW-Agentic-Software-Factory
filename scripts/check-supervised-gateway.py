@@ -32,6 +32,7 @@ native_fixture = runpy.run_path(str(REPO / "internal/adapters/lima/native.py"))
 profile_fixture = runpy.run_path(str(REPO / "scripts/check-native-profile-fixture.py"))
 distribution_tools = runpy.run_path(str(REPO / "scripts/build-distribution.py"))
 distribution_sbom = runpy.run_path(str(REPO / "scripts/build-distribution-sbom.py"))
+verify_installed_pair = runpy.run_path(str(REPO / "scripts/check_installed_pair.py"))["verify_installed_pair"]
 
 
 def require(condition, detail=None):
@@ -1033,7 +1034,9 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
     require(postgres is None or bool(paired_delivery))
     require(public_task_model is None or (public_task and public_task_model == LUNA))
     require(not public_task or (text_only and not projected_sha and not linux_gateway and not paired_delivery))
-    require(not verified_distribution or (installed and public_task and delivery_check))
+    require(verified_distribution is None or recovery_programs is None, "select one packaged program source")
+    require(verified_distribution is None or (installed and public_task and delivery_check))
+    require(recovery_programs is None or preview_export or (postgres is not None and installed and paired_delivery))
     require(os.uname().sysname == "Darwin" and os.uname().machine == "arm64")
     require(not public_task_quote_preview or (public_task and not public_task_model and not delivery_check))
     require(not reviewed_preview_files or (public_task_quote_preview and text_only and not recovery_check
@@ -1060,37 +1063,32 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
     with TemporaryDirectory(prefix="factory-supervised-gw-", dir="/tmp") as temp:
         work = Path(temp)
         distribution = None
-        require(not (verified_distribution and recovery_programs))
-        if verified_distribution:
+        if verified_distribution is not None:
             distribution = stage_verified_distribution(work, *verified_distribution)
         elif recovery_programs is not None:
-            require(preview_export or (postgres is not None and installed and paired_delivery))
             stage_recovery_programs(work, *recovery_programs)
         else:
             build_worker(work, with_delivery=delivery_check)
         reviewed_preview = load_reviewed_preview(work, *reviewed_preview_files) if reviewed_preview_files else None
         installation = None
         installed_digests = {}
+        release = None
         if installed:
             require(paired_delivery or (public_task and delivery_check))
             root = (work / "installation").resolve()
             root.mkdir(mode=0o700)
             installation = json.loads(run(work / "factory", "install", "--root", root,
                                           "--factoryd", (work / "factoryd").resolve()))
+            if distribution is not None or recovery_programs is not None:
+                pins = distribution["program_sha256"] if distribution is not None else recovery_programs[1]
+                installed_digests, release = verify_installed_pair(
+                    root, installation, pins, lambda *args: json.loads(run(*args)))
             for name in ("factory", "factoryd"):
-                # Reuse the existing fixture paths. Both projects resolve to
-                # the trusted installed copies returned by the real installer.
+                # Both projects use the installed entry points. The fixture
+                # verifies the selected executable bytes separately.
                 built = work / name
                 built.rename(work / (name + "-uninstalled"))
                 built.symlink_to(Path(installation[name]))
-                if recovery_programs is not None:
-                    installed_digests[name] = program_digest(built)
-                    require(installed_digests[name] == recovery_programs[1][name],
-                            f"installed executable differs from packaged input: {name}")
-            if distribution:
-                for name in ("factory", "factoryd"):
-                    require(distribution_tools["digest"](work / name) == distribution["program_sha256"][name],
-                            f"installed program checksum differs for {name}")
         journal = work / "journal"
         journal.mkdir(mode=0o700)
         config = {"schema_version": 1, "state_root": str(journal), "lima_path": lima,
@@ -1313,8 +1311,10 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
             report = {"synthetic_only": True, "host_route_sha256": route_hash, "pool": pool, "results": results}
             if recovery_programs is not None:
                 report["packaged_program_sha256"] = recovery_programs[1]
-                if installed:
-                    report["installed_program_sha256"] = installed_digests
+            if installed_digests:
+                report["installed_program_sha256"] = installed_digests
+            if release is not None:
+                report["release_generation"] = release
             if delivery_check:
                 report["delivery"] = delivery_report
             if distribution:
