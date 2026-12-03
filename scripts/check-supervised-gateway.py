@@ -70,6 +70,27 @@ def build_worker(work, with_delivery=False):
     run("go", "build", "-o", str(work) + "/", *binaries, env=env, timeout=180)
 
 
+RECOVERY_PROGRAMS = ("factory", "factoryd", "factory-worker", "factory-spend-authz")
+
+
+def program_digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def stage_recovery_programs(work, source, expected):
+    # The operator verifies the archive. Check the copies that will execute,
+    # against the same selection for the preview and the installed recovery.
+    for name in RECOVERY_PROGRAMS:
+        path = source / name
+        require(path.is_file() and not path.is_symlink() and os.access(path, os.X_OK),
+                f"expected a packaged executable: {name}")
+        copied = work / name
+        shutil.copyfile(path, copied)
+        require(program_digest(copied) == expected[name], f"packaged executable changed: {name}")
+        copied.chmod(0o500)
+
+
 def stage_verified_distribution(work, archive, expected_digest, *, source=REPO):
     """Stage the host tools from an archive whose signed digest the operator verified."""
     require(re.fullmatch(r"[0-9a-f]{64}", expected_digest), "use the verified archive SHA-256")
@@ -813,7 +834,8 @@ def correlate_gateway(work, results):
 
 def check(lima_home, gateway_binary, recovery_check=False, text_only=False, projected_sha=None, preview_export=None,
           linux_gateway=None, custodian_home=None, delivery_check=False, paired_delivery=None, installed=False,
-          postgres=None, public_task=False, public_task_model=None, wait_for_plan=False, verified_distribution=None):
+          postgres=None, public_task=False, public_task_model=None, wait_for_plan=False, recovery_programs=None,
+          verified_distribution=None):
     require(postgres is None or bool(paired_delivery))
     require(public_task_model is None or (public_task and public_task_model == LUNA))
     require(not public_task or (text_only and not projected_sha and not linux_gateway and not paired_delivery))
@@ -841,11 +863,16 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
     with TemporaryDirectory(prefix="factory-supervised-gw-", dir="/tmp") as temp:
         work = Path(temp)
         distribution = None
+        require(not (verified_distribution and recovery_programs))
         if verified_distribution:
             distribution = stage_verified_distribution(work, *verified_distribution)
+        elif recovery_programs is not None:
+            require(preview_export or (postgres is not None and installed and paired_delivery))
+            stage_recovery_programs(work, *recovery_programs)
         else:
             build_worker(work, with_delivery=delivery_check)
         installation = None
+        installed_digests = {}
         if installed:
             require(paired_delivery or (public_task and delivery_check))
             root = (work / "installation").resolve()
@@ -858,6 +885,10 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
                 built = work / name
                 built.rename(work / (name + "-uninstalled"))
                 built.symlink_to(Path(installation[name]))
+                if recovery_programs is not None:
+                    installed_digests[name] = program_digest(built)
+                    require(installed_digests[name] == recovery_programs[1][name],
+                            f"installed executable differs from packaged input: {name}")
             if distribution:
                 for name in ("factory", "factoryd"):
                     require(distribution_tools["digest"](work / name) == distribution["program_sha256"][name],
@@ -1057,6 +1088,10 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
                     exported.write(payload)
                 require(hashlib.sha256(payload).hexdigest() == results[0]["projected_request"]["reviewed_semantic_sha256"])
             report = {"synthetic_only": True, "host_route_sha256": route_hash, "pool": pool, "results": results}
+            if recovery_programs is not None:
+                report["packaged_program_sha256"] = recovery_programs[1]
+                if installed:
+                    report["installed_program_sha256"] = installed_digests
             if delivery_check:
                 report["delivery"] = delivery_report
             if distribution:
