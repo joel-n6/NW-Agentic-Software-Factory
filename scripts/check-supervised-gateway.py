@@ -30,6 +30,7 @@ INSTANCE = "factory-f03"
 gateway_fixture = runpy.run_path(str(REPO / "scripts/check-model-gateway.py"))
 native_fixture = runpy.run_path(str(REPO / "internal/adapters/lima/native.py"))
 profile_fixture = runpy.run_path(str(REPO / "scripts/check-native-profile-fixture.py"))
+distribution_tools = runpy.run_path(str(REPO / "scripts/build-distribution.py"))
 
 
 def require(condition, detail=None):
@@ -68,27 +69,19 @@ def build_worker(work, with_delivery=False):
     run("go", "build", "-o", str(work) + "/", *binaries, env=env, timeout=180)
 
 
-def file_sha256(path):
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
-
-
 def stage_verified_distribution(work, archive, expected_digest, *, source=REPO):
     """Stage the host tools from an archive whose signed digest the operator verified."""
     require(re.fullmatch(r"[0-9a-f]{64}", expected_digest), "use the verified archive SHA-256")
     env = {"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
            "GIT_NO_REPLACE_OBJECTS": "1", "GIT_OPTIONAL_LOCKS": "0"}
-    git = ("/usr/bin/git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null")
-    revision = run(*git, "rev-parse", "--verify", "HEAD^{commit}", cwd=source, env=env).decode().strip()
-    paths = run(*git, "ls-files", "-v", "-z", cwd=source, env=env).split(b"\0")
-    require(all(path.startswith(b"H ") for path in paths if path) and not run(
-        *git, "status", "--porcelain=v1", "--untracked-files=all", "--ignored=matching", "--ignore-submodules=none",
-        cwd=source, env=env,
-    ), "use a clean, full checkout of the signed source revision")
+    git = Path("/usr/bin/git")
+    revision = distribution_tools["git"](git, source, env, "rev-parse", "--verify", "HEAD^{commit}").decode().strip()
+    distribution_tools["check_source"](git, source, env, revision)
     snapshot = work / "verified-distribution.tar.gz"
     shutil.copyfile(archive, snapshot)
-    require(file_sha256(snapshot) == expected_digest, "distribution archive checksum differs")
-    programs = ("factory", "factoryd", "factory-worker", "factory-spend-authz", "factory-beads")
+    digest = distribution_tools["digest"]
+    require(digest(snapshot) == expected_digest, "distribution archive checksum differs")
+    programs = distribution_tools["PROGRAMS"]
     binary_paths = {"bin/" + name for name in programs}
     selected = binary_paths | {"REVISION", "SHA256SUMS"}
     digests = {}
@@ -116,7 +109,7 @@ def stage_verified_distribution(work, archive, expected_digest, *, source=REPO):
             target = work / name
             with payload.extractfile(member) as content, target.open("xb") as output:
                 shutil.copyfileobj(content, output)
-            digests[name] = file_sha256(target)
+            digests[name] = digest(target)
             require(digests[name] == expected.get(member.name), f"distribution program checksum differs for {name}")
         for name in programs:
             (work / name).chmod(0o700)
@@ -866,7 +859,7 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
                 built.symlink_to(Path(installation[name]))
             if distribution:
                 for name in ("factory", "factoryd"):
-                    require(file_sha256(work / name) == distribution["program_sha256"][name],
+                    require(distribution_tools["digest"](work / name) == distribution["program_sha256"][name],
                             f"installed program checksum differs for {name}")
         journal = work / "journal"
         journal.mkdir(mode=0o700)

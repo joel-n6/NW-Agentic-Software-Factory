@@ -164,12 +164,19 @@ stock gateway from this runbook.
 python3 -I scripts/check-supervised-gateway.py "$lima_home" "$agentgateway" --public-task-delivery
 ```
 
-To exercise a hosted candidate, first [verify the archive signatures](release-candidate-attestations.md)
-and obtain its verified SHA-256. Run from a clean checkout of the signed revision.
+To exercise a hosted candidate, choose an archive whose signed source includes
+`--verified-distribution` and obtain its SHA-256 through the [signature verification procedure](release-candidate-attestations.md).
+The [initial signed candidate at `9af7270`](https://github.com/joel-n6/NW-Agentic-Software-Factory/commit/9af7270a4a8e572fc69817ef01ff67458be010b6fcc6947bc4b47829c5f468bd)
+predates this option. Open a fresh, full checkout detached at the signed
+revision and keep the archive and receipts outside it. The fixture rejects
+modified, untracked, ignored, and hidden index inputs. Use another fresh
+checkout if tools have already left ignored caches in yours.
+
 The fixture checks the archive, embedded revision, and all five packaged
-program digests before launch. It installs the CLI and daemon, checks their
-installed digests, and uses the packaged worker and spend authorizer in the
-same delivery exercise. The receipt includes the archive and program digests.
+program digests before launch. The CLI, daemon, worker, and spend authorizer
+participate in the delivery. The fixture checks the installed CLI and daemon
+digests and includes the archive and program digests in its receipt. The Beads
+adapter receives a checksum check only because this run uses native intake.
 
 ```sh
 python3 -I scripts/check-supervised-gateway.py "$lima_home" "$agentgateway" \
