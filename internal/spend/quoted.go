@@ -56,6 +56,13 @@ func (q ReviewedQuote) worstCase() (int64, error) {
 	return 1 + (q.MaxInputTokens*inputRate+output-1)/million, nil
 }
 
+func (q ReviewedQuote) matchesPublicTask(task PublicTaskProjection) error {
+	if task.Binding.EffectiveModel() != contracts.CodexSmokeModel || q.ProjectedRequestSHA256 != task.RequestSHA256 {
+		return errors.New("reviewed public task quote requires the exact Sol projection")
+	}
+	return nil
+}
+
 // ReviewedRouteFiles are immutable inputs of the operator-started gateway.
 // The authorizer measures them again before releasing each permit.
 type ReviewedRouteFiles struct {
@@ -85,8 +92,8 @@ func matchesSealedFile(path, digest string) bool {
 	return err == nil && len(raw) == int(info.Size()) && contracts.SHA256(raw) == digest
 }
 
-// PublicTaskProjection binds a keyless synthetic launch to the exact billable
-// envelope that the operator reviewed. It supplies no pricing authority.
+// PublicTaskProjection binds the authorized launch to the exact text-only
+// envelope the operator reviewed. It supplies no pricing authority.
 type PublicTaskProjection struct {
 	Binding       contracts.PublicTaskBinding `json:"binding"`
 	RequestSHA256 string                      `json:"request_sha256"`

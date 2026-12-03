@@ -122,8 +122,9 @@ with the pending callback, then checks the task and prompt against the durable a
 worker request before allowing a synthetic reservation. The owner review still approves
 only the exact bounded callback.
 
-This mode uses locally generated dummy credentials and refuses a priced quote. The existing
-reviewed release still permits only the original public clamp projection. Keep the task
+The dispatching fixture uses locally generated dummy credentials. A separately selected
+quote preview supports the Sol public-file projection. The existing reviewed release
+still permits only the original public clamp projection. Keep the task
 description and preimage public. The native harness remains read-only with tools disabled.
 
 For the separate Luna tuple, use `--public-task-luna` with the same launcher and
@@ -139,6 +140,35 @@ A model switch needs its own grant and launch. The keyless
 candidate and repair workflow.
 This tuple still uses the dummy credential and synthetic pricing. The paid
 release remains scoped to the separately approved clamp task.
+
+### Preview the cost of a public-file request
+
+An owner can inspect the cost assumptions for an enrolled Sol file task before funding it.
+Start the authorizer with both `--public-task-gateway` and `--preview-reviewed-gateway`.
+In its private enrollment set `preview_only` to true and supply the reviewed task projection,
+quote, route file and TLS policy. The quote must cover the grant lifetime. The reservation
+amount in the proposed terms must match the rounded-up cost of one request at the supplied
+rates, using the higher of the input and cache-write rates.
+
+While the native request is pending, the owner socket returns its launch, request digest
+and byte count, together with the quote and projection digests, model, assumed input ceiling,
+projected output limit, quoted exposure in micro-USD, and quote expiry. The cost preview
+omits the raw callback body. Only the owner can read that socket. Approval of a preview returns HTTP 403. A new priced task still needs
+an independently established input bound and a measured external route before a paid launch.
+
+To reproduce the check, use the prepared worker guest and pinned Agentgateway executable
+from the supervised fixture above.
+
+```bash
+python3 -I scripts/check-supervised-gateway.py \
+  "$lima_home" "$agentgateway" --public-task-quote-preview
+```
+
+The fixture runs the same disposable `check_digit.py` task twice. The first run uses a synthetic
+TLS peer to observe the exact projected request and its 512-token output limit. Six signed-integer
+test cases check the returned file. The second run previews a separate launch against the same
+projection. The owner sees the quote, the peer sees zero requests, and the ledger contents match
+their pre-preview state. All rates and usage in this exercise are synthetic.
 
 ### Exercise the exact egress compartment
 

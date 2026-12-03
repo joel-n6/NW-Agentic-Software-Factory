@@ -97,6 +97,8 @@ def pending_authorizer(work, directory, pool_dir, enrollment, port):
     authority = json.loads(enrollment.read_text())
     if "public_task_projection" in authority:
         argv.append("--public-task-gateway")
+        if authority.get("preview_only"):
+            argv.append("--preview-reviewed-gateway")
     elif authority.get("preview_only"):
         argv.append("--preview-reviewed-gateway")
     elif "reviewed_quote" in authority:
@@ -158,12 +160,23 @@ def review_pending(socket_path, launch, route_hash, state, finished):
             require(status == 200)
             snapshot = json.loads(data)
             request = snapshot["request"]
-            body = base64.b64decode(snapshot["body_base64"], validate=True)
             require(request["launch"] == launch["ref"] and request["host_route_sha256"] == route_hash)
             require(re.fullmatch(r"[0-9a-f]{64}", request["callback_id"]))
             expires = datetime.fromisoformat(request["expires_at"])
             require(request["expires_at"].endswith("Z") and expires <= datetime.fromisoformat(launch["deadline"]))
             require(0 < (expires - datetime.now(timezone.utc)).total_seconds() <= 1.25)
+            if expected_quote := state.get("expected_quote_preview"):
+                require(set(snapshot) == {"request", "quote_preview"})
+                require(snapshot["quote_preview"] == expected_quote)
+                require(re.fullmatch(r"[0-9a-f]{64}", request["request_sha256"]))
+                require(type(request["request_bytes"]) is int and 0 < request["request_bytes"] <= 65_536)
+                state["quote_preview"] = snapshot["quote_preview"]
+                state["review_request"] = request
+                status, _ = owner_request(socket_path, "POST", "/approve", request)
+                require(status == 403)
+                state["approval_status"] = status
+                return
+            body = base64.b64decode(snapshot["body_base64"], validate=True)
             require(request["request_bytes"] == len(body))
             require(request["request_sha256"] == hashlib.sha256(body).hexdigest())
             prompt = state["public_prompt"]
@@ -183,7 +196,9 @@ def review_pending(socket_path, launch, route_hash, state, finished):
                            "request_sha256": prior["request_sha256"]}
                 require(owner_request(socket_path, "POST", "/approve", foreign)[0] == 409)
                 state["foreign_effect_refused"] = True
-            require(owner_request(socket_path, "POST", "/approve", request)[0] == (403 if state["mode"] == "preview" else 204))
+            status, _ = owner_request(socket_path, "POST", "/approve", request)
+            require(status == (403 if state["mode"] == "preview" else 204))
+            state["approval_status"] = status
             return
     except Exception as err:
         state["review_error"] = err
@@ -196,6 +211,7 @@ def read_pool(directory):
 FIXTURE_SNAPSHOT = "gpt-6.2-sol-2026-11-20"
 LUNA = "gpt-6-luna"
 FIXTURE_PROPOSAL = "def clamp_percent(value):\n    return max(0, min(100, value))\n"
+CHECK_DIGIT_CASES = ((-19, 9), (-10, 0), (-1, 1), (0, 0), (42, 2), (109, 9))
 
 
 def public_minutes_task():
@@ -206,6 +222,36 @@ def public_minutes_task():
                                      "decimal integer from stdin and print the whole hours on one line.",
                      "check_sha256": hashlib.sha256(b"synthetic public task check pin").hexdigest()},
             "preimage": preimage}
+
+
+def public_check_digit_task():
+    preimage = "import sys\n\nvalue = int(sys.stdin.read())\nprint(value % 10)\n"
+    return {"task": {"schema_version": 1, "file": "check_digit.py",
+                     "preimage_sha256": hashlib.sha256(preimage.encode()).hexdigest(),
+                     "instructions": "Read one signed decimal integer from stdin. Print the last digit "
+                                     "of its absolute value on one line.",
+                     "check_sha256": hashlib.sha256(canonical_body(CHECK_DIGIT_CASES)).hexdigest()},
+            "preimage": preimage}
+
+
+def add_reviewed_quote(work, enrollment, limits, launch, projection_sha, max_input_tokens):
+    quote = {
+        "schema_version": 1, "host_route_sha256": enrollment["host_route_sha256"],
+        "tls_peer_policy_sha256": limits["synthetic_ca_sha256"], "projected_request_sha256": projection_sha,
+        "pricing_evidence_sha256": hashlib.sha256(b"independent synthetic one-call price fixture").hexdigest(),
+        "model": enrollment["terms"]["model"], "max_input_tokens": max_input_tokens,
+        "max_output_tokens": limits["max_output_tokens"], "dispatches": 1,
+        "input_micro_usd_per_million": 1, "cache_write_micro_usd_per_million": 2, "output_micro_usd_per_million": 1,
+        "expires_at": launch["deadline"],
+    }
+    enrollment["reviewed_files"] = {"route": str((work / "route.yaml").resolve()),
+                                    "tls_peer_policy": str((work / "issuer.pem").resolve())}
+    enrollment["reviewed_quote"] = quote
+    amount = (max_input_tokens * 2 + limits["max_output_tokens"] + 999_999) // 1_000_000
+    enrollment["terms"].update(
+        pricing_basis_sha256=hashlib.sha256(json.dumps(quote, separators=(",", ":")).encode()).hexdigest(),
+        worst_case_micro_usd=amount,
+    )
 
 
 def public_task_prompt(reviewed):
@@ -374,7 +420,8 @@ def check_partition(work, guest, port, state, receipt, request, ref, base, marke
 
 
 def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, state, mode, recovery=None,
-             text_only=False, projected_sha=None, compartment=None, delivery=None, progress=None, paired=False, foreign_review=None, public_task=None, wait_for_plan=False):
+             text_only=False, projected_sha=None, compartment=None, delivery=None, progress=None, paired=False,
+             foreign_review=None, public_task=None, wait_for_plan=False, public_task_quote_preview=False):
     directory = work / (f"delivery-attempt-{progress['call']['attempt']}" if progress else mode)
     directory.mkdir(mode=0o700)
     worker = work / "factory-worker"
@@ -449,7 +496,9 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
         state.update(arrival=Event(), release=Event(), response_released=Event())
     if foreign_review is not None:
         state["foreign_review"] = foreign_review
-    if public_task:
+    if public_task_quote_preview:
+        state["replacement"] = "import sys\n\nvalue = int(sys.stdin.read())\nprint(abs(value) % 10)\n"
+    elif public_task:
         fixture_offset = 58 if delivery and progress["call"]["attempt"] == 1 else 59
         state["replacement"] = f"import sys\n\nminutes = int(sys.stdin.read())\nprint((minutes + {fixture_offset}) // 60)\n"
     elif delivery and not paired and progress["call"]["attempt"] == 1:
@@ -479,24 +528,27 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
     }
     if mode == "preview":
         enrollment["preview_only"] = True
-    elif public_task:
+    if public_task:
         approved_input = save(directory / "public-task-input.json", public_task)
         projection = json.loads(run(work / "factory-spend-authz", "public-task-projection", "--input", approved_input))
         require(projection["binding"]["prompt_sha256"] == hashlib.sha256(public_prompt.encode()).hexdigest())
         enrollment["public_task_projection"] = projection
-    elif projected_sha:
-        quote = {
-            "schema_version": 1, "host_route_sha256": route_hash,
-            "tls_peer_policy_sha256": limits["synthetic_ca_sha256"], "projected_request_sha256": projected_sha,
-            "pricing_evidence_sha256": hashlib.sha256(b"independent synthetic one-call price fixture").hexdigest(),
-            "model": native_fixture["MODEL"], "max_input_tokens": 32768, "max_output_tokens": state["output_tokens"], "dispatches": 1,
-            "input_micro_usd_per_million": 1, "cache_write_micro_usd_per_million": 2, "output_micro_usd_per_million": 1,
-            "expires_at": launch["deadline"],
-        }
-        enrollment["reviewed_files"] = {"route": str((work / "route.yaml").resolve()),
-                                        "tls_peer_policy": str((work / "issuer.pem").resolve())}
-        enrollment["reviewed_quote"] = quote
-        enrollment["terms"]["pricing_basis_sha256"] = hashlib.sha256(json.dumps(quote,separators=(",", ":")).encode()).hexdigest()
+        if mode == "preview":
+            require(public_task_quote_preview)
+            add_reviewed_quote(work, enrollment, limits, launch, projection["request_sha256"], 1_050_000)
+            quote = enrollment["reviewed_quote"]
+            state["expected_quote_preview"] = {
+                "projection_sha256": projection["request_sha256"],
+                "quote_sha256": enrollment["terms"]["pricing_basis_sha256"],
+                "pricing_evidence_sha256": quote["pricing_evidence_sha256"],
+                "model": quote["model"],
+                "assumed_max_input_tokens": quote["max_input_tokens"],
+                "projected_max_output_tokens": quote["max_output_tokens"],
+                "worst_case_micro_usd": enrollment["terms"]["worst_case_micro_usd"],
+                "expires_at": quote["expires_at"],
+            }
+    elif projected_sha and mode != "preview":
+        add_reviewed_quote(work, enrollment, limits, launch, projected_sha, 32768)
     envelope = save(directory / "enrollment.json", enrollment)
     before = read_pool(pool_dir)
     waiting = None
@@ -620,6 +672,12 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
                     require(artifact == state.get("replacement", FIXTURE_PROPOSAL).encode())
                     require(hashlib.sha256(artifact).hexdigest() == result["artifact_sha256"])
                     require(result["usage"] == {"input_tokens": 12, "output_tokens": 4, "cached_tokens": 1, "reasoning_tokens": 2})
+                    if public_task_quote_preview:
+                        candidate = directory / public_task["task"]["file"]
+                        candidate.write_bytes(artifact)
+                        for given, expected in CHECK_DIGIT_CASES:
+                            output = run(sys.executable, "-I", "-S", candidate, data=f"{given}\n".encode())
+                            require(output == f"{expected}\n".encode())
                 else:
                     usage = native["result"]
                     require("provider_result" not in native and usage["usage_source"] == "synthetic")
@@ -635,6 +693,8 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
         require(len(after.get("pending", [])) == len(before.get("pending", [])) + int(reviewed and mode != "preview"))
         require(after["reservations"][:len(before["reservations"])] == before["reservations"])
         require(len(after["reservations"]) == len(before["reservations"]) + int(charged))
+        if mode == "preview" and public_task_quote_preview:
+            require(after == before and state["approval_status"] == 403)
         if reviewed and mode != "preview":
             review = state["review_request"]
             fence = after["pending"][-1]
@@ -670,7 +730,12 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
             require(public_task["task"]["instructions"] not in log)
         if "reviewed" in state:
             require(state["reviewed"].decode() not in log)
-        if mode == "success" and text_proposal:
+        if mode == "success" and public_task_quote_preview:
+            reserved = json.loads(run(work / "factory-spend-authz", "reserved-dispatch",
+                                      "--state", pool_dir, "--enrollment", envelope))
+            require(reserved == {"dispatch_id": state["review_request"]["callback_id"]})
+            require(read_pool(pool_dir) == after)
+        elif mode == "success" and text_proposal:
             release = runpy.run_path(str(REPO / "scripts/reviewed-provider-release.py"))
             trace = release["terminal_trace"](
                 work, {"authorizer": str(work / "factory-spend-authz"), "model": model,
@@ -688,19 +753,32 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
             result["gateway_and_authorizer_restart_replay_denied"] = True
         if foreign_review is not None:
             result["foreign_effect_refused"] = state.get("foreign_effect_refused", False)
+        projection = state.get("projection")
+        if quote_preview := state.get("quote_preview"):
+            projection_sha = quote_preview["projection_sha256"]
+        else:
+            projection_sha = hashlib.sha256(canonical_body(projection)).hexdigest() if projection else None
         if public_task:
             require(native["effective_profile"]["model"] == model)
-            measured = hashlib.sha256(canonical_body(state["projection"])).hexdigest()
-            require(measured == enrollment["public_task_projection"]["request_sha256"])
+            require(projection_sha == enrollment["public_task_projection"]["request_sha256"])
             result["public_task_projection"] = {**enrollment["public_task_projection"], "matched_upstream": state["matched"]}
             if repair := public_task.get("repair"):
                 result["public_task_projection"]["prior_sha256"] = repair["prior_sha256"]
+        if mode == "preview" and public_task_quote_preview:
+            result["quote_preview"] = {
+                **state["quote_preview"],
+                "approval_status": state["approval_status"],
+                "ledger_unchanged": after == before,
+            }
+        if mode == "success" and public_task_quote_preview:
+            result["synthetic_candidate_check"] = {
+                "check_sha256": public_task["task"]["check_sha256"], "passed_cases": len(CHECK_DIGIT_CASES),
+            }
         if text_proposal:
             result["upstream_transport"] = state.get("upstream_transport")
         if text_only:
-            projection = state.get("projection")
             result["projected_request"] = {
-                "reviewed_semantic_sha256": hashlib.sha256(canonical_body(projection)).hexdigest() if projection else None,
+                "reviewed_semantic_sha256": projection_sha,
                 "forwarded_sha256": state.get("projected_sha256"), "bytes": state.get("projected_bytes"),
                 "pricing_basis": limits,
             }
@@ -762,12 +840,14 @@ def correlate_gateway(work, results):
 
 
 def check(lima_home, gateway_binary, recovery_check=False, text_only=False, projected_sha=None, preview_export=None,
+          *, public_task_quote_preview=False,
           linux_gateway=None, custodian_home=None, delivery_check=False, paired_delivery=None, installed=False,
           postgres=None, public_task=False, public_task_model=None, wait_for_plan=False):
     require(postgres is None or bool(paired_delivery))
     require(public_task_model is None or (public_task and public_task_model == LUNA))
     require(not public_task or (text_only and not projected_sha and not linux_gateway and not paired_delivery))
     require(os.uname().sysname == "Darwin" and os.uname().machine == "arm64")
+    require(not public_task_quote_preview or (public_task and not public_task_model and not delivery_check))
     if (not lima_home.is_absolute() or not gateway_binary.is_absolute()
             or lima_home != lima_home.resolve() or lima_home == Path.home() / ".lima"
             or not re.match(r"^/private/(?:tmp|var/folders)/", str(lima_home))):
@@ -809,8 +889,12 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
                   "synthetic_gateway": not (projected_sha or public_task), "reviewed_gateway": bool(projected_sha),
                   "lima_home": str(lima_home), "instance": INSTANCE}
         delivery_probe = runpy.run_path(str(REPO / "scripts/check-delivery-fixture.py")) if delivery_check else None
-        task_input = ((delivery_probe["public_task_input"]() if delivery_check else public_minutes_task())
-                      if public_task else None)
+        task_input = None
+        if public_task:
+            if public_task_quote_preview:
+                task_input = public_check_digit_task()
+            else:
+                task_input = delivery_probe["public_task_input"]() if delivery_check else public_minutes_task()
         if public_task:
             config["public_task_gateway"] = True
         if public_task_model:
@@ -818,6 +902,8 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
             task_input["model"] = public_task_model
         text_proposal = bool(projected_sha or public_task)
         public_prompt = native_fixture["CLAMP_PROMPT"] if projected_sha else None
+        if public_task_quote_preview:
+            public_prompt = public_task_prompt(task_input)
         base = save(work / "worker.json", config)
         worker = work / "factory-worker"
         recovery = None
@@ -861,7 +947,7 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
             pool_dir = work / "pool"
             pool_dir.mkdir(mode=0o700)
             pool = json.loads(run(work / "factory-spend-authz", "init", "--state", pool_dir,
-                                  "--limit-micro-usd", "2"))
+                                  "--limit-micro-usd", "4" if public_task_quote_preview else "2"))
             auth_port = gateway_fixture["free_port"]()
             with ExitStack() as stack:
                 compartment = None
@@ -903,7 +989,7 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
                                                         output_tokens=native_fixture["PROVIDER_OUTPUT_LIMIT"] if text_proposal else 64,
                                                         public_prompt=public_prompt, public_task_message=public_task,
                                                         host_header=gateway_fixture["TLS_HOSTNAME"] if text_proposal else None))
-                    if projected_sha:
+                    if projected_sha or public_task_quote_preview:
                         (work / "route.yaml").chmod(0o400)
                         (work / "issuer.pem").chmod(0o400)
                     ssh_config = lima_home / INSTANCE / "ssh.config"
@@ -937,7 +1023,7 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
                 if preview_export is not None:
                     modes = ("preview",)
                 if public_task:
-                    modes = ("success",)
+                    modes = ("success", "preview") if public_task_quote_preview else ("success",)
                 if delivery_check:
                     def builder(flow, progress, foreign_review=None):
                         attempt = flow.task_for_attempt(progress)
@@ -981,9 +1067,18 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
                 else:
                     results = [exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, state,
                                         mode, recovery if mode == "partition" else None, text_only=text_only,
-                                        projected_sha=projected_sha, compartment=compartment, public_task=task_input)
+                                        projected_sha=projected_sha, compartment=compartment, public_task=task_input,
+                                        public_task_quote_preview=public_task_quote_preview)
                                for mode in modes]
                     expected_calls = 1 if preview_export or public_task else 3
+                    if public_task_quote_preview:
+                        success, preview = results
+                        matched = success["public_task_projection"]
+                        require(matched["matched_upstream"] and not preview["public_task_projection"]["matched_upstream"])
+                        require(matched["request_sha256"] == preview["quote_preview"]["projection_sha256"])
+                        require(success["upstream_requests"] == 1 and preview["upstream_requests"] == 0)
+                        require(preview["quote_preview"]["worst_case_micro_usd"] == 3)
+                        expected_calls = 2
                 require(len({item["review"]["callback_id"] for item in results if item["review"]}) == expected_calls)
                 require(len({item["receipt"]["request_digest"] for item in results}) == len(results))
                 require(sum(row["amount_micro_usd"] for row in read_pool(pool_dir)["reservations"]) == (0 if preview_export else 1 if public_task and not delivery_check else 2))
@@ -1007,6 +1102,14 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
 
 
 if __name__ == "__main__":
+    if "--public-task-quote-preview" in sys.argv[3:]:
+        if sys.argv[3:] != ["--public-task-quote-preview"]:
+            raise SystemExit("Usage: python3 -I scripts/check-supervised-gateway.py "
+                             "ABS_LIMA_HOME ABS_AGENTGATEWAY --public-task-quote-preview")
+        fixture_args = tuple(map(Path, sys.argv[1:3]))
+        receipt = check(*fixture_args, text_only=True, public_task=True, public_task_quote_preview=True)
+        print(json.dumps(receipt, sort_keys=True))
+        raise SystemExit(0)
     option = sys.argv[3:] or [""]
     if (len(sys.argv) not in (3, 4, 5, 6) or
             (len(option) == 3 and option[0] != "--reviewed-routed-gateway") or

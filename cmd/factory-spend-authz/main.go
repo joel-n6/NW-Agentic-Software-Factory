@@ -100,7 +100,7 @@ func run(ctx context.Context, args []string) error {
 		reviewDir := fs.String("review-dir", "", "Private owner directory for review.sock")
 		reviewed := fs.Bool("reviewed-gateway", false, "Require the separately priced provider route and worker profile")
 		preview := fs.Bool("preview-reviewed-gateway", false, "Expose one owner-only request preview and deny every permit")
-		publicTask := fs.Bool("public-task-gateway", false, "Require an exact synthetic public task projection and worker profile")
+		publicTask := fs.Bool("public-task-gateway", false, "Require the enrolled public-file task projection and worker profile")
 		if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 || *state == "" || *config == "" || *reviewDir == "" {
 			return errors.New("supply the private state, enrollment, and review directory")
 		}
@@ -110,15 +110,16 @@ func run(ctx context.Context, args []string) error {
 		}
 		// Select the host gateway recipe independently of the operator's exact
 		// worker hash. The in-guest responder uses a different native profile.
-		if *preview != enrollment.PreviewOnly || (*preview && *reviewed) ||
-			*reviewed != (enrollment.Quote != nil) || *publicTask != (enrollment.PublicTask != nil) {
+		paidClamp := enrollment.Quote != nil && !enrollment.PreviewOnly
+		if *preview != enrollment.PreviewOnly || *reviewed != paidClamp ||
+			*publicTask != (enrollment.PublicTask != nil) || (*publicTask && *reviewed) {
 			return errors.New("gateway mode must match its reviewed enrollment")
 		}
 		profile := lima.NativeProfileFor(true)
-		if *reviewed || *preview {
-			profile = lima.ReviewedNativeProfileSHA256()
-		} else if *publicTask {
+		if *publicTask {
 			profile = lima.PublicTaskNativeProfileFor(enrollment.PublicTask.Binding.Model)
+		} else if *reviewed || *preview {
+			profile = lima.ReviewedNativeProfileSHA256()
 		}
 		handler, err := spend.NewPendingAuthorizer(ctx, *state, enrollment, profile, spend.ReviewWindow)
 		if err != nil {
