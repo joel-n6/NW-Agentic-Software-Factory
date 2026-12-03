@@ -15,6 +15,16 @@ import (
 //go:embed check_cli.py
 var pythonCheckSource string
 
+//go:embed check_cli_v2.py
+var pythonCheckV2Source string
+
+func pythonCheckRecipe(check *contracts.PythonCLICheck) string {
+	if check.SchemaVersion == contracts.PythonCLICheckOutputLimitVersion {
+		return pythonCheckV2Source
+	}
+	return pythonCheckSource
+}
+
 func (r Runner) ExpectedCandidateCheckSHA256() string {
 	if r.PythonCheck == nil {
 		return CandidateCheckSHA256()
@@ -73,7 +83,24 @@ func renderPythonCheck(check *contracts.PythonCLICheck, recipe string) (string, 
 	return "# approved Python CLI check " + digest + "\n" +
 		"candidate_check_file=" + check.File + "\n" +
 		"candidate_check_inputs_b64=" + base64.StdEncoding.EncodeToString(payload) + "\n" +
-		"candidate_check_recipe=$(cat <<'FACTORY_CHECK_PY'\n" + pythonCheckSource + "FACTORY_CHECK_PY\n)\n" + recipe, nil
+		"candidate_check_recipe=$(cat <<'FACTORY_CHECK_PY'\n" + pythonCheckRecipe(check) + "FACTORY_CHECK_PY\n)\n" + recipe, nil
+}
+
+func classifyPythonCheck(data []byte, check *contracts.PythonCLICheck) (passed bool, failureReason string, err error) {
+	if check.SchemaVersion == contracts.PythonCLICheckOutputLimitVersion &&
+		bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")) {
+		var overflow struct {
+			Failure       string `json:"failure"`
+			ObservedBytes int    `json:"observed_bytes"`
+		}
+		if jsoninput.Decode(data, &overflow) != nil || overflow.Failure != contracts.PythonStdoutLimit ||
+			overflow.ObservedBytes != contracts.MaxPythonCaseStdout+1 {
+			return false, "", contracts.Reject(contracts.CodeUnknown, "Python CLI output limit observation is malformed")
+		}
+		return false, contracts.PythonStdoutLimit, nil
+	}
+	passed, err = matchesPythonCheck(data, check)
+	return passed, "", err
 }
 
 func matchesPythonCheck(data []byte, check *contracts.PythonCLICheck) (bool, error) {

@@ -675,8 +675,12 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
     if public_task_quote_preview and not reviewed_preview:
         state["replacement"] = "import sys\n\nvalue = int(sys.stdin.read())\nprint(abs(value) % 10)\n"
     elif public_task and not reviewed_preview:
-        fixture_offset = 58 if delivery and progress["call"]["attempt"] == 1 else 59
-        state["replacement"] = f"import sys\n\nminutes = int(sys.stdin.read())\nprint((minutes + {fixture_offset}) // 60)\n"
+        first_attempt = delivery and progress["call"]["attempt"] == 1
+        if first_attempt and delivery.output_limit:
+            state["replacement"] = delivery.overflow_candidate
+        else:
+            offset = 58 if first_attempt else 59
+            state["replacement"] = f"import sys\n\nminutes = int(sys.stdin.read())\nprint((minutes + {offset}) // 60)\n"
     elif delivery and not paired and progress["call"]["attempt"] == 1:
         state["replacement"] = "def clamp_percent(value):\n    return max(0, min(99, value))\n"
     token = secrets.token_urlsafe(32) if mode == "denied" else state["token"]
@@ -1030,8 +1034,11 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
           *, public_task_quote_preview=False, reviewed_preview_files=None,
           linux_gateway=None, custodian_home=None, delivery_check=False, paired_delivery=None, installed=False,
           postgres=None, public_task=False, public_task_model=None, wait_for_plan=False, recovery_programs=None,
-          verified_distribution=None):
+          verified_distribution=None, public_task_output_limit=False):
     require(postgres is None or bool(paired_delivery))
+    if public_task_output_limit:
+        require(__debug__ and public_task and delivery_check and installed and not public_task_model
+                and not wait_for_plan, "stdout-limit delivery requires the installed public fixture with assertions enabled")
     require(public_task_model is None or (public_task and public_task_model == LUNA))
     require(not public_task or (text_only and not projected_sha and not linux_gateway and not paired_delivery))
     require(verified_distribution is None or recovery_programs is None, "select one packaged program source")
@@ -1100,7 +1107,8 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
             if public_task_quote_preview:
                 task_input = reviewed_preview["task"] if reviewed_preview else public_check_digit_task()
             else:
-                task_input = delivery_probe["public_task_input"]() if delivery_check else public_minutes_task()
+                task_input = (delivery_probe["public_task_input"](output_limit=public_task_output_limit)
+                          if delivery_check else public_minutes_task())
         if public_task:
             config["public_task_gateway"] = True
         if public_task_model:
@@ -1240,6 +1248,8 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
                         attempt = flow.task_for_attempt(progress)
                         if attempt and public_task_model:
                             attempt = {**attempt, "model": public_task_model}
+                        if public_task_output_limit and progress["call"]["attempt"] == 2:
+                            foreign_review = flow.first_builder["review"]
                         return exercise(flow.work, config, guest, port, auth_port, route_hash, pool_dir, pool,
                                         state, "success", text_only=True, projected_sha=projected_sha,
                                         delivery=flow, progress=progress, paired=bool(paired_delivery),
@@ -1259,7 +1269,7 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
                                         receipt["installation_id"] == installation["installation_id"])
                             delivery_report["installed_ownership"] = True
                     else:
-                        task_flags = {"public_task": True} if public_task else {}
+                        task_flags = {"public_task": True, "output_limit": public_task_output_limit} if public_task else {}
                         flow = delivery_probe["DeliveryFixture"](REPO, work, config, workflow_port, save, run, **task_flags)
                         results, delivery_report = flow.exercise(lambda p: builder(flow, p), read_reservations, guest)
                         if public_task:
@@ -1269,6 +1279,8 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
                             require(first["matched_upstream"] and second["matched_upstream"])
                             prior = results[0]["receipt"]["observation"]["native"]["provider_result"]["artifact_sha256"]
                             require(second["prior_sha256"] == prior)
+                            if public_task_output_limit:
+                                require(results[1]["foreign_effect_refused"])
                         if installation:
                             receipt = json.loads((work / "receipt.json").read_text())
                             require(receipt["state"] == "ACTIVE" and
@@ -1343,12 +1355,14 @@ if __name__ == "__main__":
     if len(option) == 4 and option[:2] == ["--public-task-delivery", "--verified-distribution"]:
         distribution = (Path(option[2]), option[3])
         option = option[:1]
+    public_modes = ("--public-task", "--public-task-delivery", "--public-task-luna", "--public-task-luna-delivery",
+                    "--public-task-plan-wait", "--public-task-output-limit-delivery")
     if (len(sys.argv) < 3 or len(option) not in (1, 2, 3) or
             (len(option) == 3 and option[0] != "--reviewed-routed-gateway") or
             (len(option) == 2 and option[0] not in ("--preview-public-clamp", "--reviewed-linux-gateway", "--paired-delivery", "--installed-paired-delivery")) or
             (option[0] in ("--paired-delivery", "--installed-paired-delivery") and (len(option) != 2 or option[1] not in ("shared", "separate"))) or
-            (len(option) == 1 and option[0] not in ("", "--recovery", "--text-only", "--reviewed-provider", "--delivery", "--public-task", "--public-task-delivery", "--public-task-luna", "--public-task-luna-delivery", "--public-task-plan-wait"))):
-        raise SystemExit("Usage: python3 -I scripts/check-supervised-gateway.py ABS_LIMA_HOME ABS_AGENTGATEWAY [--recovery|--text-only|--reviewed-provider|--delivery|--public-task|--public-task-delivery [--verified-distribution ARCHIVE VERIFIED_SHA256]|--public-task-luna|--public-task-luna-delivery|--public-task-plan-wait|--paired-delivery shared|separate|--installed-paired-delivery shared|separate|--preview-public-clamp ABS_EXPORT|--reviewed-linux-gateway ABS_LINUX_BIN|--reviewed-routed-gateway ABS_LINUX_BIN ABS_GATEWAY_HOME]")
+            (len(option) == 1 and option[0] not in ("", "--recovery", "--text-only", "--reviewed-provider", "--delivery", *public_modes))):
+        raise SystemExit("Usage: python3 -I scripts/check-supervised-gateway.py ABS_LIMA_HOME ABS_AGENTGATEWAY [--recovery|--text-only|--reviewed-provider|--delivery|--public-task|--public-task-delivery [--verified-distribution ARCHIVE VERIFIED_SHA256]|--public-task-output-limit-delivery|--public-task-luna|--public-task-luna-delivery|--public-task-plan-wait|--paired-delivery shared|separate|--installed-paired-delivery shared|separate|--preview-public-clamp ABS_EXPORT|--reviewed-linux-gateway ABS_LINUX_BIN|--reviewed-routed-gateway ABS_LINUX_BIN ABS_GATEWAY_HOME]")
     fixture_args = tuple(map(Path, sys.argv[1:3]))
     if option[0] == "--preview-public-clamp":
         receipt = check(*fixture_args, text_only=True, projected_sha="preview", preview_export=option[1])
@@ -1368,12 +1382,13 @@ if __name__ == "__main__":
             receipt = check(*fixture_args, text_only=True, projected_sha=projected_sha,
                             linux_gateway=linux, custodian_home=custodian,
                             delivery_check=option[0] == "--delivery" or bool(paired), paired_delivery=paired, installed=installed)
-    elif option[0] in ("--public-task", "--public-task-delivery", "--public-task-luna", "--public-task-luna-delivery", "--public-task-plan-wait"):
+    elif option[0] in public_modes:
         delivery = option[0].endswith("-delivery") or option[0] == "--public-task-plan-wait"
         model = LUNA if "-luna" in option[0] else None
         receipt = check(*fixture_args, text_only=True, public_task=True, delivery_check=delivery,
                         installed=delivery, public_task_model=model, wait_for_plan=option[0] == "--public-task-plan-wait",
-                        verified_distribution=distribution)
+                        verified_distribution=distribution,
+                        public_task_output_limit=option[0] == "--public-task-output-limit-delivery")
     else:
         receipt = check(*fixture_args, recovery_check=option[0] == "--recovery", text_only=option[0] == "--text-only")
     print(json.dumps(receipt, sort_keys=True))
