@@ -18,6 +18,7 @@ on:
       - 'internal/control/operator*.go'
       - 'internal/operator/**'
       - 'scripts/check-distribution-install.py'
+      - 'scripts/check_installed_pair.py'
       - 'test/integration/installed_ownership_test.go'
       - 'test/integration/operator*_test.go'
   pull_request:
@@ -82,7 +83,7 @@ jobs:
           # A revised installation check must still work with the default branch's shipped interface.
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then
             baseline="$(git rev-parse --verify "refs/remotes/origin/$DEFAULT_BRANCH^{commit}")"
-            if ! git diff --quiet "$baseline" "$GITHUB_SHA" -- scripts/check-distribution-install.py; then
+            if ! git diff --quiet "$baseline" "$GITHUB_SHA" -- scripts/check-distribution-install.py scripts/check_installed_pair.py; then
               echo "Checking the default-branch installation at $baseline"
               git worktree add --quiet --detach "$work/base" "$baseline"
               mkdir -m 700 "$work/base-bin"

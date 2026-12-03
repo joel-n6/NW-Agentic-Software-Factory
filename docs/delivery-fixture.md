@@ -192,8 +192,10 @@ archive_sha256=$(jq -er --arg name "$archive_name" '
 
 The fixture checks the archive, embedded revision, and all five packaged
 program digests before launch. The CLI, daemon, worker, and spend authorizer
-participate in the delivery. The fixture checks the installed CLI and daemon
-digests and includes the archive and program digests in its receipt. The Beads
+participate in the delivery. The fixture uses the installed launchers and
+checks the selected executables. Its receipt includes the archive and packaged
+program digests, `installed_program_sha256` for the CLI and daemon, and
+`release_generation` when the installation selects a generation. The Beads
 adapter receives a checksum check only because this run uses native intake.
 
 ```sh

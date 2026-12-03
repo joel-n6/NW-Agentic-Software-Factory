@@ -123,10 +123,11 @@ python3 -I scripts/check-postgres-restore.py \
 ```
 
 The packaged mode matches four executables to the supplied SPDX inventory
-before running them, then compares the installed CLI and daemon with the
-same pins. It uses those programs for the preview and the delivery. The
-receipt records their hashes and the inventory hash. Signature verification
-is a separate step before the drill.
+before running them, then compares the executables selected by the installed
+launchers with the same pins. It uses those programs for the preview and the
+delivery. The receipt records the packaged and installed executable hashes,
+the inventory hash, and the release generation when present. Signature
+verification is a separate step before the drill.
 
 The drill takes a cold database copy after enrollment and a second copy
 when project A awaits review and B has handed off its candidate. With the
