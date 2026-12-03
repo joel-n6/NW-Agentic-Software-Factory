@@ -23,4 +23,5 @@ Accepted means the project has chosen a direction, not that the implementation e
 | [0013](0013-post-draft-continuation.md) | Proposed | One owner-authorized repair after draft feedback |
 | [0014](0014-installed-release-generations.md) | Proposed | Single-host release activation and rollback |
 | [0015](0015-fund-one-public-task.md) | Proposed | One operator-funded public task on the single-host gateway |
-| [0016](0016-reserve-one-draft-attempt.md) | Proposed | Durable reservation for one staged draft creation attempt |
+| [0016](0016-reserve-one-draft-attempt.md) | Accepted | Durable reservation for one staged draft creation attempt |
+| [0017](0017-reserve-one-candidate-branch-push.md) | Proposed | Create one new branch from a verified Git bundle |
