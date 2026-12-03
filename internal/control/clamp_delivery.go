@@ -326,7 +326,9 @@ func (d ClampDelivery) verify(ctx context.Context, step contracts.DeliveryStep, 
 	if result.Verdict == "passed" {
 		outcome = contracts.DeliveryAccepted
 	}
-	return stageResult(c, outcome, c.Candidate, r), nil
+	stage := stageResult(c, outcome, c.Candidate, r)
+	stage.FailureReason = result.FailureReason
+	return stage, nil
 }
 
 func verifiedCheck(r contracts.LaunchReceipt, check contracts.CandidateCheck) (contracts.CandidateCheckResult, error) {

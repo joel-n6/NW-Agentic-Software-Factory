@@ -191,14 +191,25 @@ The wrapper captures up to 256 stdout bytes per case and the process exit
 status. Stderr is discarded. The host compares the captured observations with
 up to eight cases and supplies the verdict. The receipt contains a digest
 of the observed frames and verified stop evidence. A completed mismatch
-reports failed. Missing, malformed, timed-out or clipped observations
-supply no successful verification.
+reports `failed`. With schema version 1, exceeding the stdout limit leaves
+the verdict unknown.
+
+For a new enrollment, set `python_check.schema_version` to `2` to treat
+excess stdout as a failed check. Exactly 256 bytes still go through the
+ordinary output and exit comparison. Reading a 257th byte stops that case
+and skips the remaining cases. The trusted wrapper emits the byte count and
+`stdout_limit` and discards the candidate output. The host records the
+failure only after it verifies the complete frame and confirms the guest
+unit and cgroup have stopped. A timeout, missing frame or uncertain stop
+still leaves the verdict unknown. Version 2 has its own check digest and
+runner identity. Retain version 1 for existing launches.
 
 Reproduce the credential-free check with the same disposable guest and local
 binaries as above:
 
 ```sh
 python3 -I scripts/check-candidate-verifier.py "$lab" --python-cli
+python3 -I scripts/check-candidate-verifier.py "$lab" --python-cli-v2
 ```
 
 This profile supports one standalone standard-library script. Commands such as
