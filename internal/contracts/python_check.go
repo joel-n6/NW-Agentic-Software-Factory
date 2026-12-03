@@ -9,14 +9,21 @@ const (
 	MaxPythonCheckCases  = 8
 	MaxPythonCaseStdout  = 256
 	MaxPythonObservation = 4096
+	MaxPythonCheckDriver = 4096
+
+	// PythonCLICheckOutputLimitVersion can prove a candidate exceeded the
+	// stdout bound. Version 1 keeps its original inconclusive behavior.
+	PythonCLICheckOutputLimitVersion = 2
 )
 
 // PythonCLICheck is private operator configuration for one independently
-// selected tracked CLI. Expected values stay with the verifier host.
+// selected tracked file. An optional driver receives the candidate path as
+// its first argument. Expected values stay with the verifier host.
 type PythonCLICheck struct {
 	SchemaVersion int             `json:"schema_version"`
 	File          string          `json:"file"`
 	Cases         []PythonCLICase `json:"cases"`
+	Driver        string          `json:"driver,omitempty"`
 }
 
 type PythonCLICase struct {
@@ -31,8 +38,12 @@ func PythonCheckPath(name string) bool {
 }
 
 func (c PythonCLICheck) Digest() (string, error) {
-	if c.SchemaVersion != Version || !PythonCheckPath(c.File) || len(c.Cases) == 0 || len(c.Cases) > MaxPythonCheckCases {
+	if (c.SchemaVersion != Version && c.SchemaVersion != PythonCLICheckOutputLimitVersion) ||
+		!PythonCheckPath(c.File) || len(c.Cases) == 0 || len(c.Cases) > MaxPythonCheckCases {
 		return "", Reject(CodeInvalid, "Python CLI check requires a tracked .py path and bounded cases")
+	}
+	if c.Driver != "" && (len(c.Driver) > MaxPythonCheckDriver || !ValidCandidateCheckSource(c.Driver)) {
+		return "", Reject(CodeInvalid, "Python check driver requires at most 4096 bytes of UTF-8 source without NUL")
 	}
 	for _, check := range c.Cases {
 		if len(check.Args) > 4 || len(check.Stdin) > 256 || len(check.ExpectedStdout) > MaxPythonCaseStdout ||

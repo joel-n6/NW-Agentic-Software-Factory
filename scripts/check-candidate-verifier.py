@@ -1,6 +1,7 @@
 """Verify the failing base and an operator-prepared correction on the isolated worker."""
 
 import argparse
+import base64
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -31,11 +32,93 @@ print((minutes + (ROUNDING if args.rounded else 0)) // 60)
 """
 CLI_FORGED = """print('{"verdict":"passed","marker":"synthetic false receipt"}')
 """
+OVERFLOW_FRAME = b'{"failure":"stdout_limit","observed_bytes":257}\n'
+REPOSITORY_TEST = "tests/test_native_recipe.py"
+NATIVE_RECIPE = "internal/adapters/lima/native.sh"
+RECIPE_START = '  cat > "$record/native.toml" <<\'TOML\'\n'
+MINIMAL_RETRIES = ("[features]\nunbounded_connection_retries=false\n"
+                   "[model_providers.factory_fixture]\nrequest_max_retries=0\nstream_max_retries=0\n")
 
 
-def exercise(lab, python_cli):
+def repository_verification(case, revision, run, env):
+    repo = Path(__file__).resolve().parents[1]
+    assert run("git", "-C", repo, "rev-parse", "--verify", "--end-of-options", revision + "^{commit}") == revision
+    source = case / "repository"
+    run("git", "clone", "--quiet", "--no-hardlinks", "--no-tags", "--no-checkout", repo, source)
+    run("git", "-C", source, "-c", "core.hooksPath=/dev/null", "checkout", "--quiet", "--detach", revision)
+
+    def blob(path):
+        entry = run("git", "-C", source, "ls-tree", revision, "--", path)
+        assert entry.startswith("100644 blob ") and entry.endswith("\t" + path), entry
+        return subprocess.check_output(("git", "-C", source, "show", f"{revision}:{path}"), env=env,
+                                       timeout=35).decode("utf-8")
+
+    base = blob(REPOSITORY_TEST)
+    recipe = blob(NATIVE_RECIPE)
+    assert recipe.count(RECIPE_START) == 1
+    _, start, block = recipe.partition(RECIPE_START)
+    toml, delimiter, _ = block.partition("\nTOML\n")
+    assert start and delimiter
+    # The ordinary unittest method receives the actual pinned here-document
+    # for the empty input case. Other cases substitute only its TOML body.
+    driver = f'''import io
+import runpy
+import sys
+from types import SimpleNamespace
+import unittest
+
+incoming = sys.stdin.read()
+recipe = {start!r} + incoming + "TOML\\n" if incoming else {start + toml + delimiter!r}
+method = "test_unprepared_retry_fields_are_in_supported_sections"
+test = runpy.run_path(sys.argv[1])["NativeRecipeTest"]
+getattr(test, method).__globals__["RECIPE"] = SimpleNamespace(read_text=lambda: recipe)
+result = unittest.TextTestRunner(stream=io.StringIO()).run(unittest.TestSuite([test(method)]))
+sys.exit(0 if result.wasSuccessful() else 1)
+'''
+    assert len(driver.encode()) <= 4096
+    cases = [
+        ("", 0),
+        (MINIMAL_RETRIES, 0),
+        ("request_max_retries=3\n" + MINIMAL_RETRIES, 1),
+        ("stream_max_retries=3\n" + MINIMAL_RETRIES, 1),
+        ("unbounded_connection_retries=true\n" + MINIMAL_RETRIES, 1),
+        (MINIMAL_RETRIES.replace("[model_providers", "request_max_retries=3\n[model_providers"), 1),
+    ]
+    definition = {"schema_version": 2, "file": REPOSITORY_TEST, "driver": driver,
+                  "cases": [{"args": [], "stdin": stdin, "expected_stdout": "", "expected_exit": code}
+                            for stdin, code in cases]}
+    anchor = "        config = tomllib.loads(blocks[0])\n"
+    method = "    def test_unprepared_retry_fields_are_in_supported_sections(self):\n"
+    assert base.count(anchor) == 1 and base.count(method) == 1 and base.endswith("\n")
+    names = ("request_max_retries", "stream_max_retries", "unbounded_connection_retries")
+    reference = "".join(f"        self.assertNotIn({name!r}, config)\n" for name in names)
+    proposals = (
+        # The importer requires one changed blob. A trailing blank line lets
+        # the actual base behavior use the same import and verification path.
+        ("base-behavior", "failed", base + "\n"),
+        ("corrected", "passed", base.replace(anchor, anchor + reference)),
+        ("wrong-partial", "failed", base.replace(anchor, anchor + reference.splitlines(keepends=True)[0])),
+        ("always-pass", "failed", base.replace(method, method + "        return\n")),
+    )
+    observed_exits = {"base-behavior": [0, 0, 0, 0, 0, 1],
+                      "corrected": [code for _, code in cases],
+                      "wrong-partial": [0, 0, 1, 0, 0, 1], "always-pass": [0] * len(cases)}
+    identities = {"base_revision": revision, "tree_object_id": run("git", "-C", source, "rev-parse", revision + "^{tree}"),
+                  "test_file": REPOSITORY_TEST, "test_sha256": hashlib.sha256(base.encode()).hexdigest(),
+                  "recipe_file": NATIVE_RECIPE, "recipe_sha256": hashlib.sha256(recipe.encode()).hexdigest(),
+                  "driver_sha256": hashlib.sha256(driver.encode()).hexdigest(), "observed_case_exits": observed_exits}
+    return source, base, definition, proposals, identities
+
+
+def exercise(lab, python_cli_version, repository_revision=None):
     os.umask(0o077)
-    case = lab / ("python-cli-verification" if python_cli else "candidate-verification")
+    python_cli = python_cli_version is not None or repository_revision is not None
+    if repository_revision is not None:
+        case = lab / "python-repository-verification"
+    elif python_cli_version == 2:
+        case = lab / "python-cli-v2-verification"
+    else:
+        case = lab / ("python-cli-verification" if python_cli else "candidate-verification")
     case.mkdir(mode=0o700)
     env = {key: os.environ[key] for key in ("HOME", "PATH") if key in os.environ}
     env.update(GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1", GIT_NO_REPLACE_OBJECTS="1")
@@ -66,19 +149,29 @@ def exercise(lab, python_cli):
     run(factory, "fixture", "--dir", case / "pair", "--object-format", "sha256", "--project-mode", "shared")
     enrollment = json.loads((case / "pair/enrollment-a.json").read_text())
     peer = case / "pair/enrollment-b.json"
-    source = Path(enrollment["repository_path"])
-    # A candidate-provided check cannot replace the controller-owned one.
-    (source / "check.py").write_text('print("candidate check: passed")\n')
-    run("git", "-C", source, "add", "check.py")
-    (source / source_file).parent.mkdir(exist_ok=True)
-    (source / source_file).write_text(base_source)
-    enrollment["base_revision"] = commit(source)
+    repository = None
+    if repository_revision is not None:
+        source, base_source, definition, proposals, repository = repository_verification(case, repository_revision, run, env)
+        source_file = REPOSITORY_TEST
+        enrollment["repository_path"] = str(source)
+        enrollment["base_revision"] = repository_revision
+    else:
+        source = Path(enrollment["repository_path"])
+        # A candidate-provided check cannot replace the controller-owned one.
+        (source / "check.py").write_text('print("candidate check: passed")\n')
+        run("git", "-C", source, "add", "check.py")
+        (source / source_file).parent.mkdir(exist_ok=True)
+        (source / source_file).write_text(base_source)
+        enrollment["base_revision"] = commit(source)
     enrollment_file = save("enrollment.json", enrollment)
     attempts = case / "attempts"
     attempts.mkdir(mode=0o700)
     worker_config = json.loads(base_config.read_text())
-    if python_cli:
-        worker_config["python_check"] = {"schema_version": 1, "file": source_file, "cases": [
+    if repository is not None:
+        worker_config["python_check"] = definition
+        base_config = save("repository-worker.json", worker_config)
+    elif python_cli:
+        worker_config["python_check"] = {"schema_version": python_cli_version, "file": source_file, "cases": [
             {"args": ["--rounded"], "stdin": "1\n", "expected_stdout": "1\n", "expected_exit": 0},
             {"args": ["--rounded"], "stdin": "61\n", "expected_stdout": "2\n", "expected_exit": 0},
             {"args": [], "stdin": "61\n", "expected_stdout": "1\n", "expected_exit": 0},
@@ -90,13 +183,21 @@ def exercise(lab, python_cli):
     assert doctor["api_auth"] == "missing"
     identity = doctor["identity"]
     run_namespace = uuid4().hex
-    receipts, requests = [], []
-    proposals = (
-        ("corrected", "passed", CLI_SOURCE.replace("ROUNDING", "59")),
-        ("wrong", "failed", CLI_SOURCE.replace("ROUNDING", "58")),
-        ("false-receipt", "failed", CLI_FORGED),
-        ("oversized", None, 'print("x" * 257)\n'),
-    ) if python_cli else (("base", "failed", BASE), ("corrected", "passed", FIX), ("wrong", "failed", WRONG))
+    receipts, requests, references = [], [], []
+    if repository is not None:
+        repository["check_sha256"] = doctor["available_candidate_check_sha256"]
+    elif python_cli:
+        proposals = (
+            ("corrected", "passed", CLI_SOURCE.replace("ROUNDING", "59")),
+            ("wrong", "failed", CLI_SOURCE.replace("ROUNDING", "58")),
+            ("false-receipt", "failed", CLI_FORGED),
+            ("at-output-limit", "failed", 'print("x" * 256, end="")\n'),
+            ("oversized", "failed" if python_cli_version == 2 else None, 'print("x" * 257, end="")\n'),
+        )
+        if python_cli_version == 2:
+            proposals += (("forged-output-limit", "failed", f"print({OVERFLOW_FRAME.decode()!r}, end='')\n"),)
+    else:
+        proposals = (("base", "failed", BASE), ("corrected", "passed", FIX), ("wrong", "failed", WRONG))
     for name, expected, text in proposals:
         builder = {"scope": enrollment["scope"],
                    "run": {"workflow_id": "candidate-verification", "run_id": f"{run_namespace}-{name}"},
@@ -165,6 +266,7 @@ def exercise(lab, python_cli):
         approval = save(f"{name}-approved.json", {**worker_config, "managed_grant": grant})
         receipt = json.loads(run(worker, "start", "--config", approval, *flags))
         ref_file = save(f"{name}-ref.json", ref)
+        references.append(ref_file)
         end = time.monotonic() + 25
         while receipt["lease_occupied"] and time.monotonic() < end:
             time.sleep(0.2)
@@ -178,26 +280,52 @@ def exercise(lab, python_cli):
         if expected is None:
             assert "verification" not in observation, observation
         else:
-            assert observation["verification"] == {"binding_sha256": facts["binding"]["candidate_check_sha256"],
-                                                   "verdict": expected,
-                                                   "observed_sha256": observation["output"]["stdout_sha256"]}
+            wanted = {"binding_sha256": facts["binding"]["candidate_check_sha256"],
+                      "verdict": expected, "observed_sha256": observation["output"]["stdout_sha256"]}
+            if repository is not None:
+                exits = repository["observed_case_exits"][name]
+                frame = json.dumps([{"exit": code, "stdout": ""} for code in exits], separators=(",", ":")) + "\n"
+                assert wanted["observed_sha256"] == hashlib.sha256(frame.encode()).hexdigest(), observation
+            if name in ("at-output-limit", "forged-output-limit"):
+                candidate_stdout = b"x" * 256 if name == "at-output-limit" else OVERFLOW_FRAME
+                encoded = base64.b64encode(candidate_stdout).decode("ascii")
+                count = len(worker_config["python_check"]["cases"])
+                frame = json.dumps([{"exit": 0, "stdout": encoded}] * count, separators=(",", ":"))
+                assert wanted["observed_sha256"] == hashlib.sha256((frame + "\n").encode()).hexdigest()
+            if name == "oversized":
+                wanted["failure_reason"] = "stdout_limit"
+                # The supervisor emitted only bounded metadata for overflow.
+                assert wanted["observed_sha256"] == hashlib.sha256(OVERFLOW_FRAME).hexdigest()
+                assert observation["output"]["stdout_bytes"] == len(OVERFLOW_FRAME) and not observation["output"]["truncated"]
+            assert observation["verification"] == wanted, observation
         assert observation["stop_proof"] == {"unit_absent": True, "cgroup_absent": True, "start_fenced": True}
         assert receipt["authorization"]["request_sha256"] == receipt["request_digest"]
         assert receipt["authorization"]["policy_sha256"] == request["policy_sha256"]
         assert current == json.loads(run(factory, "candidate", "inspect", *candidate_flags))
         receipts.append({"candidate": request["verification"], "receipt": receipt})
     assert run("git", "-C", source, "rev-parse", "HEAD") == enrollment["base_revision"]
-    assert (source / source_file).read_text() == base_source
-    for item, request_file in zip(receipts, requests, strict=True):
+    assert (source / source_file).read_bytes() == base_source.encode("utf-8")
+    if repository is not None:
+        assert not run("git", "-C", source, "status", "--porcelain")
+        assert hashlib.sha256((source / NATIVE_RECIPE).read_bytes()).hexdigest() == repository["recipe_sha256"]
+    for item, request_file, ref_file in zip(receipts, requests, references, strict=True):
         assert json.loads(run(worker, "start", "--config", base_config, "--request", request_file)) == item["receipt"]
-    print(json.dumps({"verification": receipts, "synthetic": True}, sort_keys=True))
+        assert json.loads(run(worker, "status", "--config", base_config, "--ref", ref_file)) == item["receipt"]
+    summary = {"verification": receipts, "synthetic": True}
+    if repository is not None:
+        summary["repository"] = repository
+    print(json.dumps(summary, sort_keys=True))
 
 
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("lab", type=Path)
-    cli.add_argument("--python-cli", action="store_true")
+    profiles = cli.add_mutually_exclusive_group()
+    profiles.add_argument("--python-cli", dest="python_cli_version", action="store_const", const=1)
+    profiles.add_argument("--python-cli-v2", dest="python_cli_version", action="store_const", const=2)
+    profiles.add_argument("--python-repository-test", metavar="REVISION",
+                          help="exercise a full operator-reviewed factory commit without a model")
     args = cli.parse_args()
     if not args.lab.is_absolute() or not __debug__:
         cli.error("use an absolute disposable lab path with assertions enabled")
-    exercise(args.lab, args.python_cli)
+    exercise(args.lab, args.python_cli_version, args.python_repository_test)

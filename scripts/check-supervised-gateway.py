@@ -19,6 +19,7 @@ import ssl
 import stat
 import subprocess
 import sys
+import tarfile
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
 import time
@@ -29,6 +30,9 @@ INSTANCE = "factory-f03"
 gateway_fixture = runpy.run_path(str(REPO / "scripts/check-model-gateway.py"))
 native_fixture = runpy.run_path(str(REPO / "internal/adapters/lima/native.py"))
 profile_fixture = runpy.run_path(str(REPO / "scripts/check-native-profile-fixture.py"))
+distribution_tools = runpy.run_path(str(REPO / "scripts/build-distribution.py"))
+distribution_sbom = runpy.run_path(str(REPO / "scripts/build-distribution-sbom.py"))
+verify_installed_pair = runpy.run_path(str(REPO / "scripts/check_installed_pair.py"))["verify_installed_pair"]
 
 
 def require(condition, detail=None):
@@ -65,6 +69,74 @@ def build_worker(work, with_delivery=False):
     if with_delivery:
         binaries.append("./cmd/factoryd")
     run("go", "build", "-o", str(work) + "/", *binaries, env=env, timeout=180)
+
+
+RECOVERY_PROGRAMS = ("factory", "factoryd", "factory-worker", "factory-spend-authz")
+
+
+def program_digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def stage_recovery_programs(work, source, expected):
+    # The operator verifies the archive. Check the copies that will execute,
+    # against the same selection for the preview and the installed recovery.
+    for name in RECOVERY_PROGRAMS:
+        path = source / name
+        require(path.is_file() and not path.is_symlink() and os.access(path, os.X_OK),
+                f"expected a packaged executable: {name}")
+        copied = work / name
+        shutil.copyfile(path, copied)
+        require(program_digest(copied) == expected[name], f"packaged executable changed: {name}")
+        copied.chmod(0o500)
+
+
+def stage_verified_distribution(work, archive, expected_digest, *, source=REPO):
+    """Stage the host tools from an archive whose signed digest the operator verified."""
+    require(re.fullmatch(r"[0-9a-f]{64}", expected_digest), "use the verified archive SHA-256")
+    env = {"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
+           "GIT_NO_REPLACE_OBJECTS": "1", "GIT_OPTIONAL_LOCKS": "0"}
+    git = Path("/usr/bin/git")
+    revision = distribution_tools["git"](git, source, env, "rev-parse", "--verify", "HEAD^{commit}").decode().strip()
+    distribution_tools["check_source"](git, source, env, revision)
+    snapshot = work / "verified-distribution.tar.gz"
+    shutil.copyfile(archive, snapshot)
+    digest = distribution_tools["digest"]
+    require(digest(snapshot) == expected_digest, "distribution archive checksum differs")
+    programs = distribution_tools["PROGRAMS"]
+    selected = {"REVISION", "SHA256SUMS"}
+    with tarfile.open(snapshot, "r:gz") as payload:
+        members = {}
+        for member in payload:
+            if member.name in selected:
+                require(member.isfile() and member.name not in members, "unexpected or repeated distribution member")
+                members[member.name] = member
+        require(members.keys() == selected, "distribution is missing its revision or checksums")
+        with payload.extractfile(members["REVISION"]) as record:
+            expected_revision = (revision + "\n").encode()
+            require(record.read(len(expected_revision) + 1) == expected_revision,
+                    "signed distribution revision differs from fixture source")
+        expected = {}
+        with payload.extractfile(members["SHA256SUMS"]) as record:
+            for line in record.read().decode().splitlines():
+                checksum, sep, name = line.partition("  ")
+                require(sep and re.fullmatch(r"[0-9a-f]{64}", checksum) and name not in expected,
+                        "invalid or repeated payload checksum")
+                expected[name] = checksum
+    staged = work / "distribution-programs"
+    staged.mkdir(mode=0o700)
+    files = distribution_sbom["stage_binaries"](snapshot, staged)
+    require(files.keys() == {"bin/" + name for name in programs}, "distribution program allowlists differ")
+    digests = {}
+    for name in programs:
+        path = "bin/" + name
+        digests[name] = files[path]
+        require(digests[name] == expected.get(path), f"distribution program checksum differs for {name}")
+    for name in programs:
+        target = (staged / "bin" / name).rename(work / name)
+        target.chmod(0o700)
+    return {"source_revision": revision, "archive_sha256": expected_digest, "program_sha256": digests}
 
 
 class OwnerConnection(http.client.HTTPConnection):
@@ -668,8 +740,12 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
     elif public_task_quote_preview and not reviewed_preview:
         state["replacement"] = "import sys\n\nvalue = int(sys.stdin.read())\nprint(abs(value) % 10)\n"
     elif public_task and not reviewed_preview:
-        fixture_offset = 58 if delivery and progress["call"]["attempt"] == 1 else 59
-        state["replacement"] = f"import sys\n\nminutes = int(sys.stdin.read())\nprint((minutes + {fixture_offset}) // 60)\n"
+        first_attempt = delivery and progress["call"]["attempt"] == 1
+        if first_attempt and delivery.output_limit:
+            state["replacement"] = delivery.overflow_candidate
+        else:
+            offset = 58 if first_attempt else 59
+            state["replacement"] = f"import sys\n\nminutes = int(sys.stdin.read())\nprint((minutes + {offset}) // 60)\n"
     elif delivery and not paired and progress["call"]["attempt"] == 1:
         state["replacement"] = "def clamp_percent(value):\n    return max(0, min(99, value))\n"
     token = secrets.token_urlsafe(32) if mode == "denied" else state["token"]
@@ -1069,13 +1145,22 @@ def correlate_gateway(work, results):
 def check(lima_home, gateway_binary, recovery_check=False, text_only=False, projected_sha=None, preview_export=None,
           *, public_task_quote_preview=False, reviewed_preview_files=None,
           linux_gateway=None, custodian_home=None, delivery_check=False, paired_delivery=None, installed=False,
-          postgres=None, public_task=False, public_task_model=None, wait_for_plan=False, funded_public_task=False):
+          postgres=None, public_task=False, public_task_model=None, wait_for_plan=False, recovery_programs=None,
+          verified_distribution=None, public_task_output_limit=False, review_source=False, funded_public_task=False):
     require(not funded_public_task or __debug__, "funded delivery fixture requires Python assertions")
     require(not funded_public_task or (public_task and public_task_model == LUNA and linux_gateway and custodian_home
                                       and delivery_check and installed and not recovery_check and not wait_for_plan))
     require(postgres is None or bool(paired_delivery))
+    if public_task_output_limit:
+        require(__debug__ and public_task and delivery_check and installed and not public_task_model
+                and not wait_for_plan, "stdout-limit delivery requires the installed public fixture with assertions enabled")
     require(public_task_model is None or (public_task and public_task_model == LUNA))
+    require(not review_source or __debug__, "review-source conformance requires Python assertions")
+    require(not review_source or (public_task and delivery_check and installed and not paired_delivery))
     require(not public_task or (text_only and not projected_sha and (not linux_gateway or funded_public_task) and not paired_delivery))
+    require(verified_distribution is None or recovery_programs is None, "select one packaged program source")
+    require(verified_distribution is None or (installed and public_task and delivery_check))
+    require(recovery_programs is None or preview_export or (postgres is not None and installed and paired_delivery))
     require(os.uname().sysname == "Darwin" and os.uname().machine == "arm64")
     require(not public_task_quote_preview or (public_task and not public_task_model and not delivery_check))
     require(not reviewed_preview_files or (public_task_quote_preview and text_only and not recovery_check
@@ -1101,18 +1186,30 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
     os.umask(0o077)
     with TemporaryDirectory(prefix="factory-supervised-gw-", dir="/tmp") as temp:
         work = Path(temp)
-        build_worker(work, with_delivery=delivery_check)
+        distribution = None
+        if verified_distribution is not None:
+            distribution = stage_verified_distribution(work, *verified_distribution)
+        elif recovery_programs is not None:
+            stage_recovery_programs(work, *recovery_programs)
+        else:
+            build_worker(work, with_delivery=delivery_check)
         reviewed_preview = load_reviewed_preview(work, *reviewed_preview_files) if reviewed_preview_files else None
         installation = None
+        installed_digests = {}
+        release = None
         if installed:
             require(paired_delivery or (public_task and delivery_check))
             root = (work / "installation").resolve()
             root.mkdir(mode=0o700)
             installation = json.loads(run(work / "factory", "install", "--root", root,
                                           "--factoryd", (work / "factoryd").resolve()))
+            if distribution is not None or recovery_programs is not None:
+                pins = distribution["program_sha256"] if distribution is not None else recovery_programs[1]
+                installed_digests, release = verify_installed_pair(
+                    root, installation, pins, lambda *args: json.loads(run(*args)))
             for name in ("factory", "factoryd"):
-                # Reuse the existing fixture paths. Both projects resolve to
-                # the trusted installed copies returned by the real installer.
+                # Both projects use the installed entry points. The fixture
+                # verifies the selected executable bytes separately.
                 built = work / name
                 built.rename(work / (name + "-uninstalled"))
                 built.symlink_to(Path(installation[name]))
@@ -1127,7 +1224,8 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
             if public_task_quote_preview:
                 task_input = reviewed_preview["task"] if reviewed_preview else public_check_digit_task()
             else:
-                task_input = delivery_probe["public_task_input"](funded=funded_public_task) if delivery_check else public_minutes_task()
+                task_input = (delivery_probe["public_task_input"](output_limit=public_task_output_limit, funded=funded_public_task)
+                              if delivery_check else public_minutes_task())
         if public_task:
             config["funded_public_task_gateway" if funded_public_task else "public_task_gateway"] = True
         if funded_public_task:
@@ -1276,6 +1374,8 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
                         attempt = flow.task_for_attempt(progress)
                         if attempt and public_task_model:
                             attempt = {**attempt, "model": public_task_model}
+                        if public_task_output_limit and progress["call"]["attempt"] == 2:
+                            foreign_review = flow.first_builder["review"]
                         if funded_public_task:
                             attempt["funded_public_task"] = True
                         return exercise(flow.work, config, guest, port, auth_port, route_hash, pool_dir, pool,
@@ -1299,7 +1399,9 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
                                         receipt["installation_id"] == installation["installation_id"])
                             delivery_report["installed_ownership"] = True
                     else:
-                        task_flags = {"public_task": True} if public_task else {}
+                        task_flags = {"public_task": True, "output_limit": public_task_output_limit} if public_task else {}
+                        if review_source:
+                            task_flags["review_source"] = True
                         flow = delivery_probe["DeliveryFixture"](REPO, work, config, workflow_port, save, run, **task_flags)
                         results, delivery_report = flow.exercise(lambda p: builder(flow, p), read_reservations, guest)
                         if public_task and not funded_public_task:
@@ -1309,6 +1411,8 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
                             require(first["matched_upstream"] and second["matched_upstream"])
                             prior = results[0]["receipt"]["observation"]["native"]["provider_result"]["artifact_sha256"]
                             require(second["prior_sha256"] == prior)
+                            if public_task_output_limit:
+                                require(results[1]["foreign_effect_refused"])
                         if installation:
                             receipt = json.loads((work / "receipt.json").read_text())
                             require(receipt["state"] == "ACTIVE" and
@@ -1350,8 +1454,16 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
                     exported.write(payload)
                 require(hashlib.sha256(payload).hexdigest() == results[0]["projected_request"]["reviewed_semantic_sha256"])
             report = {"synthetic_only": True, "host_route_sha256": route_hash, "pool": pool, "results": results}
+            if recovery_programs is not None:
+                report["packaged_program_sha256"] = recovery_programs[1]
+            if installed_digests:
+                report["installed_program_sha256"] = installed_digests
+            if release is not None:
+                report["release_generation"] = release
             if delivery_check:
                 report["delivery"] = delivery_report
+            if distribution:
+                report["distribution"] = distribution
             return report
         finally:
             guest("rm", "-f", relay)
@@ -1384,12 +1496,18 @@ if __name__ == "__main__":
                         linux_gateway=linux, custodian_home=custodian, delivery_check=True, installed=True)
         print(json.dumps(receipt, sort_keys=True))
         raise SystemExit(0)
-    if (len(sys.argv) not in (3, 4, 5, 6) or
+    distribution = None
+    if len(option) == 4 and option[:2] == ["--public-task-delivery", "--verified-distribution"]:
+        distribution = (Path(option[2]), option[3])
+        option = option[:1]
+    public_modes = ("--public-task", "--public-task-delivery", "--public-task-luna", "--public-task-luna-delivery",
+                    "--public-task-plan-wait", "--public-task-output-limit-delivery", "--public-task-review-source")
+    if (len(sys.argv) < 3 or len(option) not in (1, 2, 3) or
             (len(option) == 3 and option[0] != "--reviewed-routed-gateway") or
             (len(option) == 2 and option[0] not in ("--preview-public-clamp", "--reviewed-linux-gateway", "--paired-delivery", "--installed-paired-delivery")) or
             (option[0] in ("--paired-delivery", "--installed-paired-delivery") and (len(option) != 2 or option[1] not in ("shared", "separate"))) or
-            (len(option) == 1 and option[0] not in ("", "--recovery", "--text-only", "--reviewed-provider", "--delivery", "--public-task", "--public-task-delivery", "--public-task-luna", "--public-task-luna-delivery", "--public-task-plan-wait"))):
-        raise SystemExit("Usage: python3 -I scripts/check-supervised-gateway.py ABS_LIMA_HOME ABS_AGENTGATEWAY [--recovery|--text-only|--reviewed-provider|--delivery|--public-task|--public-task-delivery|--public-task-luna|--public-task-luna-delivery|--public-task-plan-wait|--paired-delivery shared|separate|--installed-paired-delivery shared|separate|--preview-public-clamp ABS_EXPORT|--reviewed-linux-gateway ABS_LINUX_BIN|--reviewed-routed-gateway ABS_LINUX_BIN ABS_GATEWAY_HOME]")
+            (len(option) == 1 and option[0] not in ("", "--recovery", "--text-only", "--reviewed-provider", "--delivery", *public_modes))):
+        raise SystemExit("Usage: python3 -I scripts/check-supervised-gateway.py ABS_LIMA_HOME ABS_AGENTGATEWAY [--recovery|--text-only|--reviewed-provider|--delivery|--public-task|--public-task-delivery [--verified-distribution ARCHIVE VERIFIED_SHA256]|--public-task-output-limit-delivery|--public-task-luna|--public-task-luna-delivery|--public-task-plan-wait|--public-task-review-source|--paired-delivery shared|separate|--installed-paired-delivery shared|separate|--preview-public-clamp ABS_EXPORT|--reviewed-linux-gateway ABS_LINUX_BIN|--reviewed-routed-gateway ABS_LINUX_BIN ABS_GATEWAY_HOME]")
     fixture_args = tuple(map(Path, sys.argv[1:3]))
     if option[0] == "--preview-public-clamp":
         receipt = check(*fixture_args, text_only=True, projected_sha="preview", preview_export=option[1])
@@ -1409,11 +1527,15 @@ if __name__ == "__main__":
             receipt = check(*fixture_args, text_only=True, projected_sha=projected_sha,
                             linux_gateway=linux, custodian_home=custodian,
                             delivery_check=option[0] == "--delivery" or bool(paired), paired_delivery=paired, installed=installed)
-    elif option[0] in ("--public-task", "--public-task-delivery", "--public-task-luna", "--public-task-luna-delivery", "--public-task-plan-wait"):
-        delivery = option[0].endswith("-delivery") or option[0] == "--public-task-plan-wait"
+    elif option[0] in public_modes:
+        review_source = option[0] == "--public-task-review-source"
+        delivery = option[0].endswith("-delivery") or option[0] == "--public-task-plan-wait" or review_source
         model = LUNA if "-luna" in option[0] else None
         receipt = check(*fixture_args, text_only=True, public_task=True, delivery_check=delivery,
-                        installed=delivery, public_task_model=model, wait_for_plan=option[0] == "--public-task-plan-wait")
+                        installed=delivery, public_task_model=model, wait_for_plan=option[0] == "--public-task-plan-wait",
+                        verified_distribution=distribution,
+                        public_task_output_limit=option[0] == "--public-task-output-limit-delivery",
+                        review_source=review_source)
     else:
         receipt = check(*fixture_args, recovery_check=option[0] == "--recovery", text_only=option[0] == "--text-only")
     print(json.dumps(receipt, sort_keys=True))

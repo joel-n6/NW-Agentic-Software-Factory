@@ -3,6 +3,7 @@ package control
 import (
 	"context"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/activities"
@@ -92,6 +93,14 @@ func (c *Controller) ServeDelivery(ctx context.Context, configSHA256 string, run
 }
 
 func (c *Controller) serve(ctx context.Context, process activities.ProcessFixture, delivery activities.Delivery) error {
+	var drain *activityDrain
+	if c.installation.GenerationSHA256() != "" {
+		drain = &activityDrain{}
+		defer func() {
+			drain.stop()
+			drain.running.Wait()
+		}()
+	}
 	w := temporalworker.New(c.client, c.taskQueue(), temporalworker.Options{
 		WorkerStopTimeout:                      5 * time.Second,
 		MaxConcurrentActivityExecutionSize:     4,
@@ -100,23 +109,57 @@ func (c *Controller) serve(ctx context.Context, process activities.ProcessFixtur
 	w.RegisterWorkflowWithOptions(workflows.Admission, workflow.RegisterOptions{Name: workflows.AdmissionWorkflow})
 	w.RegisterWorkflowWithOptions(workflows.Fixture, workflow.RegisterOptions{Name: workflows.FixtureWorkflow})
 	a := activities.Activities{Store: evidence.Store{Root: c.enrollment.EvidenceRoot}, EvidenceRoot: c.enrollment.EvidenceRoot}
-	w.RegisterActivityWithOptions(ownedActivity(c, a.WriteEvidence), activity.RegisterOptions{Name: workflows.WriteEvidenceActivity})
+	w.RegisterActivityWithOptions(drainedActivity(drain, ownedActivity(c, a.WriteEvidence)), activity.RegisterOptions{Name: workflows.WriteEvidenceActivity})
 	if process.Worker != nil {
 		w.RegisterWorkflowWithOptions(workflows.ProcessFixture, workflow.RegisterOptions{Name: workflows.ProcessFixtureWorkflow})
-		w.RegisterActivityWithOptions(ownedActivity(c, process.Start), activity.RegisterOptions{Name: workflows.StartProcessActivity})
-		w.RegisterActivityWithOptions(process.Observe, activity.RegisterOptions{Name: workflows.ObserveProcessActivity})
-		w.RegisterActivityWithOptions(process.Stop, activity.RegisterOptions{Name: workflows.StopProcessActivity})
+		w.RegisterActivityWithOptions(drainedActivity(drain, ownedActivity(c, process.Start)), activity.RegisterOptions{Name: workflows.StartProcessActivity})
+		w.RegisterActivityWithOptions(drainedActivity(drain, process.Observe), activity.RegisterOptions{Name: workflows.ObserveProcessActivity})
+		w.RegisterActivityWithOptions(drainedActivity(drain, process.Stop), activity.RegisterOptions{Name: workflows.StopProcessActivity})
 	}
 	if delivery.Runner != nil {
 		w.RegisterWorkflowWithOptions(workflows.Delivery, workflow.RegisterOptions{Name: workflows.DeliveryWorkflow})
-		w.RegisterActivityWithOptions(ownedActivity(c, delivery.Advance), activity.RegisterOptions{Name: workflows.DeliveryActivity})
+		w.RegisterActivityWithOptions(drainedActivity(drain, ownedActivity(c, delivery.Advance)), activity.RegisterOptions{Name: workflows.DeliveryActivity})
 	}
 	if err := w.Start(); err != nil {
 		return err
 	}
-	defer w.Stop()
 	<-ctx.Done()
+	w.Stop()
 	return nil
+}
+
+// The SDK bounds Stop independently of activity completion. Track callbacks
+// so an installed daemon keeps its release pin until any effects have returned.
+type activityDrain struct {
+	mu      sync.Mutex
+	stopped bool
+	running sync.WaitGroup
+}
+
+func (d *activityDrain) stop() {
+	d.mu.Lock()
+	d.stopped = true
+	d.mu.Unlock()
+}
+
+func drainedActivity[I, O any](d *activityDrain, run func(context.Context, I) (O, error)) func(context.Context, I) (O, error) {
+	if d == nil {
+		return run
+	}
+	return func(ctx context.Context, input I) (O, error) {
+		d.mu.Lock()
+		if d.stopped {
+			d.mu.Unlock()
+			var none O
+			// A callback that enters after SDK Stop has no result. Temporal
+			// retains control of the task's existing timeout and retry policy.
+			return none, activity.ErrResultPending
+		}
+		d.running.Add(1)
+		d.mu.Unlock()
+		defer d.running.Done()
+		return run(ctx, input)
+	}
 }
 
 // Guard fresh activities at dispatch time in case registry state disappears

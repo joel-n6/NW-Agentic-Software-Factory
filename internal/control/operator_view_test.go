@@ -35,14 +35,31 @@ func TestOperatorWorkProjectsReviewAndQuarantine(t *testing.T) {
 	if funded := operatorWork(m, admission, now, true); !slices.Equal(funded.PermittedNextActions, []string{"cancel"}) {
 		t.Fatalf("funded run offered a repair following failed verification: %+v", funded)
 	}
+	admission.Delivery.Receipt.FailureReason = contracts.PythonStdoutLimit
+	view = operatorWork(m, admission, now, false)
+	if view.Reason != "candidate stdout exceeded the 256-byte limit" ||
+		!slices.Equal(view.PermittedNextActions, []string{"request-changes", "cancel"}) {
+		t.Fatalf("overflow on the first attempt offered the wrong next action: %+v", view)
+	}
+	admission.State, admission.Delivery.State = "FAILED", "FAILED"
+	view = operatorWork(m, admission, now, false)
+	if strings.Contains(view.Reason, "stdout") || len(view.PermittedNextActions) != 0 {
+		t.Fatalf("expired review was reported as a failed repair: %+v", view)
+	}
+	admission.Delivery.Call.Attempt = 2
+	view = operatorWork(m, admission, now, false)
+	if view.State != "failed" || view.Reason != "candidate stdout exceeded the 256-byte limit" || len(view.PermittedNextActions) != 0 {
+		t.Fatalf("second rejected attempt lost its reason or allowed further work: %+v", view)
+	}
+	admission.State, admission.Delivery.State = "WAITING_DECISION", "WAITING_DECISION"
+	admission.Delivery.Receipt.FailureReason = ""
 	admission.Delivery.Receipt.Outcome = contracts.DeliveryAccepted
 	admission.Delivery.Receipt.Review = &contracts.DeliveryReviewInput{Bundle: contracts.Artifact{RelativePath: "private/bundle"}}
+	admission.Delivery.Call.Attempt = 1
 	if funded := operatorWork(m, admission, now, true); !slices.Equal(funded.PermittedNextActions, []string{"approve", "cancel"}) {
 		t.Fatalf("funded run did not retain the initial exact approval: %+v", funded)
 	}
 	admission.Delivery.Call.Attempt = 2
-	admission.Delivery.Receipt.Outcome = contracts.DeliveryAccepted
-	admission.Delivery.Receipt.Review = &contracts.DeliveryReviewInput{Bundle: contracts.Artifact{RelativePath: "private/bundle"}}
 	view = operatorWork(m, admission, now, false)
 	if !slices.Equal(view.PermittedNextActions, []string{"approve", "cancel"}) {
 		t.Fatalf("final repair offered the wrong decision: %+v", view)

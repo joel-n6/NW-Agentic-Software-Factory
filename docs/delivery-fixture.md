@@ -98,7 +98,7 @@ replacement.
 
 At `WAITING_DECISION` with stage `review-input`, the status receipt gives the
 reviewer the exact base, candidate, tree, sole changed file, blob digest,
-passing observed check digest and bundle checksum and size. Resolve
+passing observed check digest and bundle checksum and size. The [owner review command](operator.md#review-a-delivery-candidate) returns both versions of the changed file from that bundle and binds them to the selected evidence. To inspect the Git objects yourself, resolve
 `review_input.bundle.relative_path` under the configured candidate root.
 Restore the bundle into a separate Git object database of the same object
 format, check its size and SHA-256, and inspect the source diff from the
@@ -146,6 +146,101 @@ checks cover scoped custody, exact decision binding and isolated behavior.
 A reviewed live milestone requires substantive independent findings,
 an authenticated human decision, and its own qualified provider route.
 
+## Prepare your own public Python task
+
+Start with the ordinary source enrollment `$draft` for an exact Git commit
+in a disposable checkout of a public repository. Choose one existing
+tracked `.py` file whose behavior can be checked with only that file and the
+guest's Python runtime. The source file must be UTF-8, at most 8 KiB, and
+end in a newline. The public instructions and exact original file reach the
+builder. Keep private test cases, expected output, and reviewer notes in
+operator-owned files.
+
+For example, for a tracked `tools/units.py` module, your public instructions
+could ask it to round nonnegative minute counts down to whole hours while
+preserving the `whole_hours(minutes)` signature. Save the public instructions
+at `$instructions` and the private check definition at `$check`.
+
+```json
+{
+  "schema_version": 2,
+  "file": "tools/units.py",
+  "driver": "import runpy, sys\nmodule = runpy.run_path(sys.argv[1])\nprint(module['whole_hours'](int(sys.stdin.read())))\n",
+  "cases": [
+    {"args": [], "stdin": "59", "expected_stdout": "0\n", "expected_exit": 0},
+    {"args": [], "stdin": "60", "expected_stdout": "1\n", "expected_exit": 0}
+  ]
+}
+```
+
+Omit `driver` for a file with its own CLI and supply each case's arguments,
+stdin, expected stdout and exit status. The driver receives the absolute
+candidate path as its first argument and runs alongside the candidate. Keep
+secrets and expected results out of the driver. The host uses the private
+check definitions to compare observations. [Python check and driver format](candidate-worktree.md#exercise-a-module-or-test-with-a-python-driver)
+
+The command reads the original file from the enrolled Git commit and hashes
+the reviewed check. It preserves the public instructions byte for byte,
+including a trailing newline. The JSON output contains the path, public
+instructions and both digests.
+
+```bash
+umask 077
+factory delivery prepare-task --enrollment "$draft" --instructions "$instructions" \
+  --check "$check" > "$public_task"
+```
+
+Use separate owner-only directories for the worker journal, candidate
+checkouts and plans. Keep them outside the source checkout, Lima state and
+evidence directory. Both worker configurations use the same journal and the
+same `capacity_sha256` returned by [capacity enrollment](worker-fixture.md#optional-local-capacity-pool).
+Start from the trusted worker configuration for the pinned local lab.
+
+- Set `public_task_gateway` to `true` in the builder configuration. Run
+  `factory-worker doctor --config "$native_worker"` before adding a native
+  profile pin, then copy `native_available_profile_sha256` to
+  `native_profile_sha256`. Prepare the owner-managed synthetic relay for
+  this task and run doctor again. Use this final builder receipt for the
+  target identity. For the Luna fixture, set `public_task_model` before the
+  first doctor check and use the same model in the prepared profile.
+  [Synthetic public-file route](model-gateway-fixture.md#exercise-an-operator-pinned-public-file-task)
+- Keep the verifier's gateway and native profile fields unset. Install
+  the same private check under its `python_check` field and run
+  `factory-worker doctor --config "$verifier_worker"`. Its receipt measures
+  the verifier recipe and check. The builder and verifier have distinct
+  `identity.runner_id` values and share the same `journal_id` and
+  `capacity_sha256`.
+
+Save the final doctor receipts at `$native_doctor` and `$verifier_doctor`.
+Set `$candidate_root` and `$plans_root` to the existing absolute private
+directories. Assemble the private config and validate it with the daemon's
+normal enrollment-binding command.
+
+```bash
+jq -n --slurpfile source "$draft" --slurpfile task "$public_task" \
+  --slurpfile builder "$native_worker" --slurpfile verifier "$verifier_worker" \
+  --slurpfile builder_doctor "$native_doctor" --slurpfile verifier_doctor "$verifier_doctor" \
+  --arg candidates "$candidate_root" --arg plans "$plans_root" '
+    def target(d): {
+      runner_id: d.identity.runner_id, boot_id: d.identity.boot_id,
+      journal_id: d.journal_id, capacity_sha256: d.capacity_sha256
+    };
+    {
+      schema_version: 1, source_enrollment: $source[0], public_task: $task[0],
+      candidate_root: $candidates, plans_root: $plans,
+      native_worker: $builder[0], verifier_worker: $verifier[0],
+      native_target: target($builder_doctor[0]), verifier_target: target($verifier_doctor[0])
+    }
+  ' > "$config"
+factoryd --bind-delivery --enrollment "$draft" --delivery-config "$config" > "$enrollment"
+```
+
+Keep the config private because it embeds the verifier's cases. The bound
+enrollment pins the config and the task. Continue with normal enrollment,
+admission and owner review using that same config. The custom-task route
+uses the local synthetic gateway and separate launch approval.
+[Admit and follow the task](#follow-an-admitted-run)
+
 ## Deliver an enrolled public Python file through the synthetic route
 
 The opt-in single-file mode uses the regular installed delivery queue, owner
@@ -164,6 +259,45 @@ stock gateway from this runbook.
 python3 -I scripts/check-supervised-gateway.py "$lima_home" "$agentgateway" --public-task-delivery
 ```
 
+To exercise a hosted candidate, choose an archive whose signed source includes
+`--verified-distribution` and obtain its SHA-256 through the [signature verification procedure](release-candidate-attestations.md).
+The [initial signed candidate at `9af7270`](https://github.com/joel-n6/NW-Agentic-Software-Factory/commit/9af7270a4a8e572fc69817ef01ff67458be010b6fcc6947bc4b47829c5f468bd)
+predates this option. Open a fresh, full checkout detached at the signed
+revision. Run from the checkout root and keep the archive and receipts
+outside it. The fixture rejects modified, untracked, ignored, and hidden
+index inputs. Use another fresh checkout if tools have already left ignored
+caches in yours.
+
+While still in the verified download directory, record the absolute archive
+path and extract its digest from the verified SPDX attestation before
+switching to the source checkout. Proceed once the digest command succeeds.
+
+```sh
+archive_name=nw-agentic-software-factory-darwin-arm64.tar.gz
+archive="$(pwd -P)/$archive_name"
+archive_sha256=$(jq -er --arg name "$archive_name" '
+  [.[].verificationResult.statement.subject[] | select(.name == $name) | .digest.sha256]
+  | unique
+  | if length == 1 and (.[0] | type == "string" and test("^[0-9a-f]{64}$"))
+    then .[0]
+    else error("expected one verified SHA-256 for the archive")
+    end
+' verified-sbom.json)
+```
+
+The fixture checks the archive, embedded revision, and all five packaged
+program digests before launch. The CLI, daemon, worker, and spend authorizer
+participate in the delivery. The fixture uses the installed launchers and
+checks the selected executables. Its receipt includes the archive and packaged
+program digests, `installed_program_sha256` for the CLI and daemon, and
+`release_generation` when the installation selects a generation. The Beads
+adapter receives a checksum check only because this run uses native intake.
+
+```sh
+python3 -I scripts/check-supervised-gateway.py "$lima_home" "$agentgateway" \
+  --public-task-delivery --verified-distribution "$archive" "$archive_sha256"
+```
+
 The calibration enrolls a small `minutes.py` command. The native worker
 receives its candidate text from a synthetic loopback Responses upstream.
 The first candidate fails an isolated stdin/stdout check. Use the owner
@@ -175,6 +309,24 @@ stopping the poller. To rehearse a slower owner review, replace
 waits 95 seconds on the first attempt, proves the worker and spend state are
 still empty, and then installs the approved plan through the normal owner
 command.
+
+To exercise the [version 2 Python check](candidate-worktree.md#verify-a-standalone-python-cli)
+through the installed factory, run:
+
+```sh
+python3 -I scripts/check-supervised-gateway.py "$lima_home" "$agentgateway" --public-task-output-limit-delivery
+```
+
+The first candidate writes 257 bytes. The owner sees the candidate revision,
+the 256-byte limit it exceeded, and the actions `request-changes` and `cancel`.
+Approval is refused. After restart the fixture requests one repair, checks
+the new revision and independently opens the approved Git bundle.
+
+To exercise the reviewer's source inspection, run the same command with
+`--public-task-review-source`. The fixture compares both returned file
+versions with an independently restored Git bundle before the simulated
+owner approves the repair. It also checks the readback after a daemon
+restart and after restoring a deliberately withheld bundle.
 
 For an already admitted public-file task, use the owner's socket to prepare the
 current builder attempt. Supply the reviewed delivery configuration, the
