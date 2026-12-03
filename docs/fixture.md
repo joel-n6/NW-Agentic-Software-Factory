@@ -6,25 +6,31 @@ This is the F01/F02 evaluation path. It runs on loopback under one trusted opera
 
 ## Pinned support matrix
 
-These are the profiles exercised in the linked runbooks. The versions define
-the reproduced configurations. The standalone alpha remains in development.
+These are the configurations exercised so far. The signed build is an
+evaluation candidate. The standalone alpha has its own acceptance checks.
 
 | Area | Tested configuration and scope |
 | --- | --- |
-| Host and worker | One observed macOS 27.2.1 arm64 host with Lima 2.2.1 and VZ, using the pinned Ubuntu 24.04 arm64 guest. The isolated worker fixture covers deterministic execution, bounded results, and stop proof. [Worker runbook](worker-fixture.md) |
-| Controller and state | Go 1.27.4 and Temporal Go SDK 1.52.0. Temporal CLI 1.10.1 with Server 1.32.2 runs the local SQLite fixture. PostgreSQL 18.7 with Temporal Server and SQL Tool 1.32.2 has a separate cold-restore drill. [Version pins](../deploy/local/versions.env) · [PostgreSQL drill](postgres-recovery.md) |
-| Coding tasks | Codex CLI 0.173.0 on Linux arm64 has a keyless synthetic Responses fixture. One live tool-free `percent.py` task used OpenAI Responses with the observed `gpt-6.2-sol` alias and Agentgateway 1.8.0 in a separate credential-custody guest. That trial covers its exact reviewed request and candidate. [Synthetic delivery](delivery-fixture.md) · [Live result](model-gateway-fixture.md#first-live-gateway-result) |
-| Git and publication | The fixture uses Git with SHA-256 support and hands off a checksummed Git bundle for independent verification and human review. GitHub Issues is the public planning surface. GitHub draft observation and preflight are read-only. Scoped App publication still needs its own trial. [Bundle handoff](delivery-fixture.md) · [Draft tooling](github-draft-observation.md) |
-| Optional task sources | Native manifest intake needs no external tracker. Beads 1.3.4 with Dolt 2.7.3 is qualified for read-only intake on the pinned local SQL setup. Linear is an optional planning projection with its own qualification. [Beads profile](beads-intake.md) · [Linear plan](implementation-plan.md) |
+| Host and worker | macOS 27.2.1 arm64, Lima 2.2.1 with VZ, and the pinned Ubuntu 24.04 arm64 guest. The isolated worker fixture exercised deterministic execution, bounded results, and confirmed stop. [Worker runbook](worker-fixture.md) |
+| Controller and state | Go 1.27.4 and Temporal Go SDK 1.52.0. Temporal CLI 1.10.1 with embedded Server 1.32.2 runs the local SQLite fixture. Two fresh installations of the signed candidate each completed two deterministic runs and verified their evidence after a cold physical restore using PostgreSQL 18.7 and Temporal Server and SQL Tool 1.32.2. [Version pins](../deploy/local/versions.env) · [Persistent host measurements](postgres-recovery.md#what-the-persistent-host-services-cost-in-the-two-repository-fixture) |
+| Packaged installation | The signed macOS arm64 archive for protected revision `9af7270` matched two independent local builds. The downloaded archive completed a two-project install. Its CLI, daemon, worker and spend authorizer also ran a synthetic delivery through same-host restoration of PostgreSQL, evidence and candidate bundles. [Installed recovery drill](postgres-recovery.md#rehearse-an-installed-delivery-waiting-for-owner-review) The verification guide records the full revision, archive digest, and signed inventory. [Candidate verification](release-candidate-attestations.md) · [Hosted build](https://github.com/joel-n6/NW-Agentic-Software-Factory/actions/runs/47027277796/attempts/1) |
+| Coding tasks | Codex CLI 0.173.0 on Linux arm64 has a credential-free synthetic Responses fixture. The earlier protected revision `bb1b4c2` handed off one verified `percent.py` candidate using OpenAI Responses, the observed `gpt-6.2-sol` alias, and Agentgateway 1.8.0 in a dedicated guest. That live result covers the exact reviewed request with tools disabled. [Synthetic delivery](delivery-fixture.md) · [Live result](model-gateway-fixture.md#first-live-gateway-result) |
+| Operator controls | The owner socket uses the OS peer UID and a private socket path. On a hosted macOS 15.8.2 arm64 installation, a second account connected to a public control socket and received `EACCES` at both enrolled project sockets. The owner recovered both original work lists and results. Earlier drills exercised export, restart and cancellation. [Two-account run](https://github.com/joel-n6/NW-Agentic-Software-Factory/actions/runs/47092528061) · [Owner socket and drills](operator.md) |
+| Git and publication | The fixture uses Git with SHA-256 support and hands off a checksummed Git bundle for independent verification and human review. GitHub Issues is the public planning surface. GitHub draft observation and preflight are read-only. Scoped GitHub App publication still needs a disposable target trial. [Bundle handoff](delivery-fixture.md) · [Draft tooling](github-draft-observation.md) |
+| Optional task sources | Native manifest intake works without a tracker. Beads 1.3.4 with Dolt 2.7.3 is qualified for read-only intake on the pinned local SQL setup. Linear is an optional planning projection with its own qualification. [Beads profile](beads-intake.md) · [Linear plan](implementation-plan.md) |
 
-[F11](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/43) still
-requires a clean operator run from a pinned release artifact, installed
-owner controls and durable recovery on the same persistent profile, the
-scoped GitHub draft exercise, support and retention instructions, and a
-measured comparison with manual single-agent work. Distributed artifacts
-need checksums, an SBOM and provenance. Factory self-development and
-subsequent application adoption are separate [F27](implementation-plan.md)
-work.
+Start with the [credential-free quickstart](#start-the-fixture) for a
+source-based exercise, or [verify and install the archive](distribution.md#verify-and-install)
+to evaluate the packaged binaries. Follow the [recovery and retention runbook](postgres-recovery.md#keep-a-complete-recovery-set)
+when evaluating persistent state.
+
+F11 still requires a reviewed live coding task from a clean installation of
+the pinned artifact, qualification of the remaining owner controls,
+the scoped GitHub draft trial, and a measured comparison with manual
+single-agent work. Factory self-development follows as its own adoption
+trial. [Alpha acceptance](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/43) ·
+[Manual comparison](manual-comparison.md) ·
+[Factory adoption](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/74)
 
 ## Start the fixture
 
@@ -44,7 +50,7 @@ scripts/start-temporal.sh "$run_dir/temporal" "$port" >"$run_dir/temporal.log" 2
 temporal_pid=$!
 ```
 
-If 7233 is already in use, replace `7233` on the first line with a free port. Wait for the new server at `"$temporal_address"` before continuing. Inspect `"$run_dir/temporal.log"` if startup fails. Use a fresh fixture directory when changing routing.
+If 7233 is already in use, replace `7233` on the first line with a free port. The launcher also accepts a third argument for a distinct free HTTP port. Wait for the new server at `"$temporal_address"` before continuing. Inspect `"$run_dir/temporal.log"` if startup fails. Use a fresh fixture directory when changing routing.
 
 The disposable server starts with 24-hour retention. Set it to 72 hours once for this SQLite store, then start the controller. The controller polls the queue derived from the fixture evidence root. Both repositories share that root and queue, so one controller serves the pair. A second fixture root needs its own controller.
 
