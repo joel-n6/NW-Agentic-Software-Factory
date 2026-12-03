@@ -20,7 +20,7 @@ The script stops the poller, Temporal, and PostgreSQL before copying the entire 
 
 The only success output is a compact JSON receipt with the tested versions, run identities, artifact checksums, and refusal codes. The script uses a private temporary directory, generates a disposable database password, stops owned processes, and removes its temporary files. If a restore check is unconfirmed, keep the original inputs and disable affected automation until the operator reconciles the exact lineage.
 
-This rehearsal uses the local TCP trust boundary for Temporal and a private PostgreSQL cluster. It tests a cold physical copy with retained evidence. F11 still covers the release operating profile, restoration of evidence storage, and operator procedures for other recovery cases.
+This rehearsal uses the local TCP trust boundary for Temporal and a private PostgreSQL cluster. The basic drill tests a cold physical copy with retained evidence. The installed pending-review drill below also restores both projects’ evidence and candidate files from backup.
 
 ## Inspect a completed delivery after restart
 
@@ -104,28 +104,51 @@ python3 -I scripts/check-postgres-restore.py \
   --pending-gateway-bin "$agentgateway"
 ```
 
-The drill copies PostgreSQL after both enrollments and before either task.
-It takes another cold copy while A awaits approval for its verified
-candidate and B has completed its handoff. It retains the installation
-registry, worker journals, synthetic reservations, candidate bundles and
-review evidence outside the database.
+To run the same drill with a release candidate, first follow the hosted
+candidate verification guide and unpack the verified archive. Run the
+command below from the factory checkout that contains this drill. Point
+`unpacked` at the archive contents and `verified_spdx` at the SPDX file
+matched to the signed attestation. [Verify the candidate and its inventory](release-candidate-attestations.md)
 
-The pinned Temporal CLI reports both original children missing from the older
-copy. The rehearsal keeps both factory pollers off after that result. On
-the current copy it compares both original parent and child histories and
-runs the completed peer's cold bundle check before polling. It starts only
-the original installed daemons, checks the exact pending candidate through
-the owner socket, refuses the peer's approval, and accepts the correct
-approval. A schedules only its original handoff and the final evidence
-write. B's histories, both existing synthetic reservations and all four
-confirmed worker stop receipts stay unchanged.
+```sh
+python3 -I scripts/check-postgres-restore.py \
+  --factory-bin "$unpacked/bin" --packaged-sbom "$verified_spdx" \
+  --pg-bin /absolute/path/to/postgresql-18.7/bin \
+  --server-archive "$verified_temporal_server_archive" \
+  --cli-archive "$verified_temporal_cli_archive" \
+  --pending-lima-home "$disposable_lima_home" \
+  --pending-gateway-bin "$agentgateway"
+```
 
-This is an operator-controlled rehearsal of a waiting-for-approval run on
-one host. The pending readback uses restarted pollers. The older-copy
-refusal comes from Temporal's missing-history result and the rehearsal's
-decision to keep pollers stopped. Recovery of an active worker, missing
-candidate storage, or a coherent rollback of every local record requires
-separate evidence.
+The packaged mode matches four executables to the supplied SPDX inventory
+before running them, then compares the installed CLI and daemon with the
+same pins. It uses those programs for the preview and the delivery. The
+receipt records their hashes and the inventory hash. Signature verification
+is a separate step before the drill.
+
+The drill takes a cold database copy after enrollment and a second copy
+when project A awaits review and B has handed off its candidate. With the
+services and pollers stopped, it also copies both evidence directories and
+both candidate stores. It records relative paths, file sizes, hashes and
+permission modes, then moves the originals aside. The restored files occupy
+new filesystem objects at the enrolled paths.
+
+The older database lacks both task histories. The drill keeps the pollers
+stopped. With the current backup restored, it checks both parent and child
+histories. The completed project must return `evidence_lost` while its final
+evidence directory is missing and `unknown` while its candidate snapshot
+directory is missing. Replacing each from backup restores the exact saved
+result before polling resumes.
+
+The owner then starts the original installed pollers, verifies A’s pending
+candidate through its socket, and approves it. Only handoff and evidence
+writing run. B’s histories, both synthetic reservations and all four worker
+receipts retain their original values.
+
+This same-host drill preserves the enrolled Git checkouts, installation
+registry and witness, worker journals and spend ledger. Recovery of those
+stores, an active worker, or a complete host loss still needs separate
+evidence.
 
 ## Keep a complete recovery set
 
@@ -200,7 +223,7 @@ verify that missing history refuses a replacement.
 | Profile | Pinned or observed components and exercised boundary |
 | --- | --- |
 | Development and installed ownership | Go 1.27.4. Temporal CLI 1.10.1 with embedded Server 1.32.2 and SQLite. Observed on macOS 27.2.1 arm64. The installed enrollment uses system Git 2.54.0 in the measured host. The installed regression covers local ownership, exact replay and queue separation. [Local fixture](fixture.md) |
-| Persistent recovery rehearsal | macOS arm64, Temporal Server and SQL Tool 1.32.2, CLI 1.10.1, PostgreSQL 18.7, and Python 3.11 or later for the drill. It exercises cold physical restore on one host with retained stores, including completed and installed pending-review synthetic delivery. |
+| Persistent recovery rehearsal | macOS arm64, Temporal Server and SQL Tool 1.32.2, CLI 1.10.1, PostgreSQL 18.7, and Python 3.11 or later for the drill. The installed pending-review drill recovers PostgreSQL and both projects’ evidence and Git candidate stores on the same host. The basic drill retains evidence in place. |
 | Isolated native route | The exercised worker uses Lima 2.2.1 with VZ, the digest-pinned Ubuntu 24.04 arm64 guest image, and Codex 0.173.0. The live trial adds Agentgateway 1.8.0 in a separate Linux custodian and uses one reviewed OpenAI task. [Worker fixture](worker-fixture.md) · [Live route](model-gateway-fixture.md#first-live-gateway-result) |
 
 The [signed macOS evaluation candidate](release-candidate-attestations.md)
