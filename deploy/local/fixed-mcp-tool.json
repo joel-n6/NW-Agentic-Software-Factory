@@ -1,0 +1,17 @@
+{
+  "server": "fixed",
+  "tool": "read_fixed",
+  "resource": "fixture://approved",
+  "protocol": "2025-06-18",
+  "input_schema": {
+    "type": "object",
+    "properties": {
+      "resource": {
+        "type": "string",
+        "const": "fixture://approved"
+      }
+    },
+    "required": ["resource"],
+    "additionalProperties": false
+  }
+}

@@ -209,11 +209,18 @@ func git(ctx context.Context, repo string, args ...string) (string, error) {
 }
 
 func gitWith(ctx context.Context, binary, repo string, args ...string) (string, error) {
+	return gitWithTempDir(ctx, binary, repo, "", args...)
+}
+
+func gitWithTempDir(ctx context.Context, binary, repo, tempDir string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, binary, append([]string{"-C", repo}, args...)...)
 	for _, item := range os.Environ() {
-		if !strings.HasPrefix(item, "GIT_") {
+		if !strings.HasPrefix(item, "GIT_") && (tempDir == "" || !strings.HasPrefix(item, "TMPDIR=")) {
 			cmd.Env = append(cmd.Env, item)
 		}
+	}
+	if tempDir != "" {
+		cmd.Env = append(cmd.Env, "TMPDIR="+tempDir)
 	}
 	cmd.Env = append(cmd.Env, "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1", "GIT_NO_LAZY_FETCH=1", "GIT_TERMINAL_PROMPT=0", "GIT_ALLOW_PROTOCOL=")
 	out, err := cmd.Output()
