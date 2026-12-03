@@ -10,6 +10,7 @@ import (
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/lima"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/worker"
 )
 
 func TestPublicTaskProjectionRequiresExactLiveWorkerIntentAndKeylessTerms(t *testing.T) {
@@ -23,27 +24,11 @@ func testPublicTaskProjection(t *testing.T, model string) {
 	root, pool := testPool(t, 3)
 	g, key := testGrant(pool, 1, 1)
 	g.Model = (contracts.PublicTaskInput{Model: model}).EffectiveModel()
-	svc, launch, enrollment := pendingWorker(t, g, pendingRunner{})
 	input := contracts.PublicTaskInput{Task: contracts.PublicFileTask{
 		SchemaVersion: contracts.Version, File: "hours.py", Instructions: "Report whole hours rounded upward.",
 		PreimageSHA256: contracts.SHA256([]byte("print(1)\n")), CheckSHA256: contracts.SHA256([]byte("check definition")),
 	}, Preimage: "print(1)\n", Model: model}
-	launch.Kind = contracts.KindPublicTaskCodex
-	launch.ProfileSHA256 = lima.PublicTaskNativeProfileFor(model)
-	launch.PublicTask = &input
-	in, err := launch.Invocation()
-	if err != nil {
-		t.Fatal(err)
-	}
-	enrollment.Worker.RequestSHA256 = in.RequestDigest
-	svc.Authorize = func(context.Context, contracts.LaunchRequest) (*contracts.LaunchAuthorization, error) {
-		approved := launch.PolicySHA256
-		return &contracts.LaunchAuthorization{SchemaVersion: contracts.Version, Allowed: true, RequestSHA256: in.RequestDigest,
-			PolicySHA256: approved, GrantSHA256: approved, FactsSHA256: approved, DecisionSHA256: approved}, nil
-	}
-	if _, err := svc.Start(t.Context(), launch); err != nil {
-		t.Fatal(err)
-	}
+	_, launch, enrollment := startAuthorizedPublicTask(t, g, input)
 	projection, err := ReviewPublicTask(input)
 	if err != nil {
 		t.Fatal(err)
@@ -66,16 +51,7 @@ func testPublicTaskProjection(t *testing.T, model string) {
 		}
 		return h
 	}
-	bodyFor := func(text string) string {
-		t.Helper()
-		prompt, err := json.Marshal(text)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return `{"model":"` + g.Model + `","stream":true,"input":[{"id":null,"role":"developer","type":"additional_tools",` +
-			`"tools":[{"type":"namespace"}]},{"id":null,"type":"message","role":"user","content":[{"type":"input_text","text":` +
-			string(prompt) + `}]}],"tool_choice":"auto","parallel_tool_calls":true,"reasoning":{},"store":false,"include":[],"prompt_cache_key":"volatile","text":{},"client_metadata":{}}`
-	}
+	bodyFor := func(text string) string { return publicTaskEnvelope(t, g.Model, text) }
 	h := makeHandler(enrollment)
 	if status := check(h, request(t.Context(), key, bodyFor(input.Prompt()+" Foreign edit."))); status != http.StatusForbidden {
 		t.Fatalf("different native user message got %d", status)
@@ -134,4 +110,37 @@ func testPublicTaskProjection(t *testing.T, model string) {
 	if len(state.Pending) != 1 || len(state.Reservations) != 1 {
 		t.Fatal("exact synthetic dispatch did not reserve exactly once")
 	}
+}
+
+func startAuthorizedPublicTask(t *testing.T, g Grant, input contracts.PublicTaskInput) (worker.Service, contracts.LaunchRequest, PendingEnrollment) {
+	t.Helper()
+	svc, launch, enrollment := pendingWorker(t, g, pendingRunner{})
+	launch.Kind = contracts.KindPublicTaskCodex
+	launch.ProfileSHA256 = lima.PublicTaskNativeProfileFor(input.Model)
+	launch.PublicTask = &input
+	in, err := launch.Invocation()
+	if err != nil {
+		t.Fatal(err)
+	}
+	enrollment.Worker.RequestSHA256 = in.RequestDigest
+	svc.Authorize = func(context.Context, contracts.LaunchRequest) (*contracts.LaunchAuthorization, error) {
+		approved := launch.PolicySHA256
+		return &contracts.LaunchAuthorization{SchemaVersion: contracts.Version, Allowed: true, RequestSHA256: in.RequestDigest,
+			PolicySHA256: approved, GrantSHA256: approved, FactsSHA256: approved, DecisionSHA256: approved}, nil
+	}
+	if _, err := svc.Start(t.Context(), launch); err != nil {
+		t.Fatal(err)
+	}
+	return svc, launch, enrollment
+}
+
+func publicTaskEnvelope(t *testing.T, model, text string) string {
+	t.Helper()
+	prompt, err := json.Marshal(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return `{"model":"` + model + `","stream":true,"input":[{"id":null,"role":"developer","type":"additional_tools",` +
+		`"tools":[{"type":"namespace"}]},{"id":null,"type":"message","role":"user","content":[{"type":"input_text","text":` +
+		string(prompt) + `}]}],"tool_choice":"auto","parallel_tool_calls":true,"reasoning":{},"store":false,"include":[],"prompt_cache_key":"volatile","text":{},"client_metadata":{}}`
 }

@@ -40,6 +40,9 @@ EVENTS = [
 SSE = [("data: " + json.dumps(event) + "\n\n").encode() for event in EVENTS]
 ERROR_RESPONSES = {"outage": (503, "7"), "rate-limit": (429, "9")}
 FAULTS = (*ERROR_RESPONSES, "disconnect", "partial-stream")
+CEL_PROMPT_ESCAPES = {
+    cp: rf"\u{cp:04x}" for cp in (ord("$"), *range(0x7F, 0xA0), 0x2028, 0x2029, 0xFFFE, 0xFFFF)
+}
 LOOPBACK = """
 (version 1)
 (allow default)
@@ -237,6 +240,7 @@ def reviewed_sandbox(listen, callback, upstream_address):
 def render_gateway(ports, upstream_address, authorizer, *, model=MODEL, management=True, correlation=False,
                    upstream_peer=None, text_only=False, output_tokens=64, public_prompt=None,
                    credential_file=None, host_header=None, public_task_message=False):
+    prompt_slot = "__FACTORY_REVIEWED_CEL_PROMPT_LITERAL__"
     template = Path(__file__).resolve().parents[1] / "deploy/local/model-gateway-fixture.yaml"
     config = template.read_text().replace(MODEL, model)
     if correlation:
@@ -273,7 +277,7 @@ config:
         if public_task_message:
             message_filter += ' && item.content[0].text.startsWith("Propose one change to the public file ")'
         if public_prompt is not None:
-            message_filter += f' && item.content[0].text == {json.dumps(public_prompt)}'
+            message_filter += f' && item.content[0].text == {prompt_slot}'
         config = config.replace("max_output_tokens: 64", f"max_output_tokens: {output_tokens}")
         config = config.replace("    retry:\n", f"""        body: >-
           {{"model": {json.dumps(model)}, "stream": true, "store": false, "service_tier": "default",
@@ -309,14 +313,25 @@ config:
     config = config.replace("127.0.0.1:AUTHORIZE_PORT", callback)
     for name, port in ports.items():
         config = config.replace(name, str(port))
+    if text_only and public_prompt is not None:
+        if config.count(prompt_slot) != 1:
+            raise ValueError("fixture route requires exactly one reviewed prompt slot")
+        # Add the literal after substituting the route placeholders. Escape
+        # dollars before Agentgateway expands the environment and characters
+        # the YAML loader may reject or fold. CEL restores their literal values.
+        prompt_literal = json.dumps(public_prompt, ensure_ascii=False).translate(CEL_PROMPT_ESCAPES)
+        config = config.replace(prompt_slot, prompt_literal, 1)
     return config
 
 
 @contextmanager
 def gateway_process(binary, directory, path, listen_ports, sandbox):
     argv = ["/usr/bin/sandbox-exec", "-p", sandbox, str(binary), "-f", str(path)]
-    subprocess.run(argv + ["--validate-only"], cwd=directory, env=local_environment(directory),
-                   check=True, timeout=10, stdout=subprocess.DEVNULL)
+    try:
+        subprocess.run(argv + ["--validate-only"], cwd=directory, env=local_environment(directory),
+                       check=True, timeout=10, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        raise RuntimeError("gateway route validation failed") from None
     with (directory / "gateway.log").open("wb") as logs, local_process(argv, directory, logs, logs) as child:
         expected = {f"127.0.0.1:{port}" for port in listen_ports}
         deadline = time.monotonic() + 4
