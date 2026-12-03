@@ -1,0 +1,95 @@
+//go:build darwin || linux
+
+package operator
+
+import (
+	"bytes"
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+)
+
+func TestOwnerSocketReturnsExactDraftRepairChild(t *testing.T) {
+	m := contracts.Manifest{Message: strings.Repeat(`"`, contracts.MaxMessage), DeliverCandidate: true, Scope: contracts.Scope{ProjectID: "fixture", RepositoryID: "repo", SourceID: "native"}}
+	original := contracts.RunRef{WorkflowID: m.WorkflowID(), RunID: "01234567-0123-4123-8234-0123456789ab"}
+	successor := contracts.RunRef{WorkflowID: contracts.DraftRepairWorkflowID(original), RunID: "01234567-0123-4123-8234-0123456789ac"}
+	request := contracts.OperatorDraftRepair{Proposal: contracts.DraftRepairProposal{
+		SchemaVersion: contracts.Version, HandoffEvidenceSHA256: strings.Repeat("a", 64), PullRequestID: 48, PullRequestNumber: 3,
+		FeedbackKind: contracts.DraftRepairCheckFailure, FeedbackID: 66, Correction: strings.Repeat(`"`, 4096)},
+		PublicationIntent: []byte("{" + strings.Repeat(" ", 7900) + "}"), PublicationApproval: []byte("{" + strings.Repeat(" ", 8000) + "}")}
+	request.PublicationSHA256 = contracts.SHA256(request.PublicationApproval)
+	a := func() contracts.Admission {
+		digest, _ := contracts.Digest(m)
+		return contracts.Admission{SchemaVersion: contracts.Version, Scope: m.Scope, Run: successor, RequestDigest: digest,
+			DraftRepair: &contracts.DraftRepair{OriginalRun: original, HandoffEvidenceSHA256: request.Proposal.HandoffEvidenceSHA256,
+				Correction: request.Proposal.Correction, OwnerUID: uint32(os.Geteuid()), Feedback: contracts.DraftRepairFeedback{
+					PullRequestID: "48", PullRequestNumber: "3", Kind: contracts.DraftRepairCheckFailure, EvidenceID: "66", PublicationSHA256: request.PublicationSHA256}}}
+	}
+	socket := filepath.Join(socketDir(t), "operator.sock")
+	server, err := Bind(t.Context(), socket, func(_ context.Context, uid uint32, got Request) (contracts.Admission, error) {
+		if uid != uint32(os.Geteuid()) {
+			t.Error("unexpected socket owner")
+		}
+		out := a()
+		if got.Operation == RepairDraft && got.DraftRepair.Proposal.FeedbackID == 67 {
+			out.DraftRepair.Feedback.EvidenceID = "68"
+		}
+		return out, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	finished := make(chan error, 1)
+	go func() { finished <- server.Serve() }()
+	defer func() { _ = server.Close(); <-finished }()
+	r := Request{SchemaVersion: contracts.Version, Operation: RepairDraft, RunID: original.RunID, Manifest: m, DraftRepair: &request}
+	body, err := encodeWire(r)
+	if err != nil || len(body) <= maxWire || len(body) >= maxRepairRequestWire {
+		t.Fatalf("fixture must exceed the common request cap and fit the repair cap: %d, %v", len(body), err)
+	}
+	if got, err := Call(t.Context(), socket, r); err != nil || got.Run != successor {
+		t.Fatalf("repair child: %+v, %v", got, err)
+	}
+	request.Proposal.FeedbackID = 67
+	if _, err := Call(t.Context(), socket, r); err == nil {
+		t.Fatal("accepted different owner feedback in the reply")
+	}
+	r.Operation, r.RunID, r.DraftRepair = Status, successor.RunID, nil
+	if got, err := Call(t.Context(), socket, r); err != nil || got.Run != successor {
+		t.Fatalf("repair status: %+v, %v", got, err)
+	}
+	r.RunID = original.RunID
+	if _, err := Call(t.Context(), socket, r); err == nil {
+		t.Fatal("returned successor status for the original child")
+	}
+}
+
+func TestLargeOperatorRequestsOnlyReachDraftRepairEndpoint(t *testing.T) {
+	operation := func(context.Context, uint32, Request) (contracts.Admission, error) {
+		t.Error("oversized or misrouted request reached the operation")
+		return contracts.Admission{}, nil
+	}
+	owner := uint32(os.Geteuid())
+	handler := handle(owner, operation, ViewHandlers{})
+	status, _ := encodeWire(Request{SchemaVersion: contracts.Version, RunID: "run", Operation: Status})
+	for _, route := range []string{endpoint, listEndpoint, repairEndpoint} {
+		body := status
+		if route != repairEndpoint {
+			body = append(body, bytes.Repeat([]byte(" "), maxWire)...)
+		}
+		ctx := context.WithValue(t.Context(), peerKey{}, peer{uid: owner, valid: true})
+		request := httptest.NewRequestWithContext(ctx, http.MethodPost, route, bytes.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		out := httptest.NewRecorder()
+		handler.ServeHTTP(out, request)
+		if out.Code != http.StatusBadRequest {
+			t.Errorf("route %s returned %d", route, out.Code)
+		}
+	}
+}

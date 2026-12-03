@@ -15,8 +15,13 @@ import (
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 )
 
-const artifactName = "evidence.json"
-const maxArtifactSize = 32 * 1024
+const (
+	artifactName    = "evidence.json"
+	maxArtifactSize = 32 << 10
+	// The repair carries a separate owner correction in addition to the
+	// original task message. JSON may use six bytes for each input byte.
+	maxRepairArtifactSize = 64 << 10
+)
 
 // Store anchors writes below Root. Its directories and files are private to the operator.
 type Store struct {
@@ -40,7 +45,11 @@ func (s Store) Write(ctx context.Context, doc contracts.EvidenceDocument) (contr
 	if err != nil {
 		return contracts.Artifact{}, err
 	}
-	if err := s.publish(ctx, scopeDir, runDir, data); err != nil {
+	limit := maxArtifactSize
+	if doc.Delivery != nil && doc.Delivery.Call.DraftRepair != nil {
+		limit = maxRepairArtifactSize
+	}
+	if err := s.publish(ctx, scopeDir, runDir, data, limit); err != nil {
 		return contracts.Artifact{}, err
 	}
 	return contracts.Artifact{
@@ -50,7 +59,10 @@ func (s Store) Write(ctx context.Context, doc contracts.EvidenceDocument) (contr
 	}, nil
 }
 
-func (s Store) publish(ctx context.Context, scopeDir, runDir string, data []byte) error {
+func (s Store) publish(ctx context.Context, scopeDir, runDir string, data []byte, limit int) error {
+	if len(data) > limit {
+		return contracts.Reject(contracts.CodeInvalid, "encoded evidence exceeds its size limit")
+	}
 	dir, err := s.openRunDir(scopeDir, runDir, true)
 	if err != nil {
 		return contracts.WithCause(contracts.CodeEvidenceLost, "open evidence directory", err)
@@ -78,7 +90,7 @@ func (s Store) publish(ctx context.Context, scopeDir, runDir string, data []byte
 	switch {
 	case err == nil:
 	case errors.Is(err, os.ErrExist):
-		existing, readErr := readFile(dir)
+		existing, readErr := readFile(dir, limit)
 		if readErr != nil {
 			return contracts.WithCause(contracts.CodeEvidenceLost, "read existing evidence for reconciliation", readErr)
 		}
@@ -100,8 +112,12 @@ func (s Store) Read(ctx context.Context, admitted contracts.Admission) (contract
 		return contracts.EvidenceDocument{}, err
 	}
 	artifact := admitted.Artifact
+	limit := maxArtifactSize
+	if admitted.DraftRepair != nil {
+		limit = maxRepairArtifactSize
+	}
 	if admitted.SchemaVersion != contracts.Version || artifact == nil ||
-		artifact.Size <= 0 || artifact.Size > maxArtifactSize || !contracts.IsDigest(artifact.SHA256) {
+		artifact.Size <= 0 || artifact.Size > int64(limit) || !contracts.IsDigest(artifact.SHA256) {
 		return contracts.EvidenceDocument{}, contracts.Reject(contracts.CodeEvidenceLost, "admission does not have a valid evidence receipt")
 	}
 	scopeDir, runDir, err := artifactDirs(admitted.Scope, admitted.EpochID, admitted.Run)
@@ -117,7 +133,7 @@ func (s Store) Read(ctx context.Context, admitted contracts.Admission) (contract
 	}
 	defer dir.Close()
 
-	data, err := readFile(dir)
+	data, err := readFile(dir, limit)
 	if err != nil {
 		return contracts.EvidenceDocument{}, contracts.WithCause(contracts.CodeEvidenceLost, "read admitted evidence file", err)
 	}
@@ -132,6 +148,13 @@ func (s Store) Read(ctx context.Context, admitted contracts.Admission) (contract
 	}
 	if err := decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
 		return contracts.EvidenceDocument{}, contracts.Reject(contracts.CodeEvidenceLost, "evidence contains unexpected trailing JSON")
+	}
+	var repair *contracts.DraftRepair
+	if doc.Delivery != nil {
+		repair = doc.Delivery.Call.DraftRepair
+	}
+	if (repair == nil) != (admitted.DraftRepair == nil) || (repair != nil && *repair != *admitted.DraftRepair) {
+		return contracts.EvidenceDocument{}, contracts.Reject(contracts.CodeEvidenceLost, "evidence differs from its admitted draft repair")
 	}
 	if doc.Validate() != nil ||
 		doc.Scope != admitted.Scope || doc.EpochID != admitted.EpochID ||
@@ -249,7 +272,7 @@ func syncDir(root *os.Root) error {
 	return errors.Join(dir.Sync(), dir.Close())
 }
 
-func readFile(dir *os.Root) ([]byte, error) {
+func readFile(dir *os.Root, limit int) ([]byte, error) {
 	info, err := dir.Lstat(artifactName)
 	if err != nil {
 		return nil, err
@@ -267,11 +290,11 @@ func readFile(dir *os.Root) ([]byte, error) {
 		return nil, err
 	}
 	if !os.SameFile(actual, info) || !actual.Mode().IsRegular() ||
-		actual.Mode().Perm()&0077 != 0 || actual.Size() > maxArtifactSize {
+		actual.Mode().Perm()&0077 != 0 || actual.Size() > int64(limit) {
 		return nil, errors.New("evidence file changed while opening or exceeded its size limit")
 	}
-	data, err := io.ReadAll(io.LimitReader(file, maxArtifactSize+1))
-	if len(data) > maxArtifactSize {
+	data, err := io.ReadAll(io.LimitReader(file, int64(limit)+1))
+	if len(data) > limit {
 		return nil, errors.New("evidence file exceeded its size limit")
 	}
 	return data, err

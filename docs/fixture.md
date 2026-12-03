@@ -198,7 +198,9 @@ Drain or reconcile ongoing work, stop the installation's pollers and allow activ
 
 Read back the generation and both digests. Restart each poller through the installation's stable `bin/factoryd` launcher. Verify existing run evidence and submit a new disposable task through the selected pair. If a switch is interrupted or reports an unknown outcome, leave pollers stopped. Run `release status` to verify the selected pair and flush the directory that contains the selection. Resume from the generation it reports only after that command succeeds.
 
-To roll back, drain the pollers again and use the observed current generation as `selected`. The rollback result identifies a fresh generation of the previously verified bytes. Restart the pollers, verify evidence produced under both releases and confirm that new work completes. A rollback preserves the current database and ownership records.
+Before rolling back, check whether any enrollment accepted an [owner-approved draft repair](adr/0013-post-draft-continuation.md). An older worker can replay an ordinary delivery yet fail to replay the same enrollment after it starts a corrective child. Draining the poller frees its process lock. The accepted repair remains in Temporal history even after both children finish. Keep a repair-capable release serving that enrollment. To qualify a rollback target, replay the repaired parent, original child and corrective child with that target's workflow code. A failed replay rules out an in-place rollback for that enrollment. Keep the database, both evidence stores and the installation journal together for recovery.
+
+For a compatible rollback, drain the pollers again and use the observed current generation as `selected`. The rollback result identifies a fresh generation of the previously verified bytes. Restart the pollers, verify evidence produced under both releases and confirm that new work completes. A rollback preserves the current database and ownership records.
 
 ```sh
 "$install_root/bin/factory" release rollback --root "$install_root" \

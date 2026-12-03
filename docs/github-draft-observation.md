@@ -117,8 +117,9 @@ separate `action_required` conclusion calls for inspecting the requested
 action. Use GitHub to confirm any actual pending approval. [Check statuses](https://docs.github.com/en/pull-requests/reference/status-checks) · [Deployment protection rules](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments)
 
 These observations leave the successful handoff and its evidence intact.
-The allowed next action is inspection only. Publication, rerunning checks,
-and requesting changes after a draft each need separate authority.
+The observer returns evidence for inspection. An owner who wants a correction
+can use the separate [draft repair command](operator.md#repair-a-published-draft).
+Rerunning checks and publishing a revised commit each need their own authority.
 
 ### Read the draft's review feedback
 

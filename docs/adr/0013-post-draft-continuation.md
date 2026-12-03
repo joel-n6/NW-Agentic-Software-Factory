@@ -1,8 +1,8 @@
 # ADR-0013: One owner-authorized repair after draft feedback
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-03
-Decision authority: Pending maintainer review
+Decision authority: Joel Nelson approved this design and its implementation on 2026-12-03.
 
 ## Context
 
@@ -28,4 +28,16 @@ On disposable repositories, exercise changed heads and checks, damaged bundles, 
 
 ## Evidence and revisit conditions
 
-The existing operator and Temporal run reproduced the closed-child refusal. The retained Git bundle restored the original candidate and its base ancestry independently. Implementing a continuation would change the accepted input and permission boundary. Revisit the proposal if the public issue requires wider scope or additional builds. [F18 delivery and repair](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/40) · [Installation ownership](0012-installation-writable-repository-ownership.md)
+The original operator and Temporal trial verified that a completed delivery rejects a new decision. Its retained Git bundle restored the reviewed candidate and its base independently. Revisit this decision if a project needs wider scope or additional builds. [F18 delivery and repair](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/40) · [Installation ownership](0012-installation-writable-repository-ownership.md)
+
+The disposable `TestColdDraftRepairRestore` check uses real Temporal, Git bundles and the owner socket with synthetic feedback and delivery activities. Across two server restarts it counted two children and one build per child, restored each completed handoff, and refused successor recovery when the original bundle or private owner approval was missing. The new workflow code replayed all three captured histories. Protected main at `ad7468e0` replayed the original child and rejected the repaired admission and corrective child. Six ordinary histories, covering pending review, completed handoff and admission with and without clarification, passed in each direction. Use the [release procedure](../fixture.md#switch-the-installed-release) to check a rollback target before restarting pollers.
+
+```sh
+capture="$(mktemp -d)"
+FACTORY_TEST_DELIVERY_REPLAY_CAPTURE="$capture" \
+  go test -tags integration -count=1 -run '^TestColdDraftRepairRestore$' ./test/integration
+FACTORY_TEST_DRAFT_REPAIR_REPLAY_INPUT="$capture/TestColdDraftRepairRestore" \
+  go test -tags integration -count=1 -run '^TestReplayDraftRepairHistories$' ./test/integration
+```
+
+For a cross-version check, run the second command against the proposed rollback source with the same replay test driver. The driver reads saved events without starting a poller.

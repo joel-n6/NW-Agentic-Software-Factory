@@ -1,0 +1,166 @@
+package github
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+)
+
+func TestRepairFeedbackRequiresCurrentPublishedDraft(t *testing.T) {
+	e, target := inputs(t)
+	ids := DraftIDs{Number: target.DraftNumber, ID: target.DraftID}
+	target.DraftID, target.DraftNumber = 0, 0
+	target.HeadBranch, target.CheckName, target.CheckAppID = "factory-fixture/change", fixtureDraftCheck, fixtureCheckAppID
+	approvedAt := observedTime.Add(-4 * time.Minute)
+	expiresAt := approvedAt.Add(2 * time.Minute)
+	target.Deadline = expiresAt
+	created := approvedAt.Add(time.Minute)
+	marker := contracts.SHA256([]byte("opaque fixture marker"))
+	intent := DraftIntent{SchemaVersion: contracts.Version, Target: target, AppBotID: 101, Marker: marker}
+	pin := contracts.SHA256([]byte("original draft approval"))
+	dedicated := RepairCodeCheck{AppID: 773, Name: "Reviewed minutes behavior", AnnotationTitle: "large integer rounding boundary"}
+	pr := strings.ReplaceAll(wirePR(), "fixture/change", target.HeadBranch)
+	draft := strings.TrimSuffix(pr, "}") + fmt.Sprintf(
+		`,"user":{"id":101,"type":"Bot"},"body":%q,"created_at":%q,"merge_commit_sha":%q}`,
+		"external prose\n<!-- factory-draft-intent: "+marker+" -->\n", created.Format(time.RFC3339), newSHA)
+	mergedCheck := strings.Replace(wireCheck(66, dedicated.AppID, "completed", "failure",
+		fmt.Sprintf("%q", observedTime.Add(-time.Second).Format(time.RFC3339)), pr),
+		`"head_sha":"`+headSHA+`"`, `"head_sha":"`+newSHA+`"`, 1)
+	mergedCheck = strings.ReplaceAll(mergedCheck, "review / build", dedicated.Name)
+	const checkPath = testRepo + "/commits/" + newSHA + "/check-runs"
+
+	for _, tc := range []struct {
+		name                                                                                    string
+		review, wantOK                                                                          bool
+		draftChange, checkChange, reviewChange                                                  string
+		corruptFinalDraft, moveBranch, replaceCheckDuringRead                                   bool
+		noPin, wrongApp, wrongCheck, wrongAssertion, noAnnotation, changedAnnotation, botReview bool
+	}{
+		{name: "generated merge check", wantOK: true},
+		{name: "current human change request", review: true, wantOK: true, noPin: true},
+		{name: "legacy signal has no reviewed code check", noPin: true},
+		{name: "GitHub Actions fixture signal cannot be pinned", wrongApp: true},
+		{name: "another check name is outside authority", wrongCheck: true},
+		{name: "ordinary failure without behavioral assertion", noAnnotation: true},
+		{name: "failure against another assertion", wrongAssertion: true},
+		{name: "assertion changed during read", changedAnnotation: true},
+		{name: "bot review isn't human", review: true, botReview: true},
+		{name: "setup failure is not code feedback", checkChange: "startup_failure"},
+		{name: "superseded check", checkChange: "success"},
+		{name: "check replaced during read", replaceCheckDuringRead: true},
+		{name: "App bot does not match", draftChange: `"user":{"id":102,"type":"Bot"}`},
+		{name: "publisher correlation removed", corruptFinalDraft: true},
+		{name: "head ref moved", moveBranch: true},
+		{name: "review dismissed", review: true, reviewChange: "DISMISSED"},
+		{name: "draft moved outside original publication approval", draftChange: `"created_at":"` + expiresAt.Add(time.Second).Format(time.RFC3339) + `"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var reads, mergeChecks, annotationReads, apiCalls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				apiCalls.Add(1)
+				if r.Method != "GET" || r.Header.Get("Authorization") != "" {
+					t.Errorf("unexpected external operation %s", r.Method)
+				}
+				switch r.URL.Path {
+				case testRepo:
+					fmt.Fprint(w, `{"id":9007199254740993,"full_name":"fixture/example"}`)
+				case testRepo + "/pulls/3":
+					readNumber := reads.Add(1)
+					reply := draft
+					switch {
+					case strings.HasPrefix(tc.draftChange, `"user"`):
+						reply = strings.Replace(reply, `"user":{"id":101,"type":"Bot"}`, tc.draftChange, 1)
+					case strings.HasPrefix(tc.draftChange, `"created_at"`):
+						reply = strings.Replace(reply, `"created_at":"`+created.Format(time.RFC3339)+`"`, tc.draftChange, 1)
+					case tc.corruptFinalDraft && readNumber == 2:
+						reply = strings.Replace(reply, marker, "different", 1)
+					}
+					fmt.Fprint(w, reply)
+				case testRepo + "/git/ref/heads/main":
+					fmt.Fprint(w, wireRef("main", baseSHA))
+				case testRepo + "/git/ref/heads/" + target.HeadBranch:
+					sha := headSHA
+					if tc.moveBranch {
+						sha = newSHA
+					}
+					fmt.Fprint(w, wireRef(target.HeadBranch, sha))
+				case testRepo + "/pulls/3/reviews":
+					state := "CHANGES_REQUESTED"
+					if tc.reviewChange != "" {
+						state = tc.reviewChange
+					}
+					reviewerType := "User"
+					if tc.botReview {
+						reviewerType = "Bot"
+					}
+					fmt.Fprintf(w, `[{"id":66,"state":%q,"commit_id":%q,"submitted_at":%q,"pull_request_url":%q,"user":{"id":73,"type":%q},"body":"external prose"}]`,
+						state, headSHA, observedTime.Add(-time.Second).Format(time.RFC3339), "http://"+r.Host+testRepo+"/pulls/3", reviewerType)
+				case testRepo + "/commits/" + headSHA + "/check-suites", testRepo + "/commits/" + newSHA + "/check-suites":
+					fmt.Fprint(w, `{"total_count":1}`)
+				case testRepo + "/commits/" + headSHA + "/check-runs":
+					fmt.Fprint(w, `{"total_count":0,"check_runs":[]}`)
+				case testRepo + "/check-runs/66/annotations":
+					annotationNumber := annotationReads.Add(1)
+					if tc.noAnnotation {
+						fmt.Fprint(w, `[]`)
+						return
+					}
+					title := dedicated.AnnotationTitle
+					if tc.wrongAssertion || (tc.changedAnnotation && annotationNumber == 2) {
+						title = "different failure"
+					}
+					fmt.Fprintf(w, `[{"path":"minutes.py","start_line":1,"end_line":1,"annotation_level":"failure","title":%q,"message":"external prose"}]`, title)
+				case checkPath:
+					checkNumber := mergeChecks.Add(1)
+					check := mergedCheck
+					if tc.checkChange != "" {
+						check = strings.Replace(check, `"failure"`, fmt.Sprintf("%q", tc.checkChange), 1)
+					}
+					if tc.replaceCheckDuringRead && checkNumber == 2 {
+						check = strings.Replace(check, `"id":66`, `"id":67`, 1)
+					}
+					fmt.Fprintf(w, `{"total_count":1,"check_runs":[%s]}`, check)
+				default:
+					t.Errorf("unexpected path %s", r.URL.Path)
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			kind := contracts.DraftRepairCheckFailure
+			if tc.review {
+				kind = contracts.DraftRepairChangesRequested
+			}
+			reviewed := dedicated
+			if tc.wrongApp {
+				reviewed.AppID = fixtureCheckAppID
+			}
+			if tc.wrongCheck {
+				reviewed.Name = "different check"
+			}
+			selected := &reviewed
+			if tc.noPin {
+				selected = nil
+			}
+			proof, err := observeRepairFeedback(t.Context(), e, intent, ids, kind, 66, pin, approvedAt, expiresAt, "minutes.py", selected, server.Client(), server.URL, func() time.Time { return observedTime })
+			if (tc.noPin && !tc.review || tc.wrongApp) && apiCalls.Load() != 0 {
+				t.Fatalf("repair with absent or forbidden pin performed %d GitHub reads", apiCalls.Load())
+			}
+			if !tc.wantOK {
+				if err == nil || proof != (contracts.DraftRepairFeedback{}) {
+					t.Fatalf("uncorroborated feedback authorized: %+v, %v", proof, err)
+				}
+				return
+			}
+			if err != nil || proof.PublicationSHA256 != pin || proof.EvidenceID != "66" || proof.HeadRevision != headSHA || proof.Kind != kind ||
+				!contracts.IsDigest(proof.EvidenceSHA256) {
+				t.Fatalf("exact feedback refused: %+v, %v", proof, err)
+			}
+		})
+	}
+}

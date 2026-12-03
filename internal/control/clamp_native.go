@@ -155,8 +155,12 @@ func (n clampNative) readPlan(ctx context.Context, call contracts.DeliveryCall, 
 	key, _ := contracts.Digest(ref)
 	filename := key + ".json"
 	var plan ClampNativePlan
+	limit := jsoninput.MaxBytes
+	if call.DraftRepair != nil {
+		limit = jsoninput.MaxDraftRepairBytes
+	}
 	for {
-		err := readPrivatePlan(n.plans, filename, &plan)
+		err := readPrivatePlan(n.plans, filename, &plan, limit)
 		if err == nil {
 			break
 		}
@@ -180,7 +184,8 @@ func (n clampNative) readPlan(ctx context.Context, call contracts.DeliveryCall, 
 	}
 	expectedStage, _ := contracts.Digest(stage)
 	actualStage, _ := contracts.Digest(call)
-	if call.Stage == contracts.DeliveryBuild && expectedStage != actualStage {
+	if !sameDraftRepair(stage.DraftRepair, call.DraftRepair) ||
+		(call.Stage == contracts.DeliveryBuild && expectedStage != actualStage) {
 		return plan, contracts.Reject(contracts.CodeConflict, "native plan differs from the scheduled build stage")
 	}
 	r := plan.Request
@@ -201,11 +206,18 @@ func (n clampNative) readPlan(ctx context.Context, call contracts.DeliveryCall, 
 			stage.File != n.task.File || stage.TaskSHA256 != digest {
 			return plan, contracts.Reject(contracts.CodeConflict, "native request differs from the enrolled public task")
 		}
-		if repair := r.PublicTask.Repair; repair != nil &&
-			(repair.CandidateRevision != stage.Candidate || repair.EvidenceSHA256 != stage.Predecessor || repair.Reason != stage.RepairReason) {
+		repair := r.PublicTask.Repair
+		if repair != nil && (repair.CandidateRevision != stage.Candidate || repair.EvidenceSHA256 != stage.Predecessor || repair.Reason != stage.RepairReason) {
 			return plan, contracts.Reject(contracts.CodeConflict, "native repair differs from the scheduled candidate and decision")
 		}
 		prompt, base = r.PublicTask.Prompt(), n.task.PreimageSHA256
+		if stage.DraftRepair != nil {
+			original := stage.DraftRepair.OriginalReview
+			if repair == nil || repair.Correction != stage.DraftRepair.Correction || repair.PriorSHA256 != original.BlobSHA256 {
+				return plan, contracts.Reject(contracts.CodeConflict, "native repair differs from the approved draft and correction")
+			}
+			base = original.BlobSHA256
+		}
 	}
 	if plan.PromptSHA256 != contracts.SHA256([]byte(prompt)) || plan.BaseSHA256 != base {
 		return plan, contracts.Reject(contracts.CodeConflict, "native plan differs from the exact task prompt and preimage")
@@ -213,7 +225,14 @@ func (n clampNative) readPlan(ctx context.Context, call contracts.DeliveryCall, 
 	return plan, nil
 }
 
-func readPrivatePlan(root, name string, out any) error {
+func sameDraftRepair(a, b *contracts.DraftRepair) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+func readPrivatePlan(root, name string, out any, limit int) error {
 	file, err := os.OpenFile(filepath.Join(root, name), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return err
@@ -227,9 +246,12 @@ func readPrivatePlan(root, name string, out any) error {
 	if !ok || owner.Uid != uint32(os.Geteuid()) || !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
 		return contracts.Reject(contracts.CodeInvalid, "native plan requires a private regular owner file")
 	}
-	data, err := io.ReadAll(io.LimitReader(file, jsoninput.MaxBytes+1))
+	data, err := io.ReadAll(io.LimitReader(file, int64(limit)+1))
 	if err != nil {
 		return err
+	}
+	if limit == jsoninput.MaxDraftRepairBytes {
+		return jsoninput.DecodeDraftRepair(data, out, func() bool { return true })
 	}
 	return jsoninput.Decode(data, out)
 }

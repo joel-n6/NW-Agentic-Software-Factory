@@ -45,7 +45,7 @@ func (c *Controller) DecideDelivery(ctx context.Context, enrollment contracts.En
 	if err := c.checkDeliveryDecisionMode(decision); err != nil {
 		return contracts.DeliveryDecision{}, err
 	}
-	a, err := c.Status(ctx, enrollment, manifest)
+	a, err := c.OperatorStatus(ctx, enrollment, manifest, decision.Run.RunID)
 	if err != nil {
 		return contracts.DeliveryDecision{}, err
 	}
@@ -98,7 +98,7 @@ func (c *Controller) classifyDeliveryUpdateError(ctx context.Context, r contract
 	}
 	var completed contracts.DeliveryResult
 	input := contracts.FixtureInput{Enrollment: c.enrollment, Manifest: m, RequestDigest: a.RequestDigest,
-		InstallationID: c.installationID(), Admission: &parent}
+		InstallationID: c.installationID(), Admission: &parent, DraftRepair: a.DraftRepair}
 	if err := converter.GetDefaultDataConverter().FromPayloads(result, &completed); err != nil || completed.Evidence == nil ||
 		completed.Evidence.Size <= 0 || !contracts.IsDigest(completed.Evidence.SHA256) ||
 		completed.Progress.State != "SUCCEEDED" || completed.Progress.Validate(input, a.Run) != nil {
@@ -144,12 +144,15 @@ func (c *Controller) signalDelivery(ctx context.Context, enrollment contracts.En
 	if !manifest.DeliverCandidate || action != contracts.DeliveryCancel && action != contracts.DeliveryReconcile {
 		return contracts.Admission{}, contracts.Reject(contracts.CodeInvalid, "invalid delivery control action")
 	}
-	a, err := c.Status(ctx, enrollment, manifest)
+	status := func() (contracts.Admission, error) {
+		if runID != "" {
+			return c.OperatorStatus(ctx, enrollment, manifest, runID)
+		}
+		return c.Status(ctx, enrollment, manifest)
+	}
+	a, err := status()
 	if err != nil {
 		return a, err
-	}
-	if runID != "" && runID != a.Run.RunID {
-		return a, contracts.Reject(contracts.CodeConflict, "delivery control differs from the expected child")
 	}
 	switch a.State {
 	case "SUCCEEDED", "FAILED", "STOPPED":
@@ -162,5 +165,5 @@ func (c *Controller) signalDelivery(ctx context.Context, enrollment contracts.En
 		contracts.DeliveryControl{RequestSHA256: a.RequestDigest, Action: action}); err != nil {
 		return a, lineageError(err)
 	}
-	return c.Status(ctx, enrollment, manifest)
+	return status()
 }

@@ -347,7 +347,11 @@ func observeDraft(ctx context.Context, e contracts.Enrollment, t Target, client 
 }
 
 func readDraftChecks(ctx context.Context, requests *probe, repoPath string, t Target) ([]checkRun, int, string, string) {
-	commitPath := repoPath + "/commits/" + t.HeadSHA
+	return readChecksAt(ctx, requests, repoPath, t, t.HeadSHA)
+}
+
+func readChecksAt(ctx context.Context, requests *probe, repoPath string, t Target, sha string) ([]checkRun, int, string, string) {
+	commitPath := repoPath + "/commits/" + sha
 	var suites struct {
 		Total *int `json:"total_count"`
 	}
@@ -412,7 +416,11 @@ func readChecks(ctx context.Context, p *probe, commitPath string, target Target)
 }
 
 func evaluateCheck(t Target, r checkRun, now time.Time) (*Check, string, string) {
-	if r.HeadSHA != t.HeadSHA {
+	return evaluateCheckAt(t, r, t.HeadSHA, now)
+}
+
+func evaluateCheckAt(t Target, r checkRun, expectedSHA string, now time.Time) (*Check, string, string) {
+	if r.HeadSHA != expectedSHA {
 		return nil, "unconfirmed", "check_head_not_exact"
 	}
 	associations := 0
