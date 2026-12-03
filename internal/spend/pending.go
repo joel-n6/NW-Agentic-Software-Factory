@@ -26,13 +26,14 @@ const ReviewWindow = 1200 * time.Millisecond
 // PendingEnrollment is the trusted launch and budget configuration. Request
 // fingerprint fields in Terms are unset until the owner reviews one callback.
 type PendingEnrollment struct {
-	HostRouteSHA256 string                 `json:"host_route_sha256"`
-	Worker          worker.DispatchBinding `json:"worker"`
-	Terms           Grant                  `json:"terms"`
-	Quote           *ReviewedQuote         `json:"reviewed_quote,omitempty"`
-	ReviewedFiles   *ReviewedRouteFiles    `json:"reviewed_files,omitempty"`
-	PublicTask      *PublicTaskProjection  `json:"public_task_projection,omitempty"`
-	PreviewOnly     bool                   `json:"preview_only,omitempty"`
+	HostRouteSHA256  string                 `json:"host_route_sha256"`
+	Worker           worker.DispatchBinding `json:"worker"`
+	Terms            Grant                  `json:"terms"`
+	Quote            *ReviewedQuote         `json:"reviewed_quote,omitempty"`
+	ReviewedFiles    *ReviewedRouteFiles    `json:"reviewed_files,omitempty"`
+	PublicTask       *PublicTaskProjection  `json:"public_task_projection,omitempty"`
+	PreviewOnly      bool                   `json:"preview_only,omitempty"`
+	FundedPublicTask *FundedPublicTask      `json:"funded_public_task,omitempty"`
 }
 
 func LoadPendingEnrollment(path string) (PendingEnrollment, error) {
@@ -50,17 +51,27 @@ func (e PendingEnrollment) validate() error {
 	if err := e.Worker.Validate(); err != nil {
 		return err
 	}
-	if e.Quote != nil && e.PreviewOnly != (e.PublicTask != nil) {
+	if e.FundedPublicTask != nil && (e.PublicTask != nil || e.PreviewOnly) {
+		return errors.New("funded public task cannot select preview or synthetic authority")
+	}
+	if e.FundedPublicTask == nil && e.Quote != nil && e.PreviewOnly != (e.PublicTask != nil) {
 		return errors.New("select preview for a reviewed public task quote or dispatch for a reviewed clamp quote")
 	}
 	if (e.Quote == nil) != (e.ReviewedFiles == nil) {
 		return errors.New("reviewed quote requires sealed route and TLS policy files")
 	}
-	if task := e.PublicTask; task != nil && ((e.PreviewOnly && e.Quote == nil) ||
+	if task := e.PublicTask; task != nil && ((e.PreviewOnly && e.Quote == nil) || task.Binding.FundedPublicTask ||
 		!contracts.ValidPublicTaskModel(task.Binding.Model) || e.Terms.Model != task.Binding.EffectiveModel() ||
 		!contracts.IsDigest(task.Binding.TaskSHA256) || !contracts.IsDigest(task.Binding.PromptSHA256) ||
 		!contracts.IsDigest(task.RequestSHA256)) {
 		return errors.New("public task requires an exact enrolled task and prompt projection")
+	}
+	model := contracts.CodexSmokeModel
+	if e.FundedPublicTask != nil {
+		if err := e.FundedPublicTask.matches(e.Quote, e.Terms); err != nil {
+			return err
+		}
+		model = contracts.PublicTaskLunaModel
 	}
 	if q := e.Quote; q != nil {
 		if task := e.PublicTask; task != nil {
@@ -68,7 +79,7 @@ func (e PendingEnrollment) validate() error {
 				return err
 			}
 		}
-		amount, err := q.worstCase()
+		amount, err := q.worstCaseFor(model)
 		digest, hashErr := contracts.Digest(*q)
 		if err != nil || hashErr != nil || q.HostRouteSHA256 != e.HostRouteSHA256 || q.Model != e.Terms.Model ||
 			q.ExpiresAt.Before(e.Terms.ExpiresAt) || digest != e.Terms.PricingBasisSHA256 || amount != e.Terms.WorstCaseMicroUSD ||
@@ -117,23 +128,28 @@ func (e PendingEnrollment) quotePreview() *QuotePreview {
 
 type pendingFence struct {
 	// Older fences still consume capacity and have no dispatch attribution.
-	CallbackID       string    `json:"callback_id,omitempty"`
-	EnrollmentSHA256 string    `json:"enrollment_sha256,omitempty"`
-	LaunchSHA256     string    `json:"launch_sha256"`
-	CredentialSHA256 string    `json:"credential_sha256"`
-	ReviewSHA256     string    `json:"review_sha256"`
-	ExpiresAt        time.Time `json:"expires_at"`
+	CallbackID           string    `json:"callback_id,omitempty"`
+	EnrollmentSHA256     string    `json:"enrollment_sha256,omitempty"`
+	ChildDirectorySHA256 string    `json:"child_directory_sha256,omitempty"`
+	LaunchSHA256         string    `json:"launch_sha256"`
+	CredentialSHA256     string    `json:"credential_sha256"`
+	ReviewSHA256         string    `json:"review_sha256"`
+	ExpiresAt            time.Time `json:"expires_at"`
 }
 
 func (f pendingFence) valid() bool {
 	return ((f.CallbackID == "" && f.EnrollmentSHA256 == "") ||
 		(contracts.IsDigest(f.CallbackID) && contracts.IsDigest(f.EnrollmentSHA256))) &&
+		(f.ChildDirectorySHA256 == "" || contracts.IsDigest(f.ChildDirectorySHA256)) &&
 		contracts.IsDigest(f.LaunchSHA256) && contracts.IsDigest(f.CredentialSHA256) &&
 		contracts.IsDigest(f.ReviewSHA256) && !f.ExpiresAt.IsZero() && f.ExpiresAt.Location() == time.UTC
 }
 
 func (f pendingFence) record(ctx context.Context, path string, pool Pool) error {
 	return withLedger(ctx, path, pool, func(root *os.Root, current ledger, _ int64) error {
+		if !f.matchesDirectory(root) {
+			return ErrUnavailable
+		}
 		for _, old := range current.Reservations {
 			if old.LaunchSHA256 == f.LaunchSHA256 || old.CredentialSHA256 == f.CredentialSHA256 {
 				return ErrConsumed
@@ -155,6 +171,14 @@ func (f pendingFence) record(ctx context.Context, path string, pool Pool) error 
 	})
 }
 
+func (f pendingFence) matchesDirectory(root *os.Root) bool {
+	if f.ChildDirectorySHA256 == "" {
+		return true
+	}
+	digest, err := fundingDirectory(root)
+	return err == nil && digest == f.ChildDirectorySHA256
+}
+
 // ReservedDispatch reads the callback identity only when the exact enrollment
 // has both an admission fence and a durable reservation. It never releases funds.
 func ReservedDispatch(ctx context.Context, path string, enrollment PendingEnrollment) (string, error) {
@@ -173,13 +197,14 @@ func ReservedDispatch(ctx context.Context, path string, enrollment PendingEnroll
 	var dispatch string
 	ctx, cancel := context.WithTimeout(ctx, reservationTimeout)
 	defer cancel()
-	err = withLedger(ctx, path, terms.Pool, func(_ *os.Root, current ledger, _ int64) error {
+	err = withLedger(ctx, path, terms.Pool, func(root *os.Root, current ledger, _ int64) error {
 		reserved := slices.ContainsFunc(current.Reservations, func(r reservation) bool {
 			return r.LaunchSHA256 == launch && r.CredentialSHA256 == terms.CredentialSHA256 && r.AmountMicroUSD == terms.WorstCaseMicroUSD
 		})
 		if reserved {
 			for _, f := range current.Pending {
-				if f.EnrollmentSHA256 == pin && f.LaunchSHA256 == launch && f.CredentialSHA256 == terms.CredentialSHA256 {
+				if f.EnrollmentSHA256 == pin && f.LaunchSHA256 == launch && f.CredentialSHA256 == terms.CredentialSHA256 &&
+					f.matchesDirectory(root) {
 					dispatch = f.CallbackID
 					return nil
 				}
@@ -210,11 +235,33 @@ type PendingAuthorizer struct {
 	enrollment    PendingEnrollment
 	profileSHA256 string
 	window        time.Duration
+	funding       *FundingAuthority
 	mu            sync.Mutex
 	current       *pendingReview
 }
 
 func NewPendingAuthorizer(ctx context.Context, path string, enrollment PendingEnrollment, profileSHA256 string, window time.Duration) (*PendingAuthorizer, error) {
+	if enrollment.FundedPublicTask != nil {
+		return nil, errors.New("funded public task requires its verified parent allocation")
+	}
+	return newPendingAuthorizer(ctx, path, enrollment, profileSHA256, window, nil)
+}
+
+// NewFundedPendingAuthorizer requires an independently verifiable parent
+// allocation and the authorized worker-profile digest selected by the host.
+func NewFundedPendingAuthorizer(ctx context.Context, path string, enrollment PendingEnrollment, profileSHA256 string, window time.Duration, funding FundingAuthority) (*PendingAuthorizer, error) {
+	receipt, err := VerifyTaskFunding(ctx, funding.State, funding.Pool, path, enrollment,
+		funding.Receipt.ReleaseSHA256, funding.Receipt.EnrollmentSHA256)
+	if err != nil {
+		return nil, err
+	}
+	if receipt != funding.Receipt {
+		return nil, errors.New("funded authorizer receipt differs from the exact parent allocation")
+	}
+	return newPendingAuthorizer(ctx, path, enrollment, profileSHA256, window, &funding)
+}
+
+func newPendingAuthorizer(ctx context.Context, path string, enrollment PendingEnrollment, profileSHA256 string, window time.Duration, funding *FundingAuthority) (*PendingAuthorizer, error) {
 	if err := enrollment.validate(); err != nil {
 		return nil, err
 	}
@@ -229,10 +276,10 @@ func NewPendingAuthorizer(ctx context.Context, path string, enrollment PendingEn
 	}
 	ctx, stop := context.WithTimeout(ctx, reservationTimeout)
 	defer stop()
-	if err := withLedger(ctx, path, enrollment.Terms.Pool, func(*os.Root, ledger, int64) error { return nil }); err != nil {
+	if err := enrollment.checkPool(ctx, path); err != nil {
 		return nil, err
 	}
-	return &PendingAuthorizer{path: path, enrollment: enrollment, profileSHA256: profileSHA256, window: window}, nil
+	return &PendingAuthorizer{path: path, enrollment: enrollment, profileSHA256: profileSHA256, window: window, funding: funding}, nil
 }
 
 func (a *PendingAuthorizer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -317,6 +364,9 @@ func (a *PendingAuthorizer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		ReviewSHA256: reviewDigest, ExpiresAt: request.ExpiresAt,
 		CallbackID: request.CallbackID, EnrollmentSHA256: enrollmentDigest,
 	}
+	if a.funding != nil {
+		fence.ChildDirectorySHA256 = a.funding.Receipt.ChildDirectorySHA256
+	}
 	if err := a.withWorker(ctx, func() error { return fence.record(ctx, a.path, grant.Pool) }); err != nil {
 		writeDecision(w, ctx, err, "")
 		return
@@ -350,6 +400,11 @@ func (a *PendingAuthorizer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if !a.enrollment.quoteCurrent() {
 				return ErrUnavailable
 			}
+			if a.funding != nil {
+				if err := a.funding.claim(ctx, a.path, a.enrollment, request.CallbackID); err != nil {
+					return err
+				}
+			}
 			return grant.reserve(ctx, a.path, time.Now, launchDigest, grantDigest, &fence)
 		})
 	}
@@ -357,7 +412,7 @@ func (a *PendingAuthorizer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (e PendingEnrollment) matchesProjection(body []byte) bool {
-	if task := e.PublicTask; task != nil {
+	if task := e.taskProjection(); task != nil {
 		projected, err := projectedRequestDigestFor(body, e.Terms.Model, task.Binding.PromptSHA256, true)
 		return err == nil && projected == task.RequestSHA256 && e.quoteCurrent()
 	}
@@ -376,8 +431,8 @@ func (e PendingEnrollment) quoteCurrent() bool {
 func (a *PendingAuthorizer) withWorker(ctx context.Context, admit func() error) error {
 	terms := a.enrollment.Terms
 	var task *contracts.PublicTaskBinding
-	if a.enrollment.PublicTask != nil {
-		task = &a.enrollment.PublicTask.Binding
+	if projection := a.enrollment.taskProjection(); projection != nil {
+		task = &projection.Binding
 	}
 	err := a.enrollment.Worker.WithProjectedDispatch(ctx, terms.Launch, a.profileSHA256, terms.ExpiresAt, task, admit)
 	var failure *contracts.Error
@@ -388,6 +443,13 @@ func (a *PendingAuthorizer) withWorker(ctx context.Context, admit func() error) 
 		return ErrUnavailable
 	}
 	return err
+}
+
+func (e PendingEnrollment) taskProjection() *PublicTaskProjection {
+	if e.FundedPublicTask != nil {
+		return &e.FundedPublicTask.Projection
+	}
+	return e.PublicTask
 }
 
 // quoteRequest snapshots the exact pending callback after file verification

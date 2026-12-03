@@ -111,6 +111,14 @@ Builder and reviewer can use the same qualified provider in distinct sessions. I
 
 Every run records requested and actual model/harness, and missing usage as unknown. The single-host core enforces project/host capacity with idempotent durable reservations, deadlines, output bounds and retry/repair limits. A restart cannot reset occupied slots; an unconfirmed stop retains its reservation until safe reconciliation. F20 later adds shared project/provider quota workflows across hosts, with fixed-order acquisition keyed by launch and conservative reconciliation while execution or consumption is unknown. A provider cost estimate is not a hard spend cap; report the supported limit and require an explicit policy for unknown usage.
 
+The optional funded public-task profile reuses the local spend ledger for a
+single host's aggregate budget. The operator selects the task and price basis,
+and the parent ledger records one callback for that allocation. An initial
+build that fails verification ends the funded run. The current installed
+exercise uses a synthetic upstream. [Funding decision](adr/0015-fund-one-public-task.md)
+and [operator runbook](model-gateway-fixture.md#fund-one-operator-selected-luna-task).
+
+
 From the first fixture, record run, task, step and attempt IDs, transitions, deadlines, output stream references, errors and evidence checksums. The run record carries references to bounded evidence rather than storing transcripts and repository contents directly in Temporal history. Use local content-addressed artifacts for a single worker and shared content-addressed storage for remote workers. Verify artifacts before accepting a terminal receipt that depends on them. If required artifacts are lost, record that outcome and allow a safe rerun only after stop and effect reconciliation. Pin hashes and retention classes and retain enough redacted evidence to reconstruct what happened. Beads/Dolt, Temporal/PostgreSQL, Backstage’s catalog persistence, and MLflow’s experiment store hold distinct records. Sharing a managed database service is an operational option with separate databases and credentials; no component queries another tool’s internal schema. Add an auxiliary database only for a measured indexing or read-model problem, with rebuildable projections and no duplicate authority. The first real delivery experiment compares a small public task set with a manually operated single agent using JSON/CSV artifacts: accepted results, rework, elapsed time, operator minutes, failures and observed or unknown cost. Add OpenTelemetry for a named diagnosis need, MLflow for a measured experiment-record problem, Promptfoo for repeated prompt/tool-policy regressions, or Harbor for reproducible task environments. These are separate opt-in tools, not a required bundle. Start with tests against a fixture, and keep provider data and secrets out of public research artifacts.
 
 ## Operator journey and feedback

@@ -36,7 +36,11 @@ type ReviewedQuote struct {
 }
 
 func (q ReviewedQuote) worstCase() (int64, error) {
-	if q.SchemaVersion != version || q.Model != contracts.CodexSmokeModel || q.Dispatches != 1 ||
+	return q.worstCaseFor(contracts.CodexSmokeModel)
+}
+
+func (q ReviewedQuote) worstCaseFor(model string) (int64, error) {
+	if q.SchemaVersion != version || q.Model != model || q.Dispatches != 1 ||
 		q.MaxInputTokens < 1 || q.MaxOutputTokens != contracts.ReviewedOutputTokenLimit || q.InputMicroUSDPerMillion < 1 ||
 		q.CacheWriteMicroUSDPerMillion < 1 || q.OutputMicroUSDPerMillion < 1 || q.ExpiresAt.IsZero() || q.ExpiresAt.Location() != time.UTC ||
 		!contracts.IsDigest(q.HostRouteSHA256) || !contracts.IsDigest(q.TLSPeerPolicySHA256) ||
@@ -84,12 +88,22 @@ func matchesSealedFile(path, digest string) bool {
 		return false
 	}
 	defer f.Close()
+	raw, err := readSealedFile(f)
+	return err == nil && contracts.SHA256(raw) == digest
+}
+
+func readSealedFile(f *os.File) ([]byte, error) {
 	info, err := f.Stat()
 	if err != nil || !privateFile(info) || info.Mode().Perm() != 0o400 || info.Size() < 1 || info.Size() > maxRequest {
-		return false
+		return nil, errors.New("reviewed input requires a sealed owner file with bounded contents")
 	}
 	raw, err := io.ReadAll(io.LimitReader(f, maxRequest+1))
-	return err == nil && len(raw) == int(info.Size()) && contracts.SHA256(raw) == digest
+	after, statErr := f.Stat()
+	if err != nil || statErr != nil || len(raw) != int(info.Size()) || after.Size() != info.Size() ||
+		after.Mode() != info.Mode() || !after.ModTime().Equal(info.ModTime()) {
+		return nil, errors.New("reviewed input changed during measurement")
+	}
+	return raw, nil
 }
 
 // PublicTaskProjection binds the authorized launch to the exact text-only

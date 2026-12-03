@@ -47,6 +47,9 @@ func (p Pool) valid() bool {
 }
 
 type reservation struct {
+	// Parent task allocations record the single approved callback before
+	// the child can emit a permit; other reservation kinds omit this field.
+	FundedCallbackID string    `json:"funded_callback_id,omitempty"`
 	LaunchSHA256     string    `json:"launch_sha256"`
 	CredentialSHA256 string    `json:"credential_sha256"`
 	GrantSHA256      string    `json:"grant_sha256"`
@@ -128,7 +131,7 @@ func withLedger(ctx context.Context, path string, pool Pool, operation func(*os.
 	left := pool.LimitMicroUSD
 	seenLaunches, seenCredentials := map[string]bool{}, map[string]bool{}
 	for _, old := range current.Reservations {
-		if !contracts.IsDigest(old.LaunchSHA256) || !contracts.IsDigest(old.CredentialSHA256) || !contracts.IsDigest(old.GrantSHA256) ||
+		if (old.FundedCallbackID != "" && !contracts.IsDigest(old.FundedCallbackID)) || !contracts.IsDigest(old.LaunchSHA256) || !contracts.IsDigest(old.CredentialSHA256) || !contracts.IsDigest(old.GrantSHA256) ||
 			old.ReservedAt.Location() != time.UTC || old.ReservedAt.IsZero() ||
 			old.AmountMicroUSD <= 0 || old.AmountMicroUSD > left || seenLaunches[old.LaunchSHA256] || seenCredentials[old.CredentialSHA256] {
 			return ErrUnavailable
@@ -155,6 +158,9 @@ func (g Grant) reserve(ctx context.Context, path string, now func() time.Time, l
 		expiresAt = pending.ExpiresAt
 	}
 	return withLedger(ctx, path, g.Pool, func(root *os.Root, current ledger, left int64) error {
+		if pending != nil && !pending.matchesDirectory(root) {
+			return ErrUnavailable
+		}
 		observed := now().UTC()
 		if observed.Before(g.NotBefore) || !observed.Before(expiresAt) {
 			return ErrUnavailable
@@ -177,15 +183,11 @@ func (g Grant) reserve(ctx context.Context, path string, now func() time.Time, l
 		if pending != nil && !found {
 			return ErrUnavailable
 		}
-		if g.WorstCaseMicroUSD > left || len(current.Reservations) == maxReservations {
-			return ErrExhausted
-		}
-		current.Reservations = append(current.Reservations, reservation{
+		if err := appendReservation(root, current, left, reservation{
 			LaunchSHA256: launchDigest, CredentialSHA256: g.CredentialSHA256, GrantSHA256: grantDigest,
 			AmountMicroUSD: g.WorstCaseMicroUSD, ReservedAt: observed,
-		})
-		if err := publish(root, current, false); err != nil {
-			return ErrUnavailable
+		}); err != nil {
+			return err
 		}
 		// The lock wait or durable write may outlast either deadline.
 		// Keep the reservation and withhold permission when the window closes.
@@ -194,6 +196,17 @@ func (g Grant) reserve(ctx context.Context, path string, now func() time.Time, l
 		}
 		return nil
 	})
+}
+
+func appendReservation(root *os.Root, current ledger, left int64, row reservation) error {
+	if row.AmountMicroUSD > left || len(current.Reservations) == maxReservations {
+		return ErrExhausted
+	}
+	current.Reservations = append(current.Reservations, row)
+	if err := publish(root, current, false); err != nil {
+		return ErrUnavailable
+	}
+	return nil
 }
 
 func publish(root *os.Root, current ledger, initialize bool) error {

@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -34,22 +35,54 @@ func main() {
 
 func run(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: factory-spend-authz <init|serve|serve-pending|reserved-dispatch|public-task-projection> [options]")
+		return errors.New("usage: factory-spend-authz <init|serve|serve-pending|reserved-dispatch|public-task-projection|prepare-funded-enrollment|validate-funded-enrollment|fund-task|verify-task-funding> [options]")
 	}
 	action := args[0]
 	fs := flag.NewFlagSet(action, flag.ContinueOnError)
 	state := fs.String("state", "", "Existing operator-owned private pool directory")
 	switch action {
-	case "public-task-projection":
-		input := fs.String("input", "", "Reviewed public task and exact preimage JSON")
-		format := fs.String("format", "proof", "Output proof with a trailing newline, or exact generation or input-tokens JSON bytes without a newline")
+	case "fund-task", "verify-task-funding":
+		return taskFundingCommand(ctx, action, fs, state, args[1:])
+	case "prepare-funded-enrollment":
+		releaseDir := fs.String("release-dir", "", "Canonical private directory with the prepared funded release files")
+		workerState := fs.String("worker-state", "", "Private worker journal for the reviewed launch")
+		childPool := fs.String("child-pool", "", "Already initialized exact one-dispatch child pool descriptor JSON")
+		credentialSHA := fs.String("credential-sha256", "", "SHA-256 of the local launch bearer used for authorizer callbacks")
 		fs.SetOutput(io.Discard)
-		if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 || *input == "" || *state != "" {
+		if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 || *state != "" ||
+			*releaseDir == "" || *workerState == "" || *childPool == "" || !contracts.IsDigest(*credentialSHA) {
 			if errors.Is(err, flag.ErrHelp) {
 				fs.SetOutput(os.Stderr)
 				fs.Usage()
 			}
-			return errors.New("supply only the reviewed public task input")
+			return errors.New("supply the prepared release, private worker journal, child pool and callback credential digest")
+		}
+		var pool spend.Pool
+		if err := jsoninput.Load(*childPool, &pool); err != nil {
+			return err
+		}
+		enrollment, err := spend.PrepareFundedEnrollment(*releaseDir, *workerState, pool, *credentialSHA, lima.FundedPublicTaskNativeProfileSHA256())
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(enrollment)
+	case "public-task-projection":
+		input := fs.String("input", "", "Reviewed public task and exact preimage JSON")
+		request := fs.String("request", "", "Exact initial funded public-task worker request JSON")
+		format := fs.String("format", "proof", "Output proof with a trailing newline, or exact generation or input-tokens JSON bytes without a newline")
+		fs.SetOutput(io.Discard)
+		if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 || (*input == "") == (*request == "") || *state != "" {
+			if errors.Is(err, flag.ErrHelp) {
+				fs.SetOutput(os.Stderr)
+				fs.Usage()
+			}
+			return errors.New("supply only the reviewed public task input or the funded worker request")
+		}
+		if *request != "" {
+			if *format != "proof" {
+				return errors.New("a funded worker request supports only the proof output")
+			}
+			return writeFundedRequestProof(*request, os.Stdout)
 		}
 		if *format != "proof" && *format != "generation" && *format != "input-tokens" {
 			return errors.New("public task projection format must be proof, generation, or input-tokens")
@@ -76,6 +109,21 @@ func run(ctx context.Context, args []string) error {
 		// These bytes are the body to hash or pass to curl --data-binary.
 		_, err = os.Stdout.Write(body)
 		return err
+	case "validate-funded-enrollment":
+		config := fs.String("enrollment", "", "Exact independently reviewed funded public-task spend enrollment")
+		if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 || *state == "" || *config == "" {
+			return errors.New("supply the funded public-task enrollment and child pool state")
+		}
+		enrollment, err := spend.LoadPendingEnrollment(*config)
+		if err != nil {
+			return err
+		}
+		if err := spend.CheckFundedActivation(ctx, *state, enrollment); err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(struct {
+			ReservedMicroUSD int64 `json:"reserved_micro_usd"`
+		}{enrollment.Terms.WorstCaseMicroUSD})
 	case "init":
 		ceiling := fs.Int64("limit-micro-usd", 0, "Reviewed hard ceiling in integer micro-USD")
 		if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 || *state == "" {
@@ -124,19 +172,53 @@ func run(ctx context.Context, args []string) error {
 		reviewed := fs.Bool("reviewed-gateway", false, "Require the separately priced provider route and worker profile")
 		preview := fs.Bool("preview-reviewed-gateway", false, "Expose one owner-only request preview and deny every permit")
 		publicTask := fs.Bool("public-task-gateway", false, "Require the enrolled public-file task projection and worker profile")
+		funded := fs.Bool("funded-public-task-gateway", false, "Require the separately funded one-shot Luna public-file task")
+		parentState := fs.String("parent-state", "", "Private installation spend pool directory")
+		parentPool := fs.String("parent-pool", "", "Pinned parent pool descriptor")
+		parentPoolSHA := fs.String("parent-pool-sha256", "", "SHA-256 of the parent pool descriptor")
+		releaseSHA := fs.String("release-sha256", "", "SHA-256 of the approved transport release")
+		enrollmentSHA := fs.String("enrollment-sha256", "", "SHA-256 of the approved spend enrollment")
+		parentReceipt := fs.String("parent-receipt", "", "Private parent reservation receipt")
+		parentReceiptSHA := fs.String("parent-receipt-sha256", "", "SHA-256 of the parent reservation receipt")
 		if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 || *state == "" || *config == "" || *reviewDir == "" {
 			return errors.New("supply the private state, enrollment, and review directory")
 		}
-		enrollment, err := spend.LoadPendingEnrollment(*config)
+		var enrollment spend.PendingEnrollment
+		var funding spend.FundingAuthority
+		var err error
+		if *funded {
+			enrollment, funding, err = verifyFundingForServe(ctx, *parentState, *state, *parentPool, *parentPoolSHA, *releaseSHA,
+				*config, *enrollmentSHA, *parentReceipt, *parentReceiptSHA)
+		} else {
+			fundingFlags := false
+			fs.Visit(func(f *flag.Flag) {
+				fundingFlags = fundingFlags || strings.HasPrefix(f.Name, "parent-") ||
+					f.Name == "release-sha256" || f.Name == "enrollment-sha256"
+			})
+			if fundingFlags {
+				return errors.New("parent funding flags require the funded public-task mode")
+			}
+			enrollment, err = spend.LoadPendingEnrollment(*config)
+		}
 		if err != nil {
 			return err
 		}
 		// Select the host gateway recipe independently of the operator's exact
 		// worker hash. The in-guest responder uses a different native profile.
-		paidClamp := enrollment.Quote != nil && !enrollment.PreviewOnly
+		paidClamp := enrollment.Quote != nil && !enrollment.PreviewOnly && enrollment.FundedPublicTask == nil
 		if *preview != enrollment.PreviewOnly || *reviewed != paidClamp ||
-			*publicTask != (enrollment.PublicTask != nil) || (*publicTask && *reviewed) {
+			*publicTask != (enrollment.PublicTask != nil) || *funded != (enrollment.FundedPublicTask != nil) {
 			return errors.New("gateway mode must match its reviewed enrollment")
+		}
+		if *funded {
+			if err := spend.CheckFundedActivation(ctx, *state, enrollment); err != nil {
+				return err
+			}
+			handler, err := spend.NewFundedPendingAuthorizer(ctx, *state, enrollment, lima.FundedPublicTaskNativeProfileSHA256(), spend.ReviewWindow, funding)
+			if err != nil {
+				return err
+			}
+			return serve(ctx, *address, handler, *reviewDir, handler.ReviewHandler())
 		}
 		profile := lima.NativeProfileFor(true)
 		if *publicTask {
@@ -152,6 +234,20 @@ func run(ctx context.Context, args []string) error {
 	default:
 		return errors.New("unknown spend authorization command")
 	}
+}
+
+// writeFundedRequestProof independently reconstructs the semantic projection
+// from the selected launch instead of accepting a caller-supplied prompt hash.
+func writeFundedRequestProof(path string, out io.Writer) error {
+	var launch contracts.LaunchRequest
+	if err := jsoninput.Load(path, &launch); err != nil {
+		return err
+	}
+	proof, err := spend.ReviewFundedRequest(launch, lima.FundedPublicTaskNativeProfileSHA256())
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(out).Encode(proof)
 }
 
 func serve(ctx context.Context, address string, handler http.Handler, reviewDir string, reviewHandler http.Handler) error {

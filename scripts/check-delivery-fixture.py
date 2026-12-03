@@ -24,20 +24,28 @@ PUBLIC_BASE = "import sys\n\nminutes = int(sys.stdin.read())\nprint(minutes // 6
 PUBLIC_INSTRUCTIONS = ("Report whole hours rounded up for nonnegative minutes. "
                        "Read one nonnegative decimal integer from stdin and print the whole hours on one line.")
 CLAMP_BASE = "def clamp_percent(value):\n    return value\n"
+FUNDED_FILE = "signed_magnitude.py"
+FUNDED_BASE = "import sys\n\nvalue = int(sys.stdin.read())\nprint(value)\n"
+FUNDED_PROPOSAL = "import sys\n\nvalue = int(sys.stdin.read())\nprint(abs(value))\n"
+FUNDED_INSTRUCTIONS = "Read one signed decimal integer from stdin and print its magnitude on one line."
 
 
-def public_check_definition():
+def public_check_definition(*, funded=False):
     # This definition stays with the independent verifier on the host.
-    cases = [(0, 0), (1, 1), (59, 1), (60, 1), (61, 2), (119, 2), (120, 2), (121, 3)]
-    return {"schema_version": 1, "file": PUBLIC_FILE,
-            "cases": [{"args": [], "stdin": f"{minutes}\n", "expected_stdout": f"{hours}\n", "expected_exit": 0}
-                      for minutes, hours in cases]}
+    cases = ([(-125, 125), (-1, 1), (0, 0), (1, 1), (125, 125)] if funded else
+             [(0, 0), (1, 1), (59, 1), (60, 1), (61, 2), (119, 2), (120, 2), (121, 3)])
+    return {"schema_version": 1, "file": FUNDED_FILE if funded else PUBLIC_FILE,
+            "cases": [{"args": [], "stdin": f"{value}\n", "expected_stdout": f"{expected}\n", "expected_exit": 0}
+                      for value, expected in cases]}
 
 
-def public_task_input():
-    task = {"schema_version": 1, "file": PUBLIC_FILE, "preimage_sha256": digest(PUBLIC_BASE.encode()),
-            "instructions": PUBLIC_INSTRUCTIONS, "check_sha256": digest(canonical(public_check_definition()))}
-    return {"task": task, "preimage": PUBLIC_BASE}
+def public_task_input(*, funded=False):
+    preimage = FUNDED_BASE if funded else PUBLIC_BASE
+    task = {"schema_version": 1, "file": FUNDED_FILE if funded else PUBLIC_FILE,
+            "preimage_sha256": digest(preimage.encode()),
+            "instructions": FUNDED_INSTRUCTIONS if funded else PUBLIC_INSTRUCTIONS,
+            "check_sha256": digest(canonical(public_check_definition(funded=funded)))}
+    return {"task": task, "preimage": preimage}
 
 
 class DeliveryFixture:
@@ -53,9 +61,10 @@ class DeliveryFixture:
         self.notes = {}
         self.clarification = None
         self.statuses = []
-        self.public_task = public_task_input() if public_task else None
-        self.file = PUBLIC_FILE if public_task else "percent.py"
-        self.baseline = PUBLIC_BASE if public_task else CLAMP_BASE
+        self.funded = bool(cfg.get("funded_public_task_gateway"))
+        self.public_task = public_task_input(funded=self.funded) if public_task else None
+        self.file = self.public_task["task"]["file"] if self.public_task else "percent.py"
+        self.baseline = self.public_task["preimage"] if self.public_task else CLAMP_BASE
         self.repair_note = ("Synthetic repair review: the initial CLI output disagreed with the expected hours."
                             if public_task else
                             "Synthetic repair review: the initial percent.py result returned 99 for an input above 100.")
@@ -80,9 +89,10 @@ class DeliveryFixture:
         ver = {k: v for k, v in cfg.items() if k != "native_profile_sha256"}
         ver.update(reviewed_gateway=False, synthetic_gateway=False)
         ver.pop("public_task_gateway", None)
+        ver.pop("funded_public_task_gateway", None)
         ver.pop("public_task_model", None)
         if self.public_task:
-            ver["python_check"] = public_check_definition()
+            ver["python_check"] = public_check_definition(funded=self.funded)
         ver_file = save(work / "verifier.json", ver)
         worker = work / "factory-worker"
         def target(doctor):
@@ -152,7 +162,7 @@ class DeliveryFixture:
         self.enrollment.write_bytes(run(work / "factoryd", "--enrollment", original, "--delivery-config", self.config, "--bind-delivery"))
         m = json.loads((fixtures / f"manifest-{target_name}.json").read_text())
         m.update(scope=scope, base_revision=base, delay_seconds=0, deliver_candidate=True,
-                 message=(PUBLIC_INSTRUCTIONS if self.public_task else
+                 message=(self.public_task["task"]["instructions"] if self.public_task else
                           "Clamp integer percentages to the inclusive public range 0 to 100."))
         if require_clarification:
             m["require_clarification"] = True
@@ -392,7 +402,7 @@ class DeliveryFixture:
             assert confirmed["delivery"] == final and confirmed["delivery"]["clarifications"] == [saved]
         else:
             assert "clarifications" not in exported["delivery"]
-        assert len(pool["reservations"]) == 2
+        assert len(pool["reservations"]) == (1 if self.funded else 2)
         owner = self.verify_owner_records(attempts)
         result = {"admitted": self.admitted, "stages": self.statuses, "decisions": self.decisions, "handoff": exported,
                 "review_authority": "authenticated-local-owner-simulated-by-fixture", "owner_evidence": owner, "independent_restore": True, "synthetic_reservations": attempts,
@@ -525,6 +535,20 @@ class DeliveryFixture:
     def exercise(self, builder, read_pool, guest):
         self.guest = guest
         try:
+            if self.funded:
+                pending = self.start()
+                assert pending["state"] == "WAITING_PLAN"
+                self.stop_poller()
+                self.start_poller()
+                assert self.await_status("WAITING_PLAN", "build", 1) == pending
+                launch = builder(pending)
+                review = self.await_status("WAITING_DECISION", "review-input", 1)
+                assert review["receipt"]["outcome"] == "accepted"
+                self.statuses.append(review)
+                self.decide(review, "request-changes", expected_error=True,
+                            note="This synthetic grant covers only the exact first proposal.")
+                assert self.await_status("WAITING_DECISION", "review-input", 1) == review
+                return [launch], self.finish(review, read_pool())
             results = [builder(self.start(require_clarification=True))]
             if self.public_task:
                 self.first_builder = results[0]

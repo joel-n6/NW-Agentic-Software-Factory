@@ -33,9 +33,10 @@ const (
 )
 
 type DeliveryTarget struct {
-	ConfigSHA256 string `json:"config_sha256"`
-	File         string `json:"file,omitempty"`
-	TaskSHA256   string `json:"task_sha256,omitempty"`
+	ConfigSHA256     string `json:"config_sha256"`
+	File             string `json:"file,omitempty"`
+	TaskSHA256       string `json:"task_sha256,omitempty"`
+	FundedPublicTask bool   `json:"funded_public_task,omitempty"`
 }
 
 // DeliveryCall records one immutable stage before it can have effects.
@@ -245,6 +246,7 @@ func validDeliveryArtifact(a Artifact) bool {
 func (p DeliveryProgress) Validate(in FixtureInput, run RunRef) error {
 	c := p.Call
 	if in.Enrollment.Delivery == nil || c.Validate() != nil ||
+		(in.Enrollment.Delivery.FundedPublicTask && c.Attempt != 1) ||
 		c.Scope != in.Manifest.Scope || c.Run != run || c.RequestSHA256 != in.RequestDigest ||
 		c.ConfigSHA256 != in.Enrollment.Delivery.ConfigSHA256 || c.BaseRevision != in.Manifest.BaseRevision ||
 		c.File != in.Enrollment.Delivery.File || c.TaskSHA256 != in.Enrollment.Delivery.TaskSHA256 {

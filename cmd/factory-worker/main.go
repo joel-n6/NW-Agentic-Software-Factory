@@ -285,7 +285,7 @@ func bindWorkerEnrollment(path string, cfg config, identity lima.Identity, journ
 	if path == "" {
 		return nil, nil
 	}
-	if cfg.NativeProfileSHA256 != "" || cfg.SyntheticGateway || cfg.ReviewedGateway || cfg.PublicTaskGateway || cfg.ManagedGrant != nil {
+	if cfg.NativeProfileSHA256 != "" || cfg.SyntheticGateway || cfg.ReviewedGateway || cfg.PublicTaskGateway || cfg.FundedPublicTaskGateway || cfg.ManagedGrant != nil {
 		return nil, contracts.Reject(contracts.CodeConflict, "native profiles and grants cannot select the deterministic worker")
 	}
 	if err := worker.ValidateCapacitySelection(cfg.StateRoot, cfg.CapacitySHA256); err != nil {
