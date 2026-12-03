@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"testing"
 	"time"
@@ -169,5 +170,103 @@ func TestInstallRejectsCrossPlatformDaemonBeforeWritingState(t *testing.T) {
 	files, err := os.ReadDir(root)
 	if err != nil || len(files) != 0 {
 		t.Fatalf("cross-platform daemon initialized private state: %v, %v", files, err)
+	}
+}
+
+func TestInstallPairBuildMetadata(t *testing.T) {
+	build := func(stamped bool) *debug.BuildInfo {
+		info := &debug.BuildInfo{
+			GoVersion: runtime.Version(),
+			Main:      debug.Module{Path: factoryModule, Version: "(devel)"},
+			Settings:  []debug.BuildSetting{{Key: "GOOS", Value: runtime.GOOS}, {Key: "GOARCH", Value: runtime.GOARCH}},
+		}
+		if stamped {
+			info.Settings = append(info.Settings, debug.BuildSetting{Key: "vcs", Value: "git"},
+				debug.BuildSetting{Key: "vcs.revision", Value: "ab1234"},
+				debug.BuildSetting{Key: "vcs.time", Value: "2026-12-02T00:00:00Z"},
+				debug.BuildSetting{Key: "vcs.modified", Value: "false"})
+		}
+		return info
+	}
+	set := func(info *debug.BuildInfo, key, value string) {
+		for i := range info.Settings {
+			if info.Settings[i].Key == key {
+				info.Settings[i].Value = value
+				return
+			}
+		}
+		t.Fatalf("fixture setting %q missing", key)
+	}
+	for _, tt := range []struct {
+		name        string
+		cli, daemon bool
+		modify      func(a, b *debug.BuildInfo)
+		accepted    bool
+		revision    string
+	}{
+		{name: "same stamped", cli: true, daemon: true, accepted: true, revision: "ab1234"},
+		{name: "same unstamped", accepted: true},
+		{name: "one unstamped", cli: true},
+		{name: "different revision", cli: true, daemon: true, modify: func(_, b *debug.BuildInfo) {
+			set(b, "vcs.revision", "beef21")
+		}},
+		{name: "different modification status", cli: true, daemon: true, modify: func(_, b *debug.BuildInfo) {
+			set(b, "vcs.modified", "true")
+		}},
+		{name: "matching modified checkouts", cli: true, daemon: true, accepted: true, modify: func(a, b *debug.BuildInfo) {
+			set(a, "vcs.modified", "true")
+			set(b, "vcs.modified", "true")
+		}},
+		{name: "incomplete stamp", cli: true, daemon: true, modify: func(a, b *debug.BuildInfo) {
+			set(a, "vcs.revision", "")
+			set(b, "vcs.revision", "")
+		}},
+		{name: "empty stamp key present", modify: func(a, b *debug.BuildInfo) {
+			for _, info := range []*debug.BuildInfo{a, b} {
+				info.Settings = append(info.Settings, debug.BuildSetting{Key: "vcs", Value: ""})
+			}
+		}},
+		{name: "missing commit time", cli: true, daemon: true, modify: func(a, b *debug.BuildInfo) {
+			for _, info := range []*debug.BuildInfo{a, b} {
+				set(info, "vcs.time", "")
+			}
+		}},
+		{name: "invalid commit time", cli: true, daemon: true, modify: func(a, b *debug.BuildInfo) {
+			for _, info := range []*debug.BuildInfo{a, b} {
+				set(info, "vcs.time", "not-a-timestamp")
+			}
+		}},
+		{name: "invalid Git revision", cli: true, daemon: true, modify: func(a, b *debug.BuildInfo) {
+			for _, info := range []*debug.BuildInfo{a, b} {
+				set(info, "vcs.revision", "not-a-git-revision")
+			}
+		}},
+		{name: "different Go version", modify: func(_, b *debug.BuildInfo) {
+			b.GoVersion = "different-go"
+		}},
+		{name: "different main module version", modify: func(_, b *debug.BuildInfo) {
+			b.Main.Version = "v1.0.0"
+		}},
+		{name: "wrong CLI platform", modify: func(a, _ *debug.BuildInfo) {
+			set(a, "GOARCH", "other-architecture")
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cli, daemon := build(tt.cli), build(tt.daemon)
+			if tt.modify != nil {
+				tt.modify(cli, daemon)
+			}
+			err := verifyInstallPair(cli, daemon)
+			if tt.accepted {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if revision := cleanReleaseRevision(cli); revision != tt.revision {
+					t.Fatalf("release revision = %q, expected %q", revision, tt.revision)
+				}
+				return
+			}
+			expectCode(t, err, contracts.CodeInvalid)
+		})
 	}
 }

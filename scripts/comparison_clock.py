@@ -1,0 +1,139 @@
+"""Record one prospective comparison arm without running or observing an agent."""
+
+import argparse
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import runpy
+import sys
+import time
+
+
+# Load only the adjacent research script, including under Python -I.
+REPORT = runpy.run_path(str(Path(__file__).resolve().with_name("comparison_report.py")))
+ARMS = REPORT["ARMS"]
+MAX_EVENTS = REPORT["MAX_EVENTS"]
+SLUG = REPORT["SLUG"]
+Session = REPORT["Session"]
+load_study = REPORT["load_study"]
+MAX_COMMAND_BYTES = 256
+TERMINAL = ("blocked", "finish")
+
+
+def describe_command(line):
+    try:
+        fields = line.decode("ascii").split()
+    except UnicodeDecodeError as err:
+        raise ValueError("Enter a command using ASCII characters.") from err
+    if not fields:
+        raise ValueError("Enter a command.")
+    action, *args = fields
+    event = {"event": action}
+    if action in ("start", "blocked"):
+        if args:
+            raise ValueError(f"Enter {action} without arguments.")
+        return event
+    if action == "finish":
+        if len(args) != 2:
+            raise ValueError("Enter finish OUTCOME complete or finish OUTCOME unknown.")
+        return {**event, "outcome": args[0], "effort": args[1]}
+    if action in ("begin", "end"):
+        if len(args) != 2:
+            raise ValueError(f"Enter {action} ACTOR ACTIVITY using lowercase identifiers.")
+        return {**event, "actor": args[0], "activity": args[1]}
+    raise ValueError("Use start, blocked, begin, end, or finish.")
+
+
+def utc_now():
+    return datetime.now(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+
+
+def append_event(recording, event):
+    recording.write(json.dumps(event, separators=(",", ":")) + "\n")
+    recording.flush()
+    os.fsync(recording.fileno())
+
+
+def read_commands(commands, feedback, recording, started_ns, session):
+    count = 1
+    while True:
+        line = commands.readline(MAX_COMMAND_BYTES + 1)
+        if len(line) > MAX_COMMAND_BYTES:
+            while line and not line.endswith(b"\n"):
+                line = commands.readline(MAX_COMMAND_BYTES + 1)
+            print("Command exceeds the input limit.", file=feedback, flush=True)
+            continue
+        if not line.endswith(b"\n"):
+            print("Input ended. The saved session remains unfinished.", file=feedback, flush=True)
+            return 1
+        try:
+            event = describe_command(line)
+            action = event["event"]
+            if count == MAX_EVENTS - 1 and action not in TERMINAL:
+                raise ValueError("The recording limit leaves room for a terminal event only.")
+            event.update(ns=time.monotonic_ns() - started_ns, utc=utc_now())
+            session.read_event(event)
+        except ValueError as err:
+            print(err, file=feedback, flush=True)
+            continue
+        append_event(recording, event)
+        count += 1
+        print(f"Recorded {action}.", file=feedback, flush=True)
+        if session.terminal is not None:
+            return 0
+        if action == "start":
+            print("Use begin ACTOR ACTIVITY, end ACTOR ACTIVITY, or finish OUTCOME complete|unknown.",
+                  file=feedback, flush=True)
+
+
+def record(study_dir, task, arm, commands, feedback):
+    study_dir = Path(study_dir).resolve(strict=True)
+    study_sha256, tasks = load_study(study_dir)
+    if not SLUG.fullmatch(task) or task not in tasks or arm not in ARMS:
+        raise ValueError("Select a registered task and the manual or factory arm.")
+    name = f"{task}.{arm}.jsonl"
+    directory_fd = os.open(study_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        try:
+            fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory_fd)
+        except FileExistsError as err:
+            raise ValueError(f"{name} already exists. Preserve the existing session.") from err
+        started_ns = time.monotonic_ns()
+        with os.fdopen(fd, "w", encoding="utf-8") as recording:
+            os.fchmod(recording.fileno(), 0o600)
+            binding = {"study_sha256": study_sha256, "task": task, "arm": arm}
+            header = {"event": "session", "version": 1, **binding, "utc": utc_now()}
+            session = Session()
+            session.read_header(header, binding)
+            append_event(recording, header)
+            os.fsync(directory_fd)
+            print(f"Waiting. Enter start or blocked for {task} ({arm}).", file=feedback, flush=True)
+            return read_commands(commands, feedback, recording, started_ns, session)
+    finally:
+        os.close(directory_fd)
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        epilog="Use begin and end only to attest actual human work. Finish with complete only if all "
+               "human effort was recorded. Use unknown for synthetic runs or missing human intervals.",
+    )
+    parser.add_argument("command", choices=("record",))
+    parser.add_argument("study_dir", type=Path)
+    parser.add_argument("task")
+    parser.add_argument("arm", choices=ARMS)
+    args = parser.parse_args()
+    try:
+        return record(args.study_dir, args.task, args.arm, sys.stdin.buffer, sys.stderr)
+    except KeyboardInterrupt:
+        print("Recording interrupted. Any saved events remain available.", file=sys.stderr)
+        return 130
+    except (OSError, ValueError) as err:
+        print(f"Comparison recorder failed. {err}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

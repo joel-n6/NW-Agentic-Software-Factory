@@ -50,18 +50,24 @@ func (e PendingEnrollment) validate() error {
 	if err := e.Worker.Validate(); err != nil {
 		return err
 	}
-	if e.PreviewOnly && e.Quote != nil {
-		return errors.New("preview never accepts a paid quote")
+	if e.Quote != nil && e.PreviewOnly != (e.PublicTask != nil) {
+		return errors.New("select preview for a reviewed public task quote or dispatch for a reviewed clamp quote")
 	}
 	if (e.Quote == nil) != (e.ReviewedFiles == nil) {
 		return errors.New("reviewed quote requires sealed route and TLS policy files")
 	}
-	if task := e.PublicTask; task != nil && (e.PreviewOnly || e.Quote != nil || !contracts.ValidPublicTaskModel(task.Binding.Model) || e.Terms.Model != task.Binding.EffectiveModel() ||
+	if task := e.PublicTask; task != nil && ((e.PreviewOnly && e.Quote == nil) ||
+		!contracts.ValidPublicTaskModel(task.Binding.Model) || e.Terms.Model != task.Binding.EffectiveModel() ||
 		!contracts.IsDigest(task.Binding.TaskSHA256) || !contracts.IsDigest(task.Binding.PromptSHA256) ||
 		!contracts.IsDigest(task.RequestSHA256)) {
-		return errors.New("public task projection requires an exact synthetic binding and cannot authorize a priced route")
+		return errors.New("public task requires an exact enrolled task and prompt projection")
 	}
 	if q := e.Quote; q != nil {
+		if task := e.PublicTask; task != nil {
+			if err := q.matchesPublicTask(*task); err != nil {
+				return err
+			}
+		}
 		amount, err := q.worstCase()
 		digest, hashErr := contracts.Digest(*q)
 		if err != nil || hashErr != nil || q.HostRouteSHA256 != e.HostRouteSHA256 || q.Model != e.Terms.Model ||
@@ -82,6 +88,31 @@ type PendingRequest struct {
 	RequestSHA256   string              `json:"request_sha256"`
 	RequestBytes    int                 `json:"request_bytes"`
 	ExpiresAt       time.Time           `json:"expires_at"`
+}
+
+// QuotePreview records the local quote assumptions for a matched callback.
+type QuotePreview struct {
+	ProjectionSHA256         string    `json:"projection_sha256"`
+	QuoteSHA256              string    `json:"quote_sha256"`
+	PricingEvidenceSHA256    string    `json:"pricing_evidence_sha256"`
+	Model                    string    `json:"model"`
+	AssumedMaxInputTokens    int64     `json:"assumed_max_input_tokens"`
+	ProjectedMaxOutputTokens int64     `json:"projected_max_output_tokens"`
+	WorstCaseMicroUSD        int64     `json:"worst_case_micro_usd"`
+	ExpiresAt                time.Time `json:"expires_at"`
+}
+
+func (e PendingEnrollment) quotePreview() *QuotePreview {
+	q := e.Quote
+	if !e.PreviewOnly || e.PublicTask == nil || q == nil {
+		return nil
+	}
+	return &QuotePreview{
+		ProjectionSHA256: q.ProjectedRequestSHA256, QuoteSHA256: e.Terms.PricingBasisSHA256,
+		PricingEvidenceSHA256: q.PricingEvidenceSHA256, Model: q.Model,
+		AssumedMaxInputTokens: q.MaxInputTokens, ProjectedMaxOutputTokens: q.MaxOutputTokens,
+		WorstCaseMicroUSD: e.Terms.WorstCaseMicroUSD, ExpiresAt: q.ExpiresAt,
+	}
 }
 
 type pendingFence struct {
@@ -226,19 +257,9 @@ func (a *PendingAuthorizer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
-	if task := a.enrollment.PublicTask; task != nil {
-		projected, err := projectedRequestDigestFor(body, grant.Model, task.Binding.PromptSHA256, true)
-		if err != nil || projected != task.RequestSHA256 {
-			w.WriteHeader(http.StatusForbidden)
-			return
-		}
-	} else if q := a.enrollment.Quote; a.enrollment.PreviewOnly || q != nil {
-		projected, err := projectedRequestDigest(body)
-		if err != nil || (q != nil && (projected != q.ProjectedRequestSHA256 || !time.Now().Before(q.ExpiresAt) ||
-			!a.enrollment.ReviewedFiles.matches(*q))) {
-			w.WriteHeader(http.StatusForbidden)
-			return
-		}
+	if !a.enrollment.matchesProjection(body) {
+		w.WriteHeader(http.StatusForbidden)
+		return
 	}
 	grant.RequestSHA256, grant.RequestBytes = contracts.SHA256(body), len(body)
 	if err := grant.validate(); err != nil {
@@ -256,7 +277,12 @@ func (a *PendingAuthorizer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		ExpiresAt: deadline.UTC(),
 	}
 	if a.enrollment.PreviewOnly {
-		if err := a.withWorker(ctx, func() error { return nil }); err != nil {
+		if err := a.withWorker(ctx, func() error {
+			if !a.enrollment.quoteCurrent() {
+				return ErrUnavailable
+			}
+			return nil
+		}); err != nil {
 			writeDecision(w, ctx, err, "")
 			return
 		}
@@ -265,6 +291,9 @@ func (a *PendingAuthorizer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			a.mu.Unlock()
 			w.WriteHeader(http.StatusConflict)
 			return
+		}
+		if a.enrollment.Quote != nil {
+			body = nil
 		}
 		a.current = &pendingReview{request: request, body: body, ctx: ctx}
 		a.mu.Unlock()
@@ -312,20 +341,36 @@ func (a *PendingAuthorizer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
-	if q := a.enrollment.Quote; q != nil && !a.enrollment.ReviewedFiles.matches(*q) {
-		w.WriteHeader(http.StatusServiceUnavailable)
-		return
-	}
 	grantDigest, err := contracts.Digest(struct {
 		Grant  Grant
 		Review PendingRequest
 	}{Grant: grant, Review: request})
 	if err == nil {
 		err = a.withWorker(ctx, func() error {
+			if !a.enrollment.quoteCurrent() {
+				return ErrUnavailable
+			}
 			return grant.reserve(ctx, a.path, time.Now, launchDigest, grantDigest, &fence)
 		})
 	}
 	writeDecision(w, ctx, err, request.CallbackID)
+}
+
+func (e PendingEnrollment) matchesProjection(body []byte) bool {
+	if task := e.PublicTask; task != nil {
+		projected, err := projectedRequestDigestFor(body, e.Terms.Model, task.Binding.PromptSHA256, true)
+		return err == nil && projected == task.RequestSHA256 && e.quoteCurrent()
+	}
+	if !e.PreviewOnly && e.Quote == nil {
+		return true
+	}
+	projected, err := projectedRequestDigest(body)
+	return err == nil && (e.Quote == nil || projected == e.Quote.ProjectedRequestSHA256) && e.quoteCurrent()
+}
+
+func (e PendingEnrollment) quoteCurrent() bool {
+	q := e.Quote
+	return q == nil || (time.Now().Before(q.ExpiresAt) && e.ReviewedFiles.matches(*q))
 }
 
 func (a *PendingAuthorizer) withWorker(ctx context.Context, admit func() error) error {
@@ -345,8 +390,31 @@ func (a *PendingAuthorizer) withWorker(ctx context.Context, admit func() error) 
 	return err
 }
 
-// ReviewHandler requires filesystem-scoped operator authority. Raw bytes are
-// sent as base64, and exist in this handler only while the callback waits.
+// quoteRequest snapshots the exact pending callback after file verification
+// while the worker step is still locked against cancellation.
+func (a *PendingAuthorizer) quoteRequest(ctx context.Context, observed *pendingReview) (PendingRequest, bool) {
+	ctx, cancel := context.WithDeadline(ctx, observed.request.ExpiresAt)
+	defer cancel()
+	stop := context.AfterFunc(observed.ctx, cancel)
+	defer stop()
+	var snapshot PendingRequest
+	err := a.withWorker(ctx, func() error {
+		if !a.enrollment.quoteCurrent() {
+			return ErrUnavailable
+		}
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.current != observed || !observed.awaiting() || ctx.Err() != nil {
+			return ErrUnavailable
+		}
+		snapshot = observed.request
+		return nil
+	})
+	return snapshot, err == nil
+}
+
+// ReviewHandler requires filesystem-scoped operator authority. Legacy reviews
+// expose the body while a callback waits. Quote previews expose its fingerprint.
 func (a *PendingAuthorizer) ReviewHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
@@ -360,11 +428,23 @@ func (a *PendingAuthorizer) ReviewHandler() http.Handler {
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(struct {
+			snapshot := struct {
 				Request PendingRequest `json:"request"`
-				Body    []byte         `json:"body_base64"`
-			}{current.request, current.body})
+				Body    []byte         `json:"body_base64,omitempty"`
+				Quote   *QuotePreview  `json:"quote_preview,omitempty"`
+			}{Quote: a.enrollment.quotePreview()}
+			if snapshot.Quote != nil {
+				request, ok := a.quoteRequest(r.Context(), current)
+				if !ok {
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				snapshot.Request = request
+			} else {
+				snapshot.Request, snapshot.Body = current.request, current.body
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(snapshot)
 		case r.Method == http.MethodPost && r.RequestURI == "/approve":
 			if a.enrollment.PreviewOnly {
 				w.WriteHeader(http.StatusForbidden)

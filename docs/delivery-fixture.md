@@ -98,7 +98,7 @@ replacement.
 
 At `WAITING_DECISION` with stage `review-input`, the status receipt gives the
 reviewer the exact base, candidate, tree, sole changed file, blob digest,
-passing observed check digest and bundle checksum and size. Resolve
+passing observed check digest and bundle checksum and size. The [owner review command](operator.md#review-a-delivery-candidate) returns both versions of the changed file from that bundle and binds them to the selected evidence. To inspect the Git objects yourself, resolve
 `review_input.bundle.relative_path` under the configured candidate root.
 Restore the bundle into a separate Git object database of the same object
 format, check its size and SHA-256, and inspect the source diff from the
@@ -259,6 +259,45 @@ stock gateway from this runbook.
 python3 -I scripts/check-supervised-gateway.py "$lima_home" "$agentgateway" --public-task-delivery
 ```
 
+To exercise a hosted candidate, choose an archive whose signed source includes
+`--verified-distribution` and obtain its SHA-256 through the [signature verification procedure](release-candidate-attestations.md).
+The [initial signed candidate at `9af7270`](https://github.com/joel-n6/NW-Agentic-Software-Factory/commit/9af7270a4a8e572fc69817ef01ff67458be010b6fcc6947bc4b47829c5f468bd)
+predates this option. Open a fresh, full checkout detached at the signed
+revision. Run from the checkout root and keep the archive and receipts
+outside it. The fixture rejects modified, untracked, ignored, and hidden
+index inputs. Use another fresh checkout if tools have already left ignored
+caches in yours.
+
+While still in the verified download directory, record the absolute archive
+path and extract its digest from the verified SPDX attestation before
+switching to the source checkout. Proceed once the digest command succeeds.
+
+```sh
+archive_name=nw-agentic-software-factory-darwin-arm64.tar.gz
+archive="$(pwd -P)/$archive_name"
+archive_sha256=$(jq -er --arg name "$archive_name" '
+  [.[].verificationResult.statement.subject[] | select(.name == $name) | .digest.sha256]
+  | unique
+  | if length == 1 and (.[0] | type == "string" and test("^[0-9a-f]{64}$"))
+    then .[0]
+    else error("expected one verified SHA-256 for the archive")
+    end
+' verified-sbom.json)
+```
+
+The fixture checks the archive, embedded revision, and all five packaged
+program digests before launch. The CLI, daemon, worker, and spend authorizer
+participate in the delivery. The fixture uses the installed launchers and
+checks the selected executables. Its receipt includes the archive and packaged
+program digests, `installed_program_sha256` for the CLI and daemon, and
+`release_generation` when the installation selects a generation. The Beads
+adapter receives a checksum check only because this run uses native intake.
+
+```sh
+python3 -I scripts/check-supervised-gateway.py "$lima_home" "$agentgateway" \
+  --public-task-delivery --verified-distribution "$archive" "$archive_sha256"
+```
+
 The calibration enrolls a small `minutes.py` command. The native worker
 receives its candidate text from a synthetic loopback Responses upstream.
 The first candidate fails an isolated stdin/stdout check. Use the owner
@@ -282,6 +321,12 @@ The first candidate writes 257 bytes. The owner sees the candidate revision,
 the 256-byte limit it exceeded, and the actions `request-changes` and `cancel`.
 Approval is refused. After restart the fixture requests one repair, checks
 the new revision and independently opens the approved Git bundle.
+
+To exercise the reviewer's source inspection, run the same command with
+`--public-task-review-source`. The fixture compares both returned file
+versions with an independently restored Git bundle before the simulated
+owner approves the repair. It also checks the readback after a daemon
+restart and after restoring a deliberately withheld bundle.
 
 For an already admitted public-file task, use the owner's socket to prepare the
 current builder attempt. Supply the reviewed delivery configuration, the

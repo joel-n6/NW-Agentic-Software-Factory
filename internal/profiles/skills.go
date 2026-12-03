@@ -11,7 +11,7 @@ import (
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 )
 
-func compileSkills(packet resolved.Packet, subjectRevision string) ([]Skill, []file, error) {
+func compileSkills(packet resolved.Packet, subjectRevision string, claude bool) ([]Skill, []file, error) {
 	skills := make([]Skill, 0, len(packet.Skills))
 	files := make([]file, 0, len(packet.Skills))
 	seen := make(map[string]bool, len(packet.Skills))
@@ -45,16 +45,23 @@ func compileSkills(packet resolved.Packet, subjectRevision string) ([]Skill, []f
 			return nil, nil, contracts.Reject(contracts.CodeInvalid, "conflicting native skill alias")
 		}
 		seen[alias] = true
-		content, err := renderSkill(skill, alias)
+		content, err := renderSkill(skill, alias, claude)
 		if err != nil {
 			return nil, nil, err
 		}
 		path := "skills/" + alias + "/SKILL.md"
 		hash := contracts.SHA256([]byte(content))
-		skills = append(skills, Skill{
+		compiled := Skill{
 			Scope: skill.Scope, Name: skill.Name, NativeAlias: alias, Source: skill.Citation,
 			EffectivePath: path, EffectiveSHA256: hash,
-		})
+		}
+		if claude {
+			if len(content) > resolved.MaxBlobBytes {
+				return nil, nil, contracts.Reject(contracts.CodeInvalid, "rendered Claude skill exceeds the input byte limit")
+			}
+			compiled.BodySHA256 = claudeSkillBodySHA256(content)
+		}
+		skills = append(skills, compiled)
 		files = append(files, file{path: path, content: content})
 	}
 	slices.SortFunc(skills, func(a, b Skill) int { return cmp.Compare(a.NativeAlias, b.NativeAlias) })
@@ -63,7 +70,7 @@ func compileSkills(packet resolved.Packet, subjectRevision string) ([]Skill, []f
 
 // Support the narrow portable name/description form. Native extensions or
 // companion files require a separate review and a versioned compiler change.
-func renderSkill(skill resolved.Skill, alias string) (string, error) {
+func renderSkill(skill resolved.Skill, alias string, claude bool) (string, error) {
 	const frontmatter = "\n---\n"
 	err := contracts.Reject(contracts.CodeInvalid, "skill must declare just a matching name and a single-line description")
 	text := strings.TrimPrefix(strings.ReplaceAll(skill.Content, "\r\n", "\n"), "\ufeff")
@@ -106,6 +113,15 @@ func renderSkill(skill resolved.Skill, alias string) (string, error) {
 	if name != skill.Name || description == "" || len(description) > 1024 ||
 		strings.ContainsFunc(description, unicode.IsControl) {
 		return "", err
+	}
+	if claude {
+		if !validClaudeStaticText(description) || !validClaudeStaticText(body) {
+			return "", contracts.Reject(contracts.CodeInvalid, "Claude reviewer skills must use static text without expansions or native delimiters")
+		}
+		trimmed := trimClaudeSkillBody(body)
+		if strings.TrimSpace(trimmed) != trimmed {
+			return "", contracts.Reject(contracts.CodeInvalid, "Claude reviewer skill body edges support only ASCII space, tab, and newline")
+		}
 	}
 	encoded, encodeErr := json.Marshal(description)
 	if encodeErr != nil {
