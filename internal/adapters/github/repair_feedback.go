@@ -46,7 +46,7 @@ func ObserveRepairFeedback(ctx context.Context, e contracts.Enrollment, intent D
 
 func observeRepairFeedback(ctx context.Context, e contracts.Enrollment, intent DraftIntent, ids DraftIDs,
 	kind string, evidenceID uint64, publicationSHA256 string, approvedAt, expiresAt time.Time, file string, codeCheck *RepairCodeCheck,
-	client *http.Client, origin string, now func() time.Time) (contracts.DraftRepairFeedback, error) {
+	client *http.Client, origin string, now func() time.Time) (_ contracts.DraftRepairFeedback, failure error) {
 	var empty contracts.DraftRepairFeedback
 	t := intent.Target
 	if err := validateFixturePublicationTarget(e, t); err != nil {
@@ -78,6 +78,12 @@ func observeRepairFeedback(ctx context.Context, e contracts.Enrollment, intent D
 	ctx, cancel := context.WithTimeout(ctx, window)
 	defer cancel()
 	requests := probe{client: client, origin: origin}
+	defer func() {
+		if failure != nil && requests.rateLimit != nil {
+			limit := &contracts.DraftRepairReadLimitError{RetryAt: repairReadRetryTime(requests.rateLimit, now())}
+			failure = contracts.WithCause(contracts.CodeUnknown, limit.Error(), limit)
+		}
+	}()
 	root := "/repos/" + t.Owner + "/" + t.Repository
 	prPath := root + "/pulls/" + strconv.FormatUint(ids.Number, 10)
 	if err := verifyRepairRepository(ctx, &requests, root, t); err != nil {
@@ -179,6 +185,29 @@ func observeRepairFeedback(ctx context.Context, e contracts.Enrollment, intent D
 	}, nil
 }
 
+func repairReadRetryTime(header http.Header, now time.Time) time.Time {
+	var retry time.Time
+	if header.Get("X-RateLimit-Remaining") == "0" {
+		if seconds, err := strconv.ParseInt(header.Get("X-RateLimit-Reset"), 10, 64); err == nil && seconds > 0 && seconds <= now.Add(24*time.Hour).Unix() {
+			retry = time.Unix(seconds, 0).UTC()
+		}
+	}
+	var after time.Time
+	value := header.Get("Retry-After")
+	if seconds, err := strconv.ParseUint(value, 10, 32); err == nil && seconds <= 86_400 {
+		after = now.Add(time.Duration(seconds) * time.Second)
+	} else if instant, err := http.ParseTime(value); err == nil && instant.Before(now.Add(24*time.Hour)) {
+		after = instant
+	}
+	if after.After(retry) {
+		retry = after
+	}
+	if !retry.After(now) {
+		return time.Time{}
+	}
+	return retry.UTC()
+}
+
 type repairPull struct {
 	reconciledPull
 	CreatedAt      time.Time `json:"created_at"`
@@ -224,6 +253,7 @@ func readRepairCheckFailure(ctx context.Context, requests *probe, root string, t
 		heads = append(heads, pr.MergeCommitSHA)
 	}
 	var found *Check
+	annotationCount := -1
 	for _, sha := range heads {
 		candidates, _, _, why := readChecksAt(ctx, requests, root, t, sha)
 		if why != "" {
@@ -245,10 +275,17 @@ func readRepairCheckFailure(ctx context.Context, requests *probe, root string, t
 				check.CompletedAt == nil || check.CompletedAt.Before(pr.CreatedAt) {
 				return empty, contracts.Reject(contracts.CodeConflict, "selected check is not the sole current code check failure")
 			}
-			if found != nil && !sameFailedCheck(*found, *check) {
+			count := -1
+			if run.Output.AnnotationsCount != nil {
+				count = *run.Output.AnnotationsCount
+				if count < 0 || count > maxPages*pageSize {
+					return empty, contracts.Reject(contracts.CodeUnknown, "behavioral check annotation count is outside the observation limit")
+				}
+			}
+			if found != nil && (!sameFailedCheck(*found, *check) || count != annotationCount) {
 				return empty, contracts.Reject(contracts.CodeConflict, "draft check inventory differs across the pinned revisions")
 			}
-			found = check
+			found, annotationCount = check, count
 		}
 	}
 	if found == nil {
@@ -263,7 +300,7 @@ func readRepairCheckFailure(ctx context.Context, requests *probe, root string, t
 			return empty, contracts.Reject(contracts.CodeConflict, "draft test merge does not have the reviewed base and head as parents")
 		}
 	}
-	annotations, err := readRepairAnnotations(ctx, requests, root, evidenceID, file, title)
+	annotations, err := readRepairAnnotations(ctx, requests, root, evidenceID, file, title, annotationCount)
 	if err != nil {
 		return empty, err
 	}
@@ -285,7 +322,7 @@ type repairAnnotation struct {
 	Title     string `json:"title"`
 }
 
-func readRepairAnnotations(ctx context.Context, requests *probe, root string, id uint64, file, title string) (string, error) {
+func readRepairAnnotations(ctx context.Context, requests *probe, root string, id uint64, file, title string, expectedCount int) (string, error) {
 	route := root + "/check-runs/" + strconv.FormatUint(id, 10) + "/annotations?"
 	query := url.Values{"per_page": {strconv.Itoa(pageSize)}}
 	var annotations []repairAnnotation
@@ -298,7 +335,9 @@ func readRepairAnnotations(ctx context.Context, requests *probe, root string, id
 			return "", contracts.Reject(contracts.CodeUnknown, "behavioral check annotation inventory is unavailable")
 		}
 		more, complete := reviewContinuation(headers.Values("Link"))
-		if !complete || (more && len(current) != pageSize) || (!more && len(current) == pageSize) ||
+		count := len(annotations) + len(current)
+		if !complete || (more && len(current) != pageSize) || (!more && len(current) == pageSize && expectedCount < 0) ||
+			(expectedCount >= 0 && (count > expectedCount || more != (count < expectedCount))) ||
 			(page > 1 && len(current) == 0) {
 			return "", contracts.Reject(contracts.CodeUnknown, "behavioral check annotation inventory is incomplete")
 		}

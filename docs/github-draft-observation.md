@@ -7,6 +7,12 @@ The separately approved `draft-create` command opens a draft from that branch
 or from an operator-staged candidate on the disposable profile. The local Git bundle
 path continues to work without a GitHub installation.
 
+Anonymous GitHub REST reads share a rate limit by source IP. Branch creation,
+draft creation and repair feedback each have their own bounded read stage. The
+combined sequence can exhaust GitHub's 60-request hourly quota on one IP.
+Allow the quota to reset between stages as needed, and use a current approval
+for each write. [GitHub REST API rate limits](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api)
+
 Use the repository enrollment and a separate operator-reviewed target file.
 Pin the numeric repository, draft and App IDs from independently reviewed
 GitHub metadata. Pin the precise base ref and SHA, the head ref and SHA, and
@@ -120,6 +126,11 @@ These observations leave the successful handoff and its evidence intact.
 The observer returns evidence for inspection. An owner who wants a correction
 can use the separate [draft repair command](operator.md#repair-a-published-draft).
 Rerunning checks and publishing a revised commit each need their own authority.
+
+For CI-driven repair, the controller matches a failure annotation to the
+selected check and file. A final full annotation page needs corroboration from
+the selected run's reported annotation count. The controller rejects incomplete
+inventories. [GitHub check run annotations](https://docs.github.com/en/rest/checks/runs#list-check-run-annotations)
 
 ### Read the draft's review feedback
 

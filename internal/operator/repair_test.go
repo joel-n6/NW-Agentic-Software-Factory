@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 )
@@ -25,6 +26,7 @@ func TestOwnerSocketReturnsExactDraftRepairChild(t *testing.T) {
 		FeedbackKind: contracts.DraftRepairChangesRequested, FeedbackID: 66, ReviewBodySHA256: bodySHA256, Correction: strings.Repeat(`"`, 4096)},
 		PublicationIntent: []byte("{" + strings.Repeat(" ", 7900) + "}"), PublicationApproval: []byte("{" + strings.Repeat(" ", 8000) + "}")}
 	request.PublicationSHA256 = contracts.SHA256(request.PublicationApproval)
+	retryAt := time.Date(2026, time.December, 3, 22, 45, 0, 0, time.UTC)
 	a := func() contracts.Admission {
 		digest, _ := contracts.Digest(m)
 		return contracts.Admission{SchemaVersion: contracts.Version, Scope: m.Scope, Run: successor, RequestDigest: digest,
@@ -41,6 +43,10 @@ func TestOwnerSocketReturnsExactDraftRepairChild(t *testing.T) {
 		out := a()
 		if got.Operation == RepairDraft && got.DraftRepair.Proposal.FeedbackID == 67 {
 			out.DraftRepair.Feedback.EvidenceID = "68"
+		}
+		if got.Operation == RepairDraft && got.DraftRepair.Proposal.FeedbackID == 69 {
+			limit := &contracts.DraftRepairReadLimitError{RetryAt: retryAt}
+			return contracts.Admission{}, contracts.WithCause(contracts.CodeUnknown, "private callback response", limit)
 		}
 		return out, nil
 	})
@@ -61,6 +67,11 @@ func TestOwnerSocketReturnsExactDraftRepairChild(t *testing.T) {
 	request.Proposal.FeedbackID = 67
 	if _, err := Call(t.Context(), socket, r); err == nil {
 		t.Fatal("accepted different owner feedback in the reply")
+	}
+	request.Proposal.FeedbackID = 69
+	if _, err := Call(t.Context(), socket, r); err == nil || !strings.Contains(err.Error(), retryAt.Format(time.RFC3339)) ||
+		strings.Contains(err.Error(), "private callback response") {
+		t.Fatalf("quota retry time was lost or private detail was exposed: %v", err)
 	}
 	request.Proposal.FeedbackID = 66
 	request.Proposal.ReviewBodySHA256 = contracts.SHA256([]byte("Inspect a different boundary."))

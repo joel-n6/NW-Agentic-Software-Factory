@@ -45,6 +45,18 @@ type DraftRepairFeedback struct {
 	ReviewBodySHA256  string `json:"review_body_sha256,omitempty"`
 }
 
+// DraftRepairReadLimitError carries only GitHub's bounded retry timestamp.
+type DraftRepairReadLimitError struct {
+	RetryAt time.Time
+}
+
+func (e *DraftRepairReadLimitError) Error() string {
+	if e.RetryAt.IsZero() {
+		return "GitHub limited anonymous draft feedback reads. Retry after GitHub's rate limit resets"
+	}
+	return "GitHub limited anonymous draft feedback reads. Retry at or after " + e.RetryAt.UTC().Format(time.RFC3339)
+}
+
 type DraftRepairRequest struct {
 	Manifest Manifest    `json:"manifest"`
 	Repair   DraftRepair `json:"repair"`
