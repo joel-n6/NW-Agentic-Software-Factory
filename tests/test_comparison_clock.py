@@ -1,0 +1,166 @@
+"""Simulated recorder commands exercise transitions and on-disk safety."""
+
+from datetime import datetime, timezone
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+with patch.object(sys, "path", [str(SCRIPTS), *sys.path]):
+    import comparison_clock as clock
+
+
+TASK = {"id": "sample", "base_revision": "b" * 40, "manifest_sha256": "c" * 64, "first_arm": "factory"}
+
+
+class ComparisonClockTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.study_dir = Path(temporary.name)
+        self.path = self.study_dir / "sample.factory.jsonl"
+        self.feedback = io.StringIO()
+        study_bytes = (json.dumps({"version": 1, "tasks": [TASK]}) + "\n").encode()
+        (self.study_dir / "study.json").write_bytes(study_bytes)
+        self.study_sha = hashlib.sha256(study_bytes).hexdigest()
+
+    def replay(self, commands, task="sample", arm="factory"):
+        return clock.record(self.study_dir, task, arm, io.BytesIO(commands), self.feedback)
+
+    def events(self):
+        return [json.loads(line) for line in self.path.read_bytes().splitlines()]
+
+    def test_bounds_transitions_and_allows_different_overlapping_intervals(self):
+        commands = (
+            b"begin researcher review\n"
+            b"start\n"
+            b"start\n"
+            b"blocked\n"
+            b"begin researcher approve\n"
+            b"begin researcher approve\n"
+            b"begin researcher notes\n"
+            b"begin second approve\n"
+            b"end unknown approve\n"
+            b"finish accepted complete\n"
+            b"end researcher approve\n"
+            b"end second approve\n"
+            b"end researcher notes\n"
+            b"finish accepted complete\n"
+        )
+        self.assertEqual(self.replay(commands), 0)
+        header, *events = self.events()
+        self.assertEqual({k: v for k, v in header.items() if k != "utc"}, {
+            "event": "session", "version": 1, "study_sha256": self.study_sha, "task": "sample", "arm": "factory",
+        })
+        self.assertEqual([event["event"] for event in events],
+                         ["start", "begin", "begin", "begin", "end", "end", "end", "finish"])
+        self.assertEqual(events[-1]["outcome"], "accepted")
+        self.assertEqual(events[-1]["effort"], "complete")
+        times = [event["ns"] for event in events]
+        self.assertEqual(times, sorted(times))
+        self.assertGreaterEqual(times[0], 0)
+        for event in (header, *events):
+            self.assertTrue(event["utc"].endswith("Z"))
+            timestamp = datetime.fromisoformat(event["utc"])
+            self.assertEqual(timestamp.tzinfo, timezone.utc)
+        self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o600)
+
+    def test_blocked_is_terminal_and_has_no_start(self):
+        self.assertEqual(self.replay(b"blocked\nstart\n"), 0)
+        header, final = self.events()
+        self.assertEqual(header["event"], "session")
+        self.assertEqual(final["event"], "blocked")
+        self.assertEqual(set(final), {"event", "ns", "utc"})
+
+    def test_isolated_cli_piped_rehearsal_reports_no_measured_human_effort(self):
+        recording = subprocess.run(
+            [sys.executable, "-I", SCRIPTS / "comparison_clock.py", "record", self.study_dir, "sample", "factory"],
+            input=b"start\nfinish failed unknown\n", capture_output=True, check=True, timeout=5,
+        )
+        self.assertEqual(recording.stdout, b"")
+        self.assertIn(b"Recorded start.", recording.stderr)
+        self.assertIn(b"Recorded finish.", recording.stderr)
+        result = subprocess.check_output(
+            [sys.executable, "-I", SCRIPTS / "comparison_report.py", self.study_dir], timeout=5,
+        )
+        task, = json.loads(result)["tasks"]
+        factory = task["arms"]["factory"]
+        self.assertEqual(factory["state"], "finished")
+        self.assertEqual(factory["outcome"], "failed")
+        self.assertGreaterEqual(factory["elapsed_ns"], 0)
+        self.assertIsNone(factory["person_ns"])
+        self.assertEqual(task["arms"]["manual"]["state"], "unstarted")
+
+    def test_unknown_effort_preserves_open_interval(self):
+        self.assertEqual(self.replay(b"start\nbegin actor review\nfinish abandoned unknown\n"), 0)
+        _, _, begin, finish = self.events()
+        self.assertEqual((begin["actor"], begin["activity"]), ("actor", "review"))
+        self.assertEqual((finish["outcome"], finish["effort"]), ("abandoned", "unknown"))
+
+    def test_unterminated_commands_save_a_partial_session_without_synthetic_end(self):
+        self.assertEqual(self.replay(b"start\nbegin actor review\nfinish accepted unknown"), 1)
+        self.assertEqual([event["event"] for event in self.events()], ["session", "start", "begin"])
+        self.assertIn("unfinished", self.feedback.getvalue())
+
+    def test_invalid_monotonic_event_is_rejected_by_the_shared_session(self):
+        with patch.object(clock.time, "monotonic_ns", side_effect=(100, 200, 199, 300)):
+            self.assertEqual(self.replay(b"start\nbegin actor review\nfinish failed complete\n"), 0)
+        _, start, finish = self.events()
+        self.assertEqual((start["ns"], finish["ns"]), (100, 200))
+        self.assertIn("invalid monotonic event time", self.feedback.getvalue())
+
+    def test_rejects_oversized_and_invalid_commands_without_losing_the_next_line(self):
+        large = b"start " + b"x" * (clock.MAX_COMMAND_BYTES * 2) + b"\n"
+        controls = b"start\nbegin bad_actor review\nbegin actor \xff\nfinish failed unknown\n"
+        self.assertEqual(self.replay(large + controls), 0)
+        self.assertEqual([event["event"] for event in self.events()], ["session", "start", "finish"])
+
+    def test_never_replaces_an_existing_empty_or_corrupt_session(self):
+        for original in (b"", b"corrupt\n"):
+            with self.subTest(original=original):
+                self.path.write_bytes(original)
+                with self.assertRaisesRegex(ValueError, "already exists"):
+                    self.replay(b"blocked\n")
+                self.assertEqual(self.path.read_bytes(), original)
+
+    def test_rejects_unknown_task_and_session_symlink_without_writing(self):
+        with self.assertRaisesRegex(ValueError, "registered task"):
+            self.replay(b"blocked\n", task="../sample")
+        self.assertFalse(self.path.exists())
+        outside = self.study_dir / "unknown-target"
+        self.path.symlink_to(outside)
+        with self.assertRaisesRegex(ValueError, "already exists"):
+            self.replay(b"blocked\n")
+        self.assertTrue(self.path.is_symlink())
+        self.assertFalse(outside.exists())
+
+    def test_confirmations_follow_fsync_and_event_limit_preserves_terminal_slot(self):
+        durable_lines = []
+        original_fsync = os.fsync
+
+        def sync(fd):
+            original_fsync(fd)
+            if stat.S_ISREG(os.fstat(fd).st_mode):
+                durable_lines.append(self.events()[-1]["event"])
+
+        class ObservingFeedback(io.StringIO):
+            def write(output, value):
+                if value.startswith("Recorded "):
+                    self.assertEqual(value.removeprefix("Recorded ").rstrip("."), durable_lines[-1])
+                return super().write(value)
+
+        self.feedback = ObservingFeedback()
+        with patch.object(clock, "MAX_EVENTS", 4), patch.object(clock.os, "fsync", side_effect=sync):
+            commands = b"start\nbegin actor repair\nend actor repair\nfinish unresolved unknown\n"
+            self.assertEqual(self.replay(commands), 0)
+        self.assertEqual(durable_lines, ["session", "start", "begin", "finish"])
+        self.assertIn("terminal event only", self.feedback.getvalue())
