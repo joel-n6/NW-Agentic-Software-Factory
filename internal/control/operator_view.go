@@ -27,6 +27,7 @@ func (c *Controller) OperatorWork(ctx context.Context, r contracts.EnrollmentRec
 	}
 	page := contracts.OperatorWorkPage{SchemaVersion: contracts.Version, Scope: c.enrollment.Scope, EpochID: c.enrollment.EpochID,
 		Items: make([]contracts.OperatorWork, 0, len(result.Items)), NextAfter: result.NextAfter}
+	funded := c.enrollment.Delivery != nil && c.enrollment.Delivery.FundedPublicTask
 	for _, row := range result.Items {
 		m, recorded := row.Manifest, row.Admission
 		digest, err := contracts.Digest(m)
@@ -36,10 +37,10 @@ func (c *Controller) OperatorWork(ctx context.Context, r contracts.EnrollmentRec
 		current, err := c.readAdmission(ctx, r, m, recorded)
 		if err != nil {
 			page.Items = append(page.Items, operatorWork(m, contracts.Admission{Run: recorded.Run, State: "UNKNOWN",
-				RequestDigest: recorded.RequestDigest, Reason: "the recorded child is unavailable or its lineage could not be verified"}, c.now()))
+				RequestDigest: recorded.RequestDigest, Reason: "the recorded child is unavailable or its lineage could not be verified"}, c.now(), funded))
 			continue
 		}
-		item := operatorWork(m, current, c.now())
+		item := operatorWork(m, current, c.now(), funded)
 		if current.State == "WAITING_DECISION" && current.Delivery != nil && current.Delivery.Receipt != nil {
 			deadline := c.decisionDeadline(ctx, current.Run, *current.Delivery.Receipt)
 			if deadline.IsZero() {
@@ -76,7 +77,7 @@ func (c *Controller) decisionDeadline(ctx context.Context, run contracts.RunRef,
 	return deadline.UTC()
 }
 
-func operatorWork(m contracts.Manifest, a contracts.Admission, now time.Time) contracts.OperatorWork {
+func operatorWork(m contracts.Manifest, a contracts.Admission, now time.Time, funded bool) contracts.OperatorWork {
 	w := contracts.OperatorWork{TaskID: m.TaskID, SubmissionID: m.SubmissionID, Run: a.Run,
 		IssuedAt: m.IssuedAt, RequestSHA256: a.RequestDigest, PermittedNextActions: []string{}}
 	if a.Artifact != nil && contracts.IsDigest(a.Artifact.SHA256) {
@@ -127,12 +128,12 @@ func operatorWork(m contracts.Manifest, a contracts.Admission, now time.Time) co
 		}
 	}
 	if d := a.Delivery; d != nil {
-		projectDeliveryWork(&w, d, now)
+		projectDeliveryWork(&w, d, now, funded)
 	}
 	return w
 }
 
-func projectDeliveryWork(w *contracts.OperatorWork, d *contracts.DeliveryProgress, now time.Time) {
+func projectDeliveryWork(w *contracts.OperatorWork, d *contracts.DeliveryProgress, now time.Time, funded bool) {
 	w.CandidateRevision = d.Call.Candidate
 	if d.Receipt != nil {
 		if d.Receipt.Candidate != "" {
@@ -170,7 +171,7 @@ func projectDeliveryWork(w *contracts.OperatorWork, d *contracts.DeliveryProgres
 		} else {
 			w.Reason = "the behavioral check did not pass"
 		}
-		if d.Call.Attempt == 1 {
+		if d.Call.Attempt == 1 && !funded {
 			w.PermittedNextActions = append(w.PermittedNextActions, "request-changes")
 		}
 		w.PermittedNextActions = append(w.PermittedNextActions, "cancel")

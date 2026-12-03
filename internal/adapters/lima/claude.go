@@ -75,7 +75,7 @@ func (r Runner) validateClaudeProfile() error {
 	}
 	if pin := r.claudeProfile(); pin != "" {
 		if r.NativeProfileSHA256 != pin || r.SyntheticGateway || r.ReviewedGateway ||
-			r.PublicTaskGateway || r.PublicTaskModel != "" || r.PythonCheck != nil {
+			r.PublicTaskGateway || r.FundedPublicTaskGateway || r.PublicTaskModel != "" || r.PythonCheck != nil {
 			return contracts.Reject(contracts.CodeInvalid, "Claude fixture requires its exact profile and a dedicated credential-free runner")
 		}
 	} else if r.NativeProfileSHA256 == ClaudeFixtureProfileSHA256() || r.NativeProfileSHA256 == ClaudeReviewerProfileSHA256() {

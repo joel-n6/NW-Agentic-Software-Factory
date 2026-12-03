@@ -13,6 +13,9 @@ func (c *Controller) SubmitOperatorReview(ctx context.Context, r contracts.Enrol
 	if err := review.Validate(); err != nil {
 		return contracts.Admission{}, err
 	}
+	if err := c.checkDeliveryDecisionMode(review.Decision); err != nil {
+		return contracts.Admission{}, err
+	}
 	a, err := c.OperatorStatus(ctx, r, m, runID)
 	if err != nil {
 		return a, err

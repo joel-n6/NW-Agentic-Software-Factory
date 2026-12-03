@@ -42,6 +42,9 @@ func (c *Controller) DecideDelivery(ctx context.Context, enrollment contracts.En
 	if !manifest.DeliverCandidate || decision.Validate() != nil {
 		return contracts.DeliveryDecision{}, contracts.Reject(contracts.CodeInvalid, "invalid delivery decision")
 	}
+	if err := c.checkDeliveryDecisionMode(decision); err != nil {
+		return contracts.DeliveryDecision{}, err
+	}
 	a, err := c.Status(ctx, enrollment, manifest)
 	if err != nil {
 		return contracts.DeliveryDecision{}, err
@@ -106,6 +109,13 @@ func (c *Controller) classifyDeliveryUpdateError(ctx context.Context, r contract
 		return unconfirmed(nil)
 	}
 	return contracts.WithCause(contracts.CodeConflict, contracts.ErrDeliveryHandoffComplete.Error(), contracts.ErrDeliveryHandoffComplete)
+}
+
+func (c *Controller) checkDeliveryDecisionMode(decision contracts.DeliveryDecision) error {
+	if decision.Action == contracts.DeliveryRepair && c.enrollment.Delivery != nil && c.enrollment.Delivery.FundedPublicTask {
+		return contracts.Reject(contracts.CodeConflict, "funded public task admits only its initial delivery attempt")
+	}
+	return nil
 }
 
 func deliveryDecisionError(err error) error {

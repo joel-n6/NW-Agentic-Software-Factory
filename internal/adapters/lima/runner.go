@@ -87,7 +87,10 @@ func ReviewedNativeProfileSHA256() string {
 	return contracts.SHA256([]byte(nativeRecipe + "\x00" + nativeResponder + "\x00reviewed-host-gateway-v1"))
 }
 
-func nativeProfileFor(synthetic, reviewed, publicTask bool, taskModel string) string {
+func nativeProfileFor(synthetic, reviewed, publicTask, funded bool, taskModel string) string {
+	if funded {
+		return FundedPublicTaskNativeProfileSHA256()
+	}
 	if publicTask {
 		return PublicTaskNativeProfileFor(taskModel)
 	}
@@ -100,65 +103,67 @@ func nativeProfileFor(synthetic, reviewed, publicTask bool, taskModel string) st
 // Runner connects only to the named guest in the supplied private Lima state.
 // This backend accepts only closed fixture routes.
 type Runner struct {
-	LimaPath            string
-	LimaHome            string
-	Instance            string
-	NativeProfileSHA256 string
-	SyntheticGateway    bool
-	ReviewedGateway     bool
-	PublicTaskGateway   bool
-	PublicTaskModel     string
-	ClaudeFixture       bool
-	ClaudeReviewer      bool
-	Prepared            *PreparedPayload
-	PreparedClaude      *PreparedClaudeReviewer
-	CandidateInput      string
-	VerificationSource  string
-	PythonCheck         *contracts.PythonCLICheck
+	LimaPath                string
+	LimaHome                string
+	Instance                string
+	NativeProfileSHA256     string
+	SyntheticGateway        bool
+	ReviewedGateway         bool
+	FundedPublicTaskGateway bool
+	PublicTaskGateway       bool
+	PublicTaskModel         string
+	ClaudeFixture           bool
+	ClaudeReviewer          bool
+	Prepared                *PreparedPayload
+	PreparedClaude          *PreparedClaudeReviewer
+	CandidateInput          string
+	VerificationSource      string
+	PythonCheck             *contracts.PythonCLICheck
 }
 
 // Identity is the observed host/guest tuple, excluding local paths and auth data.
 type Identity struct {
-	RunnerID            string `json:"runner_id"`
-	BootID              string `json:"boot_id"`
-	LimaVersion         string `json:"lima_version"`
-	LimaSHA256          string `json:"lima_sha256"`
-	RecipeSHA256        string `json:"recipe_sha256"`
-	GuestVersion        string `json:"guest_version"`
-	GuestKernel         string `json:"guest_kernel"`
-	SystemdVersion      string `json:"systemd_version"`
-	GitVersion          string `json:"git_version"`
-	CodexVersion        string `json:"codex_version,omitempty"`
-	ClaudeVersion       string `json:"claude_version,omitempty"`
-	NativeProfileSHA256 string `json:"native_profile_sha256,omitempty"`
-	SyntheticGateway    bool   `json:"synthetic_gateway,omitempty"`
-	ReviewedGateway     bool   `json:"reviewed_gateway,omitempty"`
-	PublicTaskGateway   bool   `json:"public_task_gateway,omitempty"`
-	PublicTaskModel     string `json:"public_task_model,omitempty"`
+	RunnerID                string `json:"runner_id"`
+	BootID                  string `json:"boot_id"`
+	LimaVersion             string `json:"lima_version"`
+	LimaSHA256              string `json:"lima_sha256"`
+	RecipeSHA256            string `json:"recipe_sha256"`
+	GuestVersion            string `json:"guest_version"`
+	GuestKernel             string `json:"guest_kernel"`
+	SystemdVersion          string `json:"systemd_version"`
+	GitVersion              string `json:"git_version"`
+	CodexVersion            string `json:"codex_version,omitempty"`
+	ClaudeVersion           string `json:"claude_version,omitempty"`
+	NativeProfileSHA256     string `json:"native_profile_sha256,omitempty"`
+	SyntheticGateway        bool   `json:"synthetic_gateway,omitempty"`
+	ReviewedGateway         bool   `json:"reviewed_gateway,omitempty"`
+	PublicTaskGateway       bool   `json:"public_task_gateway,omitempty"`
+	FundedPublicTaskGateway bool   `json:"funded_public_task_gateway,omitempty"`
+	PublicTaskModel         string `json:"public_task_model,omitempty"`
 }
 
 type transport struct {
-	path, home, instance, id, binaryDigest string
-	nativeProfile, recipe, startInput      string
-	syntheticGateway, reviewedGateway      bool
-	pythonCheck                            *contracts.PythonCLICheck
-	checkSHA256                            string
-	publicTaskGateway                      bool
-	publicTaskModel                        string
-	claude                                 bool
-	env                                    []string
+	path, home, instance, id, binaryDigest     string
+	nativeProfile, recipe, startInput          string
+	syntheticGateway, reviewedGateway          bool
+	pythonCheck                                *contracts.PythonCLICheck
+	checkSHA256                                string
+	publicTaskGateway, fundedPublicTaskGateway bool
+	publicTaskModel                            string
+	claude                                     bool
+	env                                        []string
 }
 
 // ExpectedNativeProfileSHA256 pins the Codex recipe for managed policy checks.
 func (i Identity) ExpectedNativeProfileSHA256() string {
-	return nativeProfileFor(i.SyntheticGateway, i.ReviewedGateway, i.PublicTaskGateway, i.PublicTaskModel)
+	return nativeProfileFor(i.SyntheticGateway, i.ReviewedGateway, i.PublicTaskGateway, i.FundedPublicTaskGateway, i.PublicTaskModel)
 }
 
 func (r Runner) ExpectedNativeProfileSHA256() string {
 	if pin := r.claudeProfile(); pin != "" {
 		return pin
 	}
-	return nativeProfileFor(r.SyntheticGateway, r.ReviewedGateway, r.PublicTaskGateway, r.PublicTaskModel)
+	return nativeProfileFor(r.SyntheticGateway, r.ReviewedGateway, r.PublicTaskGateway, r.FundedPublicTaskGateway, r.PublicTaskModel)
 }
 
 func (r Runner) transport() (transport, error) {
@@ -203,33 +208,37 @@ func (r Runner) transport() (transport, error) {
 		}
 	}
 	recipe := guestRecipe
-	if r.PythonCheck != nil && (r.NativeProfileSHA256 != "" || r.SyntheticGateway || r.ReviewedGateway || r.PublicTaskGateway) {
+	if r.PythonCheck != nil && (r.NativeProfileSHA256 != "" || r.SyntheticGateway || r.ReviewedGateway || r.PublicTaskGateway || r.FundedPublicTaskGateway) {
 		return transport{}, contracts.Reject(contracts.CodeInvalid, "Python CLI check requires a dedicated credential-free runner")
 	}
-	if !gatewayModesValid(r.SyntheticGateway, r.ReviewedGateway, r.PublicTaskGateway) {
+	if !gatewayModesValid(r.SyntheticGateway, r.ReviewedGateway, r.PublicTaskGateway, r.FundedPublicTaskGateway) {
 		return transport{}, contracts.Reject(contracts.CodeInvalid, "select exactly one native gateway mode")
 	}
-	if !publicTaskModelValid(r.PublicTaskGateway, r.PublicTaskModel) {
-		return transport{}, contracts.Reject(contracts.CodeInvalid, "public task model requires its explicit synthetic gateway")
+	if !publicTaskModelValid(r.PublicTaskGateway, r.FundedPublicTaskGateway, r.PublicTaskModel) {
+		return transport{}, contracts.Reject(contracts.CodeInvalid, "public task model differs from its selected gateway")
 	}
 	syntheticGateway := r.SyntheticGateway && r.NativeProfileSHA256 != ""
 	reviewedGateway := r.ReviewedGateway && r.NativeProfileSHA256 != ""
 	publicTaskGateway := r.PublicTaskGateway && r.NativeProfileSHA256 != ""
+	fundedPublicTaskGateway := r.FundedPublicTaskGateway && r.NativeProfileSHA256 != ""
 	if r.ClaudeReviewer {
 		recipe = claudeReviewerGuestRecipe()
 	} else if r.ClaudeFixture {
 		recipe = claudeGuestRecipe()
 	} else if r.NativeProfileSHA256 != "" {
-		if r.NativeProfileSHA256 != nativeProfileFor(syntheticGateway, reviewedGateway, publicTaskGateway, r.PublicTaskModel) {
+		if r.NativeProfileSHA256 != nativeProfileFor(syntheticGateway, reviewedGateway, publicTaskGateway, fundedPublicTaskGateway, r.PublicTaskModel) {
 			return transport{}, contracts.Reject(contracts.CodeInvalid, "native smoke profile digest does not match this worker")
 		}
 		script, responder := nativeRecipe, nativeResponder
-		if publicTaskGateway {
+		if publicTaskGateway || fundedPublicTaskGateway {
 			script, responder = publicTaskNativeRecipes(r.PublicTaskModel)
 		}
-		recipe = "native_gateway=" + strconv.FormatBool(syntheticGateway || reviewedGateway || publicTaskGateway) + "\n" +
-			"native_reviewed_gateway=" + strconv.FormatBool(reviewedGateway || publicTaskGateway) + "\n" +
+		recipe = "native_gateway=" + strconv.FormatBool(syntheticGateway || reviewedGateway || publicTaskGateway || fundedPublicTaskGateway) + "\n" +
+			"native_reviewed_gateway=" + strconv.FormatBool(reviewedGateway || publicTaskGateway || fundedPublicTaskGateway) + "\n" +
 			"native_responder=$(cat <<'FACTORY_OFFLINE_PY'\n" + responder + "FACTORY_OFFLINE_PY\n)\n" + script + "\n" + recipe
+		if fundedPublicTaskGateway {
+			recipe = "# funded-public-task-host-gateway-v1\n" + recipe
+		}
 	} else if r.PythonCheck != nil {
 		var err error
 		recipe, err = renderPythonCheck(r.PythonCheck, recipe)
@@ -243,7 +252,7 @@ func (r Runner) transport() (transport, error) {
 	}
 	id := "lima-" + contracts.SHA256([]byte(home + "\x00" + r.Instance + "\x00" + binaryDigest + "\x00" + contracts.SHA256([]byte(recipe))))[:32]
 	return transport{path: path, home: home, instance: r.Instance, id: id, binaryDigest: binaryDigest,
-		nativeProfile: r.NativeProfileSHA256, recipe: recipe, syntheticGateway: syntheticGateway, reviewedGateway: reviewedGateway, publicTaskGateway: publicTaskGateway, publicTaskModel: r.PublicTaskModel,
+		nativeProfile: r.NativeProfileSHA256, recipe: recipe, syntheticGateway: syntheticGateway, reviewedGateway: reviewedGateway, publicTaskGateway: publicTaskGateway, fundedPublicTaskGateway: fundedPublicTaskGateway, publicTaskModel: r.PublicTaskModel,
 		claude: r.ClaudeFixture || r.ClaudeReviewer, pythonCheck: r.PythonCheck, checkSHA256: r.ExpectedCandidateCheckSHA256(),
 		env: []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "HOME=" + hostHome, "LIMA_HOME=" + home}}, nil
 }
@@ -357,12 +366,12 @@ func (t transport) identity(ctx context.Context) (Identity, error) {
 		values["kernel"] == "" || values["git"] == "" || values["native_profile_sha256"] != t.nativeProfile ||
 		values["claude"] != claudeVersion ||
 		(values["synthetic_gateway"] == "true") != t.syntheticGateway ||
-		(values["reviewed_gateway"] == "true") != (t.reviewedGateway || t.publicTaskGateway) {
+		(values["reviewed_gateway"] == "true") != (t.reviewedGateway || t.publicTaskGateway || t.fundedPublicTaskGateway) {
 		return Identity{}, contracts.Reject(codeIncompatibleRunner, "guest did not report the prepared Ubuntu/systemd tuple")
 	}
 	return Identity{RunnerID: t.id, BootID: values["boot_id"], LimaVersion: limaVersion, LimaSHA256: t.binaryDigest, RecipeSHA256: contracts.SHA256([]byte(t.recipe)), GuestVersion: values["guest"],
 		GuestKernel: values["kernel"], SystemdVersion: values["systemd"], GitVersion: values["git"], CodexVersion: values["codex"], ClaudeVersion: claudeVersion,
-		NativeProfileSHA256: t.nativeProfile, SyntheticGateway: t.syntheticGateway, ReviewedGateway: t.reviewedGateway, PublicTaskGateway: t.publicTaskGateway, PublicTaskModel: t.publicTaskModel}, nil
+		NativeProfileSHA256: t.nativeProfile, SyntheticGateway: t.syntheticGateway, ReviewedGateway: t.reviewedGateway, PublicTaskGateway: t.publicTaskGateway, FundedPublicTaskGateway: t.fundedPublicTaskGateway, PublicTaskModel: t.publicTaskModel}, nil
 }
 
 // ValidateLaunchTransport requires a prepared profile and policy pin for the
@@ -382,24 +391,30 @@ func (r Runner) ValidateLaunchTransport(request contracts.LaunchRequest) error {
 			(r.PythonCheck == nil && check.File != "")) {
 		return contracts.Reject(contracts.CodeConflict, "launch differs from the independently configured verifier")
 	}
-	if !gatewayModesValid(r.SyntheticGateway, r.ReviewedGateway, r.PublicTaskGateway) {
+	if !gatewayModesValid(r.SyntheticGateway, r.ReviewedGateway, r.PublicTaskGateway, r.FundedPublicTaskGateway) {
 		return contracts.Reject(contracts.CodeConflict, "native gateway modes are mutually exclusive")
 	}
-	if !publicTaskModelValid(r.PublicTaskGateway, r.PublicTaskModel) ||
-		(request.PublicTask != nil && r.PublicTaskModel != request.PublicTask.Model) {
+	if !publicTaskModelValid(r.PublicTaskGateway, r.FundedPublicTaskGateway, r.PublicTaskModel) ||
+		(request.PublicTask != nil && (r.PublicTaskModel != request.PublicTask.Model || r.FundedPublicTaskGateway != request.PublicTask.FundedPublicTask)) {
 		return contracts.Reject(contracts.CodeConflict, "model differs from the installed public task gateway")
 	}
 	if (!r.SyntheticGateway && request.ProfileSHA256 == NativeProfileFor(true)) ||
 		(!r.ReviewedGateway && request.ProfileSHA256 == ReviewedNativeProfileSHA256()) ||
+		(!r.FundedPublicTaskGateway && request.ProfileSHA256 == FundedPublicTaskNativeProfileSHA256()) ||
 		(!r.PublicTaskGateway && (request.ProfileSHA256 == PublicTaskNativeProfileSHA256() ||
 			request.ProfileSHA256 == PublicTaskNativeProfileFor(contracts.PublicTaskLunaModel))) {
 		return contracts.Reject(contracts.CodeConflict, "gateway profile requires the explicit operator transport selection")
 	}
 	if (request.Kind == contracts.KindReviewedCodex) != r.ReviewedGateway ||
-		(request.Kind == contracts.KindPublicTaskCodex) != r.PublicTaskGateway {
+		(request.Kind == contracts.KindPublicTaskCodex) != (r.PublicTaskGateway || r.FundedPublicTaskGateway) {
 		return contracts.Reject(contracts.CodeConflict, "reviewed Responses launch requires the corresponding measured transport")
 	}
-	if (r.SyntheticGateway || r.ReviewedGateway || r.PublicTaskGateway) && (!contracts.IsNativeKind(request.Kind) || request.Prepared == nil ||
+	if r.FundedPublicTaskGateway {
+		if err := request.Validate(); err != nil {
+			return err
+		}
+	}
+	if (r.SyntheticGateway || r.ReviewedGateway || r.PublicTaskGateway || r.FundedPublicTaskGateway) && (!contracts.IsNativeKind(request.Kind) || request.Prepared == nil ||
 		request.PolicySHA256 == "" || request.ProfileSHA256 != r.ExpectedNativeProfileSHA256() ||
 		r.NativeProfileSHA256 != request.ProfileSHA256) {
 		return contracts.Reject(contracts.CodeConflict, "gateway requires its pinned prepared profile and managed launch policy")

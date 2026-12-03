@@ -84,6 +84,42 @@ func TestPublicTaskTransportPreservesLegacyRecoveryIdentity(t *testing.T) {
 		PreparedModelMatches(fixtureConfig, contracts.PublicTaskLunaModel) {
 		t.Fatal("Luna accepted the wrong compiled model")
 	}
+
+	funded := runner
+	funded.PublicTaskGateway, funded.FundedPublicTaskGateway = false, true
+	funded.NativeProfileSHA256 = FundedPublicTaskNativeProfileSHA256()
+	fundedTransport, err := funded.transport()
+	if err != nil || fundedTransport.id == lunaTransport.id || fundedTransport.recipe == lunaTransport.recipe ||
+		fundedTransport.nativeProfile == lunaTransport.nativeProfile {
+		t.Fatalf("funded Luna reused the synthetic runner identity or recipe: %v", err)
+	}
+	request := luna
+	request.Ref.StepID, request.Ref.AttemptID, request.Ref.LaunchID = "builder", "one", "public-file"
+	request.FixtureSeconds = 0
+	request.ProfileSHA256 = funded.NativeProfileSHA256
+	const before = "print(0)\n"
+	request.PublicTask = &contracts.PublicTaskInput{
+		Model: contracts.PublicTaskLunaModel, FundedPublicTask: true, Preimage: before,
+		Task: contracts.PublicFileTask{SchemaVersion: contracts.Version, File: "calculation.py",
+			Instructions: "Correct the calculation.", PreimageSHA256: contracts.SHA256([]byte(before)), CheckSHA256: digest},
+	}
+	if err := funded.ValidateLaunchTransport(request); err != nil {
+		t.Fatalf("exact funded request was refused: %v", err)
+	}
+	if runner.ValidateLaunchTransport(request) == nil || funded.ValidateLaunchTransport(luna) == nil {
+		t.Fatal("funded and synthetic Luna transports accepted one another's requests")
+	}
+	mixed := funded
+	mixed.PublicTaskGateway = true
+	if _, err := mixed.transport(); err == nil {
+		t.Fatal("worker accepted two gateway modes")
+	}
+	wrong := request
+	wrong.Ref.AttemptID = "two"
+	if funded.ValidateLaunchTransport(wrong) == nil {
+		t.Fatal("funded worker accepted a subsequent attempt")
+	}
+
 	runner.PublicTaskGateway, runner.ReviewedGateway = false, true
 	if _, err := runner.transport(); err == nil {
 		t.Fatal("paid clamp configuration accepted a Luna selection")

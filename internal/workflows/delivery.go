@@ -105,7 +105,7 @@ func Delivery(ctx workflow.Context, in contracts.FixtureInput) (contracts.Delive
 			return rejected(contracts.Reject(contracts.CodeConflict, "delivery decision differs from the pending candidate"))
 		}
 		if next.Action == contracts.DeliveryApprove && (c.Stage != contracts.DeliveryReview || result.Outcome != contracts.DeliveryAccepted) ||
-			next.Action == contracts.DeliveryRepair && c.Attempt != 1 {
+			next.Action == contracts.DeliveryRepair && (c.Attempt != 1 || in.Enrollment.Delivery.FundedPublicTask) {
 			return rejected(contracts.Reject(contracts.CodeConflict, "delivery decision is not allowed after this stage"))
 		}
 		return nil
@@ -363,7 +363,7 @@ func Delivery(ctx workflow.Context, in contracts.FixtureInput) (contracts.Delive
 				}
 			}
 			progress.State = "WAITING_DECISION"
-			if attempt == 2 && result.Outcome == contracts.DeliveryRejected {
+			if (attempt == 2 || in.Enrollment.Delivery.FundedPublicTask) && result.Outcome == contracts.DeliveryRejected {
 				progress.State = "FAILED"
 				return contracts.DeliveryResult{Progress: progress}, nil
 			}

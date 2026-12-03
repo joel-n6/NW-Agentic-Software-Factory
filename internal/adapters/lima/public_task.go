@@ -10,8 +10,11 @@ import (
 // Keep the legacy recipe byte-for-byte so the same binary can reconcile old
 // launches. This separately selected variant supplies one reviewed prompt to
 // both Codex and its sole local response relay through the root-owned script.
-func publicTaskModelValid(enabled bool, model string) bool {
-	return contracts.ValidPublicTaskModel(model) && (enabled || model == "")
+func publicTaskModelValid(synthetic, funded bool, model string) bool {
+	if funded {
+		return model == contracts.PublicTaskLunaModel
+	}
+	return contracts.ValidPublicTaskModel(model) && (synthetic || model == "")
 }
 
 func publicTaskNativeRecipes(model string) (string, string) {
@@ -46,4 +49,11 @@ func PublicTaskNativeProfileFor(model string) string {
 	}
 	shell, responder := publicTaskNativeRecipes(model)
 	return contracts.SHA256([]byte(shell + "\x00" + responder + "\x00public-task-host-gateway-v1"))
+}
+
+// FundedPublicTaskNativeProfileSHA256 pins the priced Luna worker separately
+// from synthetic Luna even though both render the same Responses request.
+func FundedPublicTaskNativeProfileSHA256() string {
+	shell, responder := publicTaskNativeRecipes(contracts.PublicTaskLunaModel)
+	return contracts.SHA256([]byte(shell + "\x00" + responder + "\x00funded-public-task-host-gateway-v1"))
 }
