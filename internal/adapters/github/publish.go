@@ -60,8 +60,7 @@ func createDraft(ctx context.Context, e contracts.Enrollment, intent DraftIntent
 	}{
 		Title: "Factory fixture candidate", Head: t.HeadBranch, Base: t.BaseBranch, Draft: true,
 		Body: "**At draft creation, the required PR check is awaiting observation.** " +
-			"[View candidate checks](" + repoURL + "/commit/" + t.HeadSHA + "/checks).\n\n" +
-			"The expected check is `" + fixtureDraftCheck + "`.\n\n" +
+			"Open this pull request's **Checks** tab for `" + fixtureDraftCheck + "` and its logs.\n\n" +
 			"[Compare the reviewed base and candidate](" + repoURL + "/compare/" + t.BaseSHA + "..." + t.HeadSHA + "). " +
 			"Candidate commit `" + t.HeadSHA + "`.\n\n<!-- factory-draft-intent: " + intent.Marker + " -->\n",
 	})
