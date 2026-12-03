@@ -89,7 +89,10 @@ def allowed_imports(package):
     if package == JSONINPUT or package.startswith(f"{JSONINPUT}/"):
         return JSONINPUT_IMPORTS
     if package == GITHUB or package.startswith(f"{GITHUB}/"):
-        return CONTRACT_IMPORTS | {CONTRACTS, "context", "encoding/json/v2", "io", "net/http", "strconv"}
+        return CONTRACT_IMPORTS | {
+            CONTRACTS, "context", "encoding/base64", "encoding/json/jsontext", "encoding/json/v2",
+            "io", "net/http", "strconv",
+        }
     if package == BEADS or package.startswith(f"{BEADS}/"):
         return BEADS_IMPORTS
     if package == WORKER or package.startswith(f"{WORKER}/"):
