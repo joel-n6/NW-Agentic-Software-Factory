@@ -332,6 +332,14 @@ and reconcile the branch before approving the draft. Use a separate draft
 approval file with `"effect": "draft"`. An older approval without an effect
 field is valid only for the draft step.
 
+The push and draft have separate approval windows of at most five minutes.
+After reconciling the push, prepare a draft intent with the same enrollment,
+repository, base, and candidate refs and revisions. Set a current deadline
+inside the enrollment and the new draft approval window, and use a fresh
+marker. Review and pin the new intent bytes before any draft attempt is
+reserved. Preserve the original push intent, approval and digests for branch
+readback and the separate draft files for draft readback.
+
 ## Create one draft from an operator-staged candidate
 
 Use `factory draft-create` in a fresh installation made with a release that
@@ -403,6 +411,10 @@ The factory formats the title and body from the approved intent.
 Read the command's `state`, `dispatch_status`, `app_scope` and
 `reconciliation` together. `draft_observed` confirms the exact open draft
 at readback. It is separate from Actions checks and human approval.
+When GitHub's creation response supplies both IDs, the receipt also records
+them as decimal strings in `response_draft`. These unverified lookup hints
+are available even if public readback is inconclusive. Use
+`reconciliation.observed_draft` for IDs confirmed by independent readback.
 `reserved` or `attempted` means the original attempt now owns that
 repository and head branch, including if the response was lost or the
 request was refused. With the enrollment still active, the original command
@@ -481,8 +493,9 @@ independent candidate verification and protected human approval.
 
 ## Read back a previously requested draft
 
-Use `factory draft-reconcile` when the outcome of a branch push or draft
-request is uncertain, even if the publisher stopped between the two steps.
+Use `factory draft-reconcile` when a draft outcome is uncertain. Use
+[`branch-reconcile`](#publish-the-reviewed-candidate-branch) to read back
+the original branch push.
 Before any dispatch, retain the independently reviewed intent and record the
 SHA-256 of its file bytes. The intent wraps the same `target` described above,
 with both draft IDs omitted. It supplies `schema_version: 1`, the App bot's
@@ -496,8 +509,9 @@ its own line in this form.
 <!-- factory-draft-intent: <precommitted-marker> -->
 ```
 
-If the response was retained, supply its number and ID as separate lookup
-arguments. Both commands below use the original intent file and checksum.
+If the creation receipt has `response_draft`, use its `number` and `id` as
+separate lookup arguments. Both commands below use the original draft intent
+file and checksum for public readback only.
 If the response is missing, omit the two lookup arguments. The reconciler
 uses one bounded head-filtered inventory across all PR states and reads the
 sole result by number. It checks the exact returned number and ID, repository
