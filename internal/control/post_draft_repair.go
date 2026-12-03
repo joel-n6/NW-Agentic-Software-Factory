@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/github"
@@ -143,7 +144,36 @@ func (cfg ClampDeliveryConfig) checkDraftRepairPrompt(ctx context.Context, e con
 	input := contracts.PublicTaskInput{Task: *cfg.Task, Preimage: before, Model: cfg.Native.PublicTaskModel,
 		Repair: &contracts.PublicTaskRepair{Reason: contracts.RepairDraftFeedback, CandidateRevision: view.CandidateRevision,
 			EvidenceSHA256: reviewSHA256, PriorSHA256: view.BlobSHA256, Prior: prior, Correction: correction}}
-	return input.Validate()
+	if err := input.Validate(); err != nil {
+		return err
+	}
+	return checkDraftRepairGatewayBudget(input.Prompt(), correction)
+}
+
+func checkDraftRepairGatewayBudget(prompt, correction string) error {
+	const (
+		// The supervised public-task delivery fixture checks these budgets
+		// against the pinned Codex profile's generated text, tool declarations
+		// and JSON metadata. Enrollment cannot supply arbitrary profile inputs.
+		contextTextBytes   = 5 << 10
+		wireEnvelopeBytes  = 36 << 10
+		maxTextBytes       = contracts.MaxReviewedGatewayInputTextBytes - contextTextBytes
+		maxPromptWireBytes = contracts.MaxReviewedGatewayRequestBytes - wireEnvelopeBytes
+	)
+	// Go's JSON encoder also escapes HTML-sensitive ASCII. This conservatively
+	// bounds the pinned harness's JSON string encoding of supported prompt text.
+	encodedPrompt, _ := json.Marshal(prompt)
+	if len(prompt) <= maxTextBytes && len(encodedPrompt) <= maxPromptWireBytes {
+		return nil
+	}
+	encodedCorrection, _ := json.Marshal(correction)
+	textRemaining := maxTextBytes - (len(prompt) - len(correction))
+	wireRemaining := maxPromptWireBytes - (len(encodedPrompt) - (len(encodedCorrection) - 2))
+	// When the wire size is the problem, report the escape-aware limit.
+	wireExceeded := len(encodedPrompt) > maxPromptWireBytes
+	bound := &contracts.DraftRepairPromptLimitError{Gateway: true, JSONEncoded: wireExceeded,
+		CorrectionBytesAllowed: max(0, min(textRemaining, wireRemaining))}
+	return contracts.WithCause(contracts.CodeInvalid, bound.Error(), bound)
 }
 
 func (c *Controller) existingDraftRepair(ctx context.Context, r contracts.EnrollmentReceipt, m contracts.Manifest,
