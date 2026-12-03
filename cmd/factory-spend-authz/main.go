@@ -8,6 +8,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -41,18 +42,40 @@ func run(ctx context.Context, args []string) error {
 	switch action {
 	case "public-task-projection":
 		input := fs.String("input", "", "Reviewed public task and exact preimage JSON")
+		format := fs.String("format", "proof", "Output proof with a trailing newline, or exact generation or input-tokens JSON bytes without a newline")
+		fs.SetOutput(io.Discard)
 		if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 || *input == "" || *state != "" {
+			if errors.Is(err, flag.ErrHelp) {
+				fs.SetOutput(os.Stderr)
+				fs.Usage()
+			}
 			return errors.New("supply only the reviewed public task input")
+		}
+		if *format != "proof" && *format != "generation" && *format != "input-tokens" {
+			return errors.New("public task projection format must be proof, generation, or input-tokens")
 		}
 		var task contracts.PublicTaskInput
 		if err := jsoninput.Load(*input, &task); err != nil {
 			return err
 		}
-		projection, err := spend.ReviewPublicTask(task)
+		if *format == "proof" {
+			projection, err := spend.ReviewPublicTask(task)
+			if err != nil {
+				return err
+			}
+			return json.NewEncoder(os.Stdout).Encode(projection)
+		}
+		_, generation, count, err := spend.ReviewPublicTaskBodies(task)
 		if err != nil {
 			return err
 		}
-		return json.NewEncoder(os.Stdout).Encode(projection)
+		body := generation
+		if *format == "input-tokens" {
+			body = count
+		}
+		// These bytes are the body to hash or pass to curl --data-binary.
+		_, err = os.Stdout.Write(body)
+		return err
 	case "init":
 		ceiling := fs.Int64("limit-micro-usd", 0, "Reviewed hard ceiling in integer micro-USD")
 		if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 || *state == "" {
@@ -100,7 +123,7 @@ func run(ctx context.Context, args []string) error {
 		reviewDir := fs.String("review-dir", "", "Private owner directory for review.sock")
 		reviewed := fs.Bool("reviewed-gateway", false, "Require the separately priced provider route and worker profile")
 		preview := fs.Bool("preview-reviewed-gateway", false, "Expose one owner-only request preview and deny every permit")
-		publicTask := fs.Bool("public-task-gateway", false, "Require an exact synthetic public task projection and worker profile")
+		publicTask := fs.Bool("public-task-gateway", false, "Require the enrolled public-file task projection and worker profile")
 		if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 || *state == "" || *config == "" || *reviewDir == "" {
 			return errors.New("supply the private state, enrollment, and review directory")
 		}
@@ -110,15 +133,16 @@ func run(ctx context.Context, args []string) error {
 		}
 		// Select the host gateway recipe independently of the operator's exact
 		// worker hash. The in-guest responder uses a different native profile.
-		if *preview != enrollment.PreviewOnly || (*preview && *reviewed) ||
-			*reviewed != (enrollment.Quote != nil) || *publicTask != (enrollment.PublicTask != nil) {
+		paidClamp := enrollment.Quote != nil && !enrollment.PreviewOnly
+		if *preview != enrollment.PreviewOnly || *reviewed != paidClamp ||
+			*publicTask != (enrollment.PublicTask != nil) || (*publicTask && *reviewed) {
 			return errors.New("gateway mode must match its reviewed enrollment")
 		}
 		profile := lima.NativeProfileFor(true)
-		if *reviewed || *preview {
-			profile = lima.ReviewedNativeProfileSHA256()
-		} else if *publicTask {
+		if *publicTask {
 			profile = lima.PublicTaskNativeProfileFor(enrollment.PublicTask.Binding.Model)
+		} else if *reviewed || *preview {
+			profile = lima.ReviewedNativeProfileSHA256()
 		}
 		handler, err := spend.NewPendingAuthorizer(ctx, *state, enrollment, profile, spend.ReviewWindow)
 		if err != nil {

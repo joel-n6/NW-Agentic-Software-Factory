@@ -63,6 +63,10 @@ func coldDeliveryRestore(t *testing.T, clarify bool) {
 	parent := contracts.RunRef{WorkflowID: receipt.WorkflowID, RunID: receipt.RunID}
 	parentBefore := history(t, ctx, readOnlyClient, parent)
 	childBefore := history(t, ctx, readOnlyClient, saved.Run)
+	verifyDeliveryReplay(t, parentBefore)
+	verifyDeliveryReplay(t, childBefore)
+	captureDeliveryReplay(t, "admission-after-handoff", parentBefore)
+	captureDeliveryReplay(t, "completed-delivery", childBefore)
 
 	bundle := filepath.Join(root, filepath.FromSlash(saved.Delivery.Receipt.Review.Bundle.RelativePath))
 	attempt := filepath.Dir(filepath.Dir(bundle))
@@ -243,6 +247,13 @@ func completeRestoreDelivery(t *testing.T, ctx context.Context, work, binary str
 		waiting = decode[contracts.Admission](t, command(t, work, binary, args("status")...))
 		return waiting.State == "WAITING_DECISION" && waiting.Delivery != nil
 	})
+	if os.Getenv(deliveryReplayCapture) != "" {
+		historyClient := dial(t, ctx, enrollment.TemporalAddress)
+		defer historyClient.Close()
+		pendingHistory := history(t, ctx, historyClient, waiting.Run)
+		verifyDeliveryReplay(t, pendingHistory)
+		captureDeliveryReplay(t, "pending-delivery", pendingHistory)
+	}
 	review := waiting.Delivery.Receipt
 	if _, err := owner.SubmitOperatorReview(ctx, receipt, manifest, waiting.Run.RunID, uint32(os.Geteuid()), contracts.OperatorReview{
 		Findings: restoreReviewFindings, Decision: contracts.DeliveryDecision{

@@ -444,6 +444,7 @@
     },
     {
       "key": "F12",
+      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/79",
       "title": "Qualify a second native harness and provider",
       "milestone": "M5",
       "dependsOn": [
