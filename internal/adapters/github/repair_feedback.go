@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -102,27 +103,29 @@ func observeRepairFeedback(ctx context.Context, e contracts.Enrollment, intent D
 	if err != nil {
 		return empty, err
 	}
-	var digest string
-	switch kind {
-	case contracts.DraftRepairCheckFailure:
-		proof, err := repairCheckFailure(ctx, &requests, root, t, pr, evidenceID, file, codeCheck.AnnotationTitle, now)
-		if err != nil {
-			return empty, err
+	readFeedback := func() (string, []Review, error) {
+		if kind == contracts.DraftRepairCheckFailure {
+			proof, err := readRepairCheckFailure(ctx, &requests, root, t, pr, evidenceID, file, codeCheck.AnnotationTitle, now)
+			if err != nil {
+				return "", nil, err
+			}
+			digest, err := contracts.Digest(proof)
+			return digest, nil, err
 		}
-		digest, err = contracts.Digest(proof)
-		if err != nil {
-			return empty, err
+		reviews, _, why := reviewInventory(ctx, &requests, prPath, now)
+		if why != "" {
+			return "", nil, contracts.Reject(contracts.CodeUnknown, "draft review inventory could not be corroborated")
 		}
-	case contracts.DraftRepairChangesRequested:
-		reviews := readReviews(ctx, &requests, prPath, t.HeadSHA, now)
-		latest, err := exactRepairReview(reviews, evidenceID, pr.CreatedAt)
+		selected, err := exactRepairReview(summarizeReviews(reviews, t.HeadSHA), evidenceID, pr.CreatedAt)
 		if err != nil {
-			return empty, err
+			return "", nil, err
 		}
-		digest, err = contracts.Digest(latest)
-		if err != nil {
-			return empty, err
-		}
+		digest, err := contracts.Digest(selected)
+		return digest, reviews, err
+	}
+	digest, reviews, err := readFeedback()
+	if err != nil {
+		return empty, err
 	}
 	for _, ref := range []struct{ name, revision string }{{t.BaseBranch, t.BaseSHA}, {t.HeadBranch, t.HeadSHA}} {
 		if observed := readDraftBranch(ctx, &requests, root, ref.name, ref.revision); observed.State != "matches_intent" {
@@ -138,6 +141,15 @@ func observeRepairFeedback(ctx context.Context, e contracts.Enrollment, intent D
 	}
 	if err := verifyRepairRepository(ctx, &requests, root, t); err != nil {
 		return empty, err
+	}
+	// The selected feedback must survive the draft and ref readback. GitHub
+	// exposes these observations through separate endpoints.
+	confirmed, confirmedReviews, err := readFeedback()
+	if err != nil {
+		return empty, err
+	}
+	if digest != confirmed || !slices.Equal(reviews, confirmedReviews) {
+		return empty, contracts.Reject(contracts.CodeConflict, "draft feedback changed during readback")
 	}
 	if err := ctx.Err(); err != nil {
 		return empty, err
@@ -182,7 +194,7 @@ type failedCodeCheck struct {
 	AnnotationsSHA256 string `json:"annotations_sha256"`
 }
 
-func repairCheckFailure(ctx context.Context, requests *probe, root string, t Target, pr repairPull, evidenceID uint64,
+func readRepairCheckFailure(ctx context.Context, requests *probe, root string, t Target, pr repairPull, evidenceID uint64,
 	file, title string, now func() time.Time) (failedCodeCheck, error) {
 	var empty failedCodeCheck
 	heads := []string{t.HeadSHA}
@@ -192,52 +204,38 @@ func repairCheckFailure(ctx context.Context, requests *probe, root string, t Tar
 		}
 		heads = append(heads, pr.MergeCommitSHA)
 	}
-	read := func() (failedCodeCheck, error) {
-		var found *Check
-		for _, sha := range heads {
-			candidates, _, _, why := readChecksAt(ctx, requests, root, t, sha)
-			if why != "" {
-				return empty, contracts.Reject(contracts.CodeUnknown, "draft check inventory could not be corroborated")
+	var found *Check
+	for _, sha := range heads {
+		candidates, _, _, why := readChecksAt(ctx, requests, root, t, sha)
+		if why != "" {
+			return empty, contracts.Reject(contracts.CodeUnknown, "draft check inventory could not be corroborated")
+		}
+		for _, run := range candidates {
+			// GitHub can report the same check on both commit endpoints.
+			if run.HeadSHA != t.HeadSHA && (pr.MergeCommitSHA == "" || run.HeadSHA != pr.MergeCommitSHA) {
+				return empty, contracts.Reject(contracts.CodeConflict, "draft check revision differs from the reviewed pull request")
 			}
-			for _, run := range candidates {
-				// GitHub can report the same check on both commit endpoints.
-				if run.HeadSHA != t.HeadSHA && (pr.MergeCommitSHA == "" || run.HeadSHA != pr.MergeCommitSHA) {
-					return empty, contracts.Reject(contracts.CodeConflict, "draft check revision differs from the reviewed pull request")
-				}
-				check, state, _ := evaluateCheckAt(t, run, run.HeadSHA, now())
-				if run.ID != evidenceID || check == nil || state != "check_failed" || check.Conclusion != "failure" ||
-					check.CompletedAt == nil || check.CompletedAt.Before(pr.CreatedAt) {
-					return empty, contracts.Reject(contracts.CodeConflict, "selected check is not the sole current code check failure")
-				}
-				if found != nil && !sameFailedCheck(*found, *check) {
-					return empty, contracts.Reject(contracts.CodeConflict, "draft check inventory differs across the pinned revisions")
-				}
-				found = check
+			check, state, _ := evaluateCheckAt(t, run, run.HeadSHA, now())
+			if run.ID != evidenceID || check == nil || state != "check_failed" || check.Conclusion != "failure" ||
+				check.CompletedAt == nil || check.CompletedAt.Before(pr.CreatedAt) {
+				return empty, contracts.Reject(contracts.CodeConflict, "selected check is not the sole current code check failure")
 			}
+			if found != nil && !sameFailedCheck(*found, *check) {
+				return empty, contracts.Reject(contracts.CodeConflict, "draft check inventory differs across the pinned revisions")
+			}
+			found = check
 		}
-		if found == nil {
-			return empty, contracts.Reject(contracts.CodeConflict, "the selected failed check was not observed")
-		}
-		annotations, err := readRepairAnnotations(ctx, requests, root, evidenceID, file, title)
-		if err != nil {
-			return empty, err
-		}
-		completedAt := found.CompletedAt.UTC()
-		found.CompletedAt = &completedAt
-		return failedCodeCheck{Check: *found, AnnotationsSHA256: annotations}, nil
 	}
-	check, err := read()
+	if found == nil {
+		return empty, contracts.Reject(contracts.CodeConflict, "the selected failed check was not observed")
+	}
+	annotations, err := readRepairAnnotations(ctx, requests, root, evidenceID, file, title)
 	if err != nil {
 		return empty, err
 	}
-	latest, err := read()
-	if err != nil {
-		return empty, err
-	}
-	if !sameFailedCheck(check.Check, latest.Check) || check.AnnotationsSHA256 != latest.AnnotationsSHA256 {
-		return empty, contracts.Reject(contracts.CodeConflict, "failed check changed during readback")
-	}
-	return latest, nil
+	completedAt := found.CompletedAt.UTC()
+	found.CompletedAt = &completedAt
+	return failedCodeCheck{Check: *found, AnnotationsSHA256: annotations}, nil
 }
 
 func sameFailedCheck(a, b Check) bool {
