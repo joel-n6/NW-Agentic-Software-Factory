@@ -100,8 +100,6 @@ class DeliveryFixture:
                             "plans_root": str(work / "plans"), "native_worker": cfg, "verifier_worker": ver,
                             "native_target": target(json.loads((work / "doctor.json").read_text())),
                             "verifier_target": target(json.loads(run(worker, "doctor", "--config", ver_file)))}
-        if self.public_task:
-            config["public_task"] = self.public_task["task"]
         self.endpoint = f"127.0.0.1:{self.port}"
         if start_temporal:
             logs = (self.forensic / "temporal.log").open("wb")
@@ -139,6 +137,14 @@ class DeliveryFixture:
         old["base_revision"] = base
         original = save(work / "ordinary-enrollment.json", old)
         config["source_enrollment"] = old
+        if self.public_task:
+            instructions = work / "public-instructions.txt"
+            instructions.write_text(self.public_task["task"]["instructions"], encoding="utf-8")
+            check = save(work / "python-check.json", ver["python_check"])
+            config["public_task"] = json.loads(run(
+                self.bin, "delivery", "prepare-task", "--enrollment", original,
+                "--instructions", instructions, "--check", check))
+            assert config["public_task"] == self.public_task["task"], "prepared task differs from fixture"
         self.config = save(work / "delivery.json", config)
         if self.public_task:
             task = self.public_task["task"]
