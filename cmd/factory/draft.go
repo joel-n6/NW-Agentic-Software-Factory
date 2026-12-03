@@ -15,7 +15,7 @@ func draftCommand(ctx context.Context, command string, args []string, help io.Wr
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	enrollmentPath := flags.String("enrollment", "", "Independent local repository enrollment JSON")
-	var inputPath, intentSHA256 string
+	var inputPath, intentSHA256, workflowPath string
 	var retained github.DraftIDs
 	required := "supply --enrollment and --target"
 	if command == "draft-reconcile" {
@@ -27,6 +27,10 @@ func draftCommand(ctx context.Context, command string, args []string, help io.Wr
 	} else {
 		flags.StringVar(&inputPath, "target", "", "Operator-reviewed draft target and check identity JSON")
 	}
+	if command == "draft-workflow" {
+		flags.StringVar(&workflowPath, "workflow-run", "", "Reviewed workflow, event, run attempt and expected runner label JSON")
+		required = "supply --enrollment, --target and --workflow-run"
+	}
 	if err := flags.Parse(args); err != nil {
 		if err == flag.ErrHelp {
 			flags.SetOutput(help)
@@ -35,7 +39,7 @@ func draftCommand(ctx context.Context, command string, args []string, help io.Wr
 		}
 		return nil, contracts.Reject(contracts.CodeInvalid, err.Error())
 	}
-	if flags.NArg() != 0 || *enrollmentPath == "" || inputPath == "" {
+	if flags.NArg() != 0 || *enrollmentPath == "" || inputPath == "" || (command == "draft-workflow" && workflowPath == "") {
 		return nil, contracts.Reject(contracts.CodeInvalid, required)
 	}
 	e, err := control.LoadEnrollment(*enrollmentPath)
@@ -55,6 +59,13 @@ func draftCommand(ctx context.Context, command string, args []string, help io.Wr
 	}
 	if command == "draft-preflight" {
 		return github.Preflight(ctx, e, target)
+	}
+	if command == "draft-workflow" {
+		var pin github.WorkflowRunTarget
+		if err := jsoninput.Load(workflowPath, &pin); err != nil {
+			return nil, err
+		}
+		return github.ObserveWorkflow(ctx, e, target, pin)
 	}
 	return github.Observe(ctx, e, target)
 }
