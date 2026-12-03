@@ -67,6 +67,23 @@ commit IDs and the digest retained at review. Set `evidence_root` to your
 private evidence directory. Each attempt gets a fresh directory for its
 receipt.
 
+Use the bundle retained by the installed factory for the exact successful
+handoff. Use the enrolled daemon's owner socket to
+[export its successful run evidence](operator.md#export-redacted-evidence).
+Take `bundle_sha256` from `delivery.recorded_bundle_sha256` in that evidence
+and match the retained bundle, base and candidate to the same accepted review.
+The installed handoff records establish provenance. The verifier uses the
+digest as a pin for the exact bytes it opens.
+
+The builder supplies one bounded replacement file. The controller constructs
+the commit on the trusted enrolled base, verifies the exact candidate and
+seals its bundle for the owner's decision. Use that scoped handoff and trusted
+base history for this trial. The byte limit covers the sealed bundle file,
+and the deadline governs the Git process group. Git expands history on the
+trusted host using its available memory and scratch space. The verifier has
+no independent quota for expanded objects, memory or scratch space. Importing
+arbitrary bundles requires a separately qualified resource boundary.
+
 ```sh
 proof_dir=$(mktemp -d "$evidence_root/merge-XXXXXX") &&
 factory release verify-merge --repository "$source_checkout" \
@@ -88,19 +105,26 @@ tip changes before signing, stop this qualification attempt. The
 installation's ownership claim pins the enrollment. A new base requires a
 separately authorized enrollment and fresh candidate verification and review.
 
-Before proposing the trial task, record the pretrial revision and its
-independently reviewed verification inputs. Check the candidate against that
-baseline for the release workflow, distribution build, inventory and install
-check scripts and tool pins. Do the same for the required PR workflows and
-their entry points, including the Makefile targets, helpers, fixtures and
-pins they use to certify the change. Require the pinned pretrial checks to
-pass against the candidate and retain their results with both revision IDs.
-If the candidate updates test files used by those checks, run the pretrial
-assertions separately against the same candidate code in the disposable
-review environment. Record the candidate's own product tests as additional
-evidence. Use a different task if the pinned checks cannot independently
-verify the candidate. Run the local attestation verification procedure from
-the pretrial revision.
+Before proposing the trial task, record the pretrial revision. Use a clean
+checkout of that revision for the required PR verification inputs and the
+local attestation verification procedure. Record the PR workflows, Makefile
+targets, helpers, fixtures and pins that supply the required checks. Run
+those checks from the pretrial inputs against the exact candidate code in a
+separate disposable checkout. Retain their successful results and both
+revision IDs. If the candidate updates test files, record results from its
+own product tests as additional evidence. Use a different task if the
+pretrial checks cannot independently verify the candidate.
+
+The hosted release workflow builds the exact protected merge using its
+committed inputs. Freeze the hosted release workflow, the distribution build,
+inventory and install check scripts, and the helpers and tool pins they use
+at the pretrial revision. Record those paths with the evidence. Before
+dispatching the hosted release candidate, record two successful Git path
+comparisons for the frozen inputs, from the pretrial revision to the exact
+candidate and from the pretrial revision to the exact protected merge. For
+example, use `git diff --exit-code PRETRIAL TARGET -- PATHS` for each target,
+with the recorded commit IDs and paths. Select a different trial task if a
+change would replace any frozen hosted input.
 
 Use the verified merge ID as the source revision for the
 [release candidate and attestation checks](release-candidate-attestations.md).
