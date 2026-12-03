@@ -25,6 +25,7 @@ type binding struct {
 	EnrollmentSHA256 string              `json:"enrollment_sha256"`
 	Launch           contracts.LaunchRef `json:"launch"`
 	BaseRevision     string              `json:"base_revision"`
+	ParentRevision   string              `json:"parent_revision,omitempty"`
 	ObjectFormat     string              `json:"object_format"`
 }
 
@@ -46,20 +47,56 @@ func Prepare(ctx context.Context, path string, enrollment contracts.Enrollment, 
 	return prepareAt(ctx, path, enrollment, launch, time.Now().UTC())
 }
 
+func (b binding) startingRevision() string {
+	if b.ParentRevision != "" {
+		return b.ParentRevision
+	}
+	return b.BaseRevision
+}
+
+// PrepareDraftRepair copies only verified objects from the original sealed
+// bundle. The enrolled repository and the earlier candidate stay untouched.
+func PrepareDraftRepair(ctx context.Context, path string, enrollment contracts.Enrollment, launch, original contracts.LaunchRef,
+	view contracts.DeliveryReviewInput) (Result, error) {
+	if launch.Scope != original.Scope || launch.Run == original.Run || view.ParentRevision != "" {
+		return Result{}, contracts.Reject(contracts.CodeConflict, "repair requires a separate scoped launch and an original candidate")
+	}
+	var prepared Result
+	_, _, err := readReviewedCandidate(ctx, path, enrollment, original, view, func(ctx context.Context, repo, format string) error {
+		var err error
+		prepared, err = prepareFrom(ctx, path, enrollment, launch, time.Now().UTC(), view.CandidateRevision, repository{repo, format})
+		return err
+	})
+	return prepared, err
+}
+
 func prepareAt(ctx context.Context, path string, enrollment contracts.Enrollment, launch contracts.LaunchRef, now time.Time) (Result, error) {
+	return prepareFrom(ctx, path, enrollment, launch, now, "", repository{})
+}
+
+func prepareFrom(ctx context.Context, path string, enrollment contracts.Enrollment, launch contracts.LaunchRef, now time.Time,
+	parent string, restored repository) (Result, error) {
 	ctx, stop := context.WithTimeout(ctx, workspaceTimeout)
 	defer stop()
 	wanted, key, err := bind(enrollment, launch)
 	if err != nil {
 		return Result{}, err
 	}
+	wanted.ParentRevision = parent
 	root, canonical, err := openRoot(path)
 	if err != nil {
 		return Result{}, err
 	}
 	defer root.Close()
+	readExisting := func() (Result, error) {
+		result, err := readPrepared(root, canonical, key, wanted)
+		if err == nil && result.Binding.ParentRevision != wanted.ParentRevision {
+			return Result{}, contracts.Reject(contracts.CodeConflict, "candidate launch already has a different starting revision")
+		}
+		return result, err
+	}
 	if _, err := root.Lstat(key); err == nil {
-		return readPrepared(root, canonical, key, wanted)
+		return readExisting()
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return Result{}, storageError("cannot inspect existing candidate reservation", err)
 	}
@@ -74,10 +111,16 @@ func prepareAt(ctx context.Context, path string, enrollment contracts.Enrollment
 		return Result{}, contracts.Reject(contracts.CodeInvalid, "candidate storage must be separate from its source repository")
 	}
 	wanted.ObjectFormat = source.format
+	if parent != "" {
+		if restored.format != source.format {
+			return Result{}, contracts.Reject(contracts.CodeConflict, "repair bundle differs from the enrolled Git object format")
+		}
+		source = restored
+	}
 
 	if err := root.Mkdir(key, 0o700); err != nil {
 		if errors.Is(err, fs.ErrExist) {
-			return readPrepared(root, canonical, key, wanted)
+			return readExisting()
 		}
 		return Result{}, storageError("cannot reserve candidate directory", err)
 	}
@@ -93,15 +136,15 @@ func prepareAt(ctx context.Context, path string, enrollment contracts.Enrollment
 		return Result{}, storageError("cannot save candidate intent", err)
 	}
 	worktree := filepath.Join(canonical, key, "repo")
-	if err := materialize(ctx, source, dir, worktree, wanted.BaseRevision); err != nil {
+	if err := materialize(ctx, source, dir, worktree, wanted.startingRevision()); err != nil {
 		return Result{}, err
 	}
 	result, err := inspect(ctx, worktree, wanted)
 	if err != nil {
 		return Result{}, err
 	}
-	if result.Candidate != wanted.BaseRevision {
-		return Result{}, contracts.Reject(contracts.CodeConflict, "prepared checkout differs from the enrolled base")
+	if result.Candidate != wanted.startingRevision() {
+		return Result{}, contracts.Reject(contracts.CodeConflict, "prepared checkout differs from its reviewed starting revision")
 	}
 	if err := writeRecord(dir, "prepared.json", preparation{Binding: wanted, Tree: result.Tree}); err != nil {
 		return Result{}, storageError("cannot publish candidate preparation", err)
@@ -144,7 +187,7 @@ func readPrepared(root *os.Root, canonical, key string, wanted binding) (Result,
 	if err := syncDirectory(dir); err != nil {
 		return Result{}, storageError("cannot confirm candidate preparation durability", err)
 	}
-	return resultAt(filepath.Join(canonical, key, "repo"), ready.Binding, ready.Binding.BaseRevision, ready.Tree), nil
+	return resultAt(filepath.Join(canonical, key, "repo"), ready.Binding, ready.Binding.startingRevision(), ready.Tree), nil
 }
 
 func readPreparation(dir *os.Root, wanted binding) (preparation, error) {
@@ -153,7 +196,11 @@ func readPreparation(dir *os.Root, wanted binding) (preparation, error) {
 		return preparation{}, storageError("candidate reservation has unconfirmed intent", err)
 	}
 	wanted.ObjectFormat = intent.ObjectFormat
-	if intent != wanted || !supportedFormat(intent.ObjectFormat) {
+	if wanted.ParentRevision == "" {
+		wanted.ParentRevision = intent.ParentRevision
+	}
+	if intent != wanted || !supportedFormat(intent.ObjectFormat) ||
+		(intent.ParentRevision != "" && (!objectID(intent.ParentRevision) || intent.ParentRevision == intent.BaseRevision)) {
 		return preparation{}, contracts.Reject(contracts.CodeConflict, "stored candidate differs from the enrolled launch")
 	}
 	var ready preparation

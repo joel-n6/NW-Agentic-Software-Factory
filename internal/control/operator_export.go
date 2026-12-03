@@ -40,6 +40,9 @@ func (c *Controller) OperatorExport(ctx context.Context, r contracts.EnrollmentR
 func projectEvidence(doc contracts.EvidenceDocument, a contracts.Admission) contracts.EvidenceExport {
 	out := contracts.EvidenceExport{SchemaVersion: contracts.Version, Scope: doc.Scope, Run: doc.Run,
 		Kind: "fixture", State: a.State, BaseRevision: doc.BaseRevision, EvidenceSHA256: a.Artifact.SHA256}
+	if a.DraftRepair != nil {
+		out.OriginalRun = &a.DraftRepair.OriginalRun
+	}
 	if doc.Process != nil {
 		out.Kind = "worker"
 	}
@@ -47,6 +50,7 @@ func projectEvidence(doc contracts.EvidenceDocument, a contracts.Admission) cont
 		out.Kind = "delivery"
 		if receipt := doc.Delivery.Receipt; receipt != nil && receipt.Review != nil {
 			out.Delivery = &contracts.DeliveryExport{CandidateRevision: receipt.Review.CandidateRevision,
+				ParentRevision:             receipt.Review.ParentRevision,
 				RecordedVerificationSHA256: receipt.Review.VerificationSHA256,
 				RecordedBundleSHA256:       receipt.Review.Bundle.SHA256}
 		}

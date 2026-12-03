@@ -40,7 +40,7 @@ func TestDraftCreatePinsApprovalAndIntentBeforeOpeningEnrollment(t *testing.T) {
 	root := t.TempDir()
 	approvalPath := filepath.Join(root, "approval.json")
 	intentPath := filepath.Join(root, "intent.json")
-	approval := draftApproval{IntentSHA256: contracts.SHA256([]byte("{}"))}
+	approval := control.PublicationApproval{IntentSHA256: contracts.SHA256([]byte("{}"))}
 	reviewed, err := json.Marshal(approval)
 	if err != nil {
 		t.Fatal(err)
@@ -72,8 +72,8 @@ func TestBranchAndDraftRequireSeparateOwnerApprovals(t *testing.T) {
 		{"push", false, true},
 		{"merge", false, false},
 	} {
-		approval := draftApproval{Effect: test.effect}
-		if approval.authorizes("draft-create") != test.draft || approval.authorizes("branch-create") != test.branch {
+		approval := control.PublicationApproval{Effect: test.effect}
+		if approval.Authorizes("draft-create") != test.draft || approval.Authorizes("branch-create") != test.branch {
 			t.Errorf("approval for %q crossed the operation boundary", test.effect)
 		}
 	}
@@ -107,40 +107,48 @@ func TestDraftApprovalBindsInstalledHandoff(t *testing.T) {
 			Owner: "owner", Repository: "fixture", RepositoryID: 53, HeadRepositoryID: 53, BaseBranch: "main",
 			BaseSHA: base, HeadBranch: "factory-fixture/change", HeadSHA: head, CheckName: "Factory fixture draft",
 			CheckAppID: 15368, Deadline: now.Add(2 * time.Minute)}}
-	valid := draftApproval{SchemaVersion: contracts.Version, InstallationID: installed, NamespaceID: receipt.NamespaceID,
+	valid := control.PublicationApproval{SchemaVersion: contracts.Version, InstallationID: installed, NamespaceID: receipt.NamespaceID,
 		EnrollmentRun: contracts.RunRef{WorkflowID: receipt.WorkflowID, RunID: receipt.RunID}, Run: run, HandoffEvidenceSHA256: evidenceDigest,
 		IntentSHA256: strings.Repeat("5", 64), AppInstallation: github.AppInstallationTarget{
 			SchemaVersion: contracts.Version, AppID: 68, InstallationID: 69, AccountID: 70,
 		}, ApprovedAt: now, ExpiresAt: now.Add(3 * time.Minute),
 		EffectiveActionsReviewed: true, NoPublisherBypass: true, ExclusiveRefCustody: true}
-	if err := valid.validate(installed, e, receipt, saved, intent); err != nil {
+	if err := valid.Validate(installed, e, receipt, saved, intent); err != nil {
 		t.Fatalf("valid approval refused: %v", err)
 	}
-	if !valid.current(now) || valid.current(now.Add(-time.Nanosecond)) || valid.current(valid.ExpiresAt) {
+	if !valid.Current(now) || valid.Current(now.Add(-time.Nanosecond)) || valid.Current(valid.ExpiresAt) {
 		t.Fatal("invalid approval window boundaries")
 	}
 	for _, test := range []struct {
 		name   string
-		change func(*draftApproval, *github.DraftIntent)
+		change func(*control.PublicationApproval, *github.DraftIntent)
 	}{
-		{"other installation", func(a *draftApproval, _ *github.DraftIntent) { a.InstallationID = strings.Repeat("b", 64) }},
-		{"other namespace", func(a *draftApproval, _ *github.DraftIntent) { a.NamespaceID = "other" }},
-		{"other enrollment", func(a *draftApproval, _ *github.DraftIntent) { a.EnrollmentRun.RunID = "other" }},
-		{"other delivery", func(a *draftApproval, _ *github.DraftIntent) { a.Run.RunID = "other" }},
-		{"other evidence", func(a *draftApproval, _ *github.DraftIntent) { a.HandoffEvidenceSHA256 = strings.Repeat("b", 64) }},
-		{"other candidate", func(_ *draftApproval, i *github.DraftIntent) { i.Target.HeadSHA = strings.Repeat("b", 40) }},
-		{"other enrollment source", func(_ *draftApproval, i *github.DraftIntent) { i.Target.Scope.SourceID = "other" }},
-		{"unproved Actions policy", func(a *draftApproval, _ *github.DraftIntent) { a.EffectiveActionsReviewed = false }},
-		{"unproved bypass controls", func(a *draftApproval, _ *github.DraftIntent) { a.NoPublisherBypass = false }},
-		{"unproved ref custody", func(a *draftApproval, _ *github.DraftIntent) { a.ExclusiveRefCustody = false }},
-		{"unbound App", func(a *draftApproval, _ *github.DraftIntent) { a.AppInstallation.InstallationID = 0 }},
-		{"excessive window", func(a *draftApproval, _ *github.DraftIntent) { a.ExpiresAt = now.Add(6 * time.Minute) }},
-		{"target after the approved expiry", func(_ *draftApproval, i *github.DraftIntent) { i.Target.Deadline = now.Add(4 * time.Minute) }},
+		{"other installation", func(a *control.PublicationApproval, _ *github.DraftIntent) {
+			a.InstallationID = strings.Repeat("b", 64)
+		}},
+		{"other namespace", func(a *control.PublicationApproval, _ *github.DraftIntent) { a.NamespaceID = "other" }},
+		{"other enrollment", func(a *control.PublicationApproval, _ *github.DraftIntent) { a.EnrollmentRun.RunID = "other" }},
+		{"other delivery", func(a *control.PublicationApproval, _ *github.DraftIntent) { a.Run.RunID = "other" }},
+		{"other evidence", func(a *control.PublicationApproval, _ *github.DraftIntent) {
+			a.HandoffEvidenceSHA256 = strings.Repeat("b", 64)
+		}},
+		{"other candidate", func(_ *control.PublicationApproval, i *github.DraftIntent) {
+			i.Target.HeadSHA = strings.Repeat("b", 40)
+		}},
+		{"other enrollment source", func(_ *control.PublicationApproval, i *github.DraftIntent) { i.Target.Scope.SourceID = "other" }},
+		{"unproved Actions policy", func(a *control.PublicationApproval, _ *github.DraftIntent) { a.EffectiveActionsReviewed = false }},
+		{"unproved bypass controls", func(a *control.PublicationApproval, _ *github.DraftIntent) { a.NoPublisherBypass = false }},
+		{"unproved ref custody", func(a *control.PublicationApproval, _ *github.DraftIntent) { a.ExclusiveRefCustody = false }},
+		{"unbound App", func(a *control.PublicationApproval, _ *github.DraftIntent) { a.AppInstallation.InstallationID = 0 }},
+		{"excessive window", func(a *control.PublicationApproval, _ *github.DraftIntent) { a.ExpiresAt = now.Add(6 * time.Minute) }},
+		{"target after the approved expiry", func(_ *control.PublicationApproval, i *github.DraftIntent) {
+			i.Target.Deadline = now.Add(4 * time.Minute)
+		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			a, i := valid, intent
 			test.change(&a, &i)
-			if err := a.validate(installed, e, receipt, saved, i); err == nil {
+			if err := a.Validate(installed, e, receipt, saved, i); err == nil {
 				t.Fatal("invalid publication approval was accepted")
 			}
 		})
