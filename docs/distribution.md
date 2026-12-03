@@ -82,8 +82,13 @@ python3 -I scripts/check-distribution-install.py --archive "$lab/distribution/nw
 ```
 
 The JSON receipt reports the archive digest, installation verification and
-the count of independently completed project runs. Live model use, persistent
-recovery and factory self-development have separate qualification gates.
+the count of independently completed project runs. The check invokes the
+installed CLI and daemon through their normal entry points and compares the
+selected executables with the original inputs. A generation-based installation
+also reports the verified generation and its executable hashes in
+`release_generation`. The check follows the exact binary aliases on earlier
+signed flat installations. Live model use, persistent recovery and factory
+self-development have separate qualification gates.
 [Implementation plan](implementation-plan.md)
 
 Add `--check-owner-socket` to inspect both completed tasks through their

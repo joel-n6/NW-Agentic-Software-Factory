@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import platform
 import pwd
+import runpy
 import socket
 import stat
 import subprocess
@@ -15,6 +16,9 @@ import sys
 import tarfile
 import tempfile
 import time
+
+
+verify_installed_pair = runpy.run_path(str(Path(__file__).with_name("check_installed_pair.py")))["verify_installed_pair"]
 
 
 def require(condition, message):
@@ -169,10 +173,10 @@ def check_install(raw, temporal, work, *, check_owner_socket=False, check_other_
         require(stat.S_ISREG(source.lstat().st_mode) and os.access(source, os.X_OK),
                 f"expected a regular executable: {name}")
         identities[name] = file_hash(source)
-    installed_id = result(raw / "factory", "install", "--root", installed, "--factoryd", raw / "factoryd")["installation_id"]
+    install = result(raw / "factory", "install", "--root", installed, "--factoryd", raw / "factoryd")
+    installed_id = install["installation_id"]
     cli, daemon = (installed / "bin" / name for name in ("factory", "factoryd"))
-    for binary in (cli, daemon):
-        require(file_hash(binary) == identities[binary.name], "installed executable differs from its selected input")
+    _, release = verify_installed_pair(installed, install, identities, result)
 
     with socket.socket() as grpc, socket.socket() as http:
         grpc.bind(("127.0.0.1", 0))
@@ -187,6 +191,8 @@ def check_install(raw, temporal, work, *, check_owner_socket=False, check_other_
               "--db-filename", work / "temporal.sqlite"]
     completed, owned = [], []
     report = {"source_binaries": identities, "installed_binaries_verified": True}
+    if release is not None:
+        report["release_generation"] = release
     with ExitStack() as processes:
         socket_root = None
         if owner_check:
