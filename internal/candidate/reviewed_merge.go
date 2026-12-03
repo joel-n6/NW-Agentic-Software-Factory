@@ -49,11 +49,8 @@ func VerifyReviewedMerge(ctx context.Context, input ReviewedMerge) (ReviewedMerg
 	}
 	defer dir.Close()
 	b := binding{BaseRevision: input.Base, ObjectFormat: repo.format}
-	bundle, err := verifyBundle(ctx, dir, filepath.Base(input.Bundle), b, input.Candidate,
+	bundle, err := verifyBundle(ctx, dir, filepath.Base(input.Bundle), b, input.Candidate, input.BundleSHA256,
 		func(ctx context.Context, restoredRepo string, snapshot SnapshotManifest) error {
-			if snapshot.BundleSHA256 != input.BundleSHA256 {
-				return contracts.Reject(contracts.CodeConflict, "Git bundle differs from its reviewed SHA-256")
-			}
 			return verifyMergeObject(ctx, repo.path, restoredRepo, input, snapshot.Tree)
 		})
 	if err != nil {

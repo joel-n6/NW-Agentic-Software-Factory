@@ -73,8 +73,9 @@ factory release verify-merge --repository "$source_checkout" \
 mv "$proof_dir/pending.json" "$proof_dir/reviewed-merge.json"
 ```
 
-Keep the JSON with the qualification record. The verifier restores the sealed
-bundle to a temporary object database and requires the exact reviewed base as
+Keep the JSON with the qualification record. The verifier checks the reviewed
+SHA-256 on a private copy before Git reads it. It restores those checked bytes
+to a temporary object database and requires the exact reviewed base as
 the first parent, the exact candidate as the second parent and the candidate
 tree as the merge tree. Choose an ordinary two-parent merge for this trial.
 Coordinate the merge with the maintainer so the enrolled base stays current.
