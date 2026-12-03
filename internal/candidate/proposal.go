@@ -258,6 +258,17 @@ func checkProposalFile(ctx context.Context, checkout, revision, file, digest str
 }
 
 func readProposalBlob(ctx context.Context, checkout, revision, file, digest string) ([]byte, error) {
+	data, err := readRegularProposalBlob(ctx, checkout, revision, file)
+	if err != nil {
+		return nil, err
+	}
+	if contracts.SHA256(data) != digest {
+		return nil, contracts.Reject(contracts.CodeConflict, "proposal file differs from its reviewed text digest")
+	}
+	return data, nil
+}
+
+func readRegularProposalBlob(ctx context.Context, checkout, revision, file string) ([]byte, error) {
 	entry, err := gitOutput(ctx, checkout, 1024, "ls-tree", "-z", revision, "--", file)
 	meta, name, separated := strings.Cut(string(entry), "\t")
 	fields := strings.Fields(meta)
@@ -265,7 +276,7 @@ func readProposalBlob(ctx context.Context, checkout, revision, file, digest stri
 		return nil, contracts.WithCause(contracts.CodeConflict, "proposal requires one existing nonexecutable tracked file", err)
 	}
 	data, err := gitOutput(ctx, checkout, MaxProposalBytes, "cat-file", "blob", fields[2])
-	if err != nil || !proposalText(data) || contracts.SHA256(data) != digest {
+	if err != nil || !proposalText(data) {
 		return nil, contracts.WithCause(contracts.CodeConflict, "proposal file differs from its reviewed text digest", err)
 	}
 	return data, nil
