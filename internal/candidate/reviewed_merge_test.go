@@ -2,7 +2,9 @@ package candidate
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +12,47 @@ import (
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 )
+
+func TestReviewedBundleCopyHonorsCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	data := "A bounded source fixture"
+	source := &cancelingBundleReader{source: strings.NewReader(data), cancel: cancel}
+	dir := t.TempDir()
+	file, err := copyReviewedBundle(ctx, dir, source, int64(len(data)), contracts.SHA256([]byte(data)))
+	if file != nil {
+		file.Close()
+	}
+	if !errors.Is(err, context.Canceled) || source.reads != 1 || file != nil {
+		t.Fatalf("expected to stop after the first copied chunk, got %d reads and %v", source.reads, err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("canceled staging left a visible copy: %v, %v", entries, err)
+	}
+}
+
+type cancelingBundleReader struct {
+	source io.Reader
+	cancel context.CancelFunc
+	reads  int
+}
+
+func (r *cancelingBundleReader) Read(p []byte) (int, error) {
+	r.reads++
+	n, err := r.source.Read(p[:min(len(p), 4)])
+	r.cancel()
+	return n, err
+}
+
+func TestVerifyReviewedMergeUsesTrustedGit(t *testing.T) {
+	input, _, _ := reviewedMergeFixture(t, "sha256")
+	t.Setenv("PATH", t.TempDir())
+	proof, err := VerifyReviewedMerge(t.Context(), input)
+	if err != nil || proof.Merge != input.Merge {
+		t.Fatalf("reviewed merge depended on Git from PATH: %+v, %v", proof, err)
+	}
+}
 
 func TestVerifyReviewedMergeChecksDigestBeforeRestoringBundle(t *testing.T) {
 	input, _, _ := reviewedMergeFixture(t, "sha256")
@@ -42,6 +85,22 @@ func TestVerifyReviewedMerge(t *testing.T) {
 			if err != nil || got != want {
 				t.Fatalf("verify approved merge: got %+v, %v", got, err)
 			}
+			t.Run("long commit message", func(t *testing.T) {
+				var revision bytes.Buffer
+				message := strings.Repeat("A detailed reviewed merge message.\n", reviewedMergeHeaderLimit/16)
+				err := runGit(t.Context(), input.Repository, strings.NewReader(message), &revision,
+					"-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+					"commit-tree", tree, "-p", input.Base, "-p", input.Candidate)
+				if err != nil {
+					t.Fatal(err)
+				}
+				extended := input
+				extended.Merge = strings.TrimSpace(revision.String())
+				proof, err := VerifyReviewedMerge(t.Context(), extended)
+				if err != nil || proof.Merge != extended.Merge || proof.Tree != tree {
+					t.Fatalf("verify reviewed merge with long message: %+v, %v", proof, err)
+				}
+			})
 
 			git := func(args ...string) string {
 				t.Helper()

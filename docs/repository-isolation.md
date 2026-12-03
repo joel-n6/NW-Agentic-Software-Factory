@@ -57,7 +57,8 @@ merge met the effective branch rules, required checks and human review
 requirements. Preserve that GitHub evidence alongside the review record.
 
 Use a trusted factory binary and a full local checkout of the canonical source
-containing the observed merge and its tree. Keep the bundle at an absolute
+containing the observed merge and its tree. The verifier uses the host Git at
+`/usr/bin/git`. Keep the bundle at an absolute
 path outside Git worktrees and metadata, with owner-only file and directory
 permissions. Use full
 commit IDs and the digest retained at review. Set `evidence_root` to your
@@ -78,10 +79,12 @@ SHA-256 on a private copy before Git reads it. It restores those checked bytes
 to a temporary object database and requires the exact reviewed base as
 the first parent, the exact candidate as the second parent and the candidate
 tree as the merge tree. Choose an ordinary two-parent merge for this trial.
-Coordinate the merge with the maintainer so the enrolled base stays current.
-If `main` advances first, stop this attempt. The installation's ownership
-claim pins the enrollment. A new base requires a separately authorized
-enrollment and fresh candidate verification and review.
+Coordinate with the maintainer so the enrolled base stays current until the
+protected merge. Keep that exact merge at the tip of `main` until the hosted
+release candidate has been signed. If the base changes before merge or the
+tip changes before signing, stop this qualification attempt. The
+installation's ownership claim pins the enrollment. A new base requires a
+separately authorized enrollment and fresh candidate verification and review.
 
 Use the verified merge ID as the source revision for the
 [release candidate and attestation checks](release-candidate-attestations.md).
