@@ -15,6 +15,11 @@ const maxDraftRepairPromptBytes = 15000
 
 const PublicTaskLunaModel = "gpt-6-luna"
 
+const (
+	MaxReviewedGatewayInputTextBytes = 16 << 10
+	MaxReviewedGatewayRequestBytes   = 64 << 10
+)
+
 // PublicTaskPromptPrefix identifies the single reviewed task message among
 // other native harness inputs. The whole message still requires a digest match.
 const PublicTaskPromptPrefix = "Propose one change to the public file "
@@ -48,12 +53,23 @@ type PublicTaskRepair struct {
 }
 
 // DraftRepairPromptLimitError contains only the computed space available for
-// the owner's correction in the pinned guest transport.
+// the owner's correction in the pinned execution route.
 type DraftRepairPromptLimitError struct {
 	CorrectionBytesAllowed int
+	Gateway                bool
+	JSONEncoded            bool
 }
 
 func (e *DraftRepairPromptLimitError) Error() string {
+	if e.Gateway {
+		if e.CorrectionBytesAllowed == 0 {
+			return "draft repair task text leaves no room for a correction within the gateway limits"
+		}
+		if e.JSONEncoded {
+			return fmt.Sprintf("draft repair prompt exceeds the gateway limits. Use at most %d bytes for the correction after JSON escaping", e.CorrectionBytesAllowed)
+		}
+		return fmt.Sprintf("draft repair prompt exceeds the gateway limits. Shorten the correction to at most %d UTF-8 bytes", e.CorrectionBytesAllowed)
+	}
 	return fmt.Sprintf("draft repair prompt exceeds the guest limit. Shorten the correction to at most %d UTF-8 bytes", e.CorrectionBytesAllowed)
 }
 
