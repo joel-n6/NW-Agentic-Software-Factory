@@ -14,6 +14,58 @@ BUILD = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/build-
 
 
 class DistributionTest(unittest.TestCase):
+    def test_stage_verified_delivery_uses_exact_signed_source_and_programs(self):
+        stage = runpy.run_path(str(BUILD["REPO"] / "scripts/check-supervised-gateway.py"))["stage_verified_distribution"]
+        with TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            source = root / "source"
+            source.mkdir()
+            git = Path("/usr/bin/git")
+            env = {"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"}
+            BUILD["git"](git, source, env, "init", "-q")
+            BUILD["git"](git, source, env, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                         "-c", "commit.gpgsign=false", "commit", "-qm", "Seed source", "--allow-empty")
+            revision = BUILD["git"](git, source, env, "rev-parse", "HEAD").decode()
+            revision_file = root / "REVISION"
+            revision_file.write_text(revision)
+            programs = {name: root / name for name in BUILD["PROGRAMS"]}
+            for name, file in programs.items():
+                file.write_text(f"synthetic bytes for {name}")
+            payload = {"REVISION": revision_file, **{"bin/" + name: file for name, file in programs.items()}}
+            archive = root / "candidate.tar.gz"
+            BUILD["archive_payload"](archive, payload)
+            expected = BUILD["digest"](archive)
+            work = root / "work"
+            work.mkdir()
+            result = stage(work, archive, expected, source=source)
+            self.assertEqual(result, {"source_revision": revision.strip(), "archive_sha256": expected,
+                                      "program_sha256": {name: BUILD["digest"](file) for name, file in programs.items()}})
+            for name, file in programs.items():
+                self.assertEqual((work / name).read_bytes(), file.read_bytes())
+                self.assertEqual((work / name).stat().st_mode & 0o777, 0o700)
+            with self.assertRaisesRegex(AssertionError, "archive checksum differs"):
+                stage(work, archive, "0" * 64, source=source)
+            altered = root / "altered.tar.gz"
+            with tarfile.open(archive, "r:gz") as original, tarfile.open(altered, "w:gz") as tampered:
+                for member in original:
+                    content = original.extractfile(member) if member.isfile() else None
+                    if member.name == "bin/factory":
+                        content = io.BytesIO(b"changed binary with a stale checksum")
+                        member.size = len(content.getbuffer())
+                    tampered.addfile(member, content)
+            fresh = root / "fresh-work"
+            fresh.mkdir()
+            with self.assertRaisesRegex(AssertionError, "program checksum differs for factory"):
+                stage(fresh, altered, BUILD["digest"](altered), source=source)
+            revision_file.write_text("wrong source revision\n")
+            foreign = root / "foreign.tar.gz"
+            BUILD["archive_payload"](foreign, payload)
+            with self.assertRaisesRegex(AssertionError, "revision differs"):
+                stage(work, foreign, BUILD["digest"](foreign), source=source)
+            (source / "untracked-helper.py").touch()
+            with self.assertRaisesRegex(AssertionError, "clean, full checkout"):
+                stage(work, archive, expected, source=source)
+
     def test_archive_uses_fixed_metadata_and_checksums(self):
         def pack(parent, stamp):
             binary, license_file = parent / "sample-build", parent / "sample-license"
