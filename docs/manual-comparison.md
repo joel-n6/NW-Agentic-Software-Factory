@@ -21,6 +21,8 @@ comparative time, acceptance, and spend remain unknown.
 
 ## Experimental protocol
 
+This experiment ends at a verified Git handoff. It can tell us whether the factory saves operator time on a matched task. Measuring the effect on a service in production requires that service’s deployment and recovery records. [DORA delivery metrics and their scope](engineering.md#measuring-delivery)
+
 Three matched task pairs are a suggested descriptive starting sample for this
 experiment. F11 requires a small comparison with a manual baseline.
 

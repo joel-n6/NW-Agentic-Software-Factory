@@ -2,6 +2,22 @@
 
 Run `make check` for documentation and its regression tests, and `git diff --check` for whitespace. Runtime changes use `make check-go`, `make check-go-deps`, and focused tests of the affected behavior. Add new runtime gates with the backlog issue they protect.
 
+## DORA practices in the factory
+
+We follow DORA’s software delivery recommendations when people or agents change the factory. Three practices guide everyday work.
+
+- Give a task one observable outcome that can be tested and reviewed on its own. If a feature needs several PRs, make each safe to merge while the rest is in progress. [Working in small batches](https://dora.dev/capabilities/working-in-small-batches/)
+- Use short-lived branches and integrate ready changes into protected `main` frequently. When several agents have open PRs, review and land completed dependencies before starting more work on top of them. [Trunk-based development](https://dora.dev/capabilities/trunk-based-development/)
+- Run fast, deterministic checks on each PR. If an integrated change breaks the build, prioritize a fix or revert. The offline fixtures give contributors feedback without model credentials. [Continuous integration](https://dora.dev/capabilities/continuous-integration/) · [Tests and CI](#tests-and-ci)
+
+### Measuring delivery
+
+Use DORA’s five delivery metrics to improve one application or service over time. Change lead time runs from commit to production. Deployment frequency counts production deployments over a stated period. Failed deployment recovery time runs from a failed deployment to restored service. Change fail rate is the share of deployments that need immediate intervention. Deployment rework rate is the share of deployments made in unplanned response to a production incident. Interpret these measures together and in the context of the service. [DORA’s software delivery performance metrics](https://dora.dev/guides/dora-metrics/)
+
+A community GitHub Release tells us when a version became available. Its timestamp can support release frequency and commit-to-publication time. To measure production outcomes for the factory or an enrolled application, identify its production environment and use its deployment, incident, and recovery records. Count one deployment spanning several repositories once for that service. Leave unavailable outcomes unknown.
+
+For the factory’s research, time to a verified handoff, repair attempts, operator effort, and model cost help explain where work slows down. Report them alongside the task and repository that produced them. [Manual comparison protocol](manual-comparison.md#experimental-protocol)
+
 ## Changes and decisions
 
 Start from a reproducible problem and an acceptance criterion. Keep changes small enough to review, preserve unrelated work, and prefer an existing dependency or local abstraction when it satisfies the need. Use an [ADR](adr/README.md) for consequential changes to ownership, persistence, authority, protocols, public contracts, or required dependencies. Routine fixes do not need ADRs.
