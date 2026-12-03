@@ -10,6 +10,7 @@ On the tested macOS arm64 host, one installed factory ran two disposable reposit
 
 Start here:
 
+- Build and verify a macOS arm64 candidate archive, then install the controller and daemon. [Distribution guide](docs/distribution.md)
 - [Run the local fixture](docs/fixture.md#start-the-fixture) to submit a task, restart the controller, and read the result. The [support matrix](docs/fixture.md#pinned-support-matrix) lists the tested profiles and remaining release checks.
 - [Test the optional model gateway offline](docs/model-gateway-fixture.md) to see a failed upstream request retain its spend reservation across restarts.
 - Exercise a public Python CLI change with a synthetic provider. Inspect the rejected candidate, authorize a repair and restore its verified Git bundle. [Installed delivery walkthrough](docs/delivery-fixture.md#deliver-an-enrolled-public-python-file-through-the-synthetic-route)
