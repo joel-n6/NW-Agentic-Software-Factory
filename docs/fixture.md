@@ -42,7 +42,7 @@ scripts/start-temporal.sh "$run_dir/temporal" "$port" >"$run_dir/temporal.log" 2
 temporal_pid=$!
 ```
 
-If 7233 is already in use, replace `7233` on the first line with a free port. Wait for the new server at `"$temporal_address"` before continuing. Inspect `"$run_dir/temporal.log"` if startup fails. Use a fresh fixture directory when changing routing.
+If 7233 is already in use, replace `7233` on the first line with a free port. The launcher also accepts a third argument for a distinct free HTTP port. Wait for the new server at `"$temporal_address"` before continuing. Inspect `"$run_dir/temporal.log"` if startup fails. Use a fresh fixture directory when changing routing.
 
 The disposable server starts with 24-hour retention. Set it to 72 hours once for this SQLite store, then start the controller. The controller polls the queue derived from the fixture evidence root. Both repositories share that root and queue, so one controller serves the pair. A second fixture root needs its own controller.
 
