@@ -10,9 +10,9 @@ We follow DORA’s software delivery recommendations when people or agents chang
 - Use short-lived branches and integrate ready changes into protected `main` frequently. When several agents have open PRs, review and land completed dependencies before starting more work on top of them. [Trunk-based development](https://dora.dev/capabilities/trunk-based-development/)
 - Run fast, deterministic checks on each PR. If an integrated change breaks the build, prioritize a fix or revert. The offline fixtures give contributors feedback without model credentials. [Continuous integration](https://dora.dev/capabilities/continuous-integration/) · [Tests and CI](#tests-and-ci)
 
-![Detailed DORA Core Model. Working in small batches supports fast flow. Continuous integration and test automation provide fast feedback. These capabilities contribute to delivery performance and reliability.](images/dora-core-v2.1.0-detail.png)
+![A deployable trunk with 1.0.x and 1.1.x release lines. Dashed arrows show bug fixes flowing between a release line and trunk.](images/dora-trunk-based-development.svg)
 
-*DORA Core Model v2.1.0, detail. Unmodified graphic by DORA / Google LLC, licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The four measures shown here precede the five in the current guide below.* [Original graphic](https://dora.dev/research/core/assets/dora-core-v2.1.0-detail.png) · [DORA Core Model](https://dora.dev/research/)
+*DORA’s typical trunk-based development timeline.* The release lines illustrate how a fix can reach the next version. A factory contributor integrates that fix through a reviewed pull request to protected `main`. Graphic by DORA / Google LLC, reproduced unchanged. [Original diagram and explanation](https://dora.dev/capabilities/trunk-based-development/) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
 
 ### Measuring delivery
 

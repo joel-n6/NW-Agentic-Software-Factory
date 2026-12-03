@@ -4,9 +4,9 @@ Open source research into an AI software factory that can pick up a task, build 
 
 We follow recommendations from DORA (DevOps Research and Assessment) in developing the factory. We ask people and coding agents to work in small batches, integrate changes frequently on protected `main`, and use automated tests for fast feedback. Our engineering guide explains how we apply these practices and which delivery outcomes we can measure. [DORA practices in the factory](docs/engineering.md#dora-practices-in-the-factory)
 
-![DORA Core Model. A climate for learning, fast flow and fast feedback predict delivery performance and reliability, which in turn predict organizational performance and well-being.](docs/images/dora-core-v2.1.0-summary.png)
+![DORA’s trunk-based development timeline. Release lines 1.0.x and 1.1.x branch from trunk, with bug fixes merged back into trunk.](docs/images/dora-trunk-based-development.svg)
 
-*DORA Core Model v2.1.0, summary. Unmodified graphic by DORA / Google LLC, licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The diagram shows four delivery metrics. DORA’s current guide adds a fifth, deployment rework rate.* [Original graphic](https://dora.dev/research/core/assets/dora-core-v2.1.0-summary.png) · [Current metrics guide](https://dora.dev/guides/dora-metrics/)
+*DORA’s example shows how release fixes reach trunk. In the factory, changes reach protected `main` through pull requests.* Graphic by DORA / Google LLC, reproduced unchanged. [Trunk-based development](https://dora.dev/capabilities/trunk-based-development/) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
 
 **Standalone alpha in development.** The signed macOS arm64 candidate ran the deterministic fixture in two separate projects and exercised PostgreSQL backup and restore. An earlier protected revision ran one reviewed public coding task through a spend-limited OpenAI gateway and handed off the verified Git bundle. The support matrix lists both tested configurations and the remaining release checks. [Support matrix](docs/fixture.md#pinned-support-matrix)
 
