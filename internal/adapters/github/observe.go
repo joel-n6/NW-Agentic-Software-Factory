@@ -1,4 +1,4 @@
-// Package github observes already existing GitHub draft checks.
+// Package github observes existing GitHub drafts, checks, and reviews.
 package github
 
 import (
@@ -63,6 +63,7 @@ type Observation struct {
 	APIRequests   int       `json:"api_requests"`
 	CheckPages    int       `json:"check_pages"`
 	Check         *Check    `json:"check,omitempty"`
+	Reviews       *Reviews  `json:"reviews,omitempty"`
 }
 
 type Check struct {
@@ -156,7 +157,7 @@ func (t Target) validate(e contracts.Enrollment) error {
 func Observe(ctx context.Context, e contracts.Enrollment, target Target) (Observation, error) {
 	client := anonymousClient()
 	defer client.CloseIdleConnections()
-	return observe(ctx, e, target, client, apiOrigin, time.Now)
+	return observeDraft(ctx, e, target, client, apiOrigin, time.Now, false)
 }
 
 func anonymousClient() *http.Client {
@@ -231,7 +232,8 @@ func (t Target) matchPull(p pull, draftDisposition bool) string {
 	return ""
 }
 
-func observe(ctx context.Context, e contracts.Enrollment, t Target, client *http.Client, origin string, now func() time.Time) (out Observation, err error) {
+func observeDraft(ctx context.Context, e contracts.Enrollment, t Target, client *http.Client, origin string,
+	now func() time.Time, includeReviews bool) (out Observation, err error) {
 	if err := t.validate(e); err != nil {
 		return out, err
 	}
@@ -284,29 +286,15 @@ func observe(ctx context.Context, e contracts.Enrollment, t Target, client *http
 	if !readDraft() {
 		return out, nil
 	}
-	commitPath := repoPath + "/commits/" + t.HeadSHA
-	var suites struct {
-		Total *int `json:"total_count"`
-	}
-	// GitHub caps commit-level check runs at the latest 1,000 check suites.
-	// Refuse that boundary rather than reporting uniqueness or absence.
-	if _, why := requests.get(ctx, commitPath+"/check-suites?per_page=1", &suites); why != "" {
-		set("unconfirmed", why)
-		return out, nil
-	}
-	if suites.Total == nil || *suites.Total < 0 {
-		set("unconfirmed", "suite_count_unconfirmed")
-		return out, nil
-	}
-	if *suites.Total >= maxSuites {
-		set("unsupported", "suite_count_exceeds_bound")
-		return out, nil
-	}
-	candidates, pages, state, reason := readChecks(ctx, &requests, commitPath, t)
+	candidates, pages, state, reason := readDraftChecks(ctx, &requests, repoPath, t)
 	out.CheckPages = pages
-	if reason != "" {
+	if reason != "" && !includeReviews {
 		set(state, reason)
 		return out, nil
+	}
+	var reviews Reviews
+	if includeReviews {
+		reviews = readReviews(ctx, &requests, prPath, t.HeadSHA, now)
 	}
 	for _, branch := range []struct {
 		name, sha, changed string
@@ -335,6 +323,13 @@ func observe(ctx context.Context, e contracts.Enrollment, t Target, client *http
 	if !readDraft() {
 		return out, nil
 	}
+	if includeReviews {
+		out.Reviews = &reviews
+	}
+	if reason != "" {
+		set(state, reason)
+		return out, nil
+	}
 	switch len(candidates) {
 	case 0:
 		if now().Before(t.Deadline) {
@@ -349,6 +344,25 @@ func observe(ctx context.Context, e contracts.Enrollment, t Target, client *http
 		set("ambiguous", "multiple_runs_for_expected_check")
 	}
 	return out, nil
+}
+
+func readDraftChecks(ctx context.Context, requests *probe, repoPath string, t Target) ([]checkRun, int, string, string) {
+	commitPath := repoPath + "/commits/" + t.HeadSHA
+	var suites struct {
+		Total *int `json:"total_count"`
+	}
+	// GitHub caps commit-level check runs at the latest 1,000 check suites.
+	// Refuse that boundary rather than reporting uniqueness or absence.
+	if _, why := requests.get(ctx, commitPath+"/check-suites?per_page=1", &suites); why != "" {
+		return nil, 0, "unconfirmed", why
+	}
+	if suites.Total == nil || *suites.Total < 0 {
+		return nil, 0, "unconfirmed", "suite_count_unconfirmed"
+	}
+	if *suites.Total >= maxSuites {
+		return nil, 0, "unsupported", "suite_count_exceeds_bound"
+	}
+	return readChecks(ctx, requests, commitPath, t)
 }
 
 func readChecks(ctx context.Context, p *probe, commitPath string, target Target) ([]checkRun, int, string, string) {
