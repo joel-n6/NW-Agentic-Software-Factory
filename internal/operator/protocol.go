@@ -28,15 +28,17 @@ const (
 	maxReviewSourceWire = 48 << 10
 	// A repair may keep its exact correction in both the admission and current call.
 	maxRepairAdmissionWire = 48 << 10
-	maxRepairRequestWire   = 48 << 10
-	repairTimeout          = 32 * time.Second
-	RepairDraft            = "repair-draft"
-	Status                 = "status"
-	Cancel                 = "cancel"
-	Reconcile              = "reconcile"
-	Clarify                = "clarify"
-	Export                 = "export"
-	ReviewSource           = "review-source"
+	// The repair request carries two original 64 KiB files in base64 plus
+	// the bounded manifest and correction. Only this owner route is wider.
+	maxRepairRequestWire = jsoninput.MaxDraftRepairBytes
+	repairTimeout        = 32 * time.Second
+	RepairDraft          = "repair-draft"
+	Status               = "status"
+	Cancel               = "cancel"
+	Reconcile            = "reconcile"
+	Clarify              = "clarify"
+	Export               = "export"
+	ReviewSource         = "review-source"
 )
 
 // Request targets an existing admitted child. The connection selects the
@@ -169,7 +171,13 @@ func handle(owner uint32, operation Handler, views ViewHandlers) http.Handler {
 			return
 		}
 		var request Request
-		if jsoninput.Decode(data, &request) != nil || request.Validate() != nil ||
+		var decodeErr error
+		if r.RequestURI == repairEndpoint {
+			decodeErr = jsoninput.DecodeDraftRepair(data, &request, func() bool { return request.Operation == RepairDraft })
+		} else {
+			decodeErr = jsoninput.Decode(data, &request)
+		}
+		if decodeErr != nil || request.Validate() != nil ||
 			(request.Operation == RepairDraft) != (r.RequestURI == repairEndpoint) {
 			writeResponse(w, http.StatusBadRequest, nil, &failure{contracts.CodeInvalid, "invalid bounded operator request"})
 			return

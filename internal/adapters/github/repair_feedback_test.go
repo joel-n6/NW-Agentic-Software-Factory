@@ -28,6 +28,7 @@ func TestRepairFeedbackRequiresCurrentPublishedDraft(t *testing.T) {
 	pin := contracts.SHA256([]byte("original draft approval"))
 	dedicated := RepairCodeCheck{AppID: 773, Name: "Reviewed minutes behavior", AnnotationTitle: "large integer rounding boundary"}
 	pr := strings.ReplaceAll(wirePR(), "fixture/change", target.HeadBranch)
+	foreign := strings.NewReplacer(`"id":48`, `"id":51`, `"number":3`, `"number":6`, target.HeadBranch, "factory-fixture/other").Replace(pr)
 	draft := strings.TrimSuffix(pr, "}") + fmt.Sprintf(
 		`,"user":{"id":101,"type":"Bot"},"body":%q,"created_at":%q,"merge_commit_sha":%q}`,
 		"external prose\n<!-- factory-draft-intent: "+marker+" -->\n", created.Format(time.RFC3339), newSHA)
@@ -54,12 +55,18 @@ func TestRepairFeedbackRequiresCurrentPublishedDraft(t *testing.T) {
 		rateHeaders                                                                             http.Header
 		wantRetryAt                                                                             time.Time
 		fullAnnotationPage                                                                      bool
+		selectedMultiple                                                                        bool
 	}{
 		{name: "generated merge check", wantOK: true},
 		{name: "full annotation page corroborated by the selected run", fullAnnotationPage: true, wantOK: true},
 		{name: "unselected pre-draft check does not compete", otherHeadCheck: "pre-draft", wantOK: true},
 		{name: "selected pre-draft check is stale", otherHeadCheck: "selected pre-draft", wantCode: contracts.CodeConflict},
 		{name: "other current check competes", otherHeadCheck: "current", wantCode: contracts.CodeConflict},
+		{name: "other draft sharing the commit does not compete", otherHeadCheck: "foreign", wantOK: true},
+		{name: "unbound current check still competes", otherHeadCheck: "unbound", wantCode: contracts.CodeConflict},
+		{name: "partially matching association still competes", otherHeadCheck: "partially matching", wantCode: contracts.CodeConflict},
+		{name: "multi-draft current check still competes", otherHeadCheck: "multiple", wantCode: contracts.CodeConflict},
+		{name: "selected check must belong exclusively to the approved draft", selectedMultiple: true, wantCode: contracts.CodeConflict},
 		{name: "stable generated merge from an older base", staleMergeBase: true},
 		{name: "current human change request", review: true, wantOK: true, noPin: true},
 		{name: "review body changed without a new review ID", review: true, changedReviewBody: true},
@@ -180,10 +187,21 @@ func TestRepairFeedbackRequiresCurrentPublishedDraft(t *testing.T) {
 					if tc.otherHeadCheck == "selected pre-draft" {
 						checkID = 66
 					}
-					if tc.otherHeadCheck == "current" {
+					if tc.otherHeadCheck != "pre-draft" && tc.otherHeadCheck != "selected pre-draft" {
 						completed = created.Add(time.Second)
 					}
-					check := wireCheck(checkID, dedicated.AppID, "completed", "failure", fmt.Sprintf("%q", completed.Format(time.RFC3339)), pr)
+					association := pr
+					switch tc.otherHeadCheck {
+					case "foreign":
+						association = foreign
+					case "unbound":
+						association = ""
+					case "partially matching":
+						association = strings.Replace(foreign, `"id":51`, `"id":48`, 1)
+					case "multiple":
+						association = foreign + "," + pr
+					}
+					check := wireCheck(checkID, dedicated.AppID, "completed", "failure", fmt.Sprintf("%q", completed.Format(time.RFC3339)), association)
 					fmt.Fprintf(w, `{"total_count":1,"check_runs":[%s]}`, strings.ReplaceAll(check, "review / build", dedicated.Name))
 				case testRepo + "/check-runs/66/annotations":
 					annotationNumber := annotationReads.Add(1)
@@ -207,6 +225,9 @@ func TestRepairFeedbackRequiresCurrentPublishedDraft(t *testing.T) {
 						return
 					}
 					check := mergedCheck
+					if tc.selectedMultiple {
+						check = strings.Replace(check, pr, pr+","+foreign, 1)
+					}
 					if tc.checkChange != "" {
 						check = strings.Replace(check, `"failure"`, fmt.Sprintf("%q", tc.checkChange), 1)
 					}
