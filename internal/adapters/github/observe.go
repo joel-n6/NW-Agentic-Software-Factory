@@ -104,7 +104,10 @@ type checkRun struct {
 	Status      string     `json:"status"`
 	Conclusion  string     `json:"conclusion"`
 	CompletedAt *time.Time `json:"completed_at"`
-	App         struct {
+	Output      struct {
+		AnnotationsCount *int `json:"annotations_count"`
+	} `json:"output"`
+	App struct {
 		ID uint64 `json:"id"`
 	} `json:"app"`
 	PullRequests []pull `json:"pull_requests"`
@@ -172,9 +175,10 @@ func anonymousClient() *http.Client {
 }
 
 type probe struct {
-	client *http.Client
-	origin string
-	count  int
+	client    *http.Client
+	origin    string
+	count     int
+	rateLimit http.Header
 }
 
 // Response hyperlinks only indicate that another page exists. Each next
@@ -197,6 +201,10 @@ func (p *probe) get(ctx context.Context, path string, out any) (http.Header, str
 	switch response.StatusCode {
 	case http.StatusOK:
 	case http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests:
+		if response.StatusCode == http.StatusTooManyRequests || (response.StatusCode == http.StatusForbidden &&
+			(response.Header.Get("X-RateLimit-Remaining") == "0" || response.Header.Get("Retry-After") != "")) {
+			p.rateLimit = response.Header
+		}
 		return nil, "access_or_rate_limit"
 	case http.StatusNotFound:
 		return nil, "resource_unavailable"

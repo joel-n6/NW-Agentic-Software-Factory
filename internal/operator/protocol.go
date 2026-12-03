@@ -227,6 +227,10 @@ func handle(owner uint32, operation Handler, views ViewHandlers) http.Handler {
 }
 
 func safeFailure(err error) *failure {
+	var readLimit *contracts.DraftRepairReadLimitError
+	if errors.As(err, &readLimit) {
+		return &failure{contracts.CodeUnknown, readLimit.Error()}
+	}
 	var promptLimit *contracts.DraftRepairPromptLimitError
 	if errors.As(err, &promptLimit) {
 		return &failure{contracts.CodeInvalid, promptLimit.Error()}

@@ -1,6 +1,7 @@
 package github
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -50,8 +51,12 @@ func TestRepairFeedbackRequiresCurrentPublishedDraft(t *testing.T) {
 		staleMergeBase, changedReviewBody, missingReviewBody                                    bool
 		otherHeadCheck, wantCode                                                                string
 		refStatus                                                                               int
+		rateHeaders                                                                             http.Header
+		wantRetryAt                                                                             time.Time
+		fullAnnotationPage                                                                      bool
 	}{
 		{name: "generated merge check", wantOK: true},
+		{name: "full annotation page corroborated by the selected run", fullAnnotationPage: true, wantOK: true},
 		{name: "unselected pre-draft check does not compete", otherHeadCheck: "pre-draft", wantOK: true},
 		{name: "selected pre-draft check is stale", otherHeadCheck: "selected pre-draft", wantCode: contracts.CodeConflict},
 		{name: "other current check competes", otherHeadCheck: "current", wantCode: contracts.CodeConflict},
@@ -75,6 +80,12 @@ func TestRepairFeedbackRequiresCurrentPublishedDraft(t *testing.T) {
 		{name: "head ref moved", moveBranch: true, wantCode: contracts.CodeConflict},
 		{name: "head ref temporarily unavailable", refStatus: http.StatusServiceUnavailable, wantCode: contracts.CodeUnknown},
 		{name: "head ref rate limited", refStatus: http.StatusTooManyRequests, wantCode: contracts.CodeUnknown},
+		{name: "primary quota reports reset", refStatus: http.StatusForbidden, wantCode: contracts.CodeUnknown,
+			rateHeaders: http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {fmt.Sprint(observedTime.Add(30 * time.Minute).Unix())}},
+			wantRetryAt: observedTime.Add(30 * time.Minute)},
+		{name: "secondary quota reports retry seconds", refStatus: http.StatusTooManyRequests, wantCode: contracts.CodeUnknown,
+			rateHeaders: http.Header{"Retry-After": {"60"}}, wantRetryAt: observedTime.Add(time.Minute)},
+		{name: "denied read has no quota reset", refStatus: http.StatusForbidden, wantCode: contracts.CodeUnknown},
 		{name: "head ref not observed anonymously", refStatus: http.StatusNotFound, wantCode: contracts.CodeUnknown},
 		{name: "review dismissed", review: true, reviewChange: "DISMISSED"},
 		{name: "review dismissed during draft readback", review: true, changeFeedbackDuringReadback: true},
@@ -118,6 +129,9 @@ func TestRepairFeedbackRequiresCurrentPublishedDraft(t *testing.T) {
 					fmt.Fprint(w, wireRef("main", sha))
 				case testRepo + "/git/ref/heads/" + target.HeadBranch:
 					if tc.refStatus != 0 {
+						for key, values := range tc.rateHeaders {
+							w.Header()[key] = values
+						}
 						w.WriteHeader(tc.refStatus)
 						return
 					}
@@ -181,6 +195,10 @@ func TestRepairFeedbackRequiresCurrentPublishedDraft(t *testing.T) {
 					if tc.wrongAssertion || (tc.changedAnnotation && annotationNumber == 2) {
 						title = "different failure"
 					}
+					if tc.fullAnnotationPage {
+						writeRepairAnnotationFixture(w, pageSize, title, true)
+						return
+					}
 					fmt.Fprintf(w, `[{"path":"minutes.py","start_line":1,"end_line":1,"annotation_level":"failure","title":%q,"message":"external prose"}]`, title)
 				case checkPath:
 					checkNumber := mergeChecks.Add(1)
@@ -195,6 +213,9 @@ func TestRepairFeedbackRequiresCurrentPublishedDraft(t *testing.T) {
 					if tc.replaceCheckDuringRead && checkNumber == 2 ||
 						tc.changeFeedbackDuringReadback && reads.Load() >= 2 {
 						check = strings.Replace(check, `"id":66`, `"id":67`, 1)
+					}
+					if tc.fullAnnotationPage {
+						check = strings.TrimSuffix(check, "}") + fmt.Sprintf(`,"output":{"annotations_count":%d}}`, pageSize)
 					}
 					fmt.Fprintf(w, `{"total_count":1,"check_runs":[%s]}`, check)
 				default:
@@ -238,11 +259,21 @@ func TestRepairFeedbackRequiresCurrentPublishedDraft(t *testing.T) {
 				if tc.wantCode != "" && (!errors.As(err, &rejection) || rejection.Code != tc.wantCode) {
 					t.Fatalf("feedback ended with %v, want %s", err, tc.wantCode)
 				}
+				var limited *contracts.DraftRepairReadLimitError
+				if !tc.wantRetryAt.IsZero() && (!errors.As(err, &limited) || !limited.RetryAt.Equal(tc.wantRetryAt)) {
+					t.Fatalf("feedback returned %v, want retry timestamp %v", err, tc.wantRetryAt)
+				}
+				if tc.refStatus == http.StatusForbidden && tc.rateHeaders == nil && errors.As(err, &limited) {
+					t.Fatalf("ordinary denial was reported as rate limiting: %v", err)
+				}
 				return
 			}
 			if err != nil || proof.PublicationSHA256 != pin || proof.EvidenceID != "66" || proof.HeadRevision != headSHA || proof.Kind != kind ||
 				!contracts.IsDigest(proof.EvidenceSHA256) {
 				t.Fatalf("exact feedback refused: %+v, %v", proof, err)
+			}
+			if tc.name == "generated merge check" && apiCalls.Load() != 21 {
+				t.Fatalf("one-page merge check used %d anonymous requests, want 21", apiCalls.Load())
 			}
 			if tc.review && proof.ReviewBodySHA256 != contracts.SHA256([]byte(reviewBody)) ||
 				!tc.review && proof.ReviewBodySHA256 != "" {
@@ -250,4 +281,49 @@ func TestRepairFeedbackRequiresCurrentPublishedDraft(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRepairAnnotationFinalPageRequiresCompleteInventory(t *testing.T) {
+	const title = "Reviewed boundary"
+	for _, tc := range []struct {
+		name  string
+		count int
+		want  bool
+	}{
+		{"two full pages", 2 * pageSize, true},
+		{"reported count indicates a missing third page", 2*pageSize + 1, false},
+		{"reported count disagrees with page contents", 2*pageSize - 1, false},
+		{"no count to corroborate a full final page", -1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				first := r.URL.Query().Get("page") == "1"
+				if first {
+					w.Header().Set("Link", `<https://api.github.com/next>; rel="next"`)
+				} else {
+					w.Header().Set("Link", `<https://api.github.com/previous>; rel="prev"`)
+				}
+				writeRepairAnnotationFixture(w, pageSize, title, first)
+			}))
+			defer server.Close()
+			requests := probe{client: server.Client(), origin: server.URL}
+			digest, err := readRepairAnnotations(t.Context(), &requests, testRepo, 66, "minutes.py", title, tc.count)
+			if (err == nil && contracts.IsDigest(digest)) != tc.want || calls.Load() != 2 {
+				t.Fatalf("unexpected inventory outcome: digest=%s error=%v requests=%d", digest, err, calls.Load())
+			}
+		})
+	}
+}
+
+func writeRepairAnnotationFixture(w http.ResponseWriter, count int, title string, matched bool) {
+	rows := make([]repairAnnotation, count)
+	for i := range rows {
+		rows[i] = repairAnnotation{Path: "fixture.py", StartLine: i + 1, EndLine: i + 1, Level: "notice", Title: "Fixture note"}
+	}
+	if matched {
+		rows[0] = repairAnnotation{Path: "minutes.py", StartLine: 1, EndLine: 1, Level: "failure", Title: title}
+	}
+	_ = json.NewEncoder(w).Encode(rows)
 }
