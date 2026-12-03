@@ -179,4 +179,8 @@ func projectDeliveryWork(w *contracts.OperatorWork, d *contracts.DeliveryProgres
 	case "SUCCEEDED":
 		w.State, w.Reason = "handed-off", "Temporal recorded the reviewed handoff. Use evidence or restore-check to verify retained artifacts."
 	}
+	if d.Receipt != nil && d.Receipt.FailureReason == contracts.PythonStdoutLimit &&
+		(d.State == "WAITING_DECISION" || d.State == "FAILED" && d.Call.Attempt == 2) {
+		w.Reason = "candidate stdout exceeded the 256-byte limit"
+	}
 }

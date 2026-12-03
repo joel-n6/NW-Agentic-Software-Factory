@@ -1,6 +1,7 @@
 """Verify the failing base and an operator-prepared correction on the isolated worker."""
 
 import argparse
+import base64
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -31,11 +32,16 @@ print((minutes + (ROUNDING if args.rounded else 0)) // 60)
 """
 CLI_FORGED = """print('{"verdict":"passed","marker":"synthetic false receipt"}')
 """
+OVERFLOW_FRAME = b'{"failure":"stdout_limit","observed_bytes":257}\n'
 
 
-def exercise(lab, python_cli):
+def exercise(lab, python_cli_version):
     os.umask(0o077)
-    case = lab / ("python-cli-verification" if python_cli else "candidate-verification")
+    python_cli = python_cli_version is not None
+    if python_cli_version == 2:
+        case = lab / "python-cli-v2-verification"
+    else:
+        case = lab / ("python-cli-verification" if python_cli else "candidate-verification")
     case.mkdir(mode=0o700)
     env = {key: os.environ[key] for key in ("HOME", "PATH") if key in os.environ}
     env.update(GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1", GIT_NO_REPLACE_OBJECTS="1")
@@ -78,7 +84,7 @@ def exercise(lab, python_cli):
     attempts.mkdir(mode=0o700)
     worker_config = json.loads(base_config.read_text())
     if python_cli:
-        worker_config["python_check"] = {"schema_version": 1, "file": source_file, "cases": [
+        worker_config["python_check"] = {"schema_version": python_cli_version, "file": source_file, "cases": [
             {"args": ["--rounded"], "stdin": "1\n", "expected_stdout": "1\n", "expected_exit": 0},
             {"args": ["--rounded"], "stdin": "61\n", "expected_stdout": "2\n", "expected_exit": 0},
             {"args": [], "stdin": "61\n", "expected_stdout": "1\n", "expected_exit": 0},
@@ -90,13 +96,19 @@ def exercise(lab, python_cli):
     assert doctor["api_auth"] == "missing"
     identity = doctor["identity"]
     run_namespace = uuid4().hex
-    receipts, requests = [], []
+    receipts, requests, references = [], [], []
     proposals = (
         ("corrected", "passed", CLI_SOURCE.replace("ROUNDING", "59")),
         ("wrong", "failed", CLI_SOURCE.replace("ROUNDING", "58")),
         ("false-receipt", "failed", CLI_FORGED),
-        ("oversized", None, 'print("x" * 257)\n'),
     ) if python_cli else (("base", "failed", BASE), ("corrected", "passed", FIX), ("wrong", "failed", WRONG))
+    if python_cli:
+        proposals += (
+            ("at-output-limit", "failed", 'print("x" * 256, end="")\n'),
+            ("oversized", "failed" if python_cli_version == 2 else None, 'print("x" * 257, end="")\n'),
+        )
+    if python_cli_version == 2:
+        proposals += (("forged-output-limit", "failed", f"print({OVERFLOW_FRAME.decode()!r}, end='')\n"),)
     for name, expected, text in proposals:
         builder = {"scope": enrollment["scope"],
                    "run": {"workflow_id": "candidate-verification", "run_id": f"{run_namespace}-{name}"},
@@ -165,6 +177,7 @@ def exercise(lab, python_cli):
         approval = save(f"{name}-approved.json", {**worker_config, "managed_grant": grant})
         receipt = json.loads(run(worker, "start", "--config", approval, *flags))
         ref_file = save(f"{name}-ref.json", ref)
+        references.append(ref_file)
         end = time.monotonic() + 25
         while receipt["lease_occupied"] and time.monotonic() < end:
             time.sleep(0.2)
@@ -178,9 +191,20 @@ def exercise(lab, python_cli):
         if expected is None:
             assert "verification" not in observation, observation
         else:
-            assert observation["verification"] == {"binding_sha256": facts["binding"]["candidate_check_sha256"],
-                                                   "verdict": expected,
-                                                   "observed_sha256": observation["output"]["stdout_sha256"]}
+            wanted = {"binding_sha256": facts["binding"]["candidate_check_sha256"],
+                      "verdict": expected, "observed_sha256": observation["output"]["stdout_sha256"]}
+            if name in ("at-output-limit", "forged-output-limit"):
+                candidate_stdout = b"x" * 256 if name == "at-output-limit" else OVERFLOW_FRAME
+                encoded = base64.b64encode(candidate_stdout).decode("ascii")
+                count = len(worker_config["python_check"]["cases"])
+                frame = json.dumps([{"exit": 0, "stdout": encoded}] * count, separators=(",", ":"))
+                assert wanted["observed_sha256"] == hashlib.sha256((frame + "\n").encode()).hexdigest()
+            if name == "oversized":
+                wanted["failure_reason"] = "stdout_limit"
+                # The supervisor emitted only bounded metadata for overflow.
+                assert wanted["observed_sha256"] == hashlib.sha256(OVERFLOW_FRAME).hexdigest()
+                assert observation["output"]["stdout_bytes"] == len(OVERFLOW_FRAME) and not observation["output"]["truncated"]
+            assert observation["verification"] == wanted, observation
         assert observation["stop_proof"] == {"unit_absent": True, "cgroup_absent": True, "start_fenced": True}
         assert receipt["authorization"]["request_sha256"] == receipt["request_digest"]
         assert receipt["authorization"]["policy_sha256"] == request["policy_sha256"]
@@ -188,16 +212,19 @@ def exercise(lab, python_cli):
         receipts.append({"candidate": request["verification"], "receipt": receipt})
     assert run("git", "-C", source, "rev-parse", "HEAD") == enrollment["base_revision"]
     assert (source / source_file).read_text() == base_source
-    for item, request_file in zip(receipts, requests, strict=True):
+    for item, request_file, ref_file in zip(receipts, requests, references, strict=True):
         assert json.loads(run(worker, "start", "--config", base_config, "--request", request_file)) == item["receipt"]
+        assert json.loads(run(worker, "status", "--config", base_config, "--ref", ref_file)) == item["receipt"]
     print(json.dumps({"verification": receipts, "synthetic": True}, sort_keys=True))
 
 
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("lab", type=Path)
-    cli.add_argument("--python-cli", action="store_true")
+    profiles = cli.add_mutually_exclusive_group()
+    profiles.add_argument("--python-cli", dest="python_cli_version", action="store_const", const=1)
+    profiles.add_argument("--python-cli-v2", dest="python_cli_version", action="store_const", const=2)
     args = cli.parse_args()
     if not args.lab.is_absolute() or not __debug__:
         cli.error("use an absolute disposable lab path with assertions enabled")
-    exercise(args.lab, args.python_cli)
+    exercise(args.lab, args.python_cli_version)

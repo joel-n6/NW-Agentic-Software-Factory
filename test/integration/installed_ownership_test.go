@@ -32,11 +32,17 @@ func TestInstalledOwnership(t *testing.T) {
 	raw := filepath.Join(work, "factory")
 	rawDaemon := filepath.Join(work, "factoryd")
 	for _, path := range []string{raw, rawDaemon} {
-		command(t, repo, "go", "build", "-o", path, "./cmd/"+filepath.Base(path))
+		command(t, repo, "go", "build", "-buildvcs=true", "-o", path, "./cmd/"+filepath.Base(path))
 	}
 	installation := filepath.Join(work, "installation")
 	if err := os.Mkdir(installation, 0o700); err != nil {
 		t.Fatal(err)
+	}
+	unstampedDaemon := filepath.Join(work, "unstamped-factoryd")
+	command(t, repo, "go", "build", "-buildvcs=false", "-o", unstampedDaemon, "./cmd/factoryd")
+	reject(t, work, contracts.CodeInvalid, raw, "install", "--root", installation, "--factoryd", unstampedDaemon)
+	if contents, err := os.ReadDir(installation); err != nil || len(contents) != 0 {
+		t.Fatalf("mixed CLI and daemon initialized the installation: %v, %v", contents, err)
 	}
 	type installed struct {
 		ID      string `json:"installation_id"`
@@ -48,10 +54,11 @@ func TestInstalledOwnership(t *testing.T) {
 		filepath.Dir(bins.Daemon) != filepath.Join(installation, "bin") {
 		t.Fatalf("invalid installed binaries: %+v", bins)
 	}
-	port := freePort(t)
+	ports := chooseTemporalFixturePorts(t)
+	port := ports.grpc
 	address := net.JoinHostPort("127.0.0.1", port)
 	startServer := func() *process {
-		return start(t, ctx, repo, filepath.Join(repo, "scripts", "start-temporal.sh"), filepath.Join(work, "temporal"), port)
+		return startTemporal(t, ctx, repo, filepath.Join(work, "temporal"), ports)
 	}
 	server := startServer()
 	c := dial(t, ctx, address)
@@ -173,10 +180,7 @@ func TestInstalledOwnership(t *testing.T) {
 	impostor.TemporalAddress = "192.0.2.1:7233"
 	write(t, bad, impostor)
 	reject(t, work, contracts.CodeInvalid, bins.Factory, "doctor", "--enrollment", bad)
-	daemonBinary, err := filepath.EvalSymlinks(bins.Daemon)
-	if err != nil {
-		t.Fatal(err)
-	}
+	daemonBinary := installedFixtureProgram(t, installation, readiness.FactoryDSHA256)
 	held := daemonBinary + ".held"
 	if err := os.Rename(daemonBinary, held); err != nil {
 		t.Fatal(err)
@@ -184,7 +188,7 @@ func TestInstalledOwnership(t *testing.T) {
 	if err := os.WriteFile(daemonBinary, []byte("synthetic changed daemon"), 0o500); err != nil {
 		t.Fatal(err)
 	}
-	reject(t, work, contracts.CodeMissingLineage, bins.Factory, "doctor", "--enrollment", a.Enrollment)
+	reject(t, work, contracts.CodeUnknown, bins.Factory, "doctor", "--enrollment", a.Enrollment)
 	if err := os.Rename(held, daemonBinary); err != nil {
 		t.Fatal(err)
 	}

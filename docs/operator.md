@@ -115,6 +115,11 @@ The test builds the three binaries, starts its own loopback Temporal server, and
 
 On a disposable Linux guest, run `go test -run '^TestOtherLocalUID$' -v ./internal/operator` as root to verify the private socket denies a connection from a separate unprivileged UID.
 
+On macOS arm64, the [two-account installation check](distribution.md#exercise-the-installed-archive)
+opens both project sockets with the installed CLI and tests access from a
+second OS account. It uses two synthetic tasks and exits without requesting
+model or tracker credentials.
+
 ## Review a delivery candidate
 
 Start the enrolled delivery poller with its reviewed `--delivery-config`, `--operator-socket` and `--operator-receipt`. Once the independent verifier passes, inspect the changed file while the delivery awaits clarification or an owner decision. Pin the evidence digest from that child's status. Keep the output in a private directory.

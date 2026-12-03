@@ -164,6 +164,45 @@ stock gateway from this runbook.
 python3 -I scripts/check-supervised-gateway.py "$lima_home" "$agentgateway" --public-task-delivery
 ```
 
+To exercise a hosted candidate, choose an archive whose signed source includes
+`--verified-distribution` and obtain its SHA-256 through the [signature verification procedure](release-candidate-attestations.md).
+The [initial signed candidate at `9af7270`](https://github.com/joel-n6/NW-Agentic-Software-Factory/commit/9af7270a4a8e572fc69817ef01ff67458be010b6fcc6947bc4b47829c5f468bd)
+predates this option. Open a fresh, full checkout detached at the signed
+revision. Run from the checkout root and keep the archive and receipts
+outside it. The fixture rejects modified, untracked, ignored, and hidden
+index inputs. Use another fresh checkout if tools have already left ignored
+caches in yours.
+
+While still in the verified download directory, record the absolute archive
+path and extract its digest from the verified SPDX attestation before
+switching to the source checkout. Proceed once the digest command succeeds.
+
+```sh
+archive_name=nw-agentic-software-factory-darwin-arm64.tar.gz
+archive="$(pwd -P)/$archive_name"
+archive_sha256=$(jq -er --arg name "$archive_name" '
+  [.[].verificationResult.statement.subject[] | select(.name == $name) | .digest.sha256]
+  | unique
+  | if length == 1 and (.[0] | type == "string" and test("^[0-9a-f]{64}$"))
+    then .[0]
+    else error("expected one verified SHA-256 for the archive")
+    end
+' verified-sbom.json)
+```
+
+The fixture checks the archive, embedded revision, and all five packaged
+program digests before launch. The CLI, daemon, worker, and spend authorizer
+participate in the delivery. The fixture uses the installed launchers and
+checks the selected executables. Its receipt includes the archive and packaged
+program digests, `installed_program_sha256` for the CLI and daemon, and
+`release_generation` when the installation selects a generation. The Beads
+adapter receives a checksum check only because this run uses native intake.
+
+```sh
+python3 -I scripts/check-supervised-gateway.py "$lima_home" "$agentgateway" \
+  --public-task-delivery --verified-distribution "$archive" "$archive_sha256"
+```
+
 The calibration enrolls a small `minutes.py` command. The native worker
 receives its candidate text from a synthetic loopback Responses upstream.
 The first candidate fails an isolated stdin/stdout check. Use the owner
@@ -175,6 +214,18 @@ stopping the poller. To rehearse a slower owner review, replace
 waits 95 seconds on the first attempt, proves the worker and spend state are
 still empty, and then installs the approved plan through the normal owner
 command.
+
+To exercise the [version 2 Python check](candidate-worktree.md#verify-a-standalone-python-cli)
+through the installed factory, run:
+
+```sh
+python3 -I scripts/check-supervised-gateway.py "$lima_home" "$agentgateway" --public-task-output-limit-delivery
+```
+
+The first candidate writes 257 bytes. The owner sees the candidate revision,
+the 256-byte limit it exceeded, and the actions `request-changes` and `cancel`.
+Approval is refused. After restart the fixture requests one repair, checks
+the new revision and independently opens the approved Git bundle.
 
 To exercise the reviewer's source inspection, run the same command with
 `--public-task-review-source`. The fixture compares both returned file

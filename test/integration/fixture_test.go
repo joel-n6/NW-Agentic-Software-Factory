@@ -10,6 +10,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"math/rand/v2"
 	"net"
 	"os"
 	"os/exec"
@@ -56,19 +57,20 @@ func recovery(t *testing.T, repo, factory, factoryd, mode string) {
 	ctx, cancel := context.WithTimeout(t.Context(), 120*time.Second)
 	t.Cleanup(cancel)
 	root := t.TempDir()
-	port := freePort(t)
+	ports := chooseTemporalFixturePorts(t)
+	port := ports.grpc
 	address := net.JoinHostPort("127.0.0.1", port)
 	stateDir := filepath.Join(root, "temporal")
 	startServer := func(forDeletion bool) *process {
 		if !forDeletion {
-			return start(t, ctx, repo, filepath.Join(repo, "scripts", "start-temporal.sh"), stateDir, port)
+			return startTemporal(t, ctx, repo, stateDir, ports)
 		}
 		// The normal launcher has already checked the CLI version and created
 		// this private SQLite state. For fault injection only, flush transfer
 		// queue acknowledgements every second, without jitter. Temporal still
 		// requires the close task to be acknowledged before deleting history.
 		return start(t, ctx, stateDir, "temporal", "--disable-config-env", "--disable-config-file", "server", "start-dev",
-			"--ip", "127.0.0.1", "--port", port, "--headless", "--db-filename", filepath.Join(stateDir, "temporal.sqlite"),
+			"--ip", "127.0.0.1", "--port", port, "--http-port", ports.http, "--headless", "--db-filename", filepath.Join(stateDir, "temporal.sqlite"),
 			"--dynamic-config-value", "history.transferProcessorEnsureCloseBeforeDelete=true",
 			"--dynamic-config-value", `history.transferProcessorUpdateAckInterval="1s"`,
 			"--dynamic-config-value", "history.transferProcessorUpdateAckIntervalJitterCoefficient=0")
@@ -380,17 +382,69 @@ func until(t *testing.T, ctx context.Context, limit time.Duration, description s
 	}
 }
 
-func freePort(t *testing.T) string {
+// Keep explicitly assigned frontend ports below the normal Linux and macOS
+// ephemeral ranges used by Temporal's other listeners and client sockets.
+const (
+	temporalPortMin   = 10000
+	temporalPortCount = 10000
+)
+
+type temporalFixturePorts struct {
+	grpc, http string
+}
+
+func chooseTemporalFixturePorts(t *testing.T) temporalFixturePorts {
 	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	return probeTemporalFixturePorts(t, temporalPortMin+rand.IntN(temporalPortCount))
+}
+
+func reserveTemporalFixturePort(start int) (net.Listener, error) {
+	for offset := range temporalPortCount {
+		port := temporalPortMin + (start-temporalPortMin+offset)%temporalPortCount
+		listener, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+		if !errors.Is(err, syscall.EADDRINUSE) {
+			return listener, err
+		}
+	}
+	return nil, errors.New("no free loopback port for the Temporal development fixture")
+}
+
+func probeTemporalFixturePorts(t *testing.T, start int) temporalFixturePorts {
+	t.Helper()
+	grpc, err := reserveTemporalFixturePort(start)
 	if err != nil {
 		t.Fatal(err)
 	}
-	port := strconv.Itoa(listener.Addr().(*net.TCPAddr).Port)
-	if err := listener.Close(); err != nil {
+	defer grpc.Close()
+	// Hold the first listener while choosing the second. Release both before
+	// launching Temporal so its frontend can bind them.
+	http, err := reserveTemporalFixturePort(start)
+	if err != nil {
 		t.Fatal(err)
 	}
-	return port
+	defer http.Close()
+	return temporalFixturePorts{
+		grpc: strconv.Itoa(grpc.Addr().(*net.TCPAddr).Port),
+		http: strconv.Itoa(http.Addr().(*net.TCPAddr).Port),
+	}
+}
+
+func TestTemporalFixturePortsSkipOccupied(t *testing.T) {
+	listener, err := reserveTemporalFixturePort(temporalPortMin + rand.IntN(temporalPortCount))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	occupied := listener.Addr().(*net.TCPAddr).Port
+	ports := probeTemporalFixturePorts(t, occupied)
+	if ports.grpc == strconv.Itoa(occupied) || ports.http == strconv.Itoa(occupied) || ports.grpc == ports.http {
+		t.Fatalf("occupied port %d or a repeated port entered the fixture pair: %+v", occupied, ports)
+	}
+}
+
+func startTemporal(t *testing.T, ctx context.Context, repo, stateDir string, ports temporalFixturePorts) *process {
+	t.Helper()
+	return start(t, ctx, repo, filepath.Join(repo, "scripts", "start-temporal.sh"), stateDir, ports.grpc, ports.http)
 }
 
 func dial(t *testing.T, ctx context.Context, address string) client.Client {

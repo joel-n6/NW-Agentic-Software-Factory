@@ -9,6 +9,10 @@ const (
 	MaxPythonCheckCases  = 8
 	MaxPythonCaseStdout  = 256
 	MaxPythonObservation = 4096
+
+	// PythonCLICheckOutputLimitVersion can prove a candidate exceeded the
+	// stdout bound. Version 1 keeps its original inconclusive behavior.
+	PythonCLICheckOutputLimitVersion = 2
 )
 
 // PythonCLICheck is private operator configuration for one independently
@@ -31,7 +35,8 @@ func PythonCheckPath(name string) bool {
 }
 
 func (c PythonCLICheck) Digest() (string, error) {
-	if c.SchemaVersion != Version || !PythonCheckPath(c.File) || len(c.Cases) == 0 || len(c.Cases) > MaxPythonCheckCases {
+	if (c.SchemaVersion != Version && c.SchemaVersion != PythonCLICheckOutputLimitVersion) ||
+		!PythonCheckPath(c.File) || len(c.Cases) == 0 || len(c.Cases) > MaxPythonCheckCases {
 		return "", Reject(CodeInvalid, "Python CLI check requires a tracked .py path and bounded cases")
 	}
 	for _, check := range c.Cases {

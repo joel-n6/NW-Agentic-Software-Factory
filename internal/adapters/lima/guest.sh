@@ -34,6 +34,23 @@ if [[ ${1:-} = doctor ]]; then
   [[ $# = 1 || ( $# = 2 && $2 =~ ^[0-9a-f]{64}$ ) ]]
   doctor
   if [[ $# = 2 ]]; then
+# BEGIN CLAUDE FIXTURE
+    # The Claude-only host renderer supplies the pinned digest.
+    # shellcheck disable=SC2154
+    if [[ $2 = "$claude_profile_sha256" ]]; then
+      claude_prepared
+      printf 'claude=2.1.332\nnative_profile_sha256=%s\n' "$2"
+      exit 0
+    fi
+# END CLAUDE FIXTURE
+# BEGIN CLAUDE REVIEW
+    # shellcheck disable=SC2154
+    if [[ $2 = "$claude_review_profile_sha256" ]]; then
+      claude_prepared
+      printf 'claude=2.1.332\nnative_profile_sha256=%s\n' "$2"
+      exit 0
+    fi
+# END CLAUDE REVIEW
     native_prepared
     # The measured adapter preamble sets the fixture transport.
     # shellcheck disable=SC2154
@@ -52,6 +69,11 @@ fi
 if [[ $# != 7 && $# != 8 && $# != 11 ]]; then exit 2; fi
 operation=$1 unit=$2 expected_boot=$3 digest=$4 deadline=$5 span=$6 limit=$7
 profile=${8:-}
+# BEGIN CLAUDE FIXTURE
+[[ $profile = "$claude_profile_sha256" && $# = 8 ]] || exit 2
+claude_launch=true
+profile=''
+# END CLAUDE FIXTURE
 candidate=false
 if [[ $profile = candidate-edit && $# = 8 ]]; then
   candidate=true
@@ -69,6 +91,11 @@ elif [[ $# = 11 ]]; then
   [[ -n $profile && $prepared_manifest =~ ^[0-9a-f]{64}$ && $prepared_config =~ ^[0-9a-f]{64}$ ]]
   [[ $prepared_revision =~ ^[0-9a-f]+$ && ${#prepared_revision} -le 128 ]]
 fi
+# BEGIN CLAUDE REVIEW
+[[ $profile = "$claude_review_profile_sha256" && $# = 11 ]] || exit 2
+claude_review_launch=true
+profile=''
+# END CLAUDE REVIEW
 [[ $operation =~ ^(start|observe|stop)$ && $unit =~ ^factory-[a-f0-9]{64}\.service$ ]]
 [[ $expected_boot =~ ^[a-f0-9-]{36}$ && $digest =~ ^[a-f0-9]{64}$ ]]
 [[ $deadline =~ ^[1-9][0-9]{0,10}$ && $span =~ ^(0|[1-9][0-9]?)$ && $limit =~ ^[1-9][0-9]{0,4}$ ]]
@@ -222,6 +249,20 @@ report_fenced() {
       "$check_binding" "$(base64 --wrap=0 -- "$record/stdout")"
   fi
   printf 'invocation_id=%s\nunit_absent=true\ncgroup_absent=true\nstart_fenced=true\n' "$invocation"
+# BEGIN CLAUDE FIXTURE
+  if [[ $claude_launch = true ]]; then
+    claude_cleanup || unknown
+    printf 'profile_sha256=%s\n' "$claude_profile_sha256"
+    claude_result || unknown
+  fi
+# END CLAUDE FIXTURE
+# BEGIN CLAUDE REVIEW
+  if [[ $claude_review_launch = true ]]; then
+    claude_cleanup || unknown
+    printf 'profile_sha256=%s\n' "$claude_review_profile_sha256"
+    claude_review_result || unknown
+  fi
+# END CLAUDE REVIEW
   if [[ -n $profile ]]; then
     report_gate true
     if [[ -f $record/native_provider_result && -f $record/exit && $(cat "$record/exit") = 0 ]]; then
@@ -283,6 +324,14 @@ if [[ $operation = start && $new = true ]]; then
     printf '%s' "$candidate_payload" | base64 --decode > "$record/work/repo/README.md"
     chmod 0755 "$record/work" "$record/work/repo" "$record/work/home"
     chown factoryworker:factoryworker -- "$record/work/repo/README.md"
+# BEGIN CLAUDE FIXTURE
+  elif [[ $claude_launch = true ]]; then
+    claude_stage || unknown
+# END CLAUDE FIXTURE
+# BEGIN CLAUDE REVIEW
+  elif [[ $claude_review_launch = true ]]; then
+    claude_review_stage || unknown
+# END CLAUDE REVIEW
   elif [[ $verification = false ]]; then
     git_dir=()
     if [[ -n $prepared_manifest ]]; then
@@ -390,6 +439,25 @@ if [[ $operation = start && $new = true ]]; then
     fi
     internal_limit=1048576
     task_limit=32
+# BEGIN CLAUDE FIXTURE
+  elif [[ $claude_launch = true ]]; then
+    workspace_name=${unit%.service}
+    workspace_home=/run/$workspace_name
+    writable='' internal_limit=1048576 task_limit=32
+    unit_user=(-p 'DynamicUser=yes' -p "RuntimeDirectory=$workspace_name" -p 'RuntimeDirectoryMode=0700')
+    workspace_mounts=(-p "BindReadOnlyPaths=$record/work:/run/factory-work"
+      -p 'WorkingDirectory=/run/factory-work/repo')
+    native_options=(-p "InaccessiblePaths=$state_root" -p 'ProtectProc=invisible' -p 'ProtectKernelTunables=yes'
+      -p 'CapabilityBoundingSet=' -p 'RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK' -p 'MemoryMax=512M')
+    if [[ -d /etc/claude-code ]]; then
+      native_options+=(-p "BindReadOnlyPaths=$record/work/empty-config:/etc/claude-code")
+    fi
+    workload=(/usr/bin/python3 -I -B /run/factory-work/fixture.py "$deadline" "$span")
+# END CLAUDE FIXTURE
+# BEGIN CLAUDE REVIEW
+  elif [[ $claude_review_launch = true ]]; then
+    claude_review_unit
+# END CLAUDE REVIEW
   else
   # PID 1 checks the durable fence too, covering a queued start RPC after SSH
   # loss. Retain the unit after exit until we journal its exact invocation.
@@ -464,6 +532,16 @@ if [[ $load = loaded && -n $invocation ]]; then
       [[ $gate_live = true ]] || unknown
       report_gate false
     fi
+# BEGIN CLAUDE FIXTURE
+    if [[ $claude_launch = true ]]; then
+      printf 'profile_sha256=%s\n' "$claude_profile_sha256"
+    fi
+# END CLAUDE FIXTURE
+# BEGIN CLAUDE REVIEW
+    if [[ $claude_review_launch = true ]]; then
+      printf 'profile_sha256=%s\n' "$claude_review_profile_sha256"
+    fi
+# END CLAUDE REVIEW
     printf 'state=running\ninvocation_id=%s\n' "$invocation"
     output
     exit 0

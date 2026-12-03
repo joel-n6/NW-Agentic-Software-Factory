@@ -8,7 +8,7 @@ Design rationale and status are recorded in the [ADRs](adr/README.md). The [repo
 
 Build one Go module with a controller, CLI and worker supervisor. Use Temporal's Go SDK for durable coordination and PostgreSQL for persistent Temporal operation. Embed OPA evaluation in the controller; do not operate a separate policy service. Begin on one macOS arm64 host with isolated Lima Linux guests and local evidence storage. A development Temporal server is an evaluation option, not proof of persistence or restore. F01/F02 measure installation steps, startup, idle resources and recovery; F11 qualifies the pinned persistent profile. Revisit Temporal if its measured operating cost exceeds the value of its recovery guarantees. Do not build a second orchestrator in parallel.
 
-The v0.1 alpha ends at a reviewed candidate handoff or scoped GitHub draft PR. A human marks the draft ready and merges through GitHub's protected review process. Automatic merge and external task closure are later, separately qualified capabilities. A successful draft never means merged or source closed. [ADR-0010](adr/0010-lean-release-and-community-planning.md) fixes this release boundary.
+The v0.1 alpha ends at a reviewed candidate handoff or scoped GitHub draft PR. A human marks the draft ready and merges through GitHub's protected review process. Automatic merge and external task closure are later, separately qualified capabilities. A successful draft never means merged or source closed. [ADR-0010](adr/0010-lean-release-and-community-planning.md) fixes this release boundary. [Proposed post-draft continuation](adr/0013-post-draft-continuation.md) would let the owner use a remaining repair attempt on the reviewed draft.
 
 A reviewed native task manifest is the input to durable admission, not a writable queue. This path requires neither Beads nor Linear. Beads with Dolt is the first optional external task source. The [read-only intake profile](beads-intake.md) exposes operator inspection without dispatch. GitHub is the community planning and publication surface; Linear is an optional planning projection. The local handoff works without GitHub credentials. The alpha's release qualification includes the GitHub draft adapter on disposable targets.
 
@@ -60,6 +60,9 @@ Each admitted work item has exactly one task owner: native admission or the enro
 Separate writable workspaces and Git metadata, homes, context, caches and credential scopes. Authorize evidence retrieval and every brokered tool/effect. Shared controller/Temporal infrastructure and approved immutable factory skills are permitted; workers cannot use administrative interfaces to cross scope. F26 proves concurrent work and denied access on synthetic targets across and within projects.
 
 The first real target is the factory's own repository. A pinned reviewed release evaluates an isolated candidate; candidate edits cannot redefine its active controller, policy, skills, required checks or publisher. Merge and release activation are separate effects. F27 records meaningful self-development plus compatible upgrade/rollback before the second application's first run. See [the full contract and proving order](repository-isolation.md). No runtime capability is claimed by these requirements.
+
+The [proposed installed release protocol](adr/0014-installed-release-generations.md) binds the selected CLI and daemon to one generation. A single-host switch requires drained pollers and an exact expected generation. Rollback selects retained code while preserving the installation's data.
+
 
 ## Portable capability profiles
 
