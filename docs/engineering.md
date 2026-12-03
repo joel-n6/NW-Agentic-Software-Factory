@@ -24,8 +24,6 @@ Start from a reproducible problem and an acceptance criterion. Keep changes smal
 
 Every PR explains observable behavior, relevant validation, compatibility effects, and remaining limitations. An independent reviewer checks the actual candidate and its acceptance criteria. A new candidate requires fresh evidence for affected checks. Tests and reviews support permission decisions; they cannot grant authority. Releasing or merging requires the repository's configured policy, which may preauthorize bounded work.
 
-## Code and contracts
-
 ### Acceptance review pilot
 
 On December 3, 2026, an independent reviewer evaluated the factory's reviewer
@@ -43,11 +41,13 @@ Removing its bundle made the diff unavailable. Reading the reports preserved
 the workflow activities, spending reservations and worker receipts.
 
 Reproduce this case on the [prepared disposable guest](model-gateway-fixture.md)
-with `scripts/check-supervised-gateway.py "$lima_home" "$agentgateway" --public-task-review-source`
-under `python3 -I`. This pilot supports using an independent acceptance pass
+with `python3 -I scripts/check-supervised-gateway.py "$lima_home" "$agentgateway" --public-task-review-source`.
+This pilot supports using an independent acceptance pass
 on further changes that affect reviewer trust. Measure additional findings and
 review effort before making it a required role. The factory's protected
 self-development and release qualification remains a separate F27 outcome.
+
+## Code and contracts
 
 - Follow the [package boundaries](repository-structure.md). Keep orchestration deterministic and external effects explicit. Avoid speculative interfaces and a generic framework before a second real use case.
 - Validate configuration and external input at ingress. Version serialized contracts; reject unknown incompatible versions before writes. Preserve opaque provider and Git identifiers without assuming lengths.

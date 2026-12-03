@@ -1259,8 +1259,13 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
             root.mkdir(mode=0o700)
             installation = json.loads(run(work / "factory", "install", "--root", root,
                                           "--factoryd", (work / "factoryd").resolve()))
-            if distribution is not None or recovery_programs is not None:
+            if review_source:
+                pins = {name: program_digest(work / name) for name in ("factory", "factoryd")}
+            elif distribution is not None or recovery_programs is not None:
                 pins = distribution["program_sha256"] if distribution is not None else recovery_programs[1]
+            else:
+                pins = None
+            if pins is not None:
                 installed_digests, release = verify_installed_pair(
                     root, installation, pins, lambda *args: json.loads(run(*args)))
             for name in ("factory", "factoryd"):
