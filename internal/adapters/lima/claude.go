@@ -19,8 +19,12 @@ var claudeResponder string
 // Legacy runner IDs hash the entire transmitted recipe. Omit the Claude-only
 // sections so existing worker configurations can still reconcile their units.
 func legacyGuestRecipe(source string) string {
-	const begin = "# BEGIN CLAUDE FIXTURE\n"
-	const end = "# END CLAUDE FIXTURE\n"
+	return omitGuestSections(omitGuestSections(source, "CLAUDE REVIEW"), "CLAUDE FIXTURE")
+}
+
+func omitGuestSections(source, label string) string {
+	begin := "# BEGIN " + label + "\n"
+	end := "# END " + label + "\n"
 	var legacy strings.Builder
 	for {
 		before, marked, found := strings.Cut(source, begin)
@@ -39,8 +43,10 @@ func legacyGuestRecipe(source string) string {
 	}
 }
 
-var claudeRecipe = "claude_responder=$(cat <<'FACTORY_CLAUDE_PY'\n" + claudeResponder +
-	"FACTORY_CLAUDE_PY\n)\n" + claudeShell + "\n" + guestSource
+var claudeProgramRecipe = "claude_responder=$(cat <<'FACTORY_CLAUDE_PY'\n" + claudeResponder +
+	"FACTORY_CLAUDE_PY\n)\n" + claudeShell + "\n"
+
+var claudeRecipe = claudeProgramRecipe + omitGuestSections(guestSource, "CLAUDE REVIEW")
 
 var claudeFixtureProfileSHA256 = contracts.SHA256([]byte(claudeRecipe))
 
@@ -53,13 +59,26 @@ func claudeGuestRecipe() string {
 	return "claude_profile_sha256=" + claudeFixtureProfileSHA256 + "\n" + claudeRecipe
 }
 
-func (r Runner) validateClaudeFixture() error {
+func (r Runner) claudeProfile() string {
+	if r.ClaudeReviewer {
+		return ClaudeReviewerProfileSHA256()
+	}
 	if r.ClaudeFixture {
-		if r.NativeProfileSHA256 != claudeFixtureProfileSHA256 || r.SyntheticGateway || r.ReviewedGateway ||
+		return ClaudeFixtureProfileSHA256()
+	}
+	return ""
+}
+
+func (r Runner) validateClaudeProfile() error {
+	if r.ClaudeFixture && r.ClaudeReviewer {
+		return contracts.Reject(contracts.CodeInvalid, "select one Claude fixture profile")
+	}
+	if pin := r.claudeProfile(); pin != "" {
+		if r.NativeProfileSHA256 != pin || r.SyntheticGateway || r.ReviewedGateway ||
 			r.PublicTaskGateway || r.PublicTaskModel != "" || r.PythonCheck != nil {
 			return contracts.Reject(contracts.CodeInvalid, "Claude fixture requires its exact profile and a dedicated credential-free runner")
 		}
-	} else if r.NativeProfileSHA256 == claudeFixtureProfileSHA256 {
+	} else if r.NativeProfileSHA256 == ClaudeFixtureProfileSHA256() || r.NativeProfileSHA256 == ClaudeReviewerProfileSHA256() {
 		return contracts.Reject(contracts.CodeInvalid, "Claude profile requires the explicit Claude fixture selection")
 	}
 	return nil

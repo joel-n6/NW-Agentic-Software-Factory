@@ -43,6 +43,14 @@ if [[ ${1:-} = doctor ]]; then
       exit 0
     fi
 # END CLAUDE FIXTURE
+# BEGIN CLAUDE REVIEW
+    # shellcheck disable=SC2154
+    if [[ $2 = "$claude_review_profile_sha256" ]]; then
+      claude_prepared
+      printf 'claude=2.1.332\nnative_profile_sha256=%s\n' "$2"
+      exit 0
+    fi
+# END CLAUDE REVIEW
     native_prepared
     # The measured adapter preamble sets the fixture transport.
     # shellcheck disable=SC2154
@@ -83,6 +91,11 @@ elif [[ $# = 11 ]]; then
   [[ -n $profile && $prepared_manifest =~ ^[0-9a-f]{64}$ && $prepared_config =~ ^[0-9a-f]{64}$ ]]
   [[ $prepared_revision =~ ^[0-9a-f]+$ && ${#prepared_revision} -le 128 ]]
 fi
+# BEGIN CLAUDE REVIEW
+[[ $profile = "$claude_review_profile_sha256" && $# = 11 ]] || exit 2
+claude_review_launch=true
+profile=''
+# END CLAUDE REVIEW
 [[ $operation =~ ^(start|observe|stop)$ && $unit =~ ^factory-[a-f0-9]{64}\.service$ ]]
 [[ $expected_boot =~ ^[a-f0-9-]{36}$ && $digest =~ ^[a-f0-9]{64}$ ]]
 [[ $deadline =~ ^[1-9][0-9]{0,10}$ && $span =~ ^(0|[1-9][0-9]?)$ && $limit =~ ^[1-9][0-9]{0,4}$ ]]
@@ -243,6 +256,13 @@ report_fenced() {
     claude_result || unknown
   fi
 # END CLAUDE FIXTURE
+# BEGIN CLAUDE REVIEW
+  if [[ $claude_review_launch = true ]]; then
+    claude_cleanup || unknown
+    printf 'profile_sha256=%s\n' "$claude_review_profile_sha256"
+    claude_review_result || unknown
+  fi
+# END CLAUDE REVIEW
   if [[ -n $profile ]]; then
     report_gate true
     if [[ -f $record/native_provider_result && -f $record/exit && $(cat "$record/exit") = 0 ]]; then
@@ -308,6 +328,10 @@ if [[ $operation = start && $new = true ]]; then
   elif [[ $claude_launch = true ]]; then
     claude_stage || unknown
 # END CLAUDE FIXTURE
+# BEGIN CLAUDE REVIEW
+  elif [[ $claude_review_launch = true ]]; then
+    claude_review_stage || unknown
+# END CLAUDE REVIEW
   elif [[ $verification = false ]]; then
     git_dir=()
     if [[ -n $prepared_manifest ]]; then
@@ -430,6 +454,10 @@ if [[ $operation = start && $new = true ]]; then
     fi
     workload=(/usr/bin/python3 -I -B /run/factory-work/fixture.py "$deadline" "$span")
 # END CLAUDE FIXTURE
+# BEGIN CLAUDE REVIEW
+  elif [[ $claude_review_launch = true ]]; then
+    claude_review_unit
+# END CLAUDE REVIEW
   else
   # PID 1 checks the durable fence too, covering a queued start RPC after SSH
   # loss. Retain the unit after exit until we journal its exact invocation.
@@ -509,6 +537,11 @@ if [[ $load = loaded && -n $invocation ]]; then
       printf 'profile_sha256=%s\n' "$claude_profile_sha256"
     fi
 # END CLAUDE FIXTURE
+# BEGIN CLAUDE REVIEW
+    if [[ $claude_review_launch = true ]]; then
+      printf 'profile_sha256=%s\n' "$claude_review_profile_sha256"
+    fi
+# END CLAUDE REVIEW
     printf 'state=running\ninvocation_id=%s\n' "$invocation"
     output
     exit 0

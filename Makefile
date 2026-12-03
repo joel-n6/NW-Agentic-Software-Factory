@@ -10,10 +10,10 @@ check-go:
 	go mod tidy -diff
 	go mod verify
 	python3 scripts/check_go_boundaries.py
-	@for script in scripts/worker-lab.sh internal/adapters/lima/guest.sh internal/adapters/lima/native.sh internal/adapters/lima/claude.sh scripts/check-native-profile.sh scripts/install-lab-codex.sh scripts/install-lab-claude.sh; do \
+	@for script in scripts/worker-lab.sh internal/adapters/lima/guest.sh internal/adapters/lima/native.sh internal/adapters/lima/claude.sh internal/adapters/lima/claude_review.sh scripts/check-native-profile.sh scripts/install-lab-codex.sh scripts/install-lab-claude.sh; do \
 		bash -n "$$script" || exit 1; \
 	done
-	python3 -m py_compile internal/adapters/lima/native.py internal/adapters/lima/claude.py scripts/check-claude-worker.py internal/adapters/lima/check.py internal/adapters/lima/check_cli.py scripts/check-native-profile-fixture.py \
+	python3 -m py_compile internal/adapters/lima/native.py internal/adapters/lima/claude.py internal/adapters/lima/claude_review.py scripts/check-claude-worker.py scripts/check-claude-reviewer.py internal/adapters/lima/check.py internal/adapters/lima/check_cli.py scripts/check-native-profile-fixture.py \
 		scripts/check-native-profile-guest.py scripts/check-worker-candidate-fixture.py \
 		scripts/check-model-gateway.py scripts/check-supervised-gateway.py scripts/check-candidate-verifier.py scripts/check-delivery-fixture.py
 	go vet ./...
@@ -32,4 +32,5 @@ check-profile-rollout:
 		trap 'rm -rf -- "$$tmp"' EXIT; \
 		go build -o "$$tmp/" ./cmd/factory ./cmd/factory-worker; \
 		python3 -I scripts/check-native-profile-fixture.py --rollout \
-			"$$tmp/fixture" "$$tmp/factory" "$$tmp/factory-worker"
+			"$$tmp/fixture" "$$tmp/factory" "$$tmp/factory-worker"; \
+		python3 -I scripts/check-claude-reviewer.py --factory "$$tmp/factory" --out "$$tmp/claude-reviewer"
