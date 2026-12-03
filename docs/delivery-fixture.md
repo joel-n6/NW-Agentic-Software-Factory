@@ -215,6 +215,18 @@ waits 95 seconds on the first attempt, proves the worker and spend state are
 still empty, and then installs the approved plan through the normal owner
 command.
 
+To exercise the [version 2 Python check](candidate-worktree.md#verify-a-standalone-python-cli)
+through the installed factory, run:
+
+```sh
+python3 -I scripts/check-supervised-gateway.py "$lima_home" "$agentgateway" --public-task-output-limit-delivery
+```
+
+The first candidate writes 257 bytes. The owner sees the candidate revision,
+the 256-byte limit it exceeded, and the actions `request-changes` and `cancel`.
+Approval is refused. After restart the fixture requests one repair, checks
+the new revision and independently opens the approved Git bundle.
+
 For an already admitted public-file task, use the owner's socket to prepare the
 current builder attempt. Supply the reviewed delivery configuration, the
 existing manifest and exact child run ID. The profile template, context
