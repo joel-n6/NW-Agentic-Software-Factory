@@ -20,24 +20,40 @@ const (
 	fixtureCheckAppID     = 15368
 )
 
-func stagedDraftWindow(e contracts.Enrollment, intent DraftIntent, now time.Time) (time.Duration, error) {
-	t := intent.Target
+func validateFixturePublicationTarget(e contracts.Enrollment, t Target) error {
+	if err := t.validateTarget(e); err != nil {
+		return err
+	}
+	if t.DraftID != 0 || t.DraftNumber != 0 || t.HeadRepositoryID != t.RepositoryID || len(t.HeadSHA) != len(t.BaseSHA) ||
+		t.BaseBranch != "main" || !strings.HasPrefix(t.HeadBranch, "factory-fixture/") ||
+		t.CheckName != fixtureDraftCheck || t.CheckAppID != fixtureCheckAppID {
+		return contracts.Reject(contracts.CodeInvalid, "publication requires the exact disposable workflow and a same-repository fixture branch")
+	}
+	return nil
+}
+
+func fixturePublicationWindow(e contracts.Enrollment, t Target, now time.Time) (time.Duration, error) {
 	if err := e.Validate(now); err != nil {
 		return 0, err
 	}
-	if err := t.validateTarget(e); err != nil {
+	if err := validateFixturePublicationTarget(e, t); err != nil {
 		return 0, err
 	}
-	if intent.SchemaVersion != contracts.Version || !contracts.IsDigest(intent.Marker) || intent.AppBotID == 0 ||
-		t.DraftID != 0 || t.DraftNumber != 0 || t.HeadRepositoryID != t.RepositoryID || len(t.HeadSHA) != len(t.BaseSHA) ||
-		t.BaseBranch != "main" || !strings.HasPrefix(t.HeadBranch, "factory-fixture/") ||
-		t.CheckName != fixtureDraftCheck || t.CheckAppID != fixtureCheckAppID {
-		return 0, contracts.Reject(contracts.CodeInvalid, "draft creation requires the exact disposable workflow and a same-repository fixture branch")
-	}
 	if !now.Before(t.Deadline) || t.Deadline.After(e.ExpiresAt) {
-		return 0, contracts.Reject(contracts.CodeExpired, "draft creation requires a current deadline inside the enrollment epoch")
+		return 0, contracts.Reject(contracts.CodeExpired, "publication requires a current deadline inside the enrollment epoch")
 	}
 	return min(timeout, t.Deadline.Sub(now)), nil
+}
+
+func stagedDraftWindow(e contracts.Enrollment, intent DraftIntent, now time.Time) (time.Duration, error) {
+	window, err := fixturePublicationWindow(e, intent.Target, now)
+	if err != nil {
+		return 0, err
+	}
+	if intent.SchemaVersion != contracts.Version || !contracts.IsDigest(intent.Marker) || intent.AppBotID == 0 {
+		return 0, contracts.Reject(contracts.CodeInvalid, "draft creation requires an exact App bot and intent marker")
+	}
+	return window, nil
 }
 
 // verifyStagedDraft checks public target facts before requesting a write token.
@@ -98,22 +114,35 @@ func verifyStagedDraftRefs(ctx context.Context, e contracts.Enrollment, intent D
 }
 
 func checkStagedRefs(ctx context.Context, requests *probe, root string, t Target) error {
+	if _, err := readFixtureRepository(ctx, requests, root, t); err != nil {
+		return err
+	}
+	if err := checkProtectedFixtureBase(ctx, requests, root, t); err != nil {
+		return err
+	}
+	if ref := readDraftBranch(ctx, requests, root, t.HeadBranch, t.HeadSHA); ref.State != "matches_intent" {
+		return contracts.Reject(contracts.CodeConflict, "cannot verify the exact staged head: "+ref.State)
+	}
+	return checkUnusedDraftHead(ctx, requests, root, t)
+}
+
+func readFixtureRepository(ctx context.Context, requests *probe, root string, t Target) (appRepository, error) {
 	var repo struct {
-		repository
-		Archived      *bool  `json:"archived"`
-		Disabled      *bool  `json:"disabled"`
-		Private       *bool  `json:"private"`
-		Visibility    string `json:"visibility"`
+		appRepository
 		DefaultBranch string `json:"default_branch"`
 	}
 	if _, reason := requests.get(ctx, root, &repo); reason != "" {
-		return contracts.Reject(contracts.CodeUnknown, "cannot verify the draft repository: "+reason)
+		return appRepository{}, contracts.Reject(contracts.CodeUnknown, "cannot verify the publication repository: "+reason)
 	}
 	if repo.ID != t.RepositoryID || !strings.EqualFold(repo.FullName, t.Owner+"/"+t.Repository) ||
-		repo.Archived == nil || *repo.Archived || repo.Disabled == nil || *repo.Disabled ||
-		repo.Private == nil || *repo.Private || repo.Visibility != "public" || repo.DefaultBranch != t.BaseBranch {
-		return contracts.Reject(contracts.CodeConflict, "draft repository must be the exact active public repository with main as its default")
+		!appFalse(repo.Archived) || !appFalse(repo.Disabled) || !appFalse(repo.Private) ||
+		repo.Visibility != "public" || repo.DefaultBranch != t.BaseBranch {
+		return appRepository{}, contracts.Reject(contracts.CodeConflict, "publication requires the exact active public repository with main as its default")
 	}
+	return repo.appRepository, nil
+}
+
+func checkProtectedFixtureBase(ctx context.Context, requests *probe, root string, t Target) error {
 	var base struct {
 		Name      string `json:"name"`
 		Protected *bool  `json:"protected"`
@@ -125,17 +154,18 @@ func checkStagedRefs(ctx context.Context, requests *probe, root string, t Target
 		return contracts.Reject(contracts.CodeUnknown, "cannot verify the protected base: "+reason)
 	}
 	if base.Name != t.BaseBranch || base.Protected == nil || !*base.Protected || base.Commit.SHA != t.BaseSHA {
-		return contracts.Reject(contracts.CodeConflict, "draft base differs from the exact protected main")
+		return contracts.Reject(contracts.CodeConflict, "publication base differs from the exact protected main")
 	}
-	if ref := readDraftBranch(ctx, requests, root, t.HeadBranch, t.HeadSHA); ref.State != "matches_intent" {
-		return contracts.Reject(contracts.CodeConflict, "cannot verify the exact staged head: "+ref.State)
-	}
+	return nil
+}
+
+func checkUnusedDraftHead(ctx context.Context, requests *probe, root string, t Target) error {
 	_, _, reason := findDraft(ctx, requests, root, t)
 	if reason != "no_draft_observed" {
 		if reason == "" || reason == "multiple_pull_requests_for_head" {
-			return contracts.Reject(contracts.CodeConflict, "a pull request already used the staged head")
+			return contracts.Reject(contracts.CodeConflict, "a pull request already used the fixture head")
 		}
-		return contracts.Reject(contracts.CodeUnknown, "cannot verify that the staged head has no pull requests: "+reason)
+		return contracts.Reject(contracts.CodeUnknown, "cannot verify that the fixture head has no pull requests: "+reason)
 	}
 	return nil
 }

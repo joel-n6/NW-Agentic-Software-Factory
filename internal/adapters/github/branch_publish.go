@@ -1,0 +1,137 @@
+package github
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"path/filepath"
+	"time"
+
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+)
+
+// BranchCreation keeps the reservation, Git transport, token cleanup and
+// independent public ref observation distinct.
+type BranchCreation struct {
+	SchemaVersion  int                    `json:"schema_version"`
+	State          string                 `json:"state"`
+	Reason         string                 `json:"reason"`
+	DispatchStatus string                 `json:"dispatch_status"`
+	AppScope       *AppScopeObservation   `json:"app_scope,omitempty"`
+	GitPush        *GitPushObservation    `json:"git_push,omitempty"`
+	Observation    *BranchPushObservation `json:"observation,omitempty"`
+}
+
+const branchDispatchTimeout = 60 * time.Second
+
+type candidateBranchPush func(context.Context, string, Target, string, string) GitPushObservation
+
+// CreateBranch attempts to create one new branch from a verified private Git
+// object store. The caller's reserve callback consumes the exact approval
+// durably before any Git push.
+func CreateBranch(ctx context.Context, e contracts.Enrollment, intent DraftIntent, installation AppInstallationTarget,
+	objectDirectory, objectFormat string, jwt io.Reader, reserve func(context.Context) error) (BranchCreation, error) {
+	if err := gitPushAvailable(); err != nil {
+		return BranchCreation{SchemaVersion: contracts.Version, State: "blocked", Reason: "native_git_push_unavailable",
+			DispatchStatus: "not_attempted"}, err
+	}
+	client := anonymousClient()
+	defer client.CloseIdleConnections()
+	return createBranch(ctx, e, intent, installation, objectDirectory, objectFormat, jwt, reserve, client,
+		apiOrigin, time.Now, pushGitCandidate)
+}
+
+func createBranch(ctx context.Context, e contracts.Enrollment, intent DraftIntent, installation AppInstallationTarget,
+	objectDirectory, objectFormat string, jwt io.Reader, reserve func(context.Context) error,
+	client *http.Client, origin string, now func() time.Time, push candidateBranchPush) (BranchCreation, error) {
+	out := BranchCreation{SchemaVersion: contracts.Version, State: "blocked", DispatchStatus: "not_attempted"}
+	if reserve == nil || !filepath.IsAbs(objectDirectory) {
+		return out, contracts.Reject(contracts.CodeInvalid, "branch creation requires a verified object store and durable reservation")
+	}
+	t := intent.Target
+	started := now()
+	if _, err := fixturePublicationWindow(e, t, started); err != nil {
+		return out, err
+	}
+	if intent.SchemaVersion != contracts.Version || intent.AppBotID == 0 || !contracts.IsDigest(intent.Marker) {
+		return out, contracts.Reject(contracts.CodeInvalid, "branch creation requires an exact App bot and intent marker")
+	}
+	ctx, cancel := context.WithTimeout(ctx, min(branchDispatchTimeout, t.Deadline.Sub(started)))
+	defer cancel()
+	if err := verifyBranchPush(ctx, e, t, installation, objectFormat, client, origin, now); err != nil {
+		return out, err
+	}
+
+	var interrupted bool
+	scope, err := withAppScope(ctx, e, t, installation, "push", jwt, client, origin, apiVersion, now, intent.AppBotID,
+		func(ctx context.Context, _ *appScopeHTTP, token string, expiry time.Time) error {
+			deadline := t.Deadline
+			if expiry.Before(deadline) {
+				deadline = expiry
+			}
+			remaining := deadline.Sub(now())
+			if ctx.Err() != nil || remaining <= 0 {
+				return contracts.Reject(contracts.CodeExpired, "branch dispatch window ended before reservation")
+			}
+			ctx, stop := context.WithTimeout(ctx, remaining)
+			defer stop()
+			if err := verifyBranchPushRefs(ctx, e, t, installation, objectFormat, client, origin, now); err != nil {
+				return err
+			}
+			if ctx.Err() != nil || !now().Before(deadline) {
+				return contracts.Reject(contracts.CodeExpired, "branch dispatch window ended before reservation")
+			}
+			if err := reserve(ctx); err != nil {
+				return err
+			}
+			out.DispatchStatus = "reserved"
+			remaining = deadline.Sub(now())
+			if ctx.Err() != nil || remaining <= 0 {
+				return contracts.Reject(contracts.CodeUnknown, "branch dispatch window ended after reservation")
+			}
+			pushContext, stop := context.WithTimeout(ctx, min(timeout, remaining))
+			defer stop()
+			observation := push(pushContext, objectDirectory, t, objectFormat, token)
+			interrupted = pushContext.Err() != nil || !now().Before(deadline)
+			out.GitPush = &observation
+			if observation.ProcessStarted {
+				out.DispatchStatus = "attempted"
+			}
+			return nil
+		})
+	if scope.SchemaVersion != 0 {
+		out.AppScope = &scope
+	}
+	if out.DispatchStatus == "not_attempted" {
+		if err == nil || scope.RevocationStatus == "unconfirmed" {
+			out.State, out.Reason = scope.State, scope.Reason
+			return out, nil
+		}
+		return out, err
+	}
+	interrupted = interrupted || ctx.Err() != nil
+	out.State, out.Reason = "unconfirmed", "branch_effect_unconfirmed"
+	// Inspect the original target once even if the transport was canceled.
+	// A matching ref establishes its observed state only.
+	readback, readbackErr := observeBranchPush(context.WithoutCancel(ctx), e, t, installation, client, origin, now)
+	if readbackErr == nil {
+		out.Observation = &readback
+	}
+	switch {
+	case scope.RevocationStatus != "revoked":
+		out.Reason = "token_revocation_unconfirmed"
+	case err != nil:
+		out.Reason = "dispatch_window_ended_after_reservation"
+	case interrupted:
+		out.Reason = "branch_dispatch_interrupted"
+	case readbackErr != nil:
+		out.Reason = "branch_readback_unconfirmed"
+	case out.GitPush == nil:
+		out.Reason = "git_push_unconfirmed"
+	case out.GitPush.State != "new_ref_acknowledged" || !out.GitPush.ProcessStarted:
+		out.Reason = out.GitPush.Reason
+	case readback.State == "branch_observed":
+		out.State, out.Reason = readback.State, readback.Reason
+	}
+	return out, nil
+}

@@ -54,9 +54,27 @@ func TestDraftCreatePinsApprovalAndIntentBeforeOpeningEnrollment(t *testing.T) {
 	for _, hash := range []string{contracts.SHA256(append(append([]byte{}, reviewed...), '\n')), contracts.SHA256(reviewed)} {
 		args := []string{"--enrollment", "/unused", "--receipt", "/unused", "--manifest", "/unused", "--checkpoint", "/unused",
 			"--candidate-root", "/unused", "--intent", intentPath, "--approval", approvalPath, "--approval-sha256", hash, "--app-jwt-stdin"}
-		_, err := draftCreateCommand(t.Context(), args, &bytes.Buffer{}, nil, &control.Installation{ID: strings.Repeat("6", 64)})
+		_, err := createPublicationCommand(t.Context(), "draft-create", args, &bytes.Buffer{}, nil, &control.Installation{ID: strings.Repeat("6", 64)})
 		if err == nil || err.Error() != "conflict: input differs from the reviewed SHA-256 digest" {
 			t.Errorf("unexpected refusal: %v", err)
+		}
+	}
+}
+
+func TestBranchAndDraftRequireSeparateOwnerApprovals(t *testing.T) {
+	for _, test := range []struct {
+		effect string
+		draft  bool
+		branch bool
+	}{
+		{"", true, false},
+		{"draft", true, false},
+		{"push", false, true},
+		{"merge", false, false},
+	} {
+		approval := draftApproval{Effect: test.effect}
+		if approval.authorizes("draft-create") != test.draft || approval.authorizes("branch-create") != test.branch {
+			t.Errorf("approval for %q crossed the operation boundary", test.effect)
 		}
 	}
 }
