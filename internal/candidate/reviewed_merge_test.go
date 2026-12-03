@@ -2,6 +2,7 @@ package candidate
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +10,27 @@ import (
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 )
+
+func TestVerifyReviewedMergeChecksDigestBeforeRestoringBundle(t *testing.T) {
+	input, _, _ := reviewedMergeFixture(t, "sha256")
+	data := []byte("This is not a Git bundle.\n")
+	if err := os.WriteFile(input.Bundle, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := VerifyReviewedMerge(t.Context(), input)
+	var rejection *contracts.Error
+	if !errors.As(err, &rejection) || rejection.Code != contracts.CodeConflict ||
+		rejection.Message != "Git bundle differs from its reviewed SHA-256" {
+		t.Fatalf("expected a bundle digest rejection before parsing, got %v", err)
+	}
+
+	input.BundleSHA256 = contracts.SHA256(data)
+	_, err = VerifyReviewedMerge(t.Context(), input)
+	if !errors.As(err, &rejection) || rejection.Code != contracts.CodeConflict ||
+		rejection.Message != "bundle failed restoration for the expected single commit" {
+		t.Fatalf("expected the digest-matched non-bundle to fail restoration, got %v", err)
+	}
+}
 
 func TestVerifyReviewedMerge(t *testing.T) {
 	for _, format := range []string{"sha1", "sha256"} {

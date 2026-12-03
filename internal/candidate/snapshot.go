@@ -151,10 +151,10 @@ func storedSnapshot(ctx context.Context, attempt *os.Root, name string, expected
 // Restore into an empty object database. Existing candidate or source objects
 // would hide a missing base, a truncated history or prerequisites.
 func verifySnapshot(ctx context.Context, dir *os.Root, b binding, revision string, read restoredSnapshot) (SnapshotManifest, error) {
-	return verifyBundle(ctx, dir, "candidate.bundle", b, revision, read)
+	return verifyBundle(ctx, dir, "candidate.bundle", b, revision, "", read)
 }
 
-func verifyBundle(ctx context.Context, dir *os.Root, name string, b binding, revision string, read restoredSnapshot) (SnapshotManifest, error) {
+func verifyBundle(ctx context.Context, dir *os.Root, name string, b binding, revision, expectedSHA256 string, read restoredSnapshot) (SnapshotManifest, error) {
 	info, err := dir.Lstat(name)
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 ||
 		info.Size() == 0 || info.Size() > maxRepositoryBytes {
@@ -174,11 +174,19 @@ func verifyBundle(ctx context.Context, dir *os.Root, name string, b binding, rev
 		return SnapshotManifest{}, storageError("cannot create independent Git object store", err)
 	}
 	defer os.RemoveAll(tmp)
+	bundle := file
+	if expectedSHA256 != "" {
+		bundle, err = copyReviewedBundle(tmp, file, info.Size(), expectedSHA256)
+		if err != nil {
+			return SnapshotManifest{}, err
+		}
+		defer bundle.Close()
+	}
 	if _, err := gitText(ctx, tmp, "init", "--quiet", "--bare", "--template=", "--object-format="+b.ObjectFormat); err != nil {
 		return SnapshotManifest{}, storageError("cannot initialize independent Git object store", err)
 	}
 	hash := sha256.New()
-	content := &io.LimitedReader{R: file, N: maxRepositoryBytes + 1}
+	content := &io.LimitedReader{R: bundle, N: maxRepositoryBytes + 1}
 	var heads bytes.Buffer
 	err = runGit(ctx, tmp, io.TeeReader(content, hash), &boundedWriter{target: &heads, remaining: 4096},
 		"bundle", "unbundle", "-")
@@ -203,6 +211,34 @@ func verifyBundle(ctx context.Context, dir *os.Root, name string, b binding, rev
 		}
 	}
 	return manifest, nil
+}
+
+func copyReviewedBundle(dir string, source io.Reader, size int64, expectedSHA256 string) (*os.File, error) {
+	copyFile, err := os.CreateTemp(dir, "reviewed-bundle-")
+	if err != nil {
+		return nil, storageError("cannot stage reviewed bundle", err)
+	}
+	// Unlink this private copy so the verified input remains bound to the
+	// open descriptor when Git reads it.
+	if err := os.Remove(copyFile.Name()); err != nil {
+		copyFile.Close()
+		return nil, storageError("cannot isolate reviewed bundle copy", err)
+	}
+	hash := sha256.New()
+	copied, err := io.Copy(io.MultiWriter(copyFile, hash), io.LimitReader(source, size+1))
+	if err != nil {
+		copyFile.Close()
+		return nil, storageError("cannot read reviewed bundle", err)
+	}
+	if copied != size || hex.EncodeToString(hash.Sum(nil)) != expectedSHA256 {
+		copyFile.Close()
+		return nil, contracts.Reject(contracts.CodeConflict, "Git bundle differs from its reviewed SHA-256")
+	}
+	if _, err := copyFile.Seek(0, io.SeekStart); err != nil {
+		copyFile.Close()
+		return nil, storageError("cannot rewind reviewed bundle copy", err)
+	}
+	return copyFile, nil
 }
 
 // ReadSnapshot independently verifies the existing snapshot and confirms the
