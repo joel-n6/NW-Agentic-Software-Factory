@@ -186,7 +186,7 @@ requires a fresh configuration and launch. Keep the original configuration to
 read or reconcile an existing launch.
 
 Each case starts a fresh Python 3.12 process in the existing isolated worker.
-Only the candidate file, its reviewed arguments and its input are staged.
+The default check runs the candidate file with the reviewed arguments and input.
 The wrapper captures up to 256 stdout bytes per case and the process exit
 status. Stderr is discarded. The host compares the captured observations with
 up to eight cases and supplies the verdict. The receipt contains a digest
@@ -212,6 +212,53 @@ python3 -I scripts/check-candidate-verifier.py "$lab" --python-cli
 python3 -I scripts/check-candidate-verifier.py "$lab" --python-cli-v2
 ```
 
-This profile supports one standalone standard-library script. Commands such as
-the factory's `scripts/check_docs.py` require other repository files, so they
-need a separate checked repository execution profile.
+### Exercise a module or test with a Python driver
+
+For a tracked module or test that has no CLI, add a `driver` string to the
+verifier's `python_check` configuration. The driver is a Python program of
+up to 4 KiB supplied by the operator. The worker runs it in the same
+isolated child process used for a direct CLI check. Its first argument is
+the absolute path of the verified candidate file. The remaining arguments
+and stdin come from the selected case. For example, this definition
+exercises a function in a module without adding a command to the module.
+
+```json
+{
+  "python_check": {
+    "schema_version": 2,
+    "file": "tools/units.py",
+    "driver": "import runpy, sys\nmodule = runpy.run_path(sys.argv[1])\nprint(module['whole_hours'](int(sys.stdin.read())))\n",
+    "cases": [
+      {"args": [], "stdin": "59", "expected_stdout": "0\n", "expected_exit": 0},
+      {"args": [], "stdin": "60", "expected_stdout": "1\n", "expected_exit": 0}
+    ]
+  }
+}
+```
+
+The check digest binds the driver source, cases and target path. Select
+the driver independently of the candidate. Keep expected outcomes in the
+case definitions so the host can compare them with the child's observations.
+The driver and candidate can see each other while they run. Keep private
+data out of both. The child receives one repository file. A command that
+reads the rest of the checkout, such as `scripts/check_docs.py`, still
+needs a verifier that can stage those files.
+
+To exercise the factory's tracked retry-configuration test, supply the full
+commit you reviewed. This example selects the public factory revision used
+for the first exercise.
+
+```sh
+python3 -I scripts/check-candidate-verifier.py "$lab" --python-repository-test \
+  9af7270a4a8e572fc69817ef01ff67458be010b6fcc6947bc4b47829c5f468bd
+```
+
+The exercise clones the selected revision and reads the test and its native
+configuration from Git. It runs the same unittest method on the original
+configuration block and five additional inputs. Four operator-prepared
+changes exercise the proposal path. One adds a blank line to preserve the
+base behavior, one corrects all three settings, one corrects a single
+setting, and one returns success immediately. Compare the per-case
+observations and stop receipts. The detached source checkout stays clean.
+Factory-authored delivery and protected release are separate [F27
+milestones](repository-isolation.md#1-the-factory-develops-the-factory).
