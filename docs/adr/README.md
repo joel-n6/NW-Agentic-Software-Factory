@@ -20,3 +20,4 @@ Accepted means the project has chosen a direction, not that the implementation e
 | [0010](0010-lean-release-and-community-planning.md) | Accepted | Bounded alpha, independent extensions and GitHub community planning |
 | [0011](0011-gateway-first-live-qualification.md) | Accepted | Gateway-first live qualification and independent direct access |
 | [0012](0012-installation-writable-repository-ownership.md) | Accepted | Installation-wide writable repository ownership |
+| [0013](0013-post-draft-continuation.md) | Proposed | One owner-authorized repair after draft feedback |
