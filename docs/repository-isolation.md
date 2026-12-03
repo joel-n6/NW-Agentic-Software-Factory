@@ -46,6 +46,49 @@ A fixed suite covers ordinary delivery, requested-change repair with fresh evide
 
 Merge does not update the running factory. Build and qualify a versioned artifact from the observed merged revision of that same task, recording source provenance and checksum. An unmerged candidate or unrelated artifact cannot satisfy the proving chain. Activate through the existing operator or explicitly authorized release process, never candidate-worker authority. Drain incompatible in-flight work or demonstrate history compatibility; test upgrade and rollback on representative durable histories. Rollback cannot reset stores, erase lineage, repeat completed effects or assume an older binary can read newly migrated state. Retain a known compatible artifact/configuration and recovery evidence.
 
+#### Bind the reviewed candidate to its release merge
+
+Retain the independently verified handoff, the reviewed base and candidate commit
+IDs, and the SHA-256 of the sealed bundle. Record who independently reviewed the
+exact candidate and their decision. Use the canonical GitHub PR to record the
+final head, merge commit, base branch and merge actor. Confirm the final head
+equals the reviewed candidate, the destination is protected `main`, and the
+merge met the effective branch rules, required checks and human review
+requirements. Preserve that GitHub evidence alongside the review record.
+
+Use a trusted factory binary and a full local checkout of the canonical source
+containing the observed merge and its tree. Keep the bundle at an absolute
+path outside Git worktrees and metadata, with owner-only file and directory
+permissions. Use full
+commit IDs and the digest retained at review. Set `evidence_root` to your
+private evidence directory. Each attempt gets a fresh directory, and a
+successful command publishes its receipt there.
+
+```sh
+proof_dir=$(mktemp -d "$evidence_root/merge-XXXXXX") &&
+factory release verify-merge --repository "$source_checkout" \
+  --bundle "$reviewed_bundle" --bundle-sha256 "$bundle_sha256" \
+  --base "$reviewed_base" --candidate "$reviewed_candidate" \
+  --merge "$observed_merge" > "$proof_dir/pending.json" &&
+mv "$proof_dir/pending.json" "$proof_dir/reviewed-merge.json"
+```
+
+Keep the JSON with the qualification record. The verifier restores the sealed
+bundle to a temporary object database and requires the exact reviewed base as
+the first parent, the exact candidate as the second parent and the candidate
+tree as the merge tree. Choose an ordinary two-parent merge for this trial.
+Coordinate the merge with the maintainer so the enrolled base stays current.
+If `main` advances first, stop this attempt. The installation's ownership
+claim pins the enrollment. A new base requires a separately authorized
+enrollment and fresh candidate verification and review.
+
+Use the verified merge ID as the source revision for the
+[release candidate and attestation checks](release-candidate-attestations.md).
+Those checks bind the archive and inventory to this source and its hosted build.
+The local Git receipt proves the object link only. The live builder run,
+reviewer eligibility, protected merge and artifact signatures need the
+independent records above.
+
 ### 2. Enroll the second real application
 
 The owner's selected second application is Cruuvo. Its code, private repository addresses, credentials, tracker mappings and product rules stay outside this public repository. The factory remains a separate development system; Cruuvo does not acquire a runtime dependency on it.

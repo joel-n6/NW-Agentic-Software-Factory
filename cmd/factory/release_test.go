@@ -14,6 +14,7 @@ func TestReleaseCommandRequiresExactOperationArguments(t *testing.T) {
 	pin := contracts.SHA256([]byte("generation"))
 	for _, args := range [][]string{
 		{"release", "install", "--root", root},
+		{"release", "verify-merge", "--repository", root, "--bundle", "/bundle", "--merge", "main"},
 		{"release", "status", "--root", root, "--expect-generation", pin},
 		{"release", "activate", "--root", root, "--expect-generation", pin, "--factory", "/factory", "--factoryd", "/factoryd"},
 		{"release", "activate", "--root", root, "--expect-generation", pin, "--to-generation", pin},
