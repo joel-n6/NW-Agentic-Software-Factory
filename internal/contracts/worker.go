@@ -75,8 +75,9 @@ type LaunchRequest struct {
 	PolicySHA256   string           `json:"policy_sha256,omitempty"`
 	PublicTask     *PublicTaskInput `json:"public_task,omitempty"`
 
-	Candidate    *CandidateBinding `json:"candidate,omitempty"`
-	Verification *CandidateCheck   `json:"verification,omitempty"`
+	Candidate    *CandidateBinding    `json:"candidate,omitempty"`
+	Verification *CandidateCheck      `json:"verification,omitempty"`
+	ClaudeReview *ClaudeReviewBinding `json:"claude_review,omitempty"`
 }
 
 // CandidateBinding selects one prepared attempt at its exact enrolled base.
@@ -122,6 +123,16 @@ func (r LaunchRequest) Validate() error {
 		if !IsDigest(r.ProfileSHA256) || (r.Prepared != nil && !r.Prepared.valid()) {
 			return Reject(CodeInvalid, "native smoke requires an exact profile digest")
 		}
+	case KindClaudeSmoke:
+		if !IsDigest(r.ProfileSHA256) || r.Prepared != nil || r.PolicySHA256 != "" || r.OutputLimit < ClaudeSmokeMinOutput {
+			return Reject(CodeInvalid, "Claude fixture requires an exact offline profile, at least 1024 bytes of output, and no managed policy or workspace input")
+		}
+	case KindClaudeReviewer:
+		if !IsDigest(r.ProfileSHA256) || r.Prepared == nil || !r.Prepared.valid() ||
+			r.ClaudeReview == nil || r.ClaudeReview.Validate() != nil || r.PolicySHA256 != "" ||
+			r.OutputLimit < ClaudeSmokeMinOutput {
+			return Reject(CodeInvalid, "Claude reviewer requires an exact offline profile, prepared inputs, and no managed policy")
+		}
 	case KindCandidateEdit:
 		if r.ProfileSHA256 != "" || r.Prepared != nil || r.Candidate == nil ||
 			!IsDigest(r.Candidate.EnrollmentSHA256) || !opaque(r.Candidate.BaseRevision, 128) ||
@@ -130,6 +141,9 @@ func (r LaunchRequest) Validate() error {
 		}
 	default:
 		return Reject(CodeInvalid, "unsupported launch kind")
+	}
+	if r.Kind != KindClaudeReviewer && r.ClaudeReview != nil {
+		return Reject(CodeInvalid, "Claude review binding requires the offline Claude reviewer")
 	}
 	if r.Kind != KindCandidateEdit && r.Candidate != nil {
 		return Reject(CodeInvalid, "candidate binding requires the candidate edit fixture")
@@ -268,8 +282,9 @@ type RunnerObservation struct {
 	StopProof     *StopProof         `json:"stop_proof,omitempty"`
 	Native        *NativeObservation `json:"native,omitempty"`
 
-	Candidate    *CandidateObservation `json:"candidate,omitempty"`
-	Verification *CandidateCheckResult `json:"verification,omitempty"`
+	Claude       *ClaudeFixtureObservation `json:"claude,omitempty"`
+	Candidate    *CandidateObservation     `json:"candidate,omitempty"`
+	Verification *CandidateCheckResult     `json:"verification,omitempty"`
 }
 
 // CandidateObservation is independently checked by the guest root supervisor.
@@ -406,6 +421,9 @@ func (o RunnerObservation) Validate(in LaunchInvocation) error {
 		return Reject(CodeInvalid, "invalid exit status")
 	}
 	if err := o.validateNative(in); err != nil {
+		return err
+	}
+	if err := o.validateClaude(in); err != nil {
 		return err
 	}
 	if c := o.Candidate; c != nil {

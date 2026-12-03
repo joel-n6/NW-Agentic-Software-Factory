@@ -60,10 +60,11 @@ func run(path, workerConfig, deliveryConfig string, bindDelivery bool, socket, r
 	defer stop()
 	startup, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	installation, err := control.RunningInstallation(startup, "factoryd")
+	installation, release, err := control.PinRunningInstallation(startup, "factoryd")
 	if err != nil {
 		return err
 	}
+	defer release()
 	var delivery control.ClampDeliveryConfig
 	if deliveryConfig != "" {
 		if err := jsoninput.Load(deliveryConfig, &delivery); err != nil {
@@ -143,8 +144,20 @@ func run(path, workerConfig, deliveryConfig string, bindDelivery bool, socket, r
 		}
 		finished <- err
 	}()
+	var drained chan error
+	if installation.GenerationSHA256() != "" {
+		drained = make(chan error, 1)
+		go func() {
+			<-ctx.Done()
+			drained <- server.Shutdown(context.Background())
+		}()
+	}
 	pollerErr := serve(ctx)
 	stop()
+	var drainErr error
+	if drained != nil {
+		drainErr = <-drained
+	}
 	closeErr := server.Close()
-	return errors.Join(pollerErr, closeErr, <-finished)
+	return errors.Join(pollerErr, drainErr, closeErr, <-finished)
 }

@@ -12,18 +12,19 @@ import (
 
 // InstalledReadiness reports what the local and namespace checks observed.
 type InstalledReadiness struct {
-	SchemaVersion     int             `json:"schema_version"`
-	InstallationID    string          `json:"installation_id"`
-	FactorySHA256     string          `json:"factory_sha256"`
-	FactoryDSHA256    string          `json:"factoryd_sha256"`
-	DaemonProtocol    string          `json:"daemon_protocol"`
-	RegistryIntegrity string          `json:"registry_integrity"`
-	Ownership         string          `json:"ownership"`
-	Scope             contracts.Scope `json:"scope"`
-	BaseRevision      string          `json:"base_revision"`
-	TemporalNamespace string          `json:"temporal_namespace"`
-	NamespaceID       string          `json:"namespace_id"`
-	RetentionSeconds  int64           `json:"retention_seconds"`
+	SchemaVersion           int             `json:"schema_version"`
+	InstallationID          string          `json:"installation_id"`
+	FactorySHA256           string          `json:"factory_sha256"`
+	FactoryDSHA256          string          `json:"factoryd_sha256"`
+	ReleaseGenerationSHA256 string          `json:"generation_sha256,omitempty"`
+	DaemonProtocol          string          `json:"daemon_protocol"`
+	RegistryIntegrity       string          `json:"registry_integrity"`
+	Ownership               string          `json:"ownership"`
+	Scope                   contracts.Scope `json:"scope"`
+	BaseRevision            string          `json:"base_revision"`
+	TemporalNamespace       string          `json:"temporal_namespace"`
+	NamespaceID             string          `json:"namespace_id"`
+	RetentionSeconds        int64           `json:"retention_seconds"`
 }
 
 // DoctorInstalled inspects the configured enrollment and its installation.
@@ -39,14 +40,7 @@ func DoctorInstalled(ctx context.Context, e contracts.Enrollment, i *Installatio
 	if err := ValidateForInstallation(ctx, e, i); err != nil {
 		return result, err
 	}
-	factory, err := i.verifyAlias("factory")
-	if err != nil {
-		return result, err
-	}
-	if factory != i.activeSHA256 {
-		return result, unavailableOwnership()
-	}
-	daemon, err := i.verifyAlias("factoryd")
+	factory, daemon, err := i.doctorRelease(ctx)
 	if err != nil {
 		return result, err
 	}
@@ -82,9 +76,32 @@ func DoctorInstalled(ctx context.Context, e contracts.Enrollment, i *Installatio
 	return InstalledReadiness{
 		SchemaVersion: contracts.Version, InstallationID: i.ID,
 		FactorySHA256: factory, FactoryDSHA256: daemon, DaemonProtocol: DaemonInstallationProtocol,
-		RegistryIntegrity: "verified", Ownership: ownership, Scope: e.Scope, BaseRevision: e.BaseRevision,
+		ReleaseGenerationSHA256: i.ReleaseGenerationSHA256,
+		RegistryIntegrity:       "verified", Ownership: ownership, Scope: e.Scope, BaseRevision: e.BaseRevision,
 		TemporalNamespace: e.Namespace, NamespaceID: namespace.id, RetentionSeconds: int64(namespace.retention / time.Second),
 	}, nil
+}
+
+func (i *Installation) doctorRelease(ctx context.Context) (string, string, error) {
+	if i.ReleaseGenerationSHA256 != "" {
+		active, err := ReadRelease(ctx, i.root)
+		if err != nil {
+			return "", "", err
+		}
+		if active.InstallationID != i.ID || active.GenerationSHA256 != i.ReleaseGenerationSHA256 {
+			return "", "", releaseUnavailable()
+		}
+		return active.FactorySHA256, active.FactoryDSHA256, nil
+	}
+	factory, err := i.verifyAlias("factory")
+	if err != nil {
+		return "", "", err
+	}
+	if factory != i.activeSHA256 {
+		return "", "", unavailableOwnership()
+	}
+	daemon, err := i.verifyAlias("factoryd")
+	return factory, daemon, err
 }
 
 func (i *Installation) verifyAlias(program string) (string, error) {

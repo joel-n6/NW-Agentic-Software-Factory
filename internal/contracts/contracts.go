@@ -156,8 +156,13 @@ type EvidenceDocument struct {
 
 var slug = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$`)
 
+// IsSlug reports whether a string uses the stable repository identifier syntax.
+func IsSlug(s string) bool {
+	return slug.MatchString(s)
+}
+
 func (s Scope) Validate() error {
-	if !slug.MatchString(s.ProjectID) || !slug.MatchString(s.RepositoryID) || !slug.MatchString(s.SourceID) {
+	if !IsSlug(s.ProjectID) || !IsSlug(s.RepositoryID) || !IsSlug(s.SourceID) {
 		return Reject(CodeInvalid, "project, repository, and source IDs must be lowercase ASCII slugs of 1 to 64 characters")
 	}
 	return nil
