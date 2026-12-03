@@ -157,7 +157,9 @@ def archive_payload(path, files):
     sums = "".join(f"{digest(file)}  {name}\n" for name, file in sorted(files.items())).encode()
     names = sorted((*files, "SHA256SUMS"))
     folders = {str(parent) for name in names for parent in Path(name).parents if str(parent) != "."}
-    with path.open("xb") as stream, gzip.GzipFile(filename="", mode="wb", fileobj=stream, mtime=0) as zipped:
+    with path.open("xb") as stream, gzip.GzipFile(
+        filename="", mode="wb", fileobj=stream, mtime=0, compresslevel=6,
+    ) as zipped:
         with tarfile.open(mode="w|", fileobj=zipped, format=tarfile.USTAR_FORMAT) as archive:
             for name in sorted(folders):
                 entry = tarfile.TarInfo(name)

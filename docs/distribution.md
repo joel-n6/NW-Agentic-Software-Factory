@@ -29,9 +29,9 @@ Pass a new directory outside Git checkouts. The build rejects modified, ignored,
 untracked and hidden index inputs. It checks out the exact commit into its own
 scratch directory, verifies cached modules, normalizes archive metadata and
 checks that every packaged executable carries the requested commit and target.
-Compare two independent builds with the same Go distribution and
-Python/zlib versions. Archive member timestamps, ownership, modes and order
-are fixed.
+Compare two independent builds with the same Go distribution and zlib version.
+The packager fixes gzip compression at level 6 across supported Python
+versions. Archive member timestamps, ownership, modes and order are fixed.
 
 ## Verify and install
 

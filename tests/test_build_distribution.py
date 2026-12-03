@@ -1,4 +1,6 @@
+import gzip
 import hashlib
+import io
 import os
 from pathlib import Path
 import runpy
@@ -25,7 +27,12 @@ class DistributionTest(unittest.TestCase):
 
         with TemporaryDirectory() as first, TemporaryDirectory() as second:
             first, second = pack(Path(first), 1), pack(Path(second), 1740)
-            self.assertEqual(first.read_bytes(), second.read_bytes())
+            packed = first.read_bytes()
+            self.assertEqual(packed, second.read_bytes())
+            expected_gzip = io.BytesIO()
+            with gzip.GzipFile(filename="", mode="wb", fileobj=expected_gzip, mtime=0, compresslevel=6) as stream:
+                stream.write(gzip.decompress(packed))
+            self.assertEqual(packed, expected_gzip.getvalue())
             with tarfile.open(first, "r:gz") as archive:
                 self.assertEqual(archive.getnames(), ["bin", "LICENSE", "SHA256SUMS", "bin/factory"])
                 for item in archive.getmembers():
