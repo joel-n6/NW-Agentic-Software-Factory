@@ -1,8 +1,10 @@
-# Observe an existing public GitHub draft
+# Publish and observe a disposable public GitHub draft
 
 `factory draft-observe` reads one existing same-repository draft and observes
 one expected check. It is a read-only part of [F09](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/50).
-The local Git bundle path continues to work without a GitHub installation.
+The installed `draft-create` command can create one draft from an
+operator-staged candidate on the disposable profile. The local Git bundle
+path continues to work without a GitHub installation.
 
 Use the repository enrollment and a separate operator-reviewed target file.
 Pin the numeric repository, draft and App IDs from independently reviewed
@@ -83,9 +85,8 @@ indicate continuation. The observer constructs the next request itself.
 The output records the expected identities, actual matched check status and
 observed completion time when confirmed. It contains no evidence about push
 or pull-request execution safety, required approvals, or publisher authority.
-Live Actions policy inspection, required environment approvals, draft writes,
-and effective protected human review remain in F09. Read-only reconciliation
-is available below.
+Live Actions policy inspection, required environment approvals, the two-repository
+publication trial and effective protected human review remain in F09.
 
 
 ## Inspect check feedback after a verified handoff
@@ -280,7 +281,99 @@ GitHub Actions App ID, keep it unique across workflows, and retain the
 separate human approval rule. A similarly named check or a matching App ID
 alone cannot establish a specific workflow or event. [Protected checks and expected sources](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches)
 
-### Read the two actual workflow receipts
+## Create one draft from an operator-staged candidate
+
+Use `factory draft-create` in a fresh installation made with a release that
+includes the draft publisher. The installer creates the publication journal
+and its witness. An earlier installation can still run ordinary local
+delivery after upgrading. Its existing state lacks the publication journal
+needed to dispatch a draft. The operator stages the exact reviewed candidate
+in the same public repository under `factory-fixture/**`. Follow the
+[local handoff and target checks above](#verify-the-local-handoff-before-either-write)
+before staging it. Keep the protected base on `main`, with an approval
+requirement and an up-to-date `Factory fixture draft` check from GitHub
+Actions. Use the exact reporter App ID `15368` for this profile.
+
+The operator reviews the effective push and pull request policy, any
+inherited automation, credentials, runner eligibility and required checks.
+Require active rules that prevent updates and deletion of the staged head,
+including fetch-and-merge updates. Confirm the rulesets give the publisher no
+bypass. The owner is responsible for ensuring no other actor can move or
+delete either ref, remove the rules or use a bypass from approval through
+readback. GitHub's create endpoint takes branch names. If the target cannot
+provide those controls, keep the verified bundle for local handoff.
+[Active branch rules](https://docs.github.com/en/rest/repos/rules#get-rules-for-a-branch)
+· [Create a GitHub pull request](https://docs.github.com/en/rest/pulls/pulls#create-a-pull-request)
+
+Prepare the [draft intent](#read-back-a-previously-requested-draft) and an
+independent approval file. The intent pins the branch names, candidate and
+base SHAs, repository ID, expected check, App bot ID and marker. The approval
+pins the precise handoff, App installation and original intent bytes. Record
+these values from the installed enrollment receipt and the output from
+`restore-check` above.
+
+| Approval field | Source |
+| --- | --- |
+| `schema_version` | `1` |
+| `installation_id`, `namespace_id` | The enrollment receipt |
+| `enrollment_run` | An object with the receipt's `workflow_id` and `run_id` |
+| `run`, `handoff_evidence_sha256` | The confirmed admission's `run` and `artifact.sha256` |
+| `intent_sha256` | SHA-256 of the exact intent file |
+| `app_installation` | The reviewed App ID, installation ID and account ID, using the [scope check file shape](github-app-setup.md#record-the-exact-identities) |
+| `approved_at`, `expires_at` | UTC timestamps with a window of at most five minutes, covering the intent target deadline |
+| `effective_actions_reviewed`, `no_publisher_bypass`, `exclusive_ref_custody` | Set each to `true` only after checking the corresponding condition |
+
+Record the SHA-256 of the reviewed approval file through the operator's
+approval process. Keep both files under owner control. Pipe a short-lived
+signed App JWT from the trusted signer described in the
+[App setup runbook](github-app-setup.md#run-the-credential-scope-check).
+Use the reviewed value of `approval_sha256` when you run the command.
+
+```sh
+sign_app_jwt | factory draft-create --enrollment "$enrollment" --receipt "$receipt" \
+  --manifest "$manifest" --checkpoint "$checkpoint" --candidate-root "$candidate_root" \
+  --intent "$reviewed_intent" --approval "$reviewed_approval" \
+  --approval-sha256 "$approval_sha256" --app-jwt-stdin > draft-creation.json
+```
+
+The factory rereads the exact handoff, then checks the current repository
+identity, protected base, staged candidate and existing pull requests. It
+reads the active base and head rules, including the head's update and
+deletion restrictions. It reads both exact commit trees from GitHub and
+compares the sole workflow with the reviewed bytes. It verifies the App and
+its bot and refuses broader repository permissions on the installation.
+It checks a token limited to one repository and Pull requests write, then
+rereads the mutable target details before reserving the attempt. It records the attempt in the installation's
+private publication journal before sending one draft creation request. It then
+requests token revocation and reads the draft back from public GitHub.
+The factory formats the title and body from the approved intent.
+
+Read the command's `state`, `dispatch_status`, `app_scope` and
+`reconciliation` together. `draft_observed` confirms the exact open draft
+at readback. It is separate from Actions checks and human approval.
+`reserved` or `attempted` means the original attempt now owns that
+repository and head branch, including if the response was lost or the
+request was refused. With the enrollment still active, the original command
+without the signer pipe and `--app-jwt-stdin` can read back the reserved
+attempt. Inspect its `reconciliation.state` for the observed draft. Use
+`draft-reconcile` below when the enrollment has expired. When an issued
+token's revocation stays unconfirmed, use the recorded expiration and the
+credential recovery instructions before considering another publication.
+
+The reservation key is the numeric repository ID and full head branch name.
+Changing the marker, candidate, owner approval or enrollment does not free
+that key. Retain the operator files and the installation's
+`draft-publication.json` journal and `draft-publication.sha256` digest witness.
+If both files were restored from an older backup, establish their continuity
+against an independently retained checkpoint before enabling writes.
+Retain these files if you switch back to an older factory release. [Recovery set](postgres-recovery.md#keep-a-complete-recovery-set)
+
+Local TLS tests exercise draft creation and reconciliation with synthetic
+credentials. Live App publication and observation of both event receipts on
+the two disposable repositories are still qualification work. The operator
+stages the branch and uses GitHub for readiness, review and protected merge.
+
+## Read the two actual workflow receipts
 
 After a push or PR has run, use `factory draft-workflow` to verify which
 Actions run, attempt, job and check supplied the result. Read the workflow ID

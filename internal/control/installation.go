@@ -165,6 +165,9 @@ func Install(ctx context.Context, root, daemon string) (Installation, error) {
 	if err := saveRegistry(dir, lock, ownershipRegistry{contracts.Version, result.ID, []repositoryOwner{}}); err != nil {
 		return result, err
 	}
+	if err := initializeDraftJournal(dir, result.ID); err != nil {
+		return result, err
+	}
 	generation, err := initializeRelease(dir, result.ID, pair)
 	result.ReleaseGenerationSHA256 = generation.GenerationSHA256
 	return result, err
@@ -679,7 +682,11 @@ func saveRegistry(root *os.Root, lock *os.File, state ownershipRegistry) error {
 	if err != nil || len(data) > jsoninput.MaxBytes {
 		return unavailableOwnership()
 	}
-	name := ".ownership-" + rand.Text()
+	return saveWitnessedFile(root, lock, registryName, ".ownership-", data)
+}
+
+func saveWitnessedFile(root *os.Root, witness *os.File, path, tempPrefix string, data []byte) error {
+	name := tempPrefix + rand.Text()
 	f, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL|unix.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return err
@@ -689,7 +696,7 @@ func saveRegistry(root *os.Root, lock *os.File, state ownershipRegistry) error {
 	if err := errors.Join(err, f.Sync(), f.Close()); err != nil {
 		return err
 	}
-	if err := root.Rename(name, registryName); err != nil {
+	if err := root.Rename(name, path); err != nil {
 		return err
 	}
 	directory, err := root.Open(".")
@@ -700,8 +707,8 @@ func saveRegistry(root *os.Root, lock *os.File, state ownershipRegistry) error {
 	if err := directory.Sync(); err != nil {
 		return err
 	}
-	// The lock inode also records the last committed registry digest. A crash
-	// between the two writes or restoration of only the JSON fails closed.
-	_, err = lock.WriteAt([]byte(contracts.SHA256(data)), 0)
-	return errors.Join(err, lock.Sync())
+	// Write the digest only after the replacement and its directory are
+	// durable. An interruption between writes leaves mismatched evidence.
+	_, err = witness.WriteAt([]byte(contracts.SHA256(data)), 0)
+	return errors.Join(err, witness.Sync())
 }
