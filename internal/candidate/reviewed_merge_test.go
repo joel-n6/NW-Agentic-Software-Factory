@@ -54,6 +54,24 @@ func TestVerifyReviewedMergeUsesTrustedGit(t *testing.T) {
 	}
 }
 
+func TestReviewedMergeSourceChecksCommitMetadata(t *testing.T) {
+	input, tree, _ := reviewedMergeFixture(t, "sha256")
+	for _, tc := range []struct {
+		revision string
+		limit    int64
+		message  string
+	}{
+		{input.Merge, 1, "merge commit exceeds its size limit or has invalid size metadata"},
+		{tree, maxRepositoryBytes, "merge must identify the exact commit object"},
+	} {
+		_, err := sourceRepoWithCommitLimit(t.Context(), input.Repository, tc.revision, tc.limit)
+		var rejection *contracts.Error
+		if !errors.As(err, &rejection) || rejection.Code != contracts.CodeInvalid || rejection.Message != tc.message {
+			t.Fatalf("expected commit metadata rejection %q, got %v", tc.message, err)
+		}
+	}
+}
+
 func TestVerifyReviewedMergeChecksDigestBeforeRestoringBundle(t *testing.T) {
 	input, _, _ := reviewedMergeFixture(t, "sha256")
 	data := []byte("This is not a Git bundle.\n")

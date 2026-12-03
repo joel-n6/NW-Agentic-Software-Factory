@@ -25,6 +25,10 @@ type repository struct {
 func supportedFormat(format string) bool { return format == "sha1" || format == "sha256" }
 
 func sourceRepo(ctx context.Context, path, base string) (repository, error) {
+	return sourceRepoWithCommitLimit(ctx, path, base, 0)
+}
+
+func sourceRepoWithCommitLimit(ctx context.Context, path, base string, commitLimit int64) (repository, error) {
 	if !filepath.IsAbs(path) || !objectID(base) {
 		return repository{}, contracts.Reject(contracts.CodeInvalid, "candidate source requires an absolute path and full commit object ID")
 	}
@@ -35,6 +39,11 @@ func sourceRepo(ctx context.Context, path, base string) (repository, error) {
 	top, err := gitText(ctx, canonical, "rev-parse", "--show-toplevel")
 	if err != nil || top != canonical {
 		return repository{}, contracts.WithCause(contracts.CodeInvalid, "candidate source must name a Git worktree root", err)
+	}
+	if commitLimit > 0 {
+		if err := verifyCommitSize(ctx, canonical, base, commitLimit); err != nil {
+			return repository{}, err
+		}
 	}
 	actual, err := gitText(ctx, canonical, "rev-parse", "--verify", "--end-of-options", base+"^{commit}")
 	if err != nil || actual != base {
@@ -48,6 +57,21 @@ func sourceRepo(ctx context.Context, path, base string) (repository, error) {
 		return repository{}, err
 	}
 	return repository{canonical, format}, nil
+}
+
+func verifyCommitSize(ctx context.Context, repo, revision string, limit int64) error {
+	var metadata bytes.Buffer
+	err := runGit(ctx, repo, strings.NewReader(revision+"\n"), &boundedWriter{target: &metadata, remaining: 4096},
+		"cat-file", "--batch-check=%(objectname) %(objecttype) %(objectsize)")
+	fields := strings.Fields(metadata.String())
+	if err != nil || len(fields) != 3 || fields[0] != revision || fields[1] != "commit" {
+		return contracts.WithCause(contracts.CodeInvalid, "merge must identify the exact commit object", err)
+	}
+	size, err := strconv.ParseInt(fields[2], 10, 64)
+	if err != nil || size <= 0 || size > limit {
+		return contracts.WithCause(contracts.CodeInvalid, "merge commit exceeds its size limit or has invalid size metadata", err)
+	}
+	return nil
 }
 
 func materialize(ctx context.Context, source repository, attempt *os.Root, worktree, base string) error {
