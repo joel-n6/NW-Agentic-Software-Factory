@@ -59,6 +59,11 @@ func (c *Controller) SubmitDraftRepair(ctx context.Context, r contracts.Enrollme
 		return empty, err
 	}
 	p := request.Proposal
+	// Older requests without a content pin may only recover an exact existing
+	// reservation through the readback above.
+	if p.FeedbackKind == contracts.DraftRepairChangesRequested && p.ReviewBodySHA256 == "" {
+		return empty, contracts.Reject(contracts.CodeInvalid, "review-driven repair requires the reviewed body digest")
+	}
 	if err := cfg.checkDraftRepairPrompt(ctx, c.enrollment, draft.Call, *draft.Receipt.Review, p.Correction); err != nil {
 		return empty, err
 	}
@@ -77,6 +82,9 @@ func (c *Controller) SubmitDraftRepair(ctx context.Context, r contracts.Enrollme
 		p.FeedbackKind, p.FeedbackID, request.PublicationSHA256, publication.ApprovedAt, publication.ExpiresAt, draft.Receipt.Review.File, publication.RepairCodeCheck)
 	if err != nil {
 		return empty, err
+	}
+	if feedback.ReviewBodySHA256 != p.ReviewBodySHA256 {
+		return empty, contracts.Reject(contracts.CodeConflict, "change request body differs from the owner's reviewed version")
 	}
 	now := c.now().UTC()
 	deadline := now.Add(contracts.DraftRepairApprovalWindow)

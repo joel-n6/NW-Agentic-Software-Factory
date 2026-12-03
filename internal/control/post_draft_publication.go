@@ -58,6 +58,13 @@ func (a PublicationApproval) Validate(installationID string, e contracts.Enrollm
 	if err := github.ValidateHandoffTarget(e, handoff, intent.Target); err != nil {
 		return err
 	}
+	var parent string
+	if handoff.DraftRepair != nil {
+		parent = handoff.DraftRepair.OriginalReview.CandidateRevision
+	}
+	if intent.RepairParentSHA != parent {
+		return contracts.Reject(contracts.CodeConflict, "publication intent differs from the verified draft repair parent")
+	}
 	if a.InstallationID != installationID || a.InstallationID != receipt.InstallationID || a.NamespaceID != receipt.NamespaceID ||
 		a.EnrollmentRun != (contracts.RunRef{WorkflowID: receipt.WorkflowID, RunID: receipt.RunID}) ||
 		a.Run != handoff.Run || a.HandoffEvidenceSHA256 != handoff.Artifact.SHA256 {

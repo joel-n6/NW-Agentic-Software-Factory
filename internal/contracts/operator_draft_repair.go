@@ -21,6 +21,7 @@ type DraftRepairProposal struct {
 	PullRequestNumber     uint64 `json:"pull_request_number,string"`
 	FeedbackKind          string `json:"feedback_kind"`
 	FeedbackID            uint64 `json:"feedback_id,string"`
+	ReviewBodySHA256      string `json:"review_body_sha256,omitempty"`
 	Correction            string `json:"correction"`
 }
 
@@ -29,6 +30,7 @@ func (r OperatorDraftRepair) Validate() error {
 	if p.SchemaVersion != Version || !IsDigest(p.HandoffEvidenceSHA256) ||
 		p.PullRequestID == 0 || p.PullRequestNumber == 0 || p.FeedbackID == 0 ||
 		(p.FeedbackKind != DraftRepairCheckFailure && p.FeedbackKind != DraftRepairChangesRequested) ||
+		(p.ReviewBodySHA256 != "" && (p.FeedbackKind != DraftRepairChangesRequested || !IsDigest(p.ReviewBodySHA256))) ||
 		!ValidDraftRepairCorrection(p.Correction) ||
 		len(r.PublicationIntent) == 0 || len(r.PublicationIntent) > 8192 ||
 		len(r.PublicationApproval) == 0 || len(r.PublicationApproval) > 8192 ||
@@ -48,5 +50,6 @@ func (r OperatorDraftRepair) Matches(original RunRef, repair *DraftRepair) bool 
 	}
 	f := repair.Feedback
 	return f.PullRequestID == fmt.Sprint(p.PullRequestID) && f.PullRequestNumber == fmt.Sprint(p.PullRequestNumber) &&
-		f.Kind == p.FeedbackKind && f.EvidenceID == fmt.Sprint(p.FeedbackID) && f.PublicationSHA256 == r.PublicationSHA256
+		f.Kind == p.FeedbackKind && f.EvidenceID == fmt.Sprint(p.FeedbackID) && f.PublicationSHA256 == r.PublicationSHA256 &&
+		f.ReviewBodySHA256 == p.ReviewBodySHA256
 }

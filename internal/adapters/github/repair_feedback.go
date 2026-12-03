@@ -103,27 +103,31 @@ func observeRepairFeedback(ctx context.Context, e contracts.Enrollment, intent D
 	if err != nil {
 		return empty, err
 	}
-	readFeedback := func() (string, []Review, error) {
+	type feedbackRead struct {
+		digest, reviewBodySHA256 string
+		reviews                  []Review
+	}
+	readFeedback := func() (feedbackRead, error) {
 		if kind == contracts.DraftRepairCheckFailure {
 			proof, err := readRepairCheckFailure(ctx, &requests, root, t, pr, evidenceID, file, codeCheck.AnnotationTitle, now)
 			if err != nil {
-				return "", nil, err
+				return feedbackRead{}, err
 			}
 			digest, err := contracts.Digest(proof)
-			return digest, nil, err
+			return feedbackRead{digest: digest}, err
 		}
 		reviews, _, why := reviewInventory(ctx, &requests, prPath, now)
 		if why != "" {
-			return "", nil, contracts.Reject(contracts.CodeUnknown, "draft review inventory could not be corroborated")
+			return feedbackRead{}, contracts.Reject(contracts.CodeUnknown, "draft review inventory could not be corroborated")
 		}
 		selected, err := exactRepairReview(summarizeReviews(reviews, t.HeadSHA), evidenceID, pr.CreatedAt)
 		if err != nil {
-			return "", nil, err
+			return feedbackRead{}, err
 		}
 		digest, err := contracts.Digest(selected)
-		return digest, reviews, err
+		return feedbackRead{digest: digest, reviewBodySHA256: selected.BodySHA256, reviews: reviews}, err
 	}
-	digest, reviews, err := readFeedback()
+	initial, err := readFeedback()
 	if err != nil {
 		return empty, err
 	}
@@ -147,11 +151,11 @@ func observeRepairFeedback(ctx context.Context, e contracts.Enrollment, intent D
 	}
 	// Corroborate the selected feedback and target on both sides of the
 	// intervening reads. GitHub exposes these through separate endpoints.
-	confirmed, confirmedReviews, err := readFeedback()
+	confirmed, err := readFeedback()
 	if err != nil {
 		return empty, err
 	}
-	if digest != confirmed || !slices.Equal(reviews, confirmedReviews) {
+	if initial.digest != confirmed.digest || !slices.Equal(initial.reviews, confirmed.reviews) {
 		return empty, contracts.Reject(contracts.CodeConflict, "draft feedback changed during readback")
 	}
 	if err := verifyRepairRepository(ctx, &requests, root, t); err != nil {
@@ -166,7 +170,8 @@ func observeRepairFeedback(ctx context.Context, e contracts.Enrollment, intent D
 	return contracts.DraftRepairFeedback{
 		RepositoryID: strconv.FormatUint(t.RepositoryID, 10), PullRequestID: strconv.FormatUint(ids.ID, 10),
 		PullRequestNumber: strconv.FormatUint(ids.Number, 10), EvidenceID: strconv.FormatUint(evidenceID, 10),
-		Kind: kind, HeadRevision: t.HeadSHA, BaseRevision: t.BaseSHA, EvidenceSHA256: digest, PublicationSHA256: publicationSHA256,
+		Kind: kind, HeadRevision: t.HeadSHA, BaseRevision: t.BaseSHA, EvidenceSHA256: confirmed.digest, PublicationSHA256: publicationSHA256,
+		ReviewBodySHA256: confirmed.reviewBodySHA256,
 	}, nil
 }
 
@@ -190,7 +195,8 @@ func verifyRepairRepository(ctx context.Context, requests *probe, root string, t
 func exactRepairReview(reviews Reviews, evidenceID uint64, createdAt time.Time) (Review, error) {
 	if reviews.State == "changes_requested" {
 		for _, r := range reviews.Exact {
-			if r.ID == evidenceID && r.State == "CHANGES_REQUESTED" && !r.SubmittedAt.Before(createdAt) {
+			if r.ID == evidenceID && r.State == "CHANGES_REQUESTED" && contracts.IsDigest(r.BodySHA256) &&
+				!r.SubmittedAt.Before(createdAt) {
 				return r, nil
 			}
 		}
@@ -237,6 +243,15 @@ func readRepairCheckFailure(ctx context.Context, requests *probe, root string, t
 	}
 	if found == nil {
 		return empty, contracts.Reject(contracts.CodeConflict, "the selected failed check was not observed")
+	}
+	if found.HeadSHA != t.HeadSHA {
+		merge, err := readStagedCommit(ctx, requests, root, found.HeadSHA)
+		if err != nil {
+			return empty, err
+		}
+		if len(merge.Parents) != 2 || merge.Parents[0].SHA != t.BaseSHA || merge.Parents[1].SHA != t.HeadSHA {
+			return empty, contracts.Reject(contracts.CodeConflict, "draft test merge does not have the reviewed base and head as parents")
+		}
 	}
 	annotations, err := readRepairAnnotations(ctx, requests, root, evidenceID, file, title)
 	if err != nil {

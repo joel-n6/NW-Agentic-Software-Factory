@@ -42,6 +42,7 @@ type DraftRepairFeedback struct {
 	BaseRevision      string `json:"base_revision"`
 	EvidenceSHA256    string `json:"evidence_sha256"`
 	PublicationSHA256 string `json:"publication_sha256"`
+	ReviewBodySHA256  string `json:"review_body_sha256,omitempty"`
 }
 
 type DraftRepairRequest struct {
@@ -117,6 +118,7 @@ func (d DraftRepair) Validate() error {
 		(f.Kind != DraftRepairCheckFailure && f.Kind != DraftRepairChangesRequested) ||
 		!decimalID(f.RepositoryID) || !decimalID(f.PullRequestID) || !decimalID(f.PullRequestNumber) ||
 		!decimalID(f.EvidenceID) || !IsDigest(f.EvidenceSHA256) || !IsDigest(f.PublicationSHA256) ||
+		(f.ReviewBodySHA256 != "" && (f.Kind != DraftRepairChangesRequested || !IsDigest(f.ReviewBodySHA256))) ||
 		f.HeadRevision != r.CandidateRevision || f.BaseRevision != r.BaseRevision {
 		return Reject(CodeConflict, "draft repair feedback differs from the reviewed candidate or publication")
 	}

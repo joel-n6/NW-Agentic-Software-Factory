@@ -135,6 +135,8 @@ inventory unconfirmed.
 
 `exact` gives the GitHub review ID, reviewer account ID, state, submission
 time, and reviewed commit for each reported exact comment or disposition.
+Exact change requests also carry `body_sha256` when GitHub supplies the body.
+It identifies the reviewed prose version without including the text.
 The observer excludes pending reviews and GitHub Bot accounts. For each
 GitHub User account, the newest submitted approval, changes request, or
 dismissal replaces its earlier dispositions. A dismissal suppresses earlier
@@ -486,7 +488,12 @@ SHA-256 of its file bytes. The intent wraps the same `target` described above,
 with both draft IDs omitted. It supplies `schema_version: 1`, the App bot's
 numeric user ID as the decimal string `app_bot_id`, and a unique,
 precommitted 64-character lowercase
-hexadecimal `marker`. GitHub's numeric App bot user ID is distinct from an
+hexadecimal `marker`. For a verified post-draft successor, the independently
+approved branch and draft intents also carry `repair_parent_sha` from the
+successor’s review. The draft preflight verifies the exact chain from
+the enrolled base through the original published candidate to the successor
+and checks the fixture workflow at all three commits.
+GitHub's numeric App bot user ID is distinct from an
 App's ID or installation ID. The draft body must have the exact marker once on
 its own line in this form.
 
