@@ -127,7 +127,8 @@ the public review list twice within the same 15-second window. Each list can
 span four pages of 50 reviews, and the whole command makes at most 18
 anonymous GETs. Unavailable, changing, or incomplete review data returns
 `unconfirmed` with no exact review entries. CI and review remain independent
-observations.
+observations. A full page without a recognized continuation also leaves the
+inventory unconfirmed.
 
 `exact` gives the GitHub review ID, reviewer account ID, state, submission
 time, and reviewed commit for each reported exact comment or disposition.
