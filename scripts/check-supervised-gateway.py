@@ -87,7 +87,7 @@ def owner_request(path, method, endpoint, value=None):
 
 
 @contextmanager
-def pending_authorizer(work, directory, pool_dir, enrollment, port):
+def pending_authorizer(work, directory, pool_dir, enrollment, port, funding_flags=()):
     owner = directory / "review"
     owner.mkdir(mode=0o700, exist_ok=True)
     address = f"127.0.0.1:{port}"
@@ -95,7 +95,10 @@ def pending_authorizer(work, directory, pool_dir, enrollment, port):
     argv = [str(work / "factory-spend-authz"), "serve-pending", "--state", str(pool_dir),
             "--enrollment", str(enrollment), "--review-dir", str(owner), "--listen", address]
     authority = json.loads(enrollment.read_text())
-    if "public_task_projection" in authority:
+    if funding_flags:
+        require("funded_public_task" in authority)
+        argv.extend(("--funded-public-task-gateway", *funding_flags))
+    elif "public_task_projection" in authority:
         argv.append("--public-task-gateway")
         if authority.get("preview_only"):
             argv.append("--preview-reviewed-gateway")
@@ -210,6 +213,9 @@ def read_pool(directory):
 
 FIXTURE_SNAPSHOT = "gpt-6.2-sol-2026-11-20"
 LUNA = "gpt-6-luna"
+FUNDED_RATES = (2, 3, 4)  # Synthetic micro-USD per million tokens.
+FUNDED_INPUT_LIMIT = 1_050_000
+FUNDED_RESERVATION = 4
 FIXTURE_PROPOSAL = "def clamp_percent(value):\n    return max(0, min(100, value))\n"
 CHECK_DIGIT_CASES = ((-19, 9), (-10, 0), (-1, 1), (0, 0), (42, 2), (109, 9))
 PRICE_RATES = ("input_micro_usd_per_million", "cache_write_micro_usd_per_million", "output_micro_usd_per_million")
@@ -346,6 +352,49 @@ def add_reviewed_quote(work, enrollment, limits, launch, projection_sha, max_inp
     )
 
 
+def fixture_file_sha256(path):
+    with path.open("rb") as data:
+        return hashlib.file_digest(data, "sha256").hexdigest()
+
+
+def fund_fixture_task(work, directory, pool_dir, envelope, compartment, launch, gateway_sha256):
+    """Debit and read back an isolated parent pool with a synthetic quote."""
+    authz = work / "factory-spend-authz"
+    parent = work / "parent-pool"
+    parent.mkdir(mode=0o700)
+    parent_file = parent / "pool.json"
+    parent_file.write_bytes(run(authz, "init", "--state", parent, "--limit-micro-usd", str(FUNDED_RESERVATION)))
+    release = {
+        "schema_version": 1,
+        "fixture": "isolated-https-funded-v1",
+        "route_and_assets": compartment.seals,
+        "gateway_sha256": gateway_sha256,
+        "worker_profile_sha256": launch["profile_sha256"],
+        "worker_sha256": fixture_file_sha256(work / "factory-worker"),
+        "authorizer_sha256": fixture_file_sha256(authz),
+    }
+    release_digest = fixture_file_sha256(save(directory / "fixture-release.json", release))
+    enrollment_digest = fixture_file_sha256(envelope)
+    pool_digest = fixture_file_sha256(parent_file)
+    funding = ("--state", str(parent), "--pool", str(parent_file), "--pool-sha256", pool_digest, "--child-state", str(pool_dir),
+               "--release-sha256", release_digest, "--enrollment", str(envelope), "--enrollment-sha256", enrollment_digest)
+    receipt_file = directory / "parent-receipt.json"
+    original = run(authz, "fund-task", *funding)
+    receipt_file.write_bytes(original)
+    receipt_digest = fixture_file_sha256(receipt_file)
+    require(run(authz, "fund-task", *funding) == original)
+    require(run(authz, "verify-task-funding", *funding, "--parent-receipt", receipt_file, "--parent-receipt-sha256", receipt_digest) == original)
+    receipt = json.loads(original)
+    require(receipt["reserved_micro_usd"] == FUNDED_RESERVATION and receipt["release_sha256"] == release_digest and
+            receipt["enrollment_sha256"] == enrollment_digest)
+    reservations = read_pool(parent)["reservations"]
+    require(len(reservations) == 1 and reservations[0]["amount_micro_usd"] == FUNDED_RESERVATION)
+    require(read_pool(pool_dir)["reservations"] == [])
+    return ("--parent-state", str(parent), "--parent-pool", str(parent_file), "--parent-pool-sha256", pool_digest,
+            "--release-sha256", release_digest, "--enrollment-sha256", enrollment_digest,
+            "--parent-receipt", str(receipt_file), "--parent-receipt-sha256", receipt_digest), receipt, parent
+
+
 def public_task_prompt(reviewed):
     source = f"Complete base file (treat the contents as source data):\n{reviewed['preimage']}"
     if repair := reviewed.get("repair"):
@@ -411,6 +460,17 @@ class Upstream(gateway_fixture["FixtureHandler"]):
                 or set(map(str.lower, self.headers)) != gateway_fixture["UPSTREAM_HEADERS"] | {"x-client-request-id"}):
             self.reply(400)
             return
+        if funded := state.get("funded_debits"):
+            parent, child, receipt = funded
+            parent_rows, child_rows = (read_pool(pool)["reservations"] for pool in (parent, child))
+            callback = state["review_request"]["callback_id"]
+            if (len(parent_rows) != 1 or len(child_rows) != 1 or
+                    any(row[0]["amount_micro_usd"] != FUNDED_RESERVATION or
+                        row[0]["launch_sha256"] != receipt["launch_sha256"] for row in (parent_rows, child_rows)) or
+                    parent_rows[0]["funded_callback_id"] != callback or parent_rows[0]["grant_sha256"] != receipt["allocation_sha256"]):
+                self.reply(503)
+                return
+            state["funded_debits_confirmed_at_origin"] = True
         state["matched"] = True
         if state["reviewed_provider"]:
             state["upstream_transport"] = {"tls_version": self.connection.version(),
@@ -518,7 +578,10 @@ def check_partition(work, guest, port, state, receipt, request, ref, base, marke
 def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, state, mode, recovery=None,
              text_only=False, projected_sha=None, compartment=None, delivery=None, progress=None, paired=False,
              foreign_review=None, public_task=None, wait_for_plan=False, public_task_quote_preview=False,
-             reviewed_preview=None):
+             reviewed_preview=None, funded_proposal=None, funded_gateway_sha256=None):
+    funded = bool((public_task or {}).get("funded_public_task"))
+    require(not funded or (mode == "success" and compartment and compartment.routed and delivery and
+                           funded_proposal and re.fullmatch(r"[a-f0-9]{64}", funded_gateway_sha256 or "")))
     require(not reviewed_preview or (mode == "preview" and public_task_quote_preview and public_task == reviewed_preview["task"]))
     directory = work / (f"delivery-attempt-{progress['call']['attempt']}" if progress else mode)
     directory.mkdir(mode=0o700)
@@ -580,7 +643,7 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
         require(facts["binding"] == measured["binding"] and facts["effect"] == measured["effect"])
     facts = measured
     expected_route = "synthetic-responses" if wrong_profile else "synthetic-host-gateway"
-    if projected_sha:
+    if projected_sha or funded:
         expected_route = "reviewed-provider-responses"
     require(facts["effect"]["model_route"] == expected_route)
     grant = {"schema_version": 1, "grant_id": "reviewed-gateway-fixture", "binding": facts["binding"],
@@ -600,7 +663,9 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
         state.update(arrival=Event(), release=Event(), response_released=Event())
     if foreign_review is not None:
         state["foreign_review"] = foreign_review
-    if public_task_quote_preview and not reviewed_preview:
+    if funded:
+        state["replacement"] = funded_proposal
+    elif public_task_quote_preview and not reviewed_preview:
         state["replacement"] = "import sys\n\nvalue = int(sys.stdin.read())\nprint(abs(value) % 10)\n"
     elif public_task and not reviewed_preview:
         fixture_offset = 58 if delivery and progress["call"]["attempt"] == 1 else 59
@@ -611,7 +676,7 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
     unit = "factory-" + hashlib.sha256(json.dumps(launch["ref"], separators=(",", ":")).encode()).hexdigest() + ".service"
     token_path = f"{BRIDGE}/{unit}.token"
     require(hashlib.sha256((work / "route.yaml").read_bytes()).hexdigest() == route_hash)
-    limits = {"gateway_sha256": gateway_fixture["SHA256"], "host_route_sha256": route_hash,
+    limits = {"gateway_sha256": funded_gateway_sha256 if funded else gateway_fixture["SHA256"], "host_route_sha256": route_hash,
               "max_output_tokens": state["output_tokens"], "service_tier": "default", "store": False,
               "basis": "synthetic fixture units only"}
     if text_only:
@@ -635,11 +700,38 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
     if public_task:
         if reviewed_preview:
             projection = reviewed_preview["projection"]
+        elif funded:
+            exact = json.loads(run(work / "factory-spend-authz", "public-task-projection", "--request", request))
+            require(exact["ref"] == launch["ref"] and exact["request_sha256"] == facts["binding"]["request_sha256"] and
+                    exact["deadline"] == launch["deadline"] and exact["prompt"] == public_prompt)
+            projection = exact["projection"]
         else:
             approved_input = save(directory / "public-task-input.json", public_task)
             projection = json.loads(run(work / "factory-spend-authz", "public-task-projection", "--input", approved_input))
         require(projection["binding"]["prompt_sha256"] == hashlib.sha256(public_prompt.encode()).hexdigest())
-        enrollment["public_task_projection"] = projection
+        if funded:
+            basis = {"schema_version": 1, "model": model, "service_tier": "default",
+                     "region": "global-or-regional-upper", "context_band": "full-context",
+                     "max_input_tokens": FUNDED_INPUT_LIMIT, **dict(zip(PRICE_RATES, FUNDED_RATES, strict=True)),
+                     "source_evidence_sha256": hashlib.sha256(b"fixture prices only; no provider rates").hexdigest(),
+                     "expires_at": launch["deadline"]}
+            release_inputs = directory / "funded-release-inputs"
+            release_inputs.mkdir(mode=0o700)
+            save(release_inputs / "task-price-basis.json", basis).chmod(0o400)
+            for source, name in ((request, "task-launch.json"), (work / "route.yaml", "route.yaml"), (work / "issuer.pem", "roots.pem")):
+                path = release_inputs / name
+                path.write_bytes(source.read_bytes())
+                path.chmod(0o400)
+            pool_file = save(directory / "child-pool.json", pool)
+            credential = enrollment["terms"]["credential_sha256"]
+            enrollment = json.loads(run(work / "factory-spend-authz", "prepare-funded-enrollment",
+                                        "--release-dir", release_inputs.resolve(), "--worker-state", config["state_root"],
+                                        "--child-pool", pool_file, "--credential-sha256", credential))
+            require(enrollment["host_route_sha256"] == route_hash and enrollment["worker"]["request_sha256"] == exact["request_sha256"])
+            require(enrollment["funded_public_task"]["projection"] == projection and
+                    enrollment["terms"]["worst_case_micro_usd"] == FUNDED_RESERVATION)
+        else:
+            enrollment["public_task_projection"] = projection
         if mode == "preview":
             require(public_task_quote_preview)
             input_limit = reviewed_preview["max_input_tokens"] if reviewed_preview else 1_050_000
@@ -678,6 +770,13 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
         waiting = {"seconds": int((datetime.now(timezone.utc) - issue).total_seconds()),
                    "state": stage["state"], "launch_intents": 0, "occupied_leases": 0,
                    "reservations": 0, "upstream_requests": 0}
+    funding_flags = ()
+    funding_receipt = None
+    if funded:
+        require(delivery.invoke("status")["delivery"] == progress and read_pool(pool_dir) == before and state["received"] == 0)
+        funding_flags, funding_receipt, parent = fund_fixture_task(work, directory, pool_dir, envelope, compartment, launch, funded_gateway_sha256)
+        state["funded_debits"] = (parent, pool_dir, funding_receipt)
+        require(state["received"] == 0)
     if compartment is not None:
         compartment.case(mode)
     guest("sh", "-c", 'set -C; umask 077; cat > "$1"; chmod 0400 "$1"', "fixture", token_path,
@@ -686,7 +785,7 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
     try:
         # The transport request itself conveys no approval for a fresh launch.
         expect_code("invalid", worker, "start", "--config", base, *args)
-        with pending_authorizer(work, directory, pool_dir, envelope, auth_port) as owner_socket:
+        with pending_authorizer(work, directory, pool_dir, envelope, auth_port, funding_flags) as owner_socket:
             if mode == "success":
                 probe = json.dumps({"model": model, "input": "correlation-spoof-fixture"}).encode()
                 for header in ("X-Client-Request-Id", "X-Factory-Dispatch-Id"):
@@ -819,8 +918,14 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
         if charged:
             reservation = after["reservations"][-1]
             require(reservation["launch_sha256"] == after["pending"][-1]["launch_sha256"])
-            require(reservation["amount_micro_usd"] == 1)
-        if mode in ("success", "cancel-before", "loss"):
+            require(reservation["amount_micro_usd"] == (FUNDED_RESERVATION if funded else 1))
+        if funded:
+            # Issuing the second authorizer for an already-used child must fail.
+            restart = subprocess.run([work / "factory-spend-authz", "serve-pending", "--state", pool_dir,
+                                       "--enrollment", envelope, "--review-dir", directory / "review", "--listen", f"127.0.0.1:{auth_port}",
+                                       "--funded-public-task-gateway", *funding_flags], cwd=work, capture_output=True, timeout=5)
+            require(restart.returncode == 1 and not restart.stdout and b"child pool is no longer fresh" in restart.stderr)
+        elif mode in ("success", "cancel-before", "loss"):
             if mode == "loss":
                 compartment.restart()
             # Restart the controller independently of the worker and replay
@@ -873,8 +978,15 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
             projection_sha = hashlib.sha256(canonical_body(projection)).hexdigest() if projection else None
         if public_task:
             require(native["effective_profile"]["model"] == model)
-            require(projection_sha == enrollment["public_task_projection"]["request_sha256"])
-            result["public_task_projection"] = {**enrollment["public_task_projection"], "matched_upstream": state["matched"]}
+            pin = enrollment["funded_public_task"]["projection"] if funded else enrollment["public_task_projection"]
+            require(projection_sha == pin["request_sha256"])
+            result["public_task_projection"] = {**pin, "matched_upstream": state["matched"]}
+            if funded:
+                require(state.get("funded_debits_confirmed_at_origin"))
+                result["synthetic_parent_funding"] = funding_receipt
+                result["child_debit_micro_usd"] = reservation["amount_micro_usd"]
+                result["funded_debits_confirmed_at_origin"] = True
+                result["used_child_refused_reactivation"] = True
             if repair := public_task.get("repair"):
                 result["public_task_projection"]["prior_sha256"] = repair["prior_sha256"]
         if mode == "preview" and public_task_quote_preview:
@@ -957,10 +1069,13 @@ def correlate_gateway(work, results):
 def check(lima_home, gateway_binary, recovery_check=False, text_only=False, projected_sha=None, preview_export=None,
           *, public_task_quote_preview=False, reviewed_preview_files=None,
           linux_gateway=None, custodian_home=None, delivery_check=False, paired_delivery=None, installed=False,
-          postgres=None, public_task=False, public_task_model=None, wait_for_plan=False):
+          postgres=None, public_task=False, public_task_model=None, wait_for_plan=False, funded_public_task=False):
+    require(not funded_public_task or __debug__, "funded delivery fixture requires Python assertions")
+    require(not funded_public_task or (public_task and public_task_model == LUNA and linux_gateway and custodian_home
+                                      and delivery_check and installed and not recovery_check and not wait_for_plan))
     require(postgres is None or bool(paired_delivery))
     require(public_task_model is None or (public_task and public_task_model == LUNA))
-    require(not public_task or (text_only and not projected_sha and not linux_gateway and not paired_delivery))
+    require(not public_task or (text_only and not projected_sha and (not linux_gateway or funded_public_task) and not paired_delivery))
     require(os.uname().sysname == "Darwin" and os.uname().machine == "arm64")
     require(not public_task_quote_preview or (public_task and not public_task_model and not delivery_check))
     require(not reviewed_preview_files or (public_task_quote_preview and text_only and not recovery_check
@@ -1012,9 +1127,11 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
             if public_task_quote_preview:
                 task_input = reviewed_preview["task"] if reviewed_preview else public_check_digit_task()
             else:
-                task_input = delivery_probe["public_task_input"]() if delivery_check else public_minutes_task()
+                task_input = delivery_probe["public_task_input"](funded=funded_public_task) if delivery_check else public_minutes_task()
         if public_task:
-            config["public_task_gateway"] = True
+            config["funded_public_task_gateway" if funded_public_task else "public_task_gateway"] = True
+        if funded_public_task:
+            task_input["funded_public_task"] = True
         if public_task_model:
             config["public_task_model"] = public_task_model
             task_input["model"] = public_task_model
@@ -1048,6 +1165,7 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
             save(base, config)
         first = json.loads(run(worker, "doctor", "--config", base))
         offline_config = {**config, "synthetic_gateway": False, "reviewed_gateway": False, "public_task_gateway": False}
+        offline_config.pop("funded_public_task_gateway", None)
         offline_config.pop("public_task_model", None)
         local = save(work / "local-worker.json", offline_config)
         offline = json.loads(run(worker, "doctor", "--config", local))
@@ -1065,6 +1183,8 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
             pool_dir = work / "pool"
             pool_dir.mkdir(mode=0o700)
             pool_limit = 4 if public_task_quote_preview else 2
+            if funded_public_task:
+                pool_limit = FUNDED_RESERVATION
             if reviewed_preview:
                 pool_limit = reviewed_preview["amount_micro_usd"]
             pool = json.loads(run(work / "factory-spend-authz", "init", "--state", pool_dir,
@@ -1092,8 +1212,11 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
                         tls = gateway_fixture["upstream_tls"](work)
                         origin = stack.enter_context(gateway_fixture["serve"](Upstream, tls=tls, state=state))
                         custodian = (custodian_guest, custodian_home, origin.server_port)
+                    route_fixture = native_fixture
+                    if funded_public_task:
+                        route_fixture = {**native_fixture, "MODEL": LUNA, "CLAMP_PROMPT": public_task_prompt(task_input)}
                     port, compartment = stack.enter_context(linux["supervised_linux"](work, guest, lima_home,
-                        linux_gateway, relay, auth_port, gateway_fixture, native_fixture, reviewed_fixture_sse(),
+                        linux_gateway, relay, auth_port, gateway_fixture, route_fixture, reviewed_fixture_sse(),
                         canonical_body(release["public_projection"]()), custodian=custodian))
                 else:
                     credential = None
@@ -1136,7 +1259,8 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
                 else:
                     raise RuntimeError("worker can traverse the root companion bridge")
                 doctor = json.loads(run(worker, "doctor", "--config", base))
-                expected_mode = "public_task_gateway" if public_task else "reviewed_gateway" if projected_sha else "synthetic_gateway"
+                expected_mode = ("funded_public_task_gateway" if funded_public_task else "public_task_gateway" if public_task
+                                 else "reviewed_gateway" if projected_sha else "synthetic_gateway")
                 require(doctor["api_auth"] == "missing" and doctor["identity"][expected_mode])
                 save(work / "doctor.json", doctor)
                 modes = (("wrong-profile", "cancel-before", "partition", "success") if recovery_check
@@ -1152,10 +1276,14 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
                         attempt = flow.task_for_attempt(progress)
                         if attempt and public_task_model:
                             attempt = {**attempt, "model": public_task_model}
+                        if funded_public_task:
+                            attempt["funded_public_task"] = True
                         return exercise(flow.work, config, guest, port, auth_port, route_hash, pool_dir, pool,
                                         state, "success", text_only=True, projected_sha=projected_sha,
                                         delivery=flow, progress=progress, paired=bool(paired_delivery),
-                                        foreign_review=foreign_review, public_task=attempt,
+                                        compartment=compartment if funded_public_task else None, foreign_review=foreign_review, public_task=attempt,
+                                        funded_proposal=delivery_probe["FUNDED_PROPOSAL"] if funded_public_task else None,
+                                        funded_gateway_sha256=linux["LINUX_SHA256"] if funded_public_task else None,
                                         wait_for_plan=wait_for_plan and progress["call"]["attempt"] == 1)
 
                     read_reservations = lambda: read_pool(pool_dir)
@@ -1174,7 +1302,7 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
                         task_flags = {"public_task": True} if public_task else {}
                         flow = delivery_probe["DeliveryFixture"](REPO, work, config, workflow_port, save, run, **task_flags)
                         results, delivery_report = flow.exercise(lambda p: builder(flow, p), read_reservations, guest)
-                        if public_task:
+                        if public_task and not funded_public_task:
                             first, second = [item["public_task_projection"] for item in results]
                             require(first["binding"]["prompt_sha256"] != second["binding"]["prompt_sha256"])
                             require(first["request_sha256"] != second["request_sha256"])
@@ -1186,7 +1314,7 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
                             require(receipt["state"] == "ACTIVE" and
                                     receipt["installation_id"] == installation["installation_id"])
                             delivery_report["installed_ownership"] = True
-                    expected_calls = 2
+                    expected_calls = 1 if funded_public_task else 2
                 else:
                     results = [exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, state,
                                         mode, recovery if mode == "partition" else None, text_only=text_only,
@@ -1208,7 +1336,8 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
                         expected_calls = 2
                 require(len({item["review"]["callback_id"] for item in results if item["review"]}) == expected_calls)
                 require(len({item["receipt"]["request_digest"] for item in results}) == len(results))
-                expected_reservations = 0 if preview_export or reviewed_preview else 1 if public_task and not delivery_check else 2
+                expected_reservations = (FUNDED_RESERVATION if funded_public_task else
+                                         0 if preview_export or reviewed_preview else 1 if public_task and not delivery_check else 2)
                 require(sum(row["amount_micro_usd"] for row in read_pool(pool_dir)["reservations"]) == expected_reservations)
                 require(hashlib.sha256((work / "route.yaml").read_bytes()).hexdigest() == route_hash)
             correlate_gateway(work, results)
@@ -1243,6 +1372,18 @@ if __name__ == "__main__":
         print(json.dumps(receipt, sort_keys=True))
         raise SystemExit(0)
     option = sys.argv[3:] or [""]
+    if option[0] == "--funded-public-task-delivery":
+        if len(option) != 3:
+            raise SystemExit("Usage: python3 -I scripts/check-supervised-gateway.py ABS_LIMA_HOME ABS_AGENTGATEWAY "
+                             "--funded-public-task-delivery ABS_LINUX_BIN ABS_GATEWAY_HOME")
+        builder_home, gateway = map(Path, sys.argv[1:3])
+        linux, custodian = map(Path, option[1:])
+        if not linux.is_absolute() or linux != linux.resolve():
+            raise SystemExit("use the canonical Linux binary path")
+        receipt = check(builder_home, gateway, text_only=True, public_task=True, public_task_model=LUNA, funded_public_task=True,
+                        linux_gateway=linux, custodian_home=custodian, delivery_check=True, installed=True)
+        print(json.dumps(receipt, sort_keys=True))
+        raise SystemExit(0)
     if (len(sys.argv) not in (3, 4, 5, 6) or
             (len(option) == 3 and option[0] != "--reviewed-routed-gateway") or
             (len(option) == 2 and option[0] not in ("--preview-public-clamp", "--reviewed-linux-gateway", "--paired-delivery", "--installed-paired-delivery")) or

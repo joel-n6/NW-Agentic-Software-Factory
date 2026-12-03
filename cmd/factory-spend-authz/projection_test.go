@@ -8,8 +8,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/lima"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/spend"
 )
 
 func TestMain(m *testing.M) {
@@ -116,14 +119,114 @@ func writeProjectionInput(t *testing.T, data []byte) string {
 
 func projectionCommand(t *testing.T, path string, args ...string) ([]byte, []byte, error) {
 	t.Helper()
+	return spendCLI(t, filepath.Dir(path), append([]string{"public-task-projection", "--input", path}, args...)...)
+}
+
+func spendCLI(t *testing.T, childHome string, args ...string) ([]byte, []byte, error) {
+	t.Helper()
 	binary, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	var stdout, stderr bytes.Buffer
-	cmd := exec.CommandContext(t.Context(), binary, append([]string{"public-task-projection", "--input", path}, args...)...)
-	cmd.Env = []string{"FACTORY_SPEND_CLI_TEST=1", "HOME=" + filepath.Dir(path)}
+	cmd := exec.CommandContext(t.Context(), binary, args...)
+	cmd.Env = []string{"FACTORY_SPEND_CLI_TEST=1", "HOME=" + childHome}
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err = cmd.Run()
 	return stdout.Bytes(), stderr.Bytes(), err
+}
+
+func fundedProjectionLaunch(t *testing.T) contracts.LaunchRequest {
+	t.Helper()
+	now := time.Now().UTC().Truncate(time.Second)
+	digest := contracts.SHA256([]byte("pinned fixture"))
+	var input contracts.PublicTaskInput
+	if err := json.Unmarshal(projectionInput(t), &input); err != nil {
+		t.Fatal(err)
+	}
+	input.Model, input.FundedPublicTask = contracts.PublicTaskLunaModel, true
+	return contracts.LaunchRequest{SchemaVersion: contracts.Version, Kind: contracts.KindPublicTaskCodex,
+		Ref: contracts.LaunchRef{
+			Scope:  contracts.Scope{ProjectID: "fixture", RepositoryID: "source", SourceID: "local"},
+			Run:    contracts.RunRef{WorkflowID: "fixture", RunID: "exact-run"},
+			StepID: "builder", AttemptID: "one", LaunchID: "public-file",
+		},
+		RunnerID: "fixture-builder", BootID: "fixture-boot", IssuedAt: now,
+		Deadline: now.Add(time.Minute), OutputLimit: 2048, PolicySHA256: digest,
+		ProfileSHA256: lima.FundedPublicTaskNativeProfileSHA256(),
+		Prepared: &contracts.PreparedProfile{
+			ManifestSHA256: digest, ConfigSHA256: digest, SubjectRevision: "fixture-revision",
+		}, PublicTask: &input,
+	}
+}
+
+func TestFundedWorkerRequestProjectionCLI(t *testing.T) {
+	launch := fundedProjectionLaunch(t)
+	input := *launch.PublicTask
+	invocation, err := launch.Invocation()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, generation, _, err := spend.ReviewPublicTaskBodies(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := func(launch contracts.LaunchRequest, options ...string) ([]byte, []byte, error) {
+		t.Helper()
+		encoded, err := json.Marshal(launch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := writeProjectionInput(t, encoded)
+		return spendCLI(t, filepath.Dir(path), append([]string{"public-task-projection", "--request", path}, options...)...)
+	}
+	var proof struct {
+		Ref           contracts.LaunchRef        `json:"ref"`
+		RequestSHA256 string                     `json:"request_sha256"`
+		Deadline      time.Time                  `json:"deadline"`
+		Projection    spend.PublicTaskProjection `json:"projection"`
+		Prompt        string                     `json:"prompt"`
+	}
+	out, stderr, err := call(launch)
+	if err != nil || len(stderr) != 0 || json.Unmarshal(out, &proof) != nil || proof.Ref != launch.Ref ||
+		proof.RequestSHA256 != invocation.RequestDigest || !proof.Deadline.Equal(launch.Deadline) ||
+		proof.Projection.RequestSHA256 != contracts.SHA256(generation) ||
+		!proof.Projection.Binding.FundedPublicTask || proof.Prompt != input.Prompt() {
+		t.Fatalf("invalid funded proof: stderr %s; error %v", stderr, err)
+	}
+	unfunded := launch
+	plain := input
+	plain.FundedPublicTask = false
+	unfunded.PublicTask = &plain
+	wrongProfile := launch
+	wrongProfile.ProfileSHA256 = lima.PublicTaskNativeProfileFor(input.Model)
+	wrongAttempt := launch
+	wrongAttempt.Ref.AttemptID = "two"
+	for _, variant := range []contracts.LaunchRequest{unfunded, wrongProfile, wrongAttempt} {
+		if out, stderr, err := call(variant); err == nil || len(out) != 0 || bytes.Contains(stderr, []byte(input.Task.Instructions)) {
+			t.Fatalf("wrong funded profile, mode or attempt emitted a proof: %v", err)
+		}
+	}
+	if out, _, err := call(launch, "--format", "generation"); err == nil || len(out) != 0 {
+		t.Fatal("funded request accepted non-proof output mode")
+	}
+}
+
+func TestServePendingKeepsParentFundingFlagsScoped(t *testing.T) {
+	private := t.TempDir()
+	enrollment := writeProjectionInput(t, []byte("{}"))
+	base := []string{"serve-pending", "--enrollment", enrollment, "--state", private, "--review-dir", private}
+	for _, tc := range []struct {
+		flags []string
+		want  string
+	}{
+		{[]string{"--funded-public-task-gateway"}, "reviewed SHA-256"},
+		{[]string{"--preview-reviewed-gateway", "--parent-state="}, "parent funding flags require the funded public-task mode"},
+		{[]string{"--reviewed-gateway", "--release-sha256="}, "parent funding flags require the funded public-task mode"},
+	} {
+		out, stderr, err := spendCLI(t, private, append(base, tc.flags...)...)
+		if err == nil || len(out) != 0 || !bytes.Contains(stderr, []byte(tc.want)) {
+			t.Fatalf("flags %v unexpectedly opened authorizer: stdout %q, stderr %q, err %v", tc.flags, out, stderr, err)
+		}
+	}
 }

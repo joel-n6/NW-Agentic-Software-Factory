@@ -33,7 +33,7 @@ func (v ClampDeliveryConfig) bind(e contracts.Enrollment) (contracts.Enrollment,
 		return e, err
 	}
 	if v.SchemaVersion != contracts.Version || v.Native.PythonCheck != nil || v.Native.SyntheticGateway ||
-		v.Verifier.NativeProfileSHA256 != "" || v.Verifier.SyntheticGateway || v.Verifier.ReviewedGateway || v.Verifier.PublicTaskGateway ||
+		v.Verifier.NativeProfileSHA256 != "" || v.Verifier.SyntheticGateway || v.Verifier.ReviewedGateway || v.Verifier.PublicTaskGateway || v.Verifier.FundedPublicTaskGateway ||
 		v.Native.StateRoot != v.Verifier.StateRoot || v.Native.CapacitySHA256 != v.Verifier.CapacitySHA256 ||
 		!contracts.IsDigest(v.Native.CapacitySHA256) || v.NativeTarget.Validate() != nil || v.VerifierTarget.Validate() != nil ||
 		v.NativeTarget.CapacitySHA256 != v.Native.CapacitySHA256 || v.VerifierTarget.CapacitySHA256 != v.Verifier.CapacitySHA256 ||
@@ -88,7 +88,7 @@ func (v ClampDeliveryConfig) bind(e contracts.Enrollment) (contracts.Enrollment,
 
 func (v ClampDeliveryConfig) taskTarget() (contracts.DeliveryTarget, error) {
 	if v.Task == nil {
-		if !v.Native.ReviewedGateway || v.Native.PublicTaskGateway ||
+		if !v.Native.ReviewedGateway || v.Native.PublicTaskGateway || v.Native.FundedPublicTaskGateway ||
 			v.Native.NativeProfileSHA256 != lima.ReviewedNativeProfileSHA256() || v.Verifier.PythonCheck != nil {
 			return contracts.DeliveryTarget{}, contracts.Reject(contracts.CodeConflict, "legacy delivery requires its reviewed clamp builder and verifier")
 		}
@@ -97,17 +97,18 @@ func (v ClampDeliveryConfig) taskTarget() (contracts.DeliveryTarget, error) {
 	if err := v.Task.Validate(); err != nil {
 		return contracts.DeliveryTarget{}, err
 	}
-	if !v.Native.PublicTaskGateway || v.Native.ReviewedGateway ||
+	if v.Native.PublicTaskGateway == v.Native.FundedPublicTaskGateway || v.Native.ReviewedGateway ||
+		(v.Native.FundedPublicTaskGateway && v.Native.PublicTaskModel != contracts.PublicTaskLunaModel) ||
 		v.Native.NativeProfileSHA256 != v.Native.Runner().ExpectedNativeProfileSHA256() ||
 		v.Verifier.PythonCheck == nil || v.Verifier.PythonCheck.File != v.Task.File {
-		return contracts.DeliveryTarget{}, contracts.Reject(contracts.CodeConflict, "public task requires its isolated synthetic builder and file verifier")
+		return contracts.DeliveryTarget{}, contracts.Reject(contracts.CodeConflict, "public task requires its selected isolated builder and file verifier")
 	}
 	check, err := v.Verifier.PythonCheck.Digest()
 	if err != nil || check != v.Task.CheckSHA256 {
 		return contracts.DeliveryTarget{}, contracts.WithCause(contracts.CodeConflict, "verifier differs from the task's independently reviewed check", err)
 	}
 	digest, err := contracts.Digest(*v.Task)
-	return contracts.DeliveryTarget{File: v.Task.File, TaskSHA256: digest}, err
+	return contracts.DeliveryTarget{File: v.Task.File, TaskSHA256: digest, FundedPublicTask: v.Native.FundedPublicTaskGateway}, err
 }
 
 // checkSource compares the unchanged source identity used both at initial

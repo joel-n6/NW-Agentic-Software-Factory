@@ -82,3 +82,36 @@ func TestPublicTaskSelectsOnlyItsIndependentlyReviewedWorkerPair(t *testing.T) {
 		}
 	}
 }
+
+func TestFundedPublicTaskBindsSeparateDeliveryTarget(t *testing.T) {
+	check := contracts.PythonCLICheck{SchemaVersion: contracts.Version, File: "conversion.py",
+		Cases: []contracts.PythonCLICase{{Stdin: "1\n", ExpectedStdout: "2\n"}}}
+	digest, err := check.Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := ClampDeliveryConfig{
+		Task: &contracts.PublicFileTask{SchemaVersion: contracts.Version, File: check.File,
+			PreimageSHA256: contracts.SHA256([]byte("print(1)\n")), Instructions: "Double the given value.", CheckSHA256: digest},
+		Native: lima.WorkerConfig{FundedPublicTaskGateway: true, PublicTaskModel: contracts.PublicTaskLunaModel,
+			NativeProfileSHA256: lima.FundedPublicTaskNativeProfileSHA256()},
+		Verifier: lima.WorkerConfig{PythonCheck: &check},
+	}
+	funded, err := cfg.taskTarget()
+	if err != nil || !funded.FundedPublicTask || funded.File != check.File {
+		t.Fatalf("could not bind funded task: %+v, %v", funded, err)
+	}
+	synthetic := cfg
+	synthetic.Native.FundedPublicTaskGateway, synthetic.Native.PublicTaskGateway = false, true
+	synthetic.Native.NativeProfileSHA256 = lima.PublicTaskNativeProfileFor(contracts.PublicTaskLunaModel)
+	unfunded, err := synthetic.taskTarget()
+	scope := contracts.Scope{ProjectID: "project", RepositoryID: "repo", SourceID: "source"}
+	if err != nil || unfunded.FundedPublicTask || unfunded.TaskSHA256 != funded.TaskSHA256 ||
+		contracts.ExpectedDeliveryTaskQueue("/evidence", scope, funded) == contracts.ExpectedDeliveryTaskQueue("/evidence", scope, unfunded) {
+		t.Fatalf("synthetic and funded targets did not retain separate delivery queues: %+v, %v", unfunded, err)
+	}
+	cfg.Native.NativeProfileSHA256 = synthetic.Native.NativeProfileSHA256
+	if _, err := cfg.taskTarget(); err == nil {
+		t.Fatal("funded enrollment admitted the synthetic Luna profile")
+	}
+}

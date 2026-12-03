@@ -1,9 +1,48 @@
 package contracts
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
+
+func TestFundedPublicTaskBindsExplicitLunaWithoutChangingSyntheticInput(t *testing.T) {
+	const initial = "print(0)\n"
+	task := PublicFileTask{SchemaVersion: Version, File: "sample.py", Instructions: "Correct the output.",
+		PreimageSHA256: SHA256([]byte(initial)), CheckSHA256: SHA256([]byte("verification"))}
+	input := PublicTaskInput{Task: task, Preimage: initial, Model: PublicTaskLunaModel}
+	synthetic, err := input.Binding()
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(synthetic)
+	if err != nil || strings.Contains(string(encoded), "funded_public_task") {
+		t.Fatalf("synthetic binding changed wire shape: %s, %v", encoded, err)
+	}
+	input.FundedPublicTask = true
+	funded, err := input.Binding()
+	if err != nil || !funded.FundedPublicTask || funded.TaskSHA256 != synthetic.TaskSHA256 || funded.PromptSHA256 != synthetic.PromptSHA256 {
+		t.Fatalf("funded mode did not preserve the task and prompt while binding its grant: %+v, %v", funded, err)
+	}
+	for _, model := range []string{"", CodexSmokeModel} {
+		wrong := input
+		wrong.Model = model
+		if _, err := wrong.Binding(); err == nil {
+			t.Fatalf("funded mode accepted the Sol selection %q", model)
+		}
+	}
+	input.Repair = &PublicTaskRepair{
+		Reason: RepairOwnerRevision, CandidateRevision: "candidate", EvidenceSHA256: SHA256([]byte("owner review")),
+		Prior: "print(1)\n", PriorSHA256: SHA256([]byte("print(1)\n")),
+	}
+	if _, err := input.Binding(); err == nil {
+		t.Fatal("funded mode accepted a synthetic repair input")
+	}
+	input.FundedPublicTask = false
+	if _, err := input.Binding(); err != nil {
+		t.Fatalf("synthetic public task lost its repair path: %v", err)
+	}
+}
 
 func TestPublicTaskRepairPromptsUsePriorFileAndClosedReason(t *testing.T) {
 	const base = "print('initial')\n"

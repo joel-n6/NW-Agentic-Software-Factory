@@ -90,3 +90,59 @@ func TestManagedLaunchUsesMeasuredIdentityAndIndependentGrant(t *testing.T) {
 		t.Fatalf("exact synthetic gateway grant was denied: %+v, %v", allowed, err)
 	}
 }
+
+func TestFundedPublicTaskRequiresPricedEffectOnTheExactRequest(t *testing.T) {
+	now := time.Date(2026, 12, 2, 5, 0, 0, 0, time.UTC)
+	ref := contracts.LaunchRef{
+		Scope:  contracts.Scope{ProjectID: "p", RepositoryID: "r", SourceID: "s"},
+		Run:    contracts.RunRef{WorkflowID: "workflow", RunID: "run"},
+		StepID: "builder", AttemptID: "one", LaunchID: "public-file",
+	}
+	prepared := contracts.PreparedProfile{
+		ManifestSHA256: strings.Repeat("1", 64), ConfigSHA256: "7313133b932235e2579bfac625b56cac015d099c9435b5462dfc57ac3a068093",
+		SubjectRevision: strings.Repeat("a", 40),
+	}
+	const preimage = "print(0)\n"
+	task := contracts.PublicTaskInput{
+		Model: contracts.PublicTaskLunaModel, FundedPublicTask: true, Preimage: preimage,
+		Task: contracts.PublicFileTask{SchemaVersion: contracts.Version, File: "sample.py", Instructions: "Correct the output.",
+			PreimageSHA256: contracts.SHA256([]byte(preimage)), CheckSHA256: strings.Repeat("2", 64)},
+	}
+	req := contracts.LaunchRequest{
+		SchemaVersion: contracts.Version, Ref: ref, Kind: contracts.KindPublicTaskCodex, Prepared: &prepared,
+		PublicTask: &task, RunnerID: "lima-runner", BootID: "boot", IssuedAt: now, Deadline: now.Add(time.Minute),
+		OutputLimit: 24, ProfileSHA256: lima.FundedPublicTaskNativeProfileSHA256(), PolicySHA256: policy.Digest(),
+	}
+	manifest := profiles.Manifest{
+		Launch: ref, SubjectRevision: prepared.SubjectRevision, Digest: prepared.ManifestSHA256,
+		Role: "builder", WorktreeAccess: "candidate-write", PolicySHA256: policy.Digest(),
+		HarnessSHA256: profiles.CodexSHA256, ContextSHA256: strings.Repeat("3", 64), MCPRoute: profiles.MCPDisabled,
+		ModelRoute: profiles.ModelRoute{Model: contracts.PublicTaskLunaModel},
+	}
+	id := lima.Identity{RunnerID: req.RunnerID, BootID: req.BootID, NativeProfileSHA256: req.ProfileSHA256,
+		FundedPublicTaskGateway: true, PublicTaskModel: contracts.PublicTaskLunaModel, RecipeSHA256: strings.Repeat("4", 64)}
+	facts, err := Inspect(req, manifest, id, now)
+	if err != nil || facts.Effect != policy.ReviewedGatewayEffect() {
+		t.Fatalf("funded worker did not measure the priced effect: %+v, %v", facts, err)
+	}
+	grant := policy.Grant{SchemaVersion: 1, GrantID: "approved", Binding: facts.Binding,
+		Effect: policy.SyntheticGatewayEffect(), NotBefore: now, ExpiresAt: req.Deadline, MaxOutputBytes: req.OutputLimit}
+	if _, err := Authorize(t.Context(), grant, req, manifest, id, now); err == nil {
+		t.Fatal("funded worker accepted the synthetic effect grant")
+	}
+	grant.Effect = facts.Effect
+	if _, err := Authorize(t.Context(), grant, req, manifest, id, now); err != nil {
+		t.Fatalf("exact priced grant was refused: %v", err)
+	}
+	replacement := task
+	replacement.Task.Instructions = "Different public instructions."
+	req.PublicTask = &replacement
+	if _, err := Authorize(t.Context(), grant, req, manifest, id, now); err == nil {
+		t.Fatal("priced grant accepted a replacement prompt for the same launch")
+	}
+	req.PublicTask = &task
+	id.FundedPublicTaskGateway, id.PublicTaskGateway = false, true
+	if _, err := Inspect(req, manifest, id, now); err == nil {
+		t.Fatal("funded request was accepted by a synthetic runner identity")
+	}
+}

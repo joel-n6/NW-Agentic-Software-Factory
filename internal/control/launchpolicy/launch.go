@@ -56,7 +56,7 @@ func InspectVerificationFor(request contracts.LaunchRequest, identity lima.Ident
 	check := request.Verification
 	if check == nil || request.PolicySHA256 != policy.Digest() || check.CheckSHA256 != approvedCheckSHA256 ||
 		identity.RunnerID != request.RunnerID || identity.BootID != request.BootID || identity.NativeProfileSHA256 != "" ||
-		identity.SyntheticGateway || identity.ReviewedGateway || identity.PublicTaskGateway {
+		identity.SyntheticGateway || identity.ReviewedGateway || identity.PublicTaskGateway || identity.FundedPublicTaskGateway {
 		return policy.Facts{}, contracts.Reject(contracts.CodeConflict, "candidate check differs from its reviewed policy, definition or runner")
 	}
 	digest, err := contracts.Digest(check)
@@ -79,8 +79,10 @@ func Inspect(request contracts.LaunchRequest, manifest profiles.Manifest, identi
 		return policy.Facts{}, err
 	}
 	if !contracts.IsNativeKind(request.Kind) || (request.Kind == contracts.KindReviewedCodex) != identity.ReviewedGateway ||
-		(request.Kind == contracts.KindPublicTaskCodex) != identity.PublicTaskGateway ||
-		request.Prepared == nil || (request.PublicTask != nil && request.PublicTask.Model != identity.PublicTaskModel) ||
+		(request.Kind == contracts.KindPublicTaskCodex) != (identity.PublicTaskGateway || identity.FundedPublicTaskGateway) ||
+		(identity.FundedPublicTaskGateway && (identity.SyntheticGateway || identity.ReviewedGateway || identity.PublicTaskGateway)) ||
+		request.Prepared == nil || (request.PublicTask != nil &&
+		(request.PublicTask.Model != identity.PublicTaskModel || request.PublicTask.FundedPublicTask != identity.FundedPublicTaskGateway)) ||
 		manifest.ModelRoute.Model != request.NativeModel() || !lima.PreparedModelMatches(request.Prepared.ConfigSHA256, request.NativeModel()) ||
 		request.PolicySHA256 != policy.Digest() || manifest.PolicySHA256 != request.PolicySHA256 ||
 		manifest.Launch != request.Ref || manifest.Digest != request.Prepared.ManifestSHA256 ||
@@ -93,7 +95,7 @@ func Inspect(request contracts.LaunchRequest, manifest profiles.Manifest, identi
 	// This is the effective fixed recipe selected above. The native profile's
 	// declared HTTPS provider and the role's write intent confer no authority.
 	effect := policy.FixtureEffect()
-	if identity.ReviewedGateway {
+	if identity.ReviewedGateway || identity.FundedPublicTaskGateway {
 		effect = policy.ReviewedGatewayEffect()
 	} else if identity.SyntheticGateway || identity.PublicTaskGateway {
 		effect = policy.SyntheticGatewayEffect()

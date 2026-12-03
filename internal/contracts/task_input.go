@@ -15,12 +15,13 @@ const PublicTaskLunaModel = "gpt-6-luna"
 const PublicTaskPromptPrefix = "Propose one change to the public file "
 
 // PublicTaskInput carries a reviewed public description and the exact Git
-// preimage into a credential-free native builder. It does not prescribe an edit.
+// preimage into a supervised native builder. It does not prescribe an edit.
 type PublicTaskInput struct {
-	Task     PublicFileTask    `json:"task"`
-	Preimage string            `json:"preimage"`
-	Repair   *PublicTaskRepair `json:"repair,omitempty"`
-	Model    string            `json:"model,omitempty"`
+	Task             PublicFileTask    `json:"task"`
+	Preimage         string            `json:"preimage"`
+	Repair           *PublicTaskRepair `json:"repair,omitempty"`
+	Model            string            `json:"model,omitempty"`
+	FundedPublicTask bool              `json:"funded_public_task,omitempty"`
 }
 
 const (
@@ -60,6 +61,9 @@ func (i PublicTaskInput) Validate() error {
 		return Reject(CodeConflict, "public task preimage differs from the approved bounded text file")
 	}
 	r := i.Repair
+	if i.FundedPublicTask && (i.Model != PublicTaskLunaModel || r != nil) {
+		return Reject(CodeConflict, "funded public task requires the explicit Luna model and its initial attempt")
+	}
 	if r != nil && (!validRepairReason(r.Reason) || !opaque(r.CandidateRevision, 256) ||
 		!IsDigest(r.EvidenceSHA256) || r.PriorSHA256 == i.Task.PreimageSHA256 || !validPublicTaskFile(r.Prior, r.PriorSHA256)) {
 		return Reject(CodeConflict, "public task repair requires the exact previous candidate and evidence")
@@ -103,9 +107,10 @@ func (i PublicTaskInput) Prompt() string {
 
 // PublicTaskBinding contains the task and exact rendered user-message digests.
 type PublicTaskBinding struct {
-	TaskSHA256   string `json:"task_sha256"`
-	PromptSHA256 string `json:"prompt_sha256"`
-	Model        string `json:"model,omitempty"`
+	TaskSHA256       string `json:"task_sha256"`
+	PromptSHA256     string `json:"prompt_sha256"`
+	Model            string `json:"model,omitempty"`
+	FundedPublicTask bool   `json:"funded_public_task,omitempty"`
 }
 
 func (b PublicTaskBinding) EffectiveModel() string {
@@ -120,7 +125,7 @@ func (i PublicTaskInput) Binding() (PublicTaskBinding, error) {
 	if err != nil {
 		return PublicTaskBinding{}, err
 	}
-	return PublicTaskBinding{TaskSHA256: task, PromptSHA256: SHA256([]byte(i.Prompt())), Model: i.Model}, nil
+	return PublicTaskBinding{TaskSHA256: task, PromptSHA256: SHA256([]byte(i.Prompt())), Model: i.Model, FundedPublicTask: i.FundedPublicTask}, nil
 }
 
 // NativeModel is the expected effective model of a validated native request.

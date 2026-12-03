@@ -126,3 +126,37 @@ func TestPublicFilePlanWait(t *testing.T) {
 		})
 	}
 }
+
+func TestFundedTaskStopsAfterOneRejectedCandidate(t *testing.T) {
+	env, in, _ := deliveryTest(t)
+	target := in.Enrollment.Delivery
+	target.File = "units.py"
+	target.TaskSHA256 = contracts.SHA256([]byte("funded public Python task"))
+	target.FundedPublicTask = true
+	in.Enrollment.TaskQueue = contracts.ExpectedDeliveryTaskQueue(in.Enrollment.EvidenceRoot, in.Enrollment.Scope, *target)
+	var builds atomic.Int32
+	env.RegisterActivityWithOptions(func(_ context.Context, step contracts.DeliveryStep) (contracts.DeliveryStageResult, error) {
+		result := deliveryResult(step.Call, contracts.DeliveryAccepted)
+		if step.Action == contracts.DeliveryCheckPlan {
+			result.EvidenceSHA256 = contracts.SHA256([]byte("reviewed initial plan"))
+			return result, nil
+		}
+		switch step.Call.Stage {
+		case contracts.DeliveryBuild:
+			builds.Add(1)
+		case contracts.DeliveryCommit:
+		case contracts.DeliveryVerify:
+			return deliveryResult(step.Call, contracts.DeliveryRejected), nil
+		default:
+			t.Errorf("unexpected funded stage %q", step.Call.Stage)
+		}
+		return result, nil
+	}, activity.RegisterOptions{Name: workflows.DeliveryActivity})
+	env.ExecuteWorkflow(deliveryParent, in)
+	out := deliveryOutcome(t, env)
+	p := out.Progress
+	if builds.Load() != 1 || p.State != "FAILED" || p.Call.Stage != contracts.DeliveryVerify ||
+		p.Call.Attempt != 1 || p.Receipt == nil || p.Receipt.Outcome != contracts.DeliveryRejected || out.Evidence != nil {
+		t.Fatalf("rejected funded task advanced: %+v, starts=%d", out, builds.Load())
+	}
+}

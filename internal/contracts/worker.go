@@ -145,6 +145,9 @@ func (r LaunchRequest) Validate() error {
 		if (r.PublicTask.Repair != nil) != repair {
 			return Reject(CodeConflict, "public task repair must use its scheduled second builder launch")
 		}
+		if r.PublicTask.FundedPublicTask && (r.Ref.StepID != "builder" || r.Ref.AttemptID != "one" || r.Ref.LaunchID != "public-file") {
+			return Reject(CodeConflict, "funded public task requires its scheduled initial builder launch")
+		}
 		if err := r.PublicTask.Validate(); err != nil {
 			return err
 		}
