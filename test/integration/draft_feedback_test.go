@@ -59,6 +59,7 @@ func TestDraftFeedbackCLI(t *testing.T) {
 	var mode atomic.Value
 	mode.Store("")
 	var requests atomic.Int32
+	var reviewRequests atomic.Int32
 	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
 		if r.Method != "GET" || r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" {
@@ -70,6 +71,17 @@ func TestDraftFeedbackCLI(t *testing.T) {
 			fmt.Fprint(w, `{"id":50,"full_name":"fixture/example"}`)
 		case repoPath + "/pulls/2":
 			fmt.Fprint(w, pull)
+		case repoPath + "/pulls/2/reviews":
+			reviewRequests.Add(1)
+			if r.URL.Query().Get("per_page") != "50" || r.URL.Query().Get("page") != "1" {
+				t.Errorf("unexpected review query %q", r.URL.RawQuery)
+			}
+			if mode.Load() == "success_with_review" {
+				fmt.Fprintf(w, `[{"id":9007199254740995,"user":{"id":9007199254740997,"type":"User"},"submitted_at":%q,"pull_request_url":%q,"state":"CHANGES_REQUESTED","commit_id":%q,"body":"untrusted review text"}]`,
+					draft.Deadline.Add(-2*time.Hour).Format(time.RFC3339Nano), "http://"+r.Host+repoPath+"/pulls/2", candidate)
+				return
+			}
+			fmt.Fprint(w, "[]")
 		case repoPath + "/commits/" + candidate + "/check-suites":
 			fmt.Fprint(w, `{"total_count":1,"check_suites":[]}`)
 		case repoPath + "/commits/" + candidate + "/check-runs":
@@ -79,6 +91,9 @@ func TestDraftFeedbackCLI(t *testing.T) {
 				return
 			}
 			status, conclusion, completed := "completed", current, fmt.Sprintf("%q", time.Now().UTC().Add(-time.Second).Format(time.RFC3339Nano))
+			if current == "success_with_review" {
+				conclusion = "success"
+			}
 			if current == "waiting" {
 				status, conclusion, completed = "waiting", "", "null"
 			}
@@ -118,28 +133,48 @@ func TestDraftFeedbackCLI(t *testing.T) {
 
 	args := []string{"draft-feedback", "--enrollment", target.Enrollment, "--receipt", target.Receipt, "--manifest", target.Manifest,
 		"--checkpoint", checkpoint, "--candidate-root", filepath.Join(work, "candidates"), "--target", plan}
-	for _, c := range []struct{ input, output, next string }{
-		{"failure", "check_failed", "inspect_check_failure"},
-		{"startup_failure", "check_setup_failure", "inspect_check_configuration"},
-		{"missing", "check_missing", "inspect_check_configuration"},
-		{"stale", "stale_check", "inspect_check_freshness"},
-		{"moved", "stale_candidate", "reconcile_draft_target"},
-		{"waiting", "protection_wait", "inspect_deployment_protection"},
-		{"action_required", "action_required", "inspect_required_action"},
-		{"success", "check_succeeded", "inspect_current_review"},
+	for _, c := range []struct {
+		input, output, next string
+		reviews             bool
+	}{
+		{"failure", "check_failed", "inspect_check_failure", false},
+		{"startup_failure", "check_setup_failure", "inspect_check_configuration", false},
+		{"missing", "check_missing", "inspect_check_configuration", false},
+		{"stale", "stale_check", "inspect_check_freshness", false},
+		{"moved", "stale_candidate", "reconcile_draft_target", false},
+		{"waiting", "protection_wait", "inspect_deployment_protection", false},
+		{"action_required", "action_required", "inspect_required_action", false},
+		{"success", "check_succeeded", "inspect_current_review", false},
+		{"success_with_review", "check_succeeded", "inspect_review_changes", true},
 	} {
 		mode.Store(c.input)
-		out := decode[github.Feedback](t, command(t, work, fixtureCLI, args...))
+		attempt := args
+		if c.reviews {
+			attempt = append(attempt, "--reviews")
+		}
+		beforeReviews := reviewRequests.Load()
+		raw := command(t, work, fixtureCLI, attempt...)
+		out := decode[github.Feedback](t, raw)
 		if out.State != c.output || out.NextAction != c.next || out.Run != saved.Run ||
 			out.HandoffEvidenceSHA256 != saved.Artifact.SHA256 || out.Observation.Target != draft {
 			t.Fatalf("bad %s feedback: %+v", c.input, out)
+		}
+		if c.reviews {
+			r := out.Observation.Reviews
+			if r == nil || r.State != "changes_requested" || len(r.Exact) != 1 || r.Exact[0].ID != 9007199254740995 ||
+				r.Exact[0].ReviewerID != 9007199254740997 || r.Exact[0].CommitSHA != candidate ||
+				strings.Contains(string(raw), "untrusted review text") || reviewRequests.Load()-beforeReviews != 2 {
+				t.Fatalf("unbound review feedback for %s: %+v", c.input, r)
+			}
+		} else if out.Observation.Reviews != nil || reviewRequests.Load() != beforeReviews {
+			t.Fatalf("check-only feedback requested review data")
 		}
 		t.Logf("%s -> %s (%s), %d anonymous GETs", c.input, out.State, out.NextAction, out.Observation.APIRequests)
 	}
 	count := requests.Load()
 	draft.HeadSHA = strings.Repeat("a", len(candidate))
 	write(t, plan, draft)
-	reject(t, work, contracts.CodeConflict, fixtureCLI, args...)
+	reject(t, work, contracts.CodeConflict, fixtureCLI, append(args, "--reviews")...)
 	if requests.Load() != count {
 		t.Fatal("foreign candidate was read remotely")
 	}

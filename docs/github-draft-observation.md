@@ -84,8 +84,8 @@ The output records the expected identities, actual matched check status and
 observed completion time when confirmed. It contains no evidence about push
 or pull-request execution safety, required approvals, or publisher authority.
 Live Actions policy inspection, required environment approvals, draft writes,
-and review feedback remain in F09. Read-only reconciliation is available below.
-
+and effective protected human review remain in F09. Read-only reconciliation
+is available below.
 
 
 ## Inspect check feedback after a verified handoff
@@ -117,6 +117,37 @@ action. Use GitHub to confirm any actual pending approval. [Check statuses](http
 These observations leave the successful handoff and its evidence intact.
 The allowed next action is inspection only. Publication, rerunning checks,
 and requesting changes after a draft each need separate authority.
+
+### Read the draft's review feedback
+
+Add `--reviews` to `draft-feedback` to include `observation.reviews` when the
+draft and both branch tips still match the reviewed target after the read.
+The observer reads
+the public review list twice within the same 15-second window. Each list can
+span four pages of 50 reviews, and the whole command makes at most 18
+anonymous GETs. Unavailable, changing, or incomplete review data returns
+`unconfirmed` with no exact review entries. CI and review remain independent
+observations.
+
+`exact` gives the GitHub review ID, reviewer account ID, state, submission
+time, and reviewed commit for each reported exact comment or disposition.
+The observer excludes pending reviews and GitHub Bot accounts. For each
+GitHub User account, the newest submitted approval, changes request, or
+dismissal replaces its earlier dispositions. A dismissal suppresses earlier
+dispositions. A comment does not supersede them. Tied latest timestamps
+from the same account leave the review state unconfirmed. A disposition for a
+different commit contributes no exact approval or changes request, even when
+the pull request number is the same. The receipt omits review text and links
+supplied by the response.
+
+An exact changes request points to `inspect_review_changes` when the check
+passes. Exact approvals and requests from different accounts together point
+to `inspect_conflicting_reviews`. An observed approval is a record from the
+public list. Reviewer eligibility, code-owner or team requirements, resolved
+conversations, and effective protected merge status require a separate
+inspection in GitHub. GitHub account type does not prove human control.
+[List reviews for a pull request](https://docs.github.com/en/rest/pulls/reviews#list-reviews-for-a-pull-request)
+· [Required reviews on protected branches](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches#require-pull-request-reviews-before-merging)
 
 ## Preflight before creating a branch or draft
 
