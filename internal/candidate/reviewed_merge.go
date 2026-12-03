@@ -44,7 +44,7 @@ func VerifyReviewedMerge(ctx context.Context, input ReviewedMerge) (ReviewedMerg
 		input.Base == input.Candidate || input.Base == input.Merge || input.Candidate == input.Merge {
 		return ReviewedMergeProof{}, contracts.Reject(contracts.CodeInvalid, "merge verification requires a private bundle digest and distinct full commit IDs")
 	}
-	repo, err := sourceRepo(ctx, input.Repository, input.Merge)
+	repo, err := sourceRepoWithCommitLimit(ctx, input.Repository, input.Merge, maxRepositoryBytes)
 	if err != nil {
 		return ReviewedMergeProof{}, err
 	}

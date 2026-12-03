@@ -58,12 +58,14 @@ requirements. Preserve that GitHub evidence alongside the review record.
 
 Use a trusted factory binary and a full local checkout of the canonical source
 containing the observed merge and its tree. The verifier uses the host Git at
-`/usr/bin/git`. Keep the bundle at an absolute
-path outside Git worktrees and metadata, with owner-only file and directory
-permissions. Use full
+`/usr/bin/git`. Keep the bundle at an absolute path outside Git worktrees and
+metadata, with owner-only file and directory permissions. Use local storage
+for the checkout, bundle and temporary directory. The verifier bounds bytes
+and checks for cancellation between copy operations. A filesystem operation
+already blocked in the kernel depends on that storage recovering. Use full
 commit IDs and the digest retained at review. Set `evidence_root` to your
-private evidence directory. Each attempt gets a fresh directory, and a
-successful command publishes its receipt there.
+private evidence directory. Each attempt gets a fresh directory for its
+receipt.
 
 ```sh
 proof_dir=$(mktemp -d "$evidence_root/merge-XXXXXX") &&
@@ -85,6 +87,13 @@ release candidate has been signed. If the base changes before merge or the
 tip changes before signing, stop this qualification attempt. The
 installation's ownership claim pins the enrollment. A new base requires a
 separately authorized enrollment and fresh candidate verification and review.
+
+Choose a trial change that leaves the independently reviewed release workflow
+and its verification inputs unchanged. Compare the candidate with the
+reviewed base for the workflow, distribution build, inventory and install
+check scripts, the tools they call and their pins. Keep the required PR checks
+on the reviewed baseline too. Use a different task for this trial if it
+would change the controls that certify it.
 
 Use the verified merge ID as the source revision for the
 [release candidate and attestation checks](release-candidate-attestations.md).
