@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/lima"
@@ -234,45 +235,53 @@ func TestPendingReviewBindsExactBytesAndScope(t *testing.T) {
 func TestUnapprovedCallbackKeepsDurableFence(t *testing.T) {
 	for _, mode := range []string{"timeout", "canceled"} {
 		t.Run(mode, func(t *testing.T) {
-			root, pool := testPool(t, 5)
-			g, key := testGrant(pool, 1, 1)
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			p := testPending(t, root, g, 250*time.Millisecond)
-			result := make(chan int, 1)
-			go func() { result <- check(p, request(ctx, key, syntheticBody)) }()
-			review, _ := currentPending(t, p.ReviewHandler())
-			if mode == "canceled" {
-				cancel()
-			}
-			if got := <-result; got != http.StatusForbidden {
-				t.Fatalf("unapproved original callback returned %d", got)
-			}
-			if got := approve(t, p.ReviewHandler(), review); got != http.StatusConflict {
-				t.Fatalf("late approval returned %d", got)
-			}
-			if got := check(p.ReviewHandler(), httptest.NewRequest(http.MethodGet, "/pending", nil)); got != http.StatusNotFound {
-				t.Fatalf("expired body was retained in review handler: %d", got)
-			}
-			p, err := NewPendingAuthorizer(t.Context(), root, p.enrollment, lima.NativeProfileFor(true), ReviewWindow)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got := check(p, request(t.Context(), key, syntheticBody+" ")); got != http.StatusConflict {
-				t.Fatalf("changed body replaced abandoned review: %d", got)
-			}
-			// A different identity sharing either the launch or credential
-			// cannot bypass the durable fence through the static authorizer.
-			reused, _ := testGrant(pool, 2, 1)
-			reused.CredentialSHA256 = g.CredentialSHA256
-			for _, grant := range []Grant{g, reused} {
-				if got := check(newTestAuthorizer(t, root, grant), request(t.Context(), key, syntheticBody)); got != http.StatusConflict {
-					t.Fatalf("static grant bypassed pending fence: %d", got)
+			synctest.Test(t, func(t *testing.T) {
+				root, pool := testPool(t, 5)
+				g, key := testGrant(pool, 1, 1)
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				p := testPending(t, root, g, 250*time.Millisecond)
+				result := make(chan int, 1)
+				go func() { result <- check(p, request(ctx, key, syntheticBody)) }()
+				// Wait for the real handler to persist the fence and enter its
+				// approval wait before advancing the test clock or canceling.
+				synctest.Wait()
+				review, _ := currentPending(t, p.ReviewHandler())
+				if mode == "canceled" {
+					cancel()
 				}
-			}
-			if got := readLedger(t, root); len(got.Pending) != 1 || len(got.Reservations) != 0 {
-				t.Fatalf("abandoned callback acquired a reservation: %+v", got)
-			}
+				if got := <-result; got != http.StatusForbidden {
+					t.Fatalf("unapproved original callback returned %d", got)
+				}
+				if beforeDeadline := time.Now().Before(review.ExpiresAt); beforeDeadline != (mode == "canceled") {
+					t.Fatalf("%s callback finished at %v with deadline %v", mode, time.Now(), review.ExpiresAt)
+				}
+				if got := approve(t, p.ReviewHandler(), review); got != http.StatusConflict {
+					t.Fatalf("late approval returned %d", got)
+				}
+				if got := check(p.ReviewHandler(), httptest.NewRequest(http.MethodGet, "/pending", nil)); got != http.StatusNotFound {
+					t.Fatalf("expired body was retained in review handler: %d", got)
+				}
+				p, err := NewPendingAuthorizer(t.Context(), root, p.enrollment, lima.NativeProfileFor(true), ReviewWindow)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := check(p, request(t.Context(), key, syntheticBody+" ")); got != http.StatusConflict {
+					t.Fatalf("changed body replaced abandoned review: %d", got)
+				}
+				// A different identity sharing either the launch or credential
+				// cannot bypass the durable fence through the static authorizer.
+				reused, _ := testGrant(pool, 2, 1)
+				reused.CredentialSHA256 = g.CredentialSHA256
+				for _, grant := range []Grant{g, reused} {
+					if got := check(newTestAuthorizer(t, root, grant), request(t.Context(), key, syntheticBody)); got != http.StatusConflict {
+						t.Fatalf("static grant bypassed pending fence: %d", got)
+					}
+				}
+				if got := readLedger(t, root); len(got.Pending) != 1 || len(got.Reservations) != 0 {
+					t.Fatalf("abandoned callback acquired a reservation: %+v", got)
+				}
+			})
 		})
 	}
 }
