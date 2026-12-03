@@ -438,6 +438,14 @@ def check_pre_run_quote(delivery, directory, work, pool_dir, state, progress, pr
     preview = save(directory / "pre-run-preparation.json", prepared)
     quote = {**enrollment, "terms": dict(enrollment["terms"]), "preview_only": True}
     add_reviewed_quote(work, quote, limits, launch, projection["request_sha256"], 1_050_000)
+    # The delivery's two synthetic one-unit calls have a different ceiling
+    # from this preview-only quote. Use a disposable pool for the quote.
+    preview_pool = directory / "pre-run-preview-pool"
+    preview_pool.mkdir(mode=0o700)
+    quote["terms"]["pool"] = json.loads(run(work / "factory-spend-authz", "init", "--state", preview_pool,
+                                           "--limit-micro-usd", str(quote["terms"]["worst_case_micro_usd"])))
+    preview_ledger = preview_pool / "reservations.json"
+    preview_before = preview_ledger.read_bytes()
     for key, source in quote["reviewed_files"].items():
         sealed = directory / f"pre-run-{key}"
         sealed.write_bytes(Path(source).read_bytes())
@@ -474,7 +482,7 @@ def check_pre_run_quote(delivery, directory, work, pool_dir, state, progress, pr
     else:
         raise RuntimeError("pre-run accepted a foreign prepared launch")
     require(delivery.invoke("status")["delivery"] == progress and not list(plans.iterdir())
-            and ledger.read_bytes() == before and state["received"] == 0)
+            and preview_ledger.read_bytes() == preview_before and ledger.read_bytes() == before and state["received"] == 0)
     return {"state": observed["state"], "one_call_ceiling_micro_usd": cost["one_call_ceiling_micro_usd"],
             "missing_quote_visible": True, "foreign_preparation_refused": True,
             "reservations_unchanged": True, "upstream_requests": 0, "plan_written": False}
