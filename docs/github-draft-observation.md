@@ -223,10 +223,7 @@ cannot establish dispatch or clear an uncertain write for retry.
 [GitHub list, get and update pull requests](https://docs.github.com/en/rest/pulls/pulls?apiVersion=2026-03-10)
 
 For a future live qualification, enroll two disposable targets and verify the
-App installation on each. Restrict each short-lived installation token to the
-single selected repository ID and the minimum permissions for its effect. A
-branch push uses Contents write and a draft creation uses Pull requests write.
-Keep the App out of ruleset bypass lists. Independently verify the effective
-push and PR workflows and runner, token, secret and required-check policies
-before either write. Ordinary anonymous readback requires no App credential or
-organization administration. [GitHub installation access tokens](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/authenticating-as-a-github-app-installation#generating-an-installation-access-token)
+App installation on each. Independently verify the effective push and PR
+workflows and runner, token, secret and required-check policies before either
+write. Ordinary anonymous readback requires no App credential or organization
+administration. [GitHub App setup and scope check](github-app-setup.md)
