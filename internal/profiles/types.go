@@ -8,12 +8,13 @@ import (
 )
 
 const (
-	Version            = 1
-	CodexVersion       = contracts.CodexSmokeVersion
-	CodexSHA256        = contracts.CodexSmokeSHA256
-	CodexModel         = contracts.CodexSmokeModel
-	ModelResponsesHTTP = "openai-responses-http"
-	MCPDisabled        = "disabled"
+	Version               = 1
+	CodexVersion          = contracts.CodexSmokeVersion
+	CodexSHA256           = contracts.CodexSmokeSHA256
+	CodexModel            = contracts.CodexSmokeModel
+	ModelResponsesHTTP    = "openai-responses-http"
+	ModelAnthropicOffline = "anthropic-messages-offline"
+	MCPDisabled           = "disabled"
 
 	CapabilityScopedSkills     = "scoped-skills"
 	CapabilityRoleInstructions = "role-instructions"
@@ -69,6 +70,7 @@ type Skill struct {
 	Source          resolved.Citation `json:"source"`
 	EffectivePath   string            `json:"effective_path"`
 	EffectiveSHA256 string            `json:"effective_sha256"`
+	BodySHA256      string            `json:"body_sha256,omitempty"`
 }
 
 type Input struct {
@@ -84,10 +86,10 @@ type Mount struct {
 
 // Layout is a list of requirements for a later runner. ReadOnlyMounts select
 // paths relative to the bundle directory. MaskPaths must be applied before
-// starting Codex. A runner must verify the layout before exposing credentials.
+// starting the harness. A runner must verify the layout before execution.
 type Layout struct {
 	Home                string   `json:"home"`
-	CodexHome           string   `json:"codex_home"`
+	CodexHome           string   `json:"codex_home,omitempty"`
 	WorkingDirectory    string   `json:"working_directory"`
 	ReadOnlyMounts      []Mount  `json:"read_only_mounts"`
 	MaskPaths           []string `json:"mask_paths"`

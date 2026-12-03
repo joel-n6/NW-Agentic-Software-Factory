@@ -50,9 +50,10 @@ func TestTemporalLostWorkerCompletion(t *testing.T) {
 	repo := strings.TrimSpace(string(command(t, ".", "git", "rev-parse", "--show-toplevel")))
 	factory := filepath.Join(root, "factory")
 	command(t, repo, "go", "build", "-o", factory, "./cmd/factory")
-	port := freePort(t)
+	ports := chooseTemporalFixturePorts(t)
+	port := ports.grpc
 	address := net.JoinHostPort("127.0.0.1", port)
-	start(t, ctx, repo, filepath.Join(repo, "scripts", "start-temporal.sh"), filepath.Join(root, "temporal"), port)
+	startTemporal(t, ctx, repo, filepath.Join(root, "temporal"), ports)
 	c := dial(t, ctx, address)
 	command(t, root, "temporal", "--disable-config-env", "--disable-config-file", "--address", address,
 		"operator", "namespace", "update", "--namespace", namespace, "--retention", contracts.MinRetention.String())

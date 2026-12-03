@@ -1,9 +1,13 @@
 package contracts
 
 import (
+	"errors"
 	"strings"
 	"time"
 )
+
+// ErrDeliveryHandoffComplete identifies a verified terminal decision conflict.
+var ErrDeliveryHandoffComplete = errors.New("delivery handoff is already complete")
 
 const (
 	DeliveryAttemptID   = "delivery-1"
@@ -70,6 +74,7 @@ type DeliveryStep struct {
 }
 
 type DeliveryStageResult struct {
+	FailureReason  string               `json:"failure_reason,omitempty"`
 	CallSHA256     string               `json:"call_sha256"`
 	Outcome        string               `json:"outcome"`
 	EvidenceSHA256 string               `json:"evidence_sha256,omitempty"`
@@ -194,6 +199,10 @@ func (c DeliveryCall) CheckResult(r DeliveryStageResult) error {
 	digest, _ := Digest(c)
 	if r.CallSHA256 != digest {
 		return Reject(CodeConflict, "delivery result differs from the scheduled stage")
+	}
+	if r.FailureReason != "" && (r.FailureReason != PythonStdoutLimit || c.Stage != DeliveryVerify ||
+		c.File == "" || r.Outcome != DeliveryRejected) {
+		return Reject(CodeConflict, "the stdout limit reason requires a rejected public-file verification")
 	}
 	if r.Outcome == DeliveryPending {
 		if r.Candidate == "" && r.Artifact == nil && r.Review == nil && r.EvidenceSHA256 == "" {
