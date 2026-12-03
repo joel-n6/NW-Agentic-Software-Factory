@@ -174,11 +174,20 @@ index inputs. Use another fresh checkout if tools have already left ignored
 caches in yours.
 
 While still in the verified download directory, record the absolute archive
-path and its verified digest before switching to the source checkout.
+path and extract its digest from the verified SPDX attestation before
+switching to the source checkout. Proceed once the digest command succeeds.
 
 ```sh
-archive="$(pwd -P)/nw-agentic-software-factory-darwin-arm64.tar.gz"
-archive_sha256=$(shasum -a 256 "$archive" | cut -d ' ' -f 1)
+archive_name=nw-agentic-software-factory-darwin-arm64.tar.gz
+archive="$(pwd -P)/$archive_name"
+archive_sha256=$(jq -er --arg name "$archive_name" '
+  [.[].verificationResult.statement.subject[] | select(.name == $name) | .digest.sha256]
+  | unique
+  | if length == 1 and (.[0] | type == "string" and test("^[0-9a-f]{64}$"))
+    then .[0]
+    else error("expected one verified SHA-256 for the archive")
+    end
+' verified-sbom.json)
 ```
 
 The fixture checks the archive, embedded revision, and all five packaged
