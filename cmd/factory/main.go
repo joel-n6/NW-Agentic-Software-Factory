@@ -30,7 +30,7 @@ func main() {
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
-		fmt.Fprintln(stdout, "Usage: factory <install|fixture|context|profile|candidate|delivery|operator|draft-preflight|draft-observe|draft-reconcile|draft-feedback|doctor|validate|enroll|submit|status|cancel|reconcile|evidence|restore-check> [options]")
+		fmt.Fprintln(stdout, "Usage: factory <install|fixture|context|profile|candidate|delivery|operator|draft-preflight|draft-observe|draft-workflow|draft-reconcile|draft-feedback|doctor|validate|enroll|submit|status|cancel|reconcile|evidence|restore-check> [options]")
 		return 0
 	}
 	ctx, cancel := context.WithTimeout(ctx, commandTimeout)
@@ -71,7 +71,8 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 	if command == "candidate" {
 		return candidateCommand(ctx, args[1:], help)
 	}
-	if command == "draft-observe" || command == "draft-preflight" || command == "draft-reconcile" {
+	switch command {
+	case "draft-observe", "draft-preflight", "draft-workflow", "draft-reconcile":
 		return draftCommand(ctx, command, args[1:], help)
 	}
 	if command == "delivery" {
