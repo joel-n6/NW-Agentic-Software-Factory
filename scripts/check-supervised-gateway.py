@@ -763,7 +763,8 @@ def correlate_gateway(work, results):
 
 def check(lima_home, gateway_binary, recovery_check=False, text_only=False, projected_sha=None, preview_export=None,
           linux_gateway=None, custodian_home=None, delivery_check=False, paired_delivery=None, installed=False,
-          public_task=False, public_task_model=None, wait_for_plan=False):
+          postgres=None, public_task=False, public_task_model=None, wait_for_plan=False):
+    require(postgres is None or bool(paired_delivery))
     require(public_task_model is None or (public_task and public_task_model == LUNA))
     require(not public_task or (text_only and not projected_sha and not linux_gateway and not paired_delivery))
     require(os.uname().sysname == "Darwin" and os.uname().machine == "arm64")
@@ -949,11 +950,11 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
                                         wait_for_plan=wait_for_plan and progress["call"]["attempt"] == 1)
 
                     read_reservations = lambda: read_pool(pool_dir)
-                    workflow_port = gateway_fixture["free_port"]()
+                    workflow_port = postgres.frontend if postgres else gateway_fixture["free_port"]()
                     if paired_delivery:
                         results, delivery_report = delivery_probe["exercise_pair"](
                             REPO, work, config, workflow_port, save, run, builder,
-                            read_reservations, guest, paired_delivery)
+                            read_reservations, guest, paired_delivery, postgres=postgres)
                         if installation:
                             for path in (work / "receipt.json", work / "peer" / "receipt.json"):
                                 receipt = json.loads(path.read_text())

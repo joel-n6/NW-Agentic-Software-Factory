@@ -83,7 +83,7 @@ class Compartment:
 
 @contextmanager
 def supervised_linux(work, builder_guest, lima_home, binary, relay, auth_port, helper, native, events, projection,
-                     custodian=None, approved=None, lease_expiry=None):
+                     custodian=None, approved=None, lease_expiry=None, approved_assets=None):
     routed = custodian is not None
     if approved is not None:
         require(routed, "an approved release requires a separate credential custodian")
@@ -92,6 +92,14 @@ def supervised_linux(work, builder_guest, lima_home, binary, relay, auth_port, h
         lease_expiry = int(time.time()) + 300
     require(type(lease_expiry) is int and 0 < lease_expiry - int(time.time()) <= 600,
             "guest lease must end within the next ten minutes")
+    if approved is not None:
+        expected = {"route.yaml": approved["host_route_sha256"], "issuer.pem": approved["tls_peer_policy_sha256"],
+                    "upstream.token": approved["upstream_credential_sha256"]}
+        require(isinstance(approved_assets, dict) and approved_assets.keys() == expected.keys(),
+                "approved gateway requires one snapshot of each pinned file")
+        assets = approved_assets.copy()
+        require(all(isinstance(value, bytes) and hashlib.sha256(value).hexdigest() == expected[name]
+                    for name, value in assets.items()), "approved gateway snapshots differ from their pins")
     guest, gateway_home, origin_port = custodian if routed else (builder_guest, lima_home, None)
     instance = "gateway" if routed else "factory-f03"
     if routed:
@@ -121,16 +129,7 @@ def supervised_linux(work, builder_guest, lima_home, binary, relay, auth_port, h
         (work / "issuer.pem").write_bytes((peer / "issuer.pem").read_bytes())
     backend = f"192.168.5.2:{origin_port}" if routed else "198.18.101.6:18443"
     authorizer_socket = f"{ROOT}/bridge/authorize.sock"
-    quote_certificate = work / ("roots.pem" if approved is not None else "issuer.pem")
-    if approved is not None:
-        route = (work / "route.yaml").read_text()
-        token = (work / "upstream.token").read_bytes()
-        if (hashlib.sha256(route.encode()).hexdigest() != approved["host_route_sha256"] or
-                hashlib.sha256(quote_certificate.read_bytes()).hexdigest() != approved["tls_peer_policy_sha256"] or
-                hashlib.sha256(token).hexdigest() != approved["upstream_credential_sha256"]):
-            raise ValueError("approved gateway files changed before staging")
-    else:
-        token = b"dummy-upstream-only\n"
+    if approved is None:
         route = helper["render_gateway"]({"GATEWAY_PORT": 18191}, backend, authorizer_socket,
             model=native["MODEL"], management=False, correlation=True,
             upstream_peer=(f"{ROOT}/issuer.pem", helper["TLS_HOSTNAME"]), text_only=True,
@@ -139,7 +138,10 @@ def supervised_linux(work, builder_guest, lima_home, binary, relay, auth_port, h
         route = route.replace("bindAddress: 127.0.0.1", "bindAddress: 198.18.101.2")
         (work / "route.yaml").write_text(route)
         (work / "route.yaml").chmod(0o400)
-        quote_certificate.chmod(0o400)
+        certificate = work / "issuer.pem"
+        certificate.chmod(0o400)
+        assets = {"route.yaml": route.encode(), "issuer.pem": certificate.read_bytes(),
+                  "upstream.token": b"dummy-upstream-only\n"}
     asset_state = guest_command("asset-state").strip()
     require(asset_state in (b"missing", b"measured"), "unrecognized gateway executable state")
     with binary.open("rb") as executable:
@@ -151,12 +153,11 @@ def supervised_linux(work, builder_guest, lima_home, binary, relay, auth_port, h
     require(guest_command("asset-state").strip() == b"measured", "gateway executable is not verified")
     data = BytesIO()
     with tarfile.open(fileobj=data, mode="w") as archive:
-        archive.add(quote_certificate, arcname="issuer.pem")
         if not routed:
             archive.add(repo / "scripts/checked-linux-origin.py", arcname="origin.py")
             for name in ("server.pem", "server.key"):
                 archive.add(peer / name, arcname=name)
-        entries = [("route.yaml", route.encode()), ("upstream.token", token)]
+        entries = list(assets.items())
         if not routed:
             entries.extend((("expected.json", projection), ("peer-sse", events)))
         for name, value in entries:
@@ -168,9 +169,7 @@ def supervised_linux(work, builder_guest, lima_home, binary, relay, auth_port, h
     else:
         setup = ("setup-routed", uid, str(lease_expiry), "192.168.5.2", str(origin_port)) if routed else (
             "setup", uid, str(lease_expiry))
-    seals = {"route.yaml": hashlib.sha256(route.encode()).hexdigest(),
-             "issuer.pem": hashlib.sha256(quote_certificate.read_bytes()).hexdigest(),
-             "upstream.token": hashlib.sha256(token).hexdigest()}
+    seals = {name: hashlib.sha256(value).hexdigest() for name, value in assets.items()}
     compartment = Compartment(guest, guest_command, seals, routed, lease_expiry)
     try:
         guest_command(*setup, data=data.getvalue())
