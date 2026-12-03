@@ -90,12 +90,20 @@ func TestReviewProbeFailsClosedOnUnstableOrIncompleteEvidence(t *testing.T) {
 	}
 	firstPage := reviewPage(firstPageRows...)
 	firstPage.next = true
+	lastPage := reviewPage(approved)
+	lastPage.link = `<https://api.github.com/reviews?page=1>; rel="prev", <https://api.github.com/reviews?page=1>; rel="first"`
+	malformed := reviewPage(firstPageRows...)
+	malformed.link = `<https://api.github.com/reviews?page=2>; rel=next`
 	for _, tt := range []struct {
 		name, state, reason string
 		reviews             [][]testReply
 	}{
 		{"stable pages", "approval_observed", "exact_approval_observed",
-			[][]testReply{{firstPage, reviewPage(approved)}, {firstPage, reviewPage(approved)}}},
+			[][]testReply{{firstPage, lastPage}, {firstPage, lastPage}}},
+		{"unrecognized next relation on full page", "unconfirmed", "review_pagination_unconfirmed",
+			[][]testReply{{malformed}}},
+		{"full last page remains uncertain", "unconfirmed", "review_pagination_unconfirmed",
+			[][]testReply{{reviewPage(firstPageRows...)}}},
 		{"changed review during read", "unconfirmed", "review_inventory_changed",
 			[][]testReply{{reviewPage(approved)}, {reviewPage(dismissed)}}},
 		{"duplicate across pages", "unconfirmed", "inconsistent_review_pages",

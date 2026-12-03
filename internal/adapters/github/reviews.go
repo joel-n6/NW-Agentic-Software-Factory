@@ -3,11 +3,14 @@ package github
 import (
 	"context"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 )
+
+var reviewLink = regexp.MustCompile(`^\s*<[^<>,\s]+>\s*;\s*rel="(next|prev|first|last)"\s*$`)
 
 // Reviews reports the public history for the enrolled draft independently of
 // GitHub's effective merge and required-review decisions.
@@ -102,7 +105,10 @@ func reviewInventory(ctx context.Context, p *probe, prPath string, now func() ti
 			reviews = append(reviews, Review{ID: r.ID, ReviewerID: r.User.ID, State: r.State,
 				CommitSHA: r.Commit, SubmittedAt: lastSubmitted})
 		}
-		more := nextLink.MatchString(strings.Join(header.Values("Link"), ","))
+		more, confirmed := reviewContinuation(header.Values("Link"))
+		if !confirmed || (!more && len(response) == pageSize) {
+			return nil, page, "review_pagination_unconfirmed"
+		}
 		if !more {
 			if page > 1 && len(response) == 0 {
 				return nil, page, "inconsistent_review_pages"
@@ -114,6 +120,22 @@ func reviewInventory(ctx context.Context, p *probe, prPath string, now func() ti
 		}
 	}
 	return nil, maxPages, "review_pagination_limit"
+}
+
+// Interpret GitHub's pagination metadata without following response URLs.
+// Unsupported or malformed relations cannot establish a complete inventory.
+func reviewContinuation(headers []string) (more, confirmed bool) {
+	rels := make(map[string]bool)
+	for _, header := range headers {
+		for link := range strings.SplitSeq(header, ",") {
+			parts := reviewLink.FindStringSubmatch(link)
+			if len(parts) != 2 || rels[parts[1]] {
+				return false, false
+			}
+			rels[parts[1]] = true
+		}
+	}
+	return rels["next"], rels["next"] || !rels["last"]
 }
 
 func summarizeReviews(reviews []Review, candidate string) Reviews {

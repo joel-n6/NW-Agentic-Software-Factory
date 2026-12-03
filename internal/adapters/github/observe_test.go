@@ -55,6 +55,7 @@ type testReply struct {
 	body string
 	next bool
 	code int
+	link string
 }
 
 type wireScenario struct {
@@ -111,7 +112,9 @@ func simulate(t *testing.T, e contracts.Enrollment, target Target, steps wireSce
 				return
 			}
 			reply := steps.reviews[reviewReads-1][page-1]
-			if reply.next {
+			if reply.link != "" {
+				w.Header().Set("Link", reply.link)
+			} else if reply.next {
 				w.Header().Set("Link", `<https://outside.invalid/untrusted>; rel="next"`)
 			}
 			if reply.code != 0 {
