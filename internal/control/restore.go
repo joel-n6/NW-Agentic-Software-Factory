@@ -66,19 +66,8 @@ func (c *Controller) CheckRestore(ctx context.Context, r contracts.EnrollmentRec
 	if err != nil || gotDigest != wantDigest {
 		return saved, contracts.Reject(contracts.CodeConflict, "restored child has different admitted input")
 	}
-	closed := c.client.GetWorkflowHistory(ctx, saved.Run.WorkflowID, saved.Run.RunID, false, enums.HISTORY_EVENT_FILTER_TYPE_CLOSE_EVENT)
-	if !closed.HasNext() {
-		return saved, contracts.Reject(contracts.CodeMissingLineage, "restored child has no recorded close")
-	}
-	event, err := closed.Next()
+	result, err := c.completedChildResult(ctx, parent, saved.Run)
 	if err != nil {
-		return saved, lineageError(err)
-	}
-	result := event.GetWorkflowExecutionCompletedEventAttributes().GetResult()
-	if result == nil {
-		return saved, contracts.Reject(contracts.CodeMissingLineage, "restored child has no successful result")
-	}
-	if err := c.checkParentCompletion(ctx, parent, saved.Run, result); err != nil {
 		return saved, err
 	}
 	var artifact contracts.Artifact
@@ -121,6 +110,25 @@ func (c *Controller) CheckRestore(ctx context.Context, r contracts.EnrollmentRec
 		}
 	}
 	return saved, nil
+}
+
+func (c *Controller) completedChildResult(ctx context.Context, parent, child contracts.RunRef) (*commonpb.Payloads, error) {
+	closed := c.client.GetWorkflowHistory(ctx, child.WorkflowID, child.RunID, false, enums.HISTORY_EVENT_FILTER_TYPE_CLOSE_EVENT)
+	if !closed.HasNext() {
+		return nil, contracts.Reject(contracts.CodeMissingLineage, "restored child has no recorded close")
+	}
+	event, err := closed.Next()
+	if err != nil {
+		return nil, lineageError(err)
+	}
+	result := event.GetWorkflowExecutionCompletedEventAttributes().GetResult()
+	if result == nil {
+		return nil, contracts.Reject(contracts.CodeMissingLineage, "restored child has no successful result")
+	}
+	if err := c.checkParentCompletion(ctx, parent, child, result); err != nil {
+		return nil, err
+	}
+	return result, nil
 }
 
 func verifyRestoredDeliveryBundle(ctx context.Context, enrollment contracts.Enrollment, root string, progress contracts.DeliveryProgress) error {

@@ -3,10 +3,13 @@ package control
 import (
 	"context"
 	"errors"
+	"reflect"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/workflows"
+	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/converter"
 	"go.temporal.io/sdk/temporal"
 )
 
@@ -54,16 +57,37 @@ func (c *Controller) DecideDelivery(ctx context.Context, enrollment contracts.En
 		UpdateName: workflows.DeliveryDecisionUpdate, WaitForStage: client.WorkflowUpdateStageCompleted, Args: []any{decision},
 	})
 	if err != nil {
-		return contracts.DeliveryDecision{}, deliveryDecisionError(err)
+		return contracts.DeliveryDecision{}, c.classifyDeliveryUpdateError(ctx, enrollment, a, err)
 	}
 	var accepted contracts.DeliveryDecision
 	if err := handle.Get(ctx, &accepted); err != nil {
-		return contracts.DeliveryDecision{}, deliveryDecisionError(err)
+		return contracts.DeliveryDecision{}, c.classifyDeliveryUpdateError(ctx, enrollment, a, err)
 	}
 	if accepted != decision {
 		return contracts.DeliveryDecision{}, contracts.Reject(contracts.CodeConflict, "decision readback differs from the requested content")
 	}
 	return accepted, nil
+}
+
+func (c *Controller) classifyDeliveryUpdateError(ctx context.Context, r contracts.EnrollmentReceipt, a contracts.Admission, updateErr error) error {
+	var missing *serviceerror.NotFound
+	if a.State != "SUCCEEDED" || a.Delivery == nil || a.Artifact == nil || !errors.As(updateErr, &missing) {
+		return deliveryDecisionError(updateErr)
+	}
+	// Temporal returns NotFound for a new update on a closed workflow as well
+	// as for missing history. Let accepted retries return via the update ID,
+	// and classify the refusal only after checking the exact completed result.
+	parent := contracts.RunRef{WorkflowID: r.WorkflowID, RunID: r.RunID}
+	result, err := c.completedChildResult(ctx, parent, a.Run)
+	if err != nil {
+		return deliveryDecisionError(updateErr)
+	}
+	var completed contracts.DeliveryResult
+	if err := converter.GetDefaultDataConverter().FromPayloads(result, &completed); err != nil || completed.Evidence == nil ||
+		*completed.Evidence != *a.Artifact || !reflect.DeepEqual(completed.Progress, *a.Delivery) {
+		return deliveryDecisionError(updateErr)
+	}
+	return contracts.WithCause(contracts.CodeConflict, contracts.ErrDeliveryHandoffComplete.Error(), contracts.ErrDeliveryHandoffComplete)
 }
 
 func deliveryDecisionError(err error) error {
