@@ -7,17 +7,21 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/candidate"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/control"
 )
 
-func releaseCommand(ctx context.Context, args []string, help io.Writer) (control.ReleaseGeneration, error) {
+func releaseCommand(ctx context.Context, args []string, help io.Writer) (any, error) {
 	var result control.ReleaseGeneration
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" {
-		fmt.Fprintln(help, "Usage: factory release <status|activate|rollback> [options]")
+		fmt.Fprintln(help, "Usage: factory release <status|activate|rollback|verify-merge> [options]")
 		return result, flag.ErrHelp
 	}
 	operation := args[0]
+	if operation == "verify-merge" {
+		return releaseVerifyMerge(ctx, args[1:], help)
+	}
 	flags := flag.NewFlagSet(operation, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	flags.Usage = func() {}
@@ -69,4 +73,29 @@ func releaseCommand(ctx context.Context, args []string, help io.Writer) (control
 		return result, contracts.Reject(contracts.CodeConflict, "installed release changes require the current generation of this installation")
 	}
 	return control.SwitchRelease(ctx, root, change)
+}
+
+func releaseVerifyMerge(ctx context.Context, args []string, help io.Writer) (candidate.ReviewedMergeProof, error) {
+	flags := flag.NewFlagSet("verify-merge", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	var proof candidate.ReviewedMerge
+	flags.StringVar(&proof.Repository, "repository", "", "Absolute path to a trusted checkout with the observed merge object")
+	flags.StringVar(&proof.Bundle, "bundle", "", "Absolute path to the private reviewed candidate bundle")
+	flags.StringVar(&proof.BundleSHA256, "bundle-sha256", "", "Independently reviewed bundle SHA-256")
+	flags.StringVar(&proof.Base, "base", "", "Exact enrolled base commit")
+	flags.StringVar(&proof.Candidate, "candidate", "", "Exact reviewed candidate commit")
+	flags.StringVar(&proof.Merge, "merge", "", "Exact independently observed protected merge commit")
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			flags.SetOutput(help)
+			fmt.Fprintln(help, "Usage: factory release verify-merge [options]")
+			flags.PrintDefaults()
+			return candidate.ReviewedMergeProof{}, err
+		}
+		return candidate.ReviewedMergeProof{}, contracts.Reject(contracts.CodeInvalid, "supply the exact merge verification paths and identities")
+	}
+	if flags.NArg() != 0 {
+		return candidate.ReviewedMergeProof{}, contracts.Reject(contracts.CodeInvalid, "supply the exact merge verification paths and identities")
+	}
+	return candidate.VerifyReviewedMerge(ctx, proof)
 }

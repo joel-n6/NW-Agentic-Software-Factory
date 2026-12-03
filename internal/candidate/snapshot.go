@@ -151,12 +151,16 @@ func storedSnapshot(ctx context.Context, attempt *os.Root, name string, expected
 // Restore into an empty object database. Existing candidate or source objects
 // would hide a missing base, a truncated history or prerequisites.
 func verifySnapshot(ctx context.Context, dir *os.Root, b binding, revision string, read restoredSnapshot) (SnapshotManifest, error) {
-	info, err := dir.Lstat("candidate.bundle")
+	return verifyBundle(ctx, dir, "candidate.bundle", b, revision, read)
+}
+
+func verifyBundle(ctx context.Context, dir *os.Root, name string, b binding, revision string, read restoredSnapshot) (SnapshotManifest, error) {
+	info, err := dir.Lstat(name)
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 ||
 		info.Size() == 0 || info.Size() > maxRepositoryBytes {
 		return SnapshotManifest{}, storageError("snapshot requires a bounded private bundle", err)
 	}
-	file, err := dir.OpenFile("candidate.bundle", os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	file, err := dir.OpenFile(name, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return SnapshotManifest{}, storageError("cannot open candidate bundle", err)
 	}
