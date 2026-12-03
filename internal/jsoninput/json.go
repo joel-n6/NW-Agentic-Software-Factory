@@ -18,6 +18,18 @@ const MaxBytes = 64 * 1024
 
 // Load reads a stable regular file and decodes one unambiguous JSON contract.
 func Load(path string, out any) error {
+	return load(path, "", out)
+}
+
+// LoadPinned verifies the reviewed file bytes before decoding the contract.
+func LoadPinned(path, sha256 string, out any) error {
+	if !contracts.IsDigest(sha256) {
+		return contracts.Reject(contracts.CodeInvalid, "input requires a reviewed SHA-256 digest")
+	}
+	return load(path, sha256, out)
+}
+
+func load(path, sha256 string, out any) error {
 	info, err := os.Lstat(path)
 	if err != nil || !info.Mode().IsRegular() {
 		return contracts.WithCause(contracts.CodeInvalid, "input must be a regular file", err)
@@ -36,6 +48,9 @@ func Load(path string, out any) error {
 	data, err := io.ReadAll(io.LimitReader(f, MaxBytes+1))
 	if err != nil || len(data) > MaxBytes || !utf8.Valid(data) {
 		return contracts.Reject(contracts.CodeInvalid, "input must be readable UTF-8 within 64 KiB")
+	}
+	if sha256 != "" && contracts.SHA256(data) != sha256 {
+		return contracts.Reject(contracts.CodeConflict, "input differs from the reviewed SHA-256 digest")
 	}
 	return Decode(data, out)
 }

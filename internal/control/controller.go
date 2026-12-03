@@ -23,6 +23,7 @@ import (
 	"go.temporal.io/sdk/converter"
 	"go.temporal.io/sdk/log"
 	"go.temporal.io/sdk/temporal"
+	"google.golang.org/grpc"
 )
 
 type Controller struct {
@@ -45,22 +46,16 @@ func OpenInstalled(ctx context.Context, e contracts.Enrollment, installation *In
 	if err := ValidateForInstallation(ctx, e, installation); err != nil {
 		return nil, err
 	}
-	c, err := client.DialContext(ctx, client.Options{HostPort: e.TemporalAddress, Namespace: e.Namespace,
-		Logger: log.NewStructuredLogger(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn})))})
+	c, err := dialTemporal(ctx, e)
 	if err != nil {
-		return nil, contracts.WithCause(contracts.CodeUnknown, "cannot connect to the evaluation Temporal server", err)
+		return nil, err
 	}
-	ns, err := c.WorkflowService().DescribeNamespace(ctx, &workflowservice.DescribeNamespaceRequest{Namespace: e.Namespace})
+	namespace, err := describeNamespace(ctx, c, e.Namespace)
 	if err != nil {
 		c.Close()
-		return nil, contracts.WithCause(contracts.CodeUnknown, "cannot verify Temporal namespace", err)
+		return nil, err
 	}
-	if ns.GetNamespaceInfo().GetId() == "" || ns.GetNamespaceInfo().GetState() != enums.NAMESPACE_STATE_REGISTERED ||
-		ns.GetConfig().GetWorkflowExecutionRetentionTtl().AsDuration() < contracts.MinRetention {
-		c.Close()
-		return nil, contracts.Reject(contracts.CodeInvalid, "registered namespace with at least 72 hours of retention is required")
-	}
-	controller := &Controller{client: c, enrollment: e, namespaceID: ns.NamespaceInfo.Id, installation: installation, now: time.Now}
+	controller := &Controller{client: c, enrollment: e, namespaceID: namespace.id, installation: installation, now: time.Now}
 	if !enroll {
 		if err := controller.requireOwnership(ctx); err != nil {
 			c.Close()
@@ -68,6 +63,68 @@ func OpenInstalled(ctx context.Context, e contracts.Enrollment, installation *In
 		}
 	}
 	return controller, nil
+}
+
+func temporalLoopback(address string) (host, port string, err error) {
+	host, port, err = net.SplitHostPort(address)
+	if err != nil || port == "" || (host != "127.0.0.1" && host != "::1" && host != "localhost") {
+		return "", "", contracts.Reject(contracts.CodeInvalid, "fixture Temporal address must use loopback and an explicit port")
+	}
+	return host, port, nil
+}
+
+func dialTemporal(ctx context.Context, e contracts.Enrollment) (client.Client, error) {
+	host, port, err := temporalLoopback(e.TemporalAddress)
+	if err != nil {
+		return nil, err
+	}
+	destinations := []string{e.TemporalAddress}
+	if host == "localhost" {
+		// Use the two loopback literals without depending on the host's name
+		// configuration. Either address may be the server's only listener.
+		destinations = []string{net.JoinHostPort("127.0.0.1", port), net.JoinHostPort("::1", port)}
+	}
+	dial := grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
+		var failures error
+		dialer := net.Dialer{}
+		for _, destination := range destinations {
+			conn, err := dialer.DialContext(ctx, "tcp", destination)
+			if err == nil {
+				return conn, nil
+			}
+			failures = errors.Join(failures, err)
+		}
+		return nil, failures
+	})
+	// A passthrough target avoids DNS. The dialer uses only the validated
+	// enrollment's local destinations and does not consult proxy settings.
+	c, err := client.DialContext(ctx, client.Options{
+		HostPort: "passthrough:///loopback-temporal", Namespace: e.Namespace,
+		ConnectionOptions: client.ConnectionOptions{DialOptions: []grpc.DialOption{dial}},
+		Logger:            log.NewStructuredLogger(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))),
+	})
+	if err != nil {
+		return nil, contracts.WithCause(contracts.CodeUnknown, "cannot connect to the evaluation Temporal server", err)
+	}
+	return c, nil
+}
+
+type namespaceObservation struct {
+	id        string
+	retention time.Duration
+}
+
+func describeNamespace(ctx context.Context, c client.Client, name string) (namespaceObservation, error) {
+	ns, err := c.WorkflowService().DescribeNamespace(ctx, &workflowservice.DescribeNamespaceRequest{Namespace: name})
+	if err != nil {
+		return namespaceObservation{}, contracts.WithCause(contracts.CodeUnknown, "cannot verify Temporal namespace", err)
+	}
+	info := ns.GetNamespaceInfo()
+	retention := ns.GetConfig().GetWorkflowExecutionRetentionTtl().AsDuration()
+	if info.GetId() == "" || info.GetState() != enums.NAMESPACE_STATE_REGISTERED || retention < contracts.MinRetention {
+		return namespaceObservation{}, contracts.Reject(contracts.CodeInvalid, "registered namespace with at least 72 hours of retention is required")
+	}
+	return namespaceObservation{id: info.GetId(), retention: retention}, nil
 }
 
 func (c *Controller) Close() { c.client.Close() }
@@ -85,9 +142,8 @@ func ValidateForInstallation(ctx context.Context, e contracts.Enrollment, instal
 	if err := e.Validate(e.IssuedAt); err != nil {
 		return err
 	}
-	host, port, err := net.SplitHostPort(e.TemporalAddress)
-	if err != nil || port == "" || (host != "127.0.0.1" && host != "::1" && host != "localhost") {
-		return contracts.Reject(contracts.CodeInvalid, "fixture Temporal address must use loopback and an explicit port")
+	if _, _, err := temporalLoopback(e.TemporalAddress); err != nil {
+		return err
 	}
 	if !filepath.IsAbs(e.RepositoryPath) || !filepath.IsAbs(e.EvidenceRoot) || filepath.Clean(e.EvidenceRoot) == string(filepath.Separator) {
 		return contracts.Reject(contracts.CodeInvalid, "repository and evidence roots must be explicit absolute paths")

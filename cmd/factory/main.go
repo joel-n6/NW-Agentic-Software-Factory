@@ -30,7 +30,7 @@ func main() {
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
-		fmt.Fprintln(stdout, "Usage: factory <install|fixture|context|profile|candidate|delivery|operator|draft-preflight|draft-observe|validate|enroll|submit|status|cancel|reconcile|evidence|restore-check> [options]")
+		fmt.Fprintln(stdout, "Usage: factory <install|fixture|context|profile|candidate|delivery|operator|draft-preflight|draft-observe|draft-reconcile|draft-feedback|doctor|validate|enroll|submit|status|cancel|reconcile|evidence|restore-check> [options]")
 		return 0
 	}
 	ctx, cancel := context.WithTimeout(ctx, commandTimeout)
@@ -71,7 +71,7 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 	if command == "candidate" {
 		return candidateCommand(ctx, args[1:], help)
 	}
-	if command == "draft-observe" || command == "draft-preflight" {
+	if command == "draft-observe" || command == "draft-preflight" || command == "draft-reconcile" {
 		return draftCommand(ctx, command, args[1:], help)
 	}
 	if command == "delivery" {
@@ -87,7 +87,7 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 	var opts fixture.Options
 	var installRoot, installDaemon string
 	var enrollmentFile, receiptFile, manifestFile, checkpointFile, candidateRoot string
-	var contextConfigFile, contextRequestFile string
+	var contextConfigFile, contextRequestFile, draftTargetFile string
 	switch command {
 	case "context":
 		flags.StringVar(&contextConfigFile, "config", "", "Operator-reviewed role, Git pins, source paths, and read grants JSON")
@@ -100,8 +100,13 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 		flags.StringVar(&opts.ObjectFormat, "object-format", "", "Git object format: sha1 or sha256 (default: current checkout or sha256)")
 		flags.StringVar(&opts.ProjectMode, "project-mode", "shared", "Place repositories in a shared project or separate projects")
 		flags.IntVar(&opts.Port, "port", fixture.DefaultPort, "Loopback Temporal port")
-	case "validate", "enroll", "submit", "status", "cancel", "reconcile", "evidence", "restore-check":
-		if command == "restore-check" {
+	case "doctor":
+		flags.StringVar(&enrollmentFile, "enrollment", "", "Path to the enrollment JSON")
+	case "validate", "enroll", "submit", "status", "cancel", "reconcile", "evidence", "restore-check", "draft-feedback":
+		if command == "draft-feedback" {
+			flags.StringVar(&draftTargetFile, "target", "", "Operator-reviewed existing draft and check identity JSON")
+		}
+		if command == "restore-check" || command == "draft-feedback" {
 			flags.StringVar(&checkpointFile, "checkpoint", "", "Saved successful status from an independent recovery record")
 			flags.StringVar(&candidateRoot, "candidate-root", "", "Absolute managed snapshot root for delivery restores")
 		}
@@ -152,6 +157,17 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 		return fixture.Create(ctx, opts)
 	}
 
+	if command == "doctor" {
+		if enrollmentFile == "" {
+			return nil, contracts.Reject(contracts.CodeInvalid, "supply the enrollment path; see factory doctor --help")
+		}
+		enrollment, err := control.LoadEnrollment(enrollmentFile)
+		if err != nil {
+			return nil, err
+		}
+		return control.DoctorInstalled(ctx, enrollment, installation)
+	}
+
 	if enrollmentFile == "" || (command != "validate" && receiptFile == "") || (command != "enroll" && manifestFile == "") {
 		return nil, contracts.Reject(contracts.CodeInvalid, "supply all required file paths; see factory "+command+" --help")
 	}
@@ -176,7 +192,10 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 		if err := enrollment.Validate(now); err != nil {
 			return nil, err
 		}
-	case "restore-check":
+	case "restore-check", "draft-feedback":
+		if command == "draft-feedback" && (!manifest.DeliverCandidate || draftTargetFile == "" || checkpointFile == "") {
+			return nil, contracts.Reject(contracts.CodeInvalid, "draft feedback requires a completed delivery, --target and --checkpoint")
+		}
 		if err := control.ValidateRestoreRoute(enrollment, manifest, candidateRoot); err != nil {
 			return nil, err
 		}
@@ -213,12 +232,16 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 		return controller.Init(ctx, receiptFile)
 	}
 	switch command {
-	case "restore-check":
+	case "restore-check", "draft-feedback":
 		var saved contracts.Admission
 		if err := jsoninput.Load(checkpointFile, &saved); err != nil {
 			return nil, err
 		}
-		return controller.CheckRestore(ctx, receipt, manifest, saved, candidateRoot)
+		confirmed, err := controller.CheckRestore(ctx, receipt, manifest, saved, candidateRoot)
+		if err != nil || command == "restore-check" {
+			return confirmed, err
+		}
+		return draftFeedback(ctx, enrollment, confirmed, draftTargetFile)
 	case "submit":
 		return controller.Submit(ctx, receipt, manifest)
 	case "status":
