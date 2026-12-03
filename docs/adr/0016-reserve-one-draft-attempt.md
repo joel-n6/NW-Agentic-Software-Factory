@@ -1,8 +1,8 @@
 # ADR-0016: Reserve a draft creation attempt in installation state
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-03
-Decision authority: Pending maintainer review
+Decision authority: Joel Nelson, maintainer, accepted the staged draft reservation by merging [PR #90](https://github.com/joel-n6/NW-Agentic-Software-Factory/pull/90) on 2026-12-03.
 
 ## Context
 
@@ -34,22 +34,7 @@ key must use readback of the original intent. GitHub review and merge remain
 under the protected approval process. [Repository ownership](0012-installation-writable-repository-ownership.md)
 · [Operator procedure](../github-draft-observation.md#create-one-draft-from-an-operator-staged-candidate)
 
-The optional branch publisher uses the same journal and lock. It keeps one
-branch reservation and one draft reservation for each numeric repository
-and head name. Both must belong to the same enrollment. A branch upload
-requires its own approval and a Contents-write token. It sends the reviewed
-commit from a freshly restored bare repository with a Git lease requiring
-an absent remote ref. The first branch reservation upgrades the journal to
-schema 2 and retains existing draft entries. A draft-only binary reading
-schema 2 refuses publication and continues to support ordinary local work.
-The single-host limits are 64 branch reservations and 64 draft reservations.
-[Branch publication and recovery](../github-draft-observation.md#publish-the-reviewed-candidate-branch)
-
 ## Alternatives
-
-Reconstructing a commit from individual REST fields would require matching
-its entire original Git serialization to preserve its ID. Transferring the
-Git objects preserves their bytes and works with both supported object formats.
 
 A read for an existing PR helps recover a result when it is visible. An
 empty list can follow a successful request whose effects are still uncertain,
@@ -69,6 +54,7 @@ rollback of both files requires comparison with independently retained
 state. Suspend draft writes after a restore gap until the operator has
 reconciled the target and established journal continuity.
 
+This single-host profile permits up to 64 reserved heads per installation.
 A new installation creates the private journal and witness. Upgrading an
 existing installation keeps ordinary operations available. Publication on
 that installation requires a journal with verified lineage. Earlier
