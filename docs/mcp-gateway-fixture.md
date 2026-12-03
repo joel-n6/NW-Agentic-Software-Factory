@@ -31,14 +31,36 @@ MCP revision `2025-06-18`. [Agentgateway 1.8.0 release](https://github.com/agent
   header and the body for all minted inbound bearers.
 - Replacing the configured grant and restarting the gateway refuses the old
   JWT's calls to a previously discovered tool. A newly enrolled fixture grant
-  still reads the fixed resource. The fixture observes schema drift on fresh
-  discovery. The native identity rule does not pin tool schema bytes.
+  still reads the fixed resource.
 - The exercised stdout log policy removes `error` and `mcp.resource.uri`
   because the default fields can contain a denied resource URI. The check
   retains trusted JWT run and attempt fields and finds no fixture tokens,
   raw resource values or returned content in the log. [MCP authorization](https://agentgateway.dev/docs/standalone/latest/documentation/configuration/security/authorization/mcp-authz/) · [Access log fields](https://agentgateway.dev/docs/standalone/latest/documentation/observability/access-logs/view/)
 
-The pilot covers one fixed resource and the tested policy restart. Runtime
-issuer revocation, enrollment and enforcement of production tool schemas,
-client integration and access to real services remain open. Local shell and
-stdio tools retain their own execution policy. Follow [F23](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/66).
+## Bind the fixed tool to its enrolled input schema
+
+The [reviewed manifest](../deploy/local/fixed-mcp-tool.json) pins the target,
+tool, resource, protocol and input schema. The fixture computes the SHA-256 of
+the schema's compact JSON with sorted keys. A native Agentgateway expression
+rejects discovery when the allowed tool returns a different input schema.
+In the pinned single-target mode, call authorization uses the target and
+tool name. The fixed upstream checks the schema during the call. [Agentgateway target resolution](https://github.com/agentgateway/agentgateway/blob/131238ca603537775c76456586825f280f00a32f/crates/agentgateway/src/mcp/handler.rs#L472) · [Agentgateway invocation](https://github.com/agentgateway/agentgateway/blob/131238ca603537775c76456586825f280f00a32f/crates/agentgateway/src/mcp/session.rs#L660)
+
+For the cooperating fixture, a target-level header modifier replaces any
+caller-supplied schema digest with the reviewed digest. The upstream
+authenticates its dedicated gateway credential and compares that digest to
+its active schema under the same lock that protects the fixed read. This
+closes the gap between discovery and invocation. The test pauses a forwarded
+call before it takes that lock, changes the active schema, and verifies the
+call returns an MCP error without reading the resource. It also refuses a
+subsequent cached call while the schema is changed and permits the fixed read
+after the enrolled schema is restored.
+
+For an upstream that cannot enforce the precondition as part of the
+operation, a separate discovery check leaves a gap between validation and
+dispatch. Enrollment needs an independently verified immutable deployment
+or an upstream that checks the reviewed revision atomically with the
+operation. The loopback result is specific to one cooperating fixed endpoint.
+Runtime issuer revocation, production tool enrollment, harness integration
+and access to real services remain open. Local shell and stdio tools retain
+their own execution policy. Follow [F23](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/66).
