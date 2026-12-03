@@ -50,9 +50,10 @@ func operatorWorkView(t *testing.T, layout string, installed bool) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 80*time.Second)
 	defer cancel()
-	port := freePort(t)
+	ports := chooseTemporalFixturePorts(t)
+	port := ports.grpc
 	address := net.JoinHostPort("127.0.0.1", port)
-	start(t, ctx, repo, filepath.Join(repo, "scripts", "start-temporal.sh"), filepath.Join(work, "temporal"), port)
+	startTemporal(t, ctx, repo, filepath.Join(work, "temporal"), ports)
 	dial(t, ctx, address)
 	command(t, work, "temporal", "--disable-config-env", "--disable-config-file", "--address", address,
 		"operator", "namespace", "update", "--namespace", namespace, "--retention", contracts.MinRetention.String())
