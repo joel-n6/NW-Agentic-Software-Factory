@@ -2,18 +2,49 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"testing"
 
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/candidate"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 )
+
+func TestReviewedMergeReceiptPublicationChecksCancellation(t *testing.T) {
+	for _, interruptedBeforeWrite := range []bool{true, false} {
+		ctx, cancel := context.WithCancel(t.Context())
+		writer := &cancelOnReceiptWrite{cancel: cancel}
+		if interruptedBeforeWrite {
+			cancel()
+		}
+		encoder := json.NewEncoder(writer)
+		err := writeReviewedMergeProof(ctx, encoder, candidate.ReviewedMergeProof{SchemaVersion: contracts.Version})
+		failure, ok := err.(*contracts.Error)
+		if !ok || failure.Code != contracts.CodeCanceled || writer.wrote == interruptedBeforeWrite {
+			t.Fatalf("receipt publication ignored cancellation or wrote after a prior cancellation: %v", err)
+		}
+		cancel()
+	}
+}
+
+type cancelOnReceiptWrite struct {
+	cancel context.CancelFunc
+	wrote  bool
+}
+
+func (w *cancelOnReceiptWrite) Write(data []byte) (int, error) {
+	w.wrote = true
+	w.cancel()
+	return len(data), nil
+}
 
 func TestReleaseCommandRequiresExactOperationArguments(t *testing.T) {
 	root := t.TempDir()
 	pin := contracts.SHA256([]byte("generation"))
 	for _, args := range [][]string{
 		{"release", "install", "--root", root},
+		{"release", "verify-merge", "--repository", root, "--bundle", "/bundle", "--merge", "main"},
 		{"release", "status", "--root", root, "--expect-generation", pin},
 		{"release", "activate", "--root", root, "--expect-generation", pin, "--factory", "/factory", "--factoryd", "/factoryd"},
 		{"release", "activate", "--root", root, "--expect-generation", pin, "--to-generation", pin},

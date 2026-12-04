@@ -166,6 +166,26 @@ func (r Runner) ExpectedNativeProfileSHA256() string {
 	return nativeProfileFor(r.SyntheticGateway, r.ReviewedGateway, r.PublicTaskGateway, r.FundedPublicTaskGateway, r.PublicTaskModel)
 }
 
+// ExpectedNativeRecipeSHA256 identifies the embedded native recipe without inspecting the guest.
+func (r Runner) ExpectedNativeRecipeSHA256() string {
+	return contracts.SHA256([]byte(nativeWorkerRecipe(r.SyntheticGateway, r.ReviewedGateway, r.PublicTaskGateway,
+		r.FundedPublicTaskGateway, r.PublicTaskModel)))
+}
+
+func nativeWorkerRecipe(synthetic, reviewed, publicTask, funded bool, model string) string {
+	script, responder := nativeRecipe, nativeResponder
+	if publicTask || funded {
+		script, responder = publicTaskNativeRecipes(model)
+	}
+	recipe := "native_gateway=" + strconv.FormatBool(synthetic || reviewed || publicTask || funded) + "\n" +
+		"native_reviewed_gateway=" + strconv.FormatBool(reviewed || publicTask || funded) + "\n" +
+		"native_responder=$(cat <<'FACTORY_OFFLINE_PY'\n" + responder + "FACTORY_OFFLINE_PY\n)\n" + script + "\n" + guestRecipe
+	if funded {
+		return "# funded-public-task-host-gateway-v1\n" + recipe
+	}
+	return recipe
+}
+
 func (r Runner) transport() (transport, error) {
 	if err := r.validateClaudeProfile(); err != nil {
 		return transport{}, err
@@ -229,16 +249,7 @@ func (r Runner) transport() (transport, error) {
 		if r.NativeProfileSHA256 != nativeProfileFor(syntheticGateway, reviewedGateway, publicTaskGateway, fundedPublicTaskGateway, r.PublicTaskModel) {
 			return transport{}, contracts.Reject(contracts.CodeInvalid, "native smoke profile digest does not match this worker")
 		}
-		script, responder := nativeRecipe, nativeResponder
-		if publicTaskGateway || fundedPublicTaskGateway {
-			script, responder = publicTaskNativeRecipes(r.PublicTaskModel)
-		}
-		recipe = "native_gateway=" + strconv.FormatBool(syntheticGateway || reviewedGateway || publicTaskGateway || fundedPublicTaskGateway) + "\n" +
-			"native_reviewed_gateway=" + strconv.FormatBool(reviewedGateway || publicTaskGateway || fundedPublicTaskGateway) + "\n" +
-			"native_responder=$(cat <<'FACTORY_OFFLINE_PY'\n" + responder + "FACTORY_OFFLINE_PY\n)\n" + script + "\n" + recipe
-		if fundedPublicTaskGateway {
-			recipe = "# funded-public-task-host-gateway-v1\n" + recipe
-		}
+		recipe = nativeWorkerRecipe(syntheticGateway, reviewedGateway, publicTaskGateway, fundedPublicTaskGateway, r.PublicTaskModel)
 	} else if r.PythonCheck != nil {
 		var err error
 		recipe, err = renderPythonCheck(r.PythonCheck, recipe)

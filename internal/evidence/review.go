@@ -31,7 +31,7 @@ func (s Store) RecordReview(ctx context.Context, a contracts.Admission, uid uint
 	if err != nil {
 		return err
 	}
-	return s.publish(ctx, scope, name, append(body, '\n'))
+	return s.publish(ctx, scope, name, append(body, '\n'), maxArtifactSize)
 }
 
 // VerifyReview checks that the historical decision has its exact retained
@@ -49,7 +49,7 @@ func (s Store) VerifyReview(ctx context.Context, a contracts.Admission, decision
 		return contracts.WithCause(contracts.CodeEvidenceLost, "open retained review findings", err)
 	}
 	defer dir.Close()
-	raw, err := readFile(dir)
+	raw, err := readFile(dir, maxArtifactSize)
 	var record reviewRecord
 	if err != nil || jsoninput.Decode(raw, &record) != nil || record.Review.Validate() != nil ||
 		record.SchemaVersion != contracts.Version || record.Scope != a.Scope || record.EpochID != a.EpochID ||

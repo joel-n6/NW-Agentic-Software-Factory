@@ -131,25 +131,58 @@ before passing checks.
 review_dir="$(mktemp -d)"
 factory operator review-summary --socket "$operator_socket" --manifest "$manifest" \
   --run-id "$run_id" > "$review_dir/report.json"
-jq '{decision, attempt, base_revision, candidate_revision, checks, diff}' "$review_dir/report.json"
+jq '{decision, attempt, stage, recorded_state, base_revision, candidate_revision, checks, diff}' "$review_dir/report.json"
 ```
 
 The default report omits source text and private paths. To inspect the actual
 change, add `--include-source` and read `.unified_diff` in the private output.
-The daemon checks the open review window and retained Git objects. For a
+The report separates the recorded Git review and current Git source access
+from the owner decision.
+A Git check is pending while its snapshot is being verified and has not run
+if an earlier stage has blocked the attempt. When the manifest requires
+clarification, the report lists the reply result for that candidate and attempt.
+A recorded Git review can still show a pass after the owner window closes.
+Source access follows the current review window or verified retained handoff.
+If `.unified_diff_escaped` is true, the display spells Unicode format and
+default-ignorable marks, non-tab and non-newline controls, and Unicode line
+and paragraph separators as `\u{XXXX}`. It doubles literal backslashes.
+The display omits the scratch diff's Git blob IDs.
+Use the verified Git bundle for patch application. Candidate bytes and their
+evidence digests remain exact.
+While local handoff is running, the report shows the recorded owner approval
+without marking the handoff complete.
+An interrupted handoff keeps the exact decision evidence. An unknown or
+cancelling handoff reports `owner_approved_handoff_unconfirmed` without
+offering a retained diff or handoff evidence digest.
+The daemon checks the open review window and retained Git objects. The report
+offers owner review when the exact applied candidate and retained passing
+verifier receipt are available. A missing receipt keeps the historical pass
+and verified diff visible while the next decision remains on hold. When
+clarification is required, the report also checks the saved accepted replies.
+These checks describe the evidence available when the report was read. For a
 completed handoff it checks the recorded decision, evidence and bundle again.
 A missing bundle leaves the historical handoff recorded and makes the current
-diff unavailable. A rejected verification gets a failed result when the
-factory can prove the check ran. Missing proof is reported as unconfirmed.
+diff unavailable. A pending draft repair can show a verified successor diff
+while the original handoff or owner correction is unavailable. The report holds
+the owner review invitation until it can verify both. A rejected verification
+gets a failed result when the factory can prove the check ran on the exact
+recorded commit, even if the checkout moved. A verified pre-dispatch fence
+shows that the check did not run. The report confirms a verifier stop when
+the retained receipt proves launch and stop. Missing proof is reported as
+unconfirmed.
+A recorded build rejection appears with its evidence digest even when the
+attempt never produced a candidate.
 Per-test results are available only from runners that recorded them.
 
 For a factory-generated draft, the PR body links the exact Git comparison and
 names the required check in the pull request's **Checks** tab. GitHub Actions
 can attach that check to the generated merge commit. The factory repository's
-Go workflow also summarizes the two integration commands in GitHub Actions.
+Go workflow also summarizes the integration commands in GitHub Actions.
 It lists failures, missing results and explicit skips before passing counts,
 identifies the candidate and tested checkout, and links the job log for test
-output and skip reasons.
+output and skip reasons. The summary flags retained output that reaches its
+size limit or cannot be saved. Each invocation uses a fresh private evidence
+directory. The test command keeps its own exit status.
 The report and links do not grant approval.
 
 ## Review a delivery candidate
@@ -165,8 +198,10 @@ factory operator review-source --socket "$operator_socket" --manifest "$manifest
   --run-id "$run_id" --evidence-sha256 "$evidence" > "$review_dir/source.json"
 jq -j '.before' "$review_dir/source.json" > "$review_dir/before"
 jq -j '.after'  "$review_dir/source.json" > "$review_dir/after"
-diff -u "$review_dir/before" "$review_dir/after"
 ```
+
+The extracted files preserve the raw bytes for independent verification. Use
+`review-summary --include-source` to display the change for a reviewer.
 
 The daemon restores the retained Git bundle into a fresh object database and reads the file from the base and candidate commits. Before returning either file, it checks that the same evidence is still pending and the review window is open. The result includes both file contents, their hashes, and the original review input identifying the candidate, verification and bundle. Give an independent reviewer the private result and retain control of the owner socket. A stale digest, a closed review window or a damaged bundle returns an error. You can also [inspect the Git objects independently](delivery-fixture.md#inspect-the-candidate-and-decide).
 
@@ -234,3 +269,53 @@ scope or test. A changed task requires its own reviewed admission. The evidence
 store retains the notes with the UID obtained from the kernel. Temporal and
 the handoff record retain the typed receipt and digests. The worker receives
 neither the notes nor their digests.
+
+## Repair a published draft
+
+Use this command when a first-build handoff from the installed public-file fixture has an open draft and the owner has identified a correction within the original task. Its two-build allowance covers the entire task, including any repair done before handoff. The fixed clamp and single-dispatch funded profiles have separate authorizations and cannot use this command.
+
+Inspect the [draft feedback](github-draft-observation.md#inspect-check-feedback-after-a-verified-handoff). For a code check, inspect the failed assertion and affected file from the dedicated CI App. A check on GitHub’s generated test merge must use a commit whose first parent is the enrolled base and whose second parent is the exact draft head. For a review, use `draft-feedback --reviews` and copy the selected change request’s `body_sha256` as `review_body_sha256` in the owner correction. Read that version of the review and write the correction in your own words. The builder receives that instruction and the reviewed file. External review text and job logs stay out of its prompt.
+
+For CI-driven repair, the **original draft publication approval** must include a `repair_code_check` object like the example below. Supply the trusted CI App's numeric ID, the check it produces and the exact assertion title it uses in failure annotations. The controller requires a current failed check and exactly one matching failure annotation on the enrolled file. It rereads both before admitting the repair. The disposable GitHub Actions job only signals that publication triggered a workflow. A draft whose approval omitted the CI pin can still qualify through an exact review requesting changes.
+
+```json
+{
+  "repair_code_check": {
+    "app_id": "123456",
+    "name": "Minutes behavior",
+    "annotation_title": "Rounds partial hours up"
+  }
+}
+```
+
+Save these fields in a private JSON file. Copy the handoff digest from the original successful child's `artifact.sha256`. Use the numeric database ID of the failed check run or submitted review for `feedback_id`. All three GitHub identifiers are decimal strings. Choose `check_failure` or `changes_requested` for `feedback_kind`. The correction can use up to 4,096 UTF-8 bytes. The complete prompt, including the enrolled instructions and prior file, must fit the pinned guest's 15,000-byte limit. An oversized correction is refused before reservation so the owner can shorten it and retry.
+
+```json
+{
+  "schema_version": 1,
+  "handoff_evidence_sha256": "<original handoff digest>",
+  "pull_request_id": "12345",
+  "pull_request_number": "7",
+  "feedback_kind": "changes_requested",
+  "feedback_id": "67890",
+  "review_body_sha256": "<selected change request body_sha256>",
+  "correction": "Round partial hours up using integer arithmetic so the result stays exact for large inputs."
+}
+```
+
+```sh
+factory operator repair-draft --socket "$operator_socket" \
+  --manifest "$manifest" --run-id "$original_run_id" \
+  --publication-intent "$original_draft_intent" \
+  --publication-approval "$original_draft_approval" \
+  --publication-approval-sha256 "$original_draft_approval_sha256" \
+  --repair "$correction_file" > "$repair_status"
+```
+
+Keep the exact intent, approval and independently recorded checksum from the original draft creation. The repair command accepts the publication command's 64 KiB limit per file and verifies the original bytes. The controller verifies the original handoff and publication reservation. It checks that the combined task, prior file and correction fit the guest and leave room for the pinned harness context in the gateway request. If the input exceeds that budget, the controller reports the available room before recording a decision. It reads the selected feedback twice and checks the open draft and both refs after each read. It reconfirms the repository identity before the final draft and ref checks. Observed changes, dismissed reviews and uncertain readback stop the request. GitHub serves these observations through separate endpoints, so they provide evidence from the read window. If the draft changes later, stop the affected work and review the new state. A reserved correction survives a lost reply. Retry with identical files to recover the same child. A competing correction cannot consume a second slot.
+
+If GitHub limits the anonymous feedback reads, the operator command reports its retry time when available. That result occurs before the factory records the correction. Wait until the reported time and resubmit the same files while the enrollment, draft and feedback are still current. The factory rereads the original evidence and current GitHub state.
+
+The authority to start the repair lasts up to five minutes and ends sooner if the enrollment expires. If the daemon stops after saving the owner record but before Temporal accepts it, an identical retry can finish admission inside that window. A reserved repair that reaches its start gate after expiry reports a failure with no delivery activity dispatched. An unconfirmed outcome still requires reconciliation. After expiry, inspect the original enrollment and its durable evidence before further action. Preserve the record during reconciliation. Retrying the same files cannot extend the recorded deadline.
+
+Use the returned `run.run_id` with the original manifest to [prepare a fresh builder attempt](delivery-fixture.md) and approve its grant. Inspect the new verification evidence and use `operator review-source` to review the change from the enrolled base. The review identifies the prior draft as `parent_revision`. Complete the new owner decision before handing off the corrected bundle. The original run ID still retrieves the first handoff. To publish the successor, choose a fresh candidate branch and put the verified `parent_revision` in `repair_parent_sha` in both new intents. Obtain a separate approval for each GitHub write.

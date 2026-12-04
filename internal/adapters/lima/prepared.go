@@ -39,6 +39,12 @@ func SupportsPreparedFixture(subject string, revision int) bool {
 	return ok && pin.profileRevision == revision
 }
 
+// SupportsPreparedSubject checks the Git subject pin without opening its bundle.
+func SupportsPreparedSubject(subject string) bool {
+	_, ok := preparedFixtures[subject]
+	return ok
+}
+
 // PreparedModelMatches binds a compiler config revision to the observed route.
 func PreparedModelMatches(config, model string) bool {
 	return (model == contracts.CodexSmokeModel && config == fixtureConfig) ||

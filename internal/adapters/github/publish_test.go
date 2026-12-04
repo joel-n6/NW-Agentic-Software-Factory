@@ -32,11 +32,21 @@ func TestCreateDraftSingleDispatchAndReadback(t *testing.T) {
 		conflictReservation         bool
 		extraInstallationGrant      bool
 		wantError                   bool
+		unavailableReadback         bool
+		createdReply                string
+		wantResponseHint            bool
 	}{
-		{name: "exact draft", status: "attempted", state: "draft_observed", mint: 1, reserve: 1, post: 1, revoke: 1},
+		{name: "exact draft", status: "attempted", state: "draft_observed", mint: 1, reserve: 1, post: 1, revoke: 1, wantResponseHint: true},
+		{name: "retained response IDs allow later exact readback", status: "attempted", state: "unconfirmed", mint: 1, reserve: 1,
+			post: 1, revoke: 1, unavailableReadback: true, wantResponseHint: true},
+		{name: "creation response missing ID is only discovered publicly", status: "attempted", state: "draft_observed", mint: 1,
+			reserve: 1, post: 1, revoke: 1, createdReply: `{"number":3}`},
+		{name: "malformed creation ID is only discovered publicly", status: "attempted", state: "draft_observed", mint: 1,
+			reserve: 1, post: 1, revoke: 1, createdReply: `{"id":"9007199254740999","number":3}`},
 		{name: "lost response discovers existing draft", status: "attempted", state: "draft_observed", mint: 1, reserve: 1, post: 1, revoke: 1, loseResponse: true},
 		{name: "unknown response never repeats POST", status: "attempted", state: "unconfirmed", mint: 1, reserve: 1, post: 1, revoke: 1, rejectResponse: true},
-		{name: "observed draft with unconfirmed token cleanup", status: "attempted", state: "unconfirmed", mint: 1, reserve: 1, post: 1, revoke: 1, revokeRefused: true},
+		{name: "observed draft with unconfirmed token cleanup", status: "attempted", state: "unconfirmed", mint: 1, reserve: 1, post: 1, revoke: 1,
+			revokeRefused: true, wantResponseHint: true},
 		{name: "wrong bot prevents mint", status: "not_attempted", state: "blocked", badBotID: true},
 		{name: "expanded publisher permissions prevent mint", status: "not_attempted", state: "blocked", extraInstallationGrant: true},
 		{name: "changed head after mint", status: "not_attempted", state: "blocked", mint: 1, revoke: 1, movedRef: true, wantError: true},
@@ -68,7 +78,7 @@ func TestCreateDraftSingleDispatchAndReadback(t *testing.T) {
 				"[Compare the reviewed base and candidate](%s/compare/%s...%s). Candidate commit `%s`.\n\n"+
 				"<!-- factory-draft-intent: %s -->\n", repoURL, target.BaseSHA, target.HeadSHA, target.HeadSHA, intent.Marker)
 			wire = strings.TrimSuffix(wire, "}") + fmt.Sprintf(`,"user":{"id":%d,"type":"Bot"},"body":%q}`, intent.AppBotID, body)
-			var mints, reservations, posts, revocations atomic.Int32
+			var mints, reservations, posts, revocations, draftReads atomic.Int32
 			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.TLS == nil || r.Header.Get("X-GitHub-Api-Version") != apiVersion || r.Header.Get("Cookie") != "" {
 					t.Error("unexpected API transport")
@@ -139,9 +149,13 @@ func TestCreateDraftSingleDispatchAndReadback(t *testing.T) {
 					if tc.loseResponse {
 						panic(http.ErrAbortHandler)
 					}
-					if tc.rejectResponse {
+					switch {
+					case tc.rejectResponse:
 						send(http.StatusServiceUnavailable, map[string]string{"message": appReplySecret})
-					} else {
+					case tc.createdReply != "":
+						w.WriteHeader(http.StatusCreated)
+						fmt.Fprint(w, tc.createdReply)
+					default:
 						send(http.StatusCreated, ids)
 					}
 				case r.Method == http.MethodGet && r.URL.Path == root+"/pulls":
@@ -158,6 +172,10 @@ func TestCreateDraftSingleDispatchAndReadback(t *testing.T) {
 					requireAuth("")
 					if revocations.Load() != 1 {
 						t.Error("public draft was read before token cleanup")
+					}
+					if draftReads.Add(1) == 1 && tc.unavailableReadback {
+						send(http.StatusNotFound, nil)
+						return
 					}
 					fmt.Fprint(w, wire)
 				case r.Method == http.MethodGet && r.URL.Path == root+"/git/ref/heads/"+target.HeadBranch && mints.Load() > 0 && tc.movedRef:
@@ -209,6 +227,26 @@ func TestCreateDraftSingleDispatchAndReadback(t *testing.T) {
 			if (err != nil) != tc.wantError || got.DispatchStatus != tc.status || got.State != tc.state {
 				t.Errorf("unexpected result: %+v, %v", got, err)
 			}
+			wantIDs := DraftIDs{ID: draftID, Number: 3}
+			if tc.wantResponseHint {
+				if got.ResponseDraft == nil || *got.ResponseDraft != wantIDs {
+					t.Fatalf("wrong creation response hint: %+v", got.ResponseDraft)
+				}
+			} else if got.ResponseDraft != nil {
+				t.Fatalf("unexpected creation response hint: %+v", got.ResponseDraft)
+			}
+			if tc.unavailableReadback {
+				if got.Reconciliation == nil || got.Reconciliation.State != "unconfirmed" ||
+					got.Reconciliation.Reason != "draft_resource_unavailable" || got.Reconciliation.ObservedDraft != nil {
+					t.Fatalf("creation response was confused with public observation: %+v", got.Reconciliation)
+				}
+				recovered, err := reconcileDraft(t.Context(), enrollment, intent, *got.ResponseDraft, client, server.URL,
+					func() time.Time { return observedTime })
+				if err != nil || recovered.State != "draft_observed" || recovered.IntentBindingSHA256 != got.Reconciliation.IntentBindingSHA256 ||
+					recovered.ObservedDraft == nil || *recovered.ObservedDraft != wantIDs || recovered.APIRequests != 5 {
+					t.Fatalf("exact readback did not recover the original draft: %+v, %v", recovered, err)
+				}
+			}
 			if mints.Load() != tc.mint || reservations.Load() != tc.reserve || posts.Load() != tc.post || revocations.Load() != tc.revoke {
 				t.Errorf("unexpected mint/reserve/post/revoke counts: %d/%d/%d/%d", mints.Load(), reservations.Load(), posts.Load(), revocations.Load())
 			}
@@ -216,12 +254,24 @@ func TestCreateDraftSingleDispatchAndReadback(t *testing.T) {
 				t.Error("an attempted draft had no independent public readback")
 			}
 			if tc.state == "draft_observed" && (got.Reconciliation == nil || got.Reconciliation.ObservedDraft == nil ||
-				*got.Reconciliation.ObservedDraft != (DraftIDs{ID: draftID, Number: 3})) {
+				*got.Reconciliation.ObservedDraft != wantIDs) {
 				t.Errorf("wrong exact observed draft IDs: %+v", got.Reconciliation)
 			}
 			encoded, encodeErr := json.Marshal(got)
 			if encodeErr != nil {
 				t.Fatal(encodeErr)
+			}
+			var response struct {
+				Response map[string]string `json:"response_draft"`
+			}
+			if err := json.Unmarshal(encoded, &response); err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantResponseHint && (response.Response["id"] != fmt.Sprint(draftID) || response.Response["number"] != "3") {
+				t.Errorf("creation response hint did not round-trip as decimal strings: %+v", response.Response)
+			}
+			if !tc.wantResponseHint && strings.Contains(string(encoded), `"response_draft"`) {
+				t.Error("absent creation response hint changed the JSON receipt")
 			}
 			for _, forbidden := range []string{credential, testAppToken, appReplySecret, intent.Marker} {
 				if strings.Contains(string(encoded), forbidden) || strings.Contains(fmt.Sprint(err), forbidden) {

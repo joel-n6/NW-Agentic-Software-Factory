@@ -17,6 +17,7 @@ import (
 )
 
 func TestOperatorReviewSummaryReadsMatchingOwnerEvidence(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
 	manifest, admission, source := reviewSummaryFixture(t)
 	dir, err := os.MkdirTemp("", "review-view-")
 	if err != nil {
@@ -37,9 +38,12 @@ func TestOperatorReviewSummaryReadsMatchingOwnerEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	var expired atomic.Bool
+	var stateChanged atomic.Bool
+	var differentSourceState atomic.Bool
 	var completed atomic.Bool
 	var rejected atomic.Bool
 	var verifiedRejection atomic.Bool
+	var fenceVerified atomic.Bool
 	retained := reviewSummaryCompletedAdmission(t, admission, source)
 	rejection := admission
 	rejectedProgress := *admission.Delivery
@@ -51,6 +55,18 @@ func TestOperatorReviewSummaryReadsMatchingOwnerEvidence(t *testing.T) {
 	retainedRejection.CallSHA256, _ = contracts.Digest(rejectedProgress.Call)
 	rejectedProgress.Receipt = &retainedRejection
 	rejection.Delivery = &rejectedProgress
+	stopped := rejection
+	stoppedProgress, stoppedReceipt := rejectedProgress, retainedRejection
+	stopped.State, stoppedProgress.State = "STOPPED", "STOPPED"
+	stoppedReceipt.Outcome = contracts.DeliveryStopped
+	stoppedProgress.Receipt, stopped.Delivery = &stoppedReceipt, &stoppedProgress
+	var cancelled atomic.Bool
+	rejectedAdmission := func() contracts.Admission {
+		if cancelled.Load() {
+			return stopped
+		}
+		return rejection
+	}
 	var sourceReads atomic.Int32
 	server, err := operator.BindWithViews(t.Context(), socket,
 		func(_ context.Context, _ uint32, request operator.Request) (contracts.Admission, error) {
@@ -58,19 +74,26 @@ func TestOperatorReviewSummaryReadsMatchingOwnerEvidence(t *testing.T) {
 				t.Errorf("unexpected operation or scope: %s %s", request.Operation, request.RunID)
 				return contracts.Admission{}, contracts.Reject(contracts.CodeConflict, "unexpected operation")
 			}
-			if request.Operation == operator.FailedVerification && rejected.Load() &&
+			if request.Operation == operator.ExecutedVerification && rejected.Load() &&
 				request.EvidenceSHA256 == retainedRejection.EvidenceSHA256 {
 				if verifiedRejection.Load() {
-					return rejection, nil
+					return rejectedAdmission(), nil
 				}
 				return contracts.Admission{}, contracts.Reject(contracts.CodeEvidenceLost, "no retained verifier receipt")
+			}
+			if request.Operation == operator.UnstartedVerification && rejected.Load() &&
+				request.EvidenceSHA256 == retainedRejection.EvidenceSHA256 {
+				if fenceVerified.Load() {
+					return rejectedAdmission(), nil
+				}
+				return contracts.Admission{}, contracts.Reject(contracts.CodeEvidenceLost, "no retained verifier fence")
 			}
 			if request.Operation != operator.Status {
 				t.Errorf("unexpected operation: %s", request.Operation)
 				return contracts.Admission{}, contracts.Reject(contracts.CodeConflict, "unexpected operation")
 			}
 			if rejected.Load() {
-				return rejection, nil
+				return rejectedAdmission(), nil
 			}
 			if completed.Load() {
 				return retained, nil
@@ -81,6 +104,17 @@ func TestOperatorReviewSummaryReadsMatchingOwnerEvidence(t *testing.T) {
 			if expired.Load() || request.RetainedHandoff != completed.Load() || request.EvidenceSHA256 != source.EvidenceSHA256 ||
 				request.RunID != source.Run.RunID || request.Manifest.Scope != manifest.Scope {
 				return contracts.OperatorReviewSource{}, contracts.Reject(contracts.CodeConflict, "review input changed")
+			}
+			if request.Operation == operator.ReviewSummarySource {
+				result := source
+				ready := true
+				result.VerifierEvidenceReady = &ready
+				result.ReviewStateChanged = stateChanged.Load()
+				result.CurrentReviewState = admission.State
+				if differentSourceState.Load() {
+					result.CurrentReviewState = "WAITING_CLARIFICATION"
+				}
+				return result, nil
 			}
 			return source, nil
 		}})
@@ -129,6 +163,23 @@ func TestOperatorReviewSummaryReadsMatchingOwnerEvidence(t *testing.T) {
 		strings.Contains(stdout.String(), source.Review.Bundle.RelativePath) {
 		t.Fatalf("private summary did not return only the matching diff: %+v %v", got, err)
 	}
+	for _, betweenCalls := range []bool{false, true} {
+		stateChanged.Store(!betweenCalls)
+		differentSourceState.Store(betweenCalls)
+		stdout.Reset()
+		stderr.Reset()
+		if code := run(t.Context(), args, &stdout, &stderr); code != 0 {
+			t.Fatalf("changed review state hid its verified diff: %d, %s", code, &stderr)
+		}
+		got = taskReviewSummary{}
+		if err := json.Unmarshal(stdout.Bytes(), &got); err != nil || got.Decision != "hold" ||
+			got.UnifiedDiff == "" || checkInReview(got, ownerDecisionCheck).Status != "unconfirmed" ||
+			!strings.Contains(checkInReview(got, ownerDecisionCheck).Detail, "state changed") {
+			t.Fatalf("racing owner state retained an outdated decision: %+v %v", got, err)
+		}
+	}
+	stateChanged.Store(false)
+	differentSourceState.Store(false)
 	expired.Store(true)
 	stdout.Reset()
 	stderr.Reset()
@@ -137,12 +188,17 @@ func TestOperatorReviewSummaryReadsMatchingOwnerEvidence(t *testing.T) {
 	}
 	got = taskReviewSummary{}
 	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil || got.Decision != "hold" ||
-		got.Diff.Access != "unavailable" || got.Checks[0].Status != "unconfirmed" {
+		got.Diff.Access != "unavailable" || got.Checks[0].Name != gitReviewSourceCheck || got.Checks[0].Status != "unconfirmed" ||
+		got.Checks[0].EvidenceSHA256 != source.Review.Bundle.SHA256 ||
+		got.Checks[1].Name != ownerDecisionCheck || got.Checks[1].Status != "pending" {
 		t.Fatalf("expired owner window was presented as ready: %+v %v", got, err)
+	}
+	if recorded := checkInReview(got, gitReviewCheck); recorded.Status != "passed" || recorded.EvidenceSHA256 != source.EvidenceSHA256 {
+		t.Fatalf("the missing live source obscured the recorded Git result: %+v", got)
 	}
 	stdout.Reset()
 	stderr.Reset()
-	if code := run(t.Context(), args, &stdout, &stderr); code != 1 || stdout.Len() != 0 || sourceReads.Load() != 4 {
+	if code := run(t.Context(), args, &stdout, &stderr); code != 1 || stdout.Len() != 0 || sourceReads.Load() != 6 {
 		t.Fatalf("stale review returned a diff: %d, %s", code, &stdout)
 	}
 
@@ -171,8 +227,13 @@ func TestOperatorReviewSummaryReadsMatchingOwnerEvidence(t *testing.T) {
 	}
 
 	rejected.Store(true)
-	for _, status := range []string{"unconfirmed", "failed"} {
-		verifiedRejection.Store(status == "failed")
+	for _, test := range []struct {
+		status    string
+		cancelled bool
+	}{{"unconfirmed", false}, {"failed", false}, {"not_run", false}, {"unconfirmed", true}, {"not_run", true}, {"stopped", true}} {
+		cancelled.Store(test.cancelled)
+		verifiedRejection.Store(test.status == "failed" || test.status == "stopped")
+		fenceVerified.Store(test.status == "not_run")
 		stdout.Reset()
 		stderr.Reset()
 		if code := run(t.Context(), base, &stdout, &stderr); code != 0 {
@@ -181,7 +242,7 @@ func TestOperatorReviewSummaryReadsMatchingOwnerEvidence(t *testing.T) {
 		got = taskReviewSummary{}
 		if err := json.Unmarshal(stdout.Bytes(), &got); err != nil || got.Decision != "hold" ||
 			got.Diff.Access != "unavailable" || got.Checks[0].Name != "Isolated behavioral verifier" ||
-			got.Checks[0].Status != status || got.Checks[0].EvidenceSHA256 != retainedRejection.EvidenceSHA256 {
+			got.Checks[0].Status != test.status || got.Checks[0].EvidenceSHA256 != retainedRejection.EvidenceSHA256 {
 			t.Fatalf("rejected verification did not distinguish proven and unavailable evidence: %+v %v", got, err)
 		}
 	}

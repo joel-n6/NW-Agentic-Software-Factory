@@ -1,5 +1,6 @@
 """Run the opt-in, synthetic native worker to host gateway integration check."""
 
+import argparse
 from contextlib import ExitStack, contextmanager, suppress
 import base64
 from datetime import datetime, timezone
@@ -264,6 +265,13 @@ def review_pending(socket_path, launch, route_hash, state, finished):
             require(native_fixture["accepted"](check, state["revision"], prompt))
             if state["text_only"]:
                 state["projection"] = text_only_request(body, state["output_tokens"], prompt if state["reviewed_provider"] else None, model)
+            if state["measure_repair_budget"]:
+                text_bytes = sum(len(part["text"].encode("utf-8")) for item in native["input"]
+                                 if item["type"] == "message" for part in item["content"])
+                context_bytes = text_bytes - len(prompt.encode("utf-8"))
+                envelope_bytes = len(body) - len(canonical_body(prompt))
+                require(0 < context_bytes <= 5 * 1024 and 0 < envelope_bytes <= 36 * 1024)
+                state["draft_repair_gateway_context"] = {"decoded_text_bytes": context_bytes, "json_bytes": envelope_bytes}
             state["reviewed"] = body
             state["review_request"] = request
             if prior := state.get("foreign_review"):
@@ -452,6 +460,9 @@ def check_pre_run_quote(delivery, directory, work, pool_dir, state, progress, pr
         sealed.chmod(0o400)
         quote["reviewed_files"][key] = str(sealed.resolve())
     terms = save(directory / "pre-run-spend.json", quote)
+    foreign_terms = save(directory / "pre-run-foreign-spend.json", {
+        **quote, "worker": {**quote["worker"], "request_sha256": hashlib.sha256(b"foreign request").hexdigest()},
+    })
     flags = ("delivery", "pre-run", "--enrollment", delivery.enrollment, "--delivery-config", delivery.config,
              "--manifest", delivery.manifest, "--socket", delivery.socket, "--run-id", delivery.admitted["run"]["run_id"])
     proposal = ("--prepared-attempt", preview)
@@ -461,16 +472,102 @@ def check_pre_run_quote(delivery, directory, work, pool_dir, state, progress, pr
     observed = json.loads(run(delivery.bin, *flags, *proposal, *budget))
     require(observed["scope"] == delivery.admitted["scope"] and observed["run"] == delivery.admitted["run"]
             and observed["base_revision"] == delivery.base and observed["state"] == "WAITING_PLAN"
-            and observed["stage"] == "build" and observed["next_human_decision"] == "review_exact_launch_grant")
+            and observed["stage"] == "build" and observed["next_human_decision"] == "review_saved_launch_request")
     require(observed["builder"]["source"] == "prepared_request" and observed["builder"]["harness"] == "codex"
             and observed["builder"]["model"] == quote["terms"]["model"]
-            and observed["builder"]["request_sha256"] == enrollment["worker"]["request_sha256"])
+            and observed["builder"]["request_sha256"] == enrollment["worker"]["request_sha256"]
+            and observed["builder"]["request_evidence"] == "matches_admitted_stage"
+            and observed["dispatch_readiness"] == "not_inspected")
     cost = observed["spend"]
     require(cost["state"] == "preview_only_quote" and cost["one_call_ceiling_micro_usd"] == 3
             and cost["available_balance"] == "not_inspected" and cost["dispatch_authorization"] == "not_inspected")
     require(observed["required_local_checks"][0]["sha256"] == launch["public_task"]["task"]["check_sha256"]
             and observed["allowed_effects"]["source_checkout_write"] == "denied"
             and observed["allowed_effects"]["github_write"] == "separate_publication_approval")
+    metadata_only = save(directory / "metadata-only-preparation.json", {
+        **prepared, "input": {**prepared["input"], "subject_bundle": str(directory / "absent-subject.bundle")},
+    })
+    redacted = json.loads(run(delivery.bin, *flags, "--prepared-attempt", metadata_only, *budget))
+    require(redacted == observed)
+    foreign_facts = save(directory / "pre-run-foreign-facts.json", {
+        **prepared, "facts": {**prepared["facts"], "binding": {
+            **prepared["facts"]["binding"], "request_sha256": hashlib.sha256(b"other exact request").hexdigest(),
+        }},
+    })
+    try:
+        run(delivery.bin, *flags, "--prepared-attempt", foreign_facts, *budget)
+    except subprocess.CalledProcessError as error:
+        require(not error.stdout and json.loads(error.stderr)["code"] == "conflict")
+    else:
+        raise RuntimeError("pre-run accepted saved grant facts for another request")
+    for filename in (preview, terms, *quote["reviewed_files"].values()):
+        path = Path(filename)
+        withheld = path.with_name(path.name + ".withheld")
+        path.rename(withheld)
+        try:
+            missing = json.loads(run(delivery.bin, *flags, *proposal, *budget))
+            require(missing["state"] == "WAITING_PLAN" and missing["spend"]["state"] == "quote_unavailable"
+                    and "one_call_ceiling_micro_usd" not in missing["spend"])
+            if filename == preview:
+                require(missing["builder"]["request_evidence"] == "unconfirmed" and "request_sha256" not in missing["builder"])
+            else:
+                require(missing["builder"] == observed["builder"] and missing["next_human_decision"] == observed["next_human_decision"])
+            if filename == quote["reviewed_files"]["route"]:
+                wrong_budget = ("--spend-enrollment", foreign_terms, "--spend-enrollment-sha256",
+                                fixture_file_sha256(foreign_terms))
+                try:
+                    run(delivery.bin, *flags, *proposal, *wrong_budget)
+                except subprocess.CalledProcessError as error:
+                    require(not error.stdout and json.loads(error.stderr)["code"] == "conflict")
+                else:
+                    raise RuntimeError("pre-run ignored a verified quote binding conflict when its route was absent")
+            if filename in quote["reviewed_files"].values():
+                path.symlink_to(path.with_name(path.name + ".absent"))
+                try:
+                    run(delivery.bin, *flags, *proposal, *budget)
+                except subprocess.CalledProcessError as error:
+                    require(not error.stdout and json.loads(error.stderr)["code"] == "conflict")
+                else:
+                    raise RuntimeError("pre-run accepted a replaced quote seal")
+        finally:
+            if path.is_symlink():
+                path.unlink()
+            withheld.rename(path)
+    # Park an exact readable plan with an expired grant. It cannot dispatch,
+    # but its preparation can independently confirm the request and quote.
+    encoded_ref = json.dumps(launch["ref"], separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    parked = plans / (hashlib.sha256(encoded_ref).hexdigest() + ".json")
+    parked_input = save(directory / "expired-preview-plan.json", {
+        "schema_version": 1, "call": prepared["call"], "request": launch, "input": prepared["input"],
+        "prompt_sha256": projection["binding"]["prompt_sha256"],
+        "base_sha256": launch["public_task"]["task"]["preimage_sha256"],
+        "grant": {"binding": {"request_sha256": enrollment["worker"]["request_sha256"]},
+                  "not_before": launch["issued_at"], "expires_at": launch["issued_at"],
+                  "max_output_bytes": launch["output_limit"]},
+    })
+    parked_input.rename(parked)
+    missing_preview = directory / "missing-preparation.json"
+    unreadable_plan_check = False
+    try:
+        retained = json.loads(run(delivery.bin, *flags, "--prepared-attempt", missing_preview, *budget))
+        require(retained["state"] == "WAITING_PLAN" and retained["builder"]["source"] == "stored_plan"
+                and retained["builder"]["request_evidence"] == "matches_admitted_stage"
+                and retained["builder"]["request_sha256"] == observed["builder"]["request_sha256"]
+                and retained["builder"]["stored_grant"] == "not_current_for_request"
+                and retained["next_human_decision"] == "review_stored_launch_grant"
+                and retained["spend"] == observed["spend"])
+        if os.geteuid() != 0:
+            parked.chmod(0)
+            independent = json.loads(run(delivery.bin, *flags, *proposal, *budget))
+            require(independent["state"] == "WAITING_PLAN"
+                    and independent["builder"]["stored_grant"] == "unconfirmed"
+                    and independent["builder"]["source"] == "prepared_request"
+                    and independent["builder"]["request_sha256"] == observed["builder"]["request_sha256"]
+                    and independent["spend"] == observed["spend"]
+                    and independent["next_human_decision"] == "inspect_private_plan")
+            unreadable_plan_check = True
+    finally:
+        parked.unlink()
     foreign = {**prepared, "request": {**launch, "ref": {**launch["ref"], "run": {
         **launch["ref"]["run"], "run_id": "foreign-run",
     }}}}
@@ -484,7 +581,9 @@ def check_pre_run_quote(delivery, directory, work, pool_dir, state, progress, pr
     require(delivery.invoke("status")["delivery"] == progress and not list(plans.iterdir())
             and preview_ledger.read_bytes() == preview_before and ledger.read_bytes() == before and state["received"] == 0)
     return {"state": observed["state"], "one_call_ceiling_micro_usd": cost["one_call_ceiling_micro_usd"],
-            "missing_quote_visible": True, "foreign_preparation_refused": True,
+            "missing_quote_visible": True, "foreign_preparation_refused": True, "foreign_grant_facts_refused": True,
+            "dispatch_readiness": "not_inspected",
+            "saved_quote_preserved_with_unreadable_plan": unreadable_plan_check,
             "reservations_unchanged": True, "upstream_requests": 0, "plan_written": False}
 
 
@@ -788,6 +887,7 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
     state.update(token=secrets.token_urlsafe(32), revision=launch["prepared_profile"]["subject_revision"],
                  received=0, matched=False, mode=mode, text_only=text_only, reviewed_provider=text_proposal, public_prompt=public_prompt,
                  model=model, observed_model=observed_model,
+                 measure_repair_budget=bool(public_task and delivery and not funded),
                  output_tokens=native_fixture["PROVIDER_OUTPUT_LIMIT"] if text_proposal else 64,
                  deny_upstream=reviewed_preview is not None)
     if recovery is not None:
@@ -1141,6 +1241,8 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
             }
         if text_proposal:
             result["upstream_transport"] = state.get("upstream_transport")
+        if state["measure_repair_budget"]:
+            result["draft_repair_gateway_context"] = state["draft_repair_gateway_context"]
         if text_only:
             result["projected_request"] = {
                 "reviewed_semantic_sha256": projection_sha,
@@ -1210,7 +1312,10 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
           *, public_task_quote_preview=False, reviewed_preview_files=None,
           linux_gateway=None, custodian_home=None, delivery_check=False, paired_delivery=None, installed=False,
           postgres=None, public_task=False, public_task_model=None, wait_for_plan=False, recovery_programs=None,
-          verified_distribution=None, public_task_output_limit=False, review_source=False, funded_public_task=False):
+          verified_distribution=None, public_task_output_limit=False, review_source=False, funded_public_task=False,
+          delivery_object_format="sha256"):
+    require(delivery_object_format in ("sha1", "sha256"))
+    require(delivery_object_format == "sha256" or (installed and public_task and delivery_check and not paired_delivery))
     require(not funded_public_task or __debug__, "funded delivery fixture requires Python assertions")
     require(not funded_public_task or (public_task and public_task_model == LUNA and linux_gateway and custodian_home
                                       and delivery_check and installed and not recovery_check and not wait_for_plan))
@@ -1471,7 +1576,8 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
                         task_flags = {"public_task": True, "output_limit": public_task_output_limit} if public_task else {}
                         if review_source:
                             task_flags["review_source"] = True
-                        flow = delivery_probe["DeliveryFixture"](REPO, work, config, workflow_port, save, run, **task_flags)
+                        flow = delivery_probe["DeliveryFixture"](REPO, work, config, workflow_port, save, run,
+                                                                 object_format=delivery_object_format, **task_flags)
                         results, delivery_report = flow.exercise(lambda p: builder(flow, p), read_reservations, guest)
                         if public_task and not funded_public_task:
                             first, second = [item["public_task_projection"] for item in results]
@@ -1539,6 +1645,14 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
             guest("rmdir", BRIDGE)
 
 
+def parse_public_delivery_options(options):
+    parser = argparse.ArgumentParser(prog="check-supervised-gateway.py ABS_LIMA_HOME ABS_AGENTGATEWAY --public-task-delivery",
+                                     allow_abbrev=False)
+    parser.add_argument("--object-format", choices=("sha1", "sha256"), default="sha256")
+    parser.add_argument("--verified-distribution", nargs=2, metavar=("ARCHIVE", "VERIFIED_SHA256"))
+    return parser.parse_args(options)
+
+
 if __name__ == "__main__":
     if "--public-task-quote-preview" in sys.argv[3:]:
         if sys.argv[3] != "--public-task-quote-preview" or len(sys.argv) not in (4, 6):
@@ -1566,8 +1680,13 @@ if __name__ == "__main__":
         print(json.dumps(receipt, sort_keys=True))
         raise SystemExit(0)
     distribution = None
-    if len(option) == 4 and option[:2] == ["--public-task-delivery", "--verified-distribution"]:
-        distribution = (Path(option[2]), option[3])
+    delivery_object_format = "sha256"
+    if option[0] == "--public-task-delivery":
+        delivery_options = parse_public_delivery_options(option[1:])
+        delivery_object_format = delivery_options.object_format
+        if delivery_options.verified_distribution:
+            archive, archive_digest = delivery_options.verified_distribution
+            distribution = (Path(archive), archive_digest)
         option = option[:1]
     public_modes = ("--public-task", "--public-task-delivery", "--public-task-luna", "--public-task-luna-delivery",
                     "--public-task-plan-wait", "--public-task-output-limit-delivery", "--public-task-review-source")
@@ -1576,7 +1695,7 @@ if __name__ == "__main__":
             (len(option) == 2 and option[0] not in ("--preview-public-clamp", "--reviewed-linux-gateway", "--paired-delivery", "--installed-paired-delivery")) or
             (option[0] in ("--paired-delivery", "--installed-paired-delivery") and (len(option) != 2 or option[1] not in ("shared", "separate"))) or
             (len(option) == 1 and option[0] not in ("", "--recovery", "--text-only", "--reviewed-provider", "--delivery", *public_modes))):
-        raise SystemExit("Usage: python3 -I scripts/check-supervised-gateway.py ABS_LIMA_HOME ABS_AGENTGATEWAY [--recovery|--text-only|--reviewed-provider|--delivery|--public-task|--public-task-delivery [--verified-distribution ARCHIVE VERIFIED_SHA256]|--public-task-output-limit-delivery|--public-task-luna|--public-task-luna-delivery|--public-task-plan-wait|--public-task-review-source|--paired-delivery shared|separate|--installed-paired-delivery shared|separate|--preview-public-clamp ABS_EXPORT|--reviewed-linux-gateway ABS_LINUX_BIN|--reviewed-routed-gateway ABS_LINUX_BIN ABS_GATEWAY_HOME]")
+        raise SystemExit("Usage: python3 -I scripts/check-supervised-gateway.py ABS_LIMA_HOME ABS_AGENTGATEWAY [--recovery|--text-only|--reviewed-provider|--delivery|--public-task|--public-task-delivery [--object-format sha1|sha256] [--verified-distribution ARCHIVE VERIFIED_SHA256]|--public-task-output-limit-delivery|--public-task-luna|--public-task-luna-delivery|--public-task-plan-wait|--public-task-review-source|--paired-delivery shared|separate|--installed-paired-delivery shared|separate|--preview-public-clamp ABS_EXPORT|--reviewed-linux-gateway ABS_LINUX_BIN|--reviewed-routed-gateway ABS_LINUX_BIN ABS_GATEWAY_HOME]")
     fixture_args = tuple(map(Path, sys.argv[1:3]))
     if option[0] == "--preview-public-clamp":
         receipt = check(*fixture_args, text_only=True, projected_sha="preview", preview_export=option[1])
@@ -1604,7 +1723,7 @@ if __name__ == "__main__":
                         installed=delivery, public_task_model=model, wait_for_plan=option[0] == "--public-task-plan-wait",
                         verified_distribution=distribution,
                         public_task_output_limit=option[0] == "--public-task-output-limit-delivery",
-                        review_source=review_source)
+                        review_source=review_source, delivery_object_format=delivery_object_format)
     else:
         receipt = check(*fixture_args, recovery_check=option[0] == "--recovery", text_only=option[0] == "--text-only")
     print(json.dumps(receipt, sort_keys=True))

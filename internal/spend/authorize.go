@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -15,13 +16,12 @@ import (
 	"time"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
-	"golang.org/x/sys/unix"
 )
 
 const (
 	route              = "/v1/responses"
 	callback           = "/permit" + route
-	maxRequest         = 64 << 10
+	maxRequest         = contracts.MaxReviewedGatewayRequestBytes
 	reservationTimeout = time.Second
 )
 
@@ -89,12 +89,15 @@ func loadPrivate(path string, value any) error {
 }
 
 func loadPrivatePinned(path, sha256 string, value any) error {
-	file, err := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	file, err := openPricingFile(path)
 	if err != nil {
-		return errors.New("cannot open reviewed spend configuration")
+		return fmt.Errorf("cannot open reviewed spend configuration: %w", err)
 	}
 	defer file.Close()
 	if err := decodePrivatePinned(file, sha256, value); err != nil {
+		if PricingEvidenceUnavailable(err) {
+			return fmt.Errorf("cannot read reviewed spend configuration: %w", err)
+		}
 		var coded *contracts.Error
 		if errors.As(err, &coded) && coded.Code == contracts.CodeConflict {
 			return err

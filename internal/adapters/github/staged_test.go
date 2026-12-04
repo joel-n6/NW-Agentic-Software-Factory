@@ -93,13 +93,22 @@ func TestVerifyStagedDraft(t *testing.T) {
 	rules := testRepo + "/rules/branches/main?per_page=100"
 	headRules := "/repos/fixture/example/rules/branches/factory-fixture%2Fchange?per_page=100"
 	tree := testRepo + "/git/trees/" + stagedWorkflowTree
+	originalTree := strings.Repeat("c", len(headSHA))
 	tests := []struct {
 		name   string
 		path   string
 		change func(testReply) testReply
 		want   string
+		repair bool
 	}{
 		{name: "exact staged target"},
+		{name: "one repaired successor with the same reviewed workflow", repair: true},
+		{name: "repair parent descended from a different base", repair: true, path: testRepo + "/git/commits/" + newSHA,
+			change: stagedReplace(baseSHA, headSHA), want: contracts.CodeConflict},
+		{name: "reviewed parent was skipped", repair: true, path: testRepo + "/git/commits/" + headSHA,
+			change: stagedReplace(newSHA, baseSHA), want: contracts.CodeConflict},
+		{name: "original repair parent does not contain the reviewed workflow", repair: true, path: testRepo + "/git/trees/" + originalTree,
+			change: stagedReplace(".github", ".GitHub"), want: contracts.CodeConflict},
 		{name: "wrong repository", path: testRepo, change: stagedReplace("9007199254740993", "42"), want: contracts.CodeConflict},
 		{name: "missing public metadata", path: testRepo, change: stagedReplace(`"private":false,`, ""), want: contracts.CodeConflict},
 		{name: "unprotected base", path: testRepo + "/branches/main", change: stagedReplace("true", "false"), want: contracts.CodeConflict},
@@ -136,6 +145,13 @@ func TestVerifyStagedDraft(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			e, intent := stagedTestIntent(t)
 			replies := stagedTestReplies()
+			if tc.repair {
+				intent.RepairParentSHA = newSHA
+				replies[testRepo+"/git/commits/"+headSHA] = stagedReplace(baseSHA, newSHA)(replies[testRepo+"/git/commits/"+headSHA])
+				replies[testRepo+"/git/commits/"+newSHA] = testReply{body: fmt.Sprintf(
+					`{"sha":%q,"tree":{"sha":%q},"parents":[{"sha":%q}]}`, newSHA, originalTree, baseSHA)}
+				replies[testRepo+"/git/trees/"+originalTree] = testReply{body: stagedTestTree(originalTree, ".github", "040000", "tree", stagedGitHubTree)}
+			}
 			if tc.change != nil {
 				replies[tc.path] = tc.change(replies[tc.path])
 			}

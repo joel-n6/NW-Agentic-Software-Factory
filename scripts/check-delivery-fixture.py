@@ -51,9 +51,13 @@ def public_task_input(*, funded=False, output_limit=False):
 class DeliveryFixture:
     overflow_candidate = 'import sys\n\nsys.stdout.write("x" * 257)\n'
 
-    def __init__(self, repo, work, cfg, port, save, run, *, public_task=False, output_limit=False, review_source=False):
+    def __init__(self, repo, work, cfg, port, save, run, *, public_task=False, output_limit=False,
+                 review_source=False, object_format="sha256"):
+        if object_format not in ("sha1", "sha256"):
+            raise ValueError("delivery fixture requires SHA-1 or SHA-256")
         self.repo = repo
         self.work, self.cfg, self.port, self.save, self.run = work, cfg, port, save, run
+        self.object_format = object_format
         self.bin = work / "factory"
         self.daemons = []
         self.logs = []
@@ -127,7 +131,7 @@ class DeliveryFixture:
             run("temporal", "--address", self.endpoint, "operator", "namespace", "update", "--retention", "72h")
         fixtures = work / "targets"
         run(self.bin, "fixture", "--dir", fixtures, "--port", str(self.port),
-            "--object-format", "sha256", "--project-mode", project_mode)
+            "--object-format", self.object_format, "--project-mode", project_mode)
         old = json.loads((fixtures / f"enrollment-{target_name}.json").read_text())
         target = Path(old["repository_path"])
         (target / self.file).write_text(self.baseline)
@@ -312,8 +316,14 @@ class DeliveryFixture:
         artifact = review["bundle"]
         source = self.work / "candidates" / artifact["relative_path"]
         assert digest(source.read_bytes()) == artifact["sha256"] and source.stat().st_size == artifact["size"]
+        object_format = self.git("-C", self.target, "rev-parse", "--show-object-format").decode().strip()
+        if object_format != self.object_format:
+            raise AssertionError("enrolled repository object format differs from the fixture")
         restore = self.work / directory
-        self.git("init", "--bare", "--template=", "--object-format=sha256", str(restore))
+        self.git("init", "--bare", "--template=", f"--object-format={object_format}", str(restore))
+        restored_format = self.git("-C", restore, "rev-parse", "--show-object-format").decode().strip()
+        if restored_format != object_format:
+            raise AssertionError("independent restore object format differs from the enrollment")
         actual = self.git("-C", restore, "bundle", "unbundle", source).decode().strip()
         revision = review["candidate_revision"]
         assert actual == revision + " HEAD"
@@ -377,6 +387,22 @@ class DeliveryFixture:
         first = report["checks"][0]
         assert first["status"] == "failed" and first["evidence_sha256"] == failed["receipt"]["evidence_sha256"]
         assert report["decision"] == "hold" and "unified_diff" not in report
+        # The durable verdict applies to the stored commit after the
+        # disposable checkout has moved and gained an unrelated local edit.
+        proposals = [record for record in (self.work / "candidates").glob("*/proposal-result.json")
+                     if json.loads(record.read_bytes())["candidate_revision"] == report["candidate_revision"]]
+        assert len(proposals) == 1
+        checkout = proposals[0].parent / "repo"
+        self.git("-C", checkout, "checkout", "--detach", self.base)
+        note = checkout / "fixture-local-note.txt"
+        note.write_text("Retain this local edit during historical lookup.\n", encoding="utf-8")
+        try:
+            assert self.review_summary(failed) == report
+            assert note.read_text(encoding="utf-8") == "Retain this local edit during historical lookup.\n"
+            assert self.git("-C", checkout, "rev-parse", "HEAD").decode().strip() == self.base
+        finally:
+            note.unlink()
+            self.git("-C", checkout, "checkout", "--detach", report["candidate_revision"])
         # Remove only this disposable run's verifier receipt, then restore it.
         records = []
         for path in Path(self.cfg["state_root"]).glob("*/receipt.json"):
@@ -393,8 +419,8 @@ class DeliveryFixture:
         finally:
             held.rename(path)
         assert self.review_summary(failed) == report
-        return {"with_receipt": first["status"], "without_receipt": unknown["status"],
-                "verification_sha256": first["evidence_sha256"]}
+        return {"with_receipt": first["status"], "with_checkout_moved_and_dirty": first["status"],
+                "without_receipt": unknown["status"], "verification_sha256": first["evidence_sha256"]}
 
     def inspect_pending_review_source(self, progress, failed):
         source = self.review_source(progress)
@@ -407,6 +433,43 @@ class DeliveryFixture:
         redacted = self.review_summary(progress)
         private = self.review_summary(progress, "--include-source")
         assert "unified_diff" not in redacted and redacted["diff"]["access"] == "review-source"
+        exact_receipt = review["verification_sha256"]
+        records = [path for path in Path(self.cfg["state_root"]).glob("*/receipt.json")
+                   if digest(path.read_bytes().rstrip(b"\n")) == exact_receipt]
+        assert len(records) == 1
+        record = records[0]
+        held_receipt = record.with_name("held-passing-receipt")
+        retained = next(check for check in private["checks"] if check["name"] == "Retained verifier evidence")
+        assert retained["status"] == "passed"
+        record.rename(held_receipt)
+        try:
+            blocked = self.review_summary(progress, "--include-source")
+            assert blocked["decision"] == "hold" and blocked["unified_diff_sha256"] == private["unified_diff_sha256"]
+            unknown = next(check for check in blocked["checks"] if check["name"] == retained["name"])
+            assert unknown["status"] == "unconfirmed" and unknown["evidence_sha256"] == exact_receipt
+        finally:
+            held_receipt.rename(record)
+        assert self.review_summary(progress, "--include-source") == private
+        proposals = [path for path in (self.work / "candidates").glob("*/proposal-result.json")
+                     if digest(path.read_bytes().rstrip(b"\n")) == review["proposal_sha256"]]
+        assert len(proposals) == 1
+        proposal, intent = proposals[0], proposals[0].with_name("proposal-intent.json")
+        saved = proposal.read_bytes()
+        assert intent.read_bytes() == saved
+        mismatched = json.loads(saved)
+        mismatched["scope"]["schema_version"] += 1
+        mismatched["scope_sha256"] = digest(canonical(mismatched["scope"]))
+        for path in (proposal, intent):
+            path.write_bytes(canonical(mismatched) + b"\n")
+        try:
+            blocked = self.review_summary(progress, "--include-source")
+            assert blocked["decision"] == "hold" and blocked["unified_diff_sha256"] == private["unified_diff_sha256"]
+            check = next(entry for entry in blocked["checks"] if entry["name"] == retained["name"])
+            assert check["status"] == "unconfirmed"
+        finally:
+            for path in (proposal, intent):
+                path.write_bytes(saved)
+        assert self.review_summary(progress, "--include-source") == private
         patch = private["unified_diff"].encode()
         assert digest(patch) == private["unified_diff_sha256"]
         work = self.work / "reviewer-patch"
@@ -515,9 +578,30 @@ class DeliveryFixture:
                 "notes_in_private_evidence": True, "workflow_records_only_findings_digests": True,
                 "guest_records_exclude_review_notes_and_hashes": True, "stopped_worker_readbacks": checked}
 
+    def inspect_retained_clarification(self, progress, report):
+        expected = progress["clarifications"][-1]["record_sha256"]
+        records = [path for path in self.evidence.glob("*/clarification-*/evidence.json")
+                   if digest(path.read_bytes()) == expected]
+        assert len(records) == 1
+        record = records[0]
+        held = record.with_name("held-clarification-record")
+        record.rename(held)
+        try:
+            blocked = self.review_summary(progress, "--include-source")
+            checks = {check["name"]: check["status"] for check in blocked["checks"]}
+            assert checks["Owner clarification"] == "passed"
+            assert checks["Retained clarification evidence"] == "unconfirmed"
+            assert blocked["decision"] == "hold" and blocked["unified_diff_sha256"] == report["unified_diff_sha256"]
+        finally:
+            held.rename(record)
+        assert self.review_summary(progress, "--include-source") == report
+
     def finish(self, p, pool):
         attempts = p["call"]["attempt"]
         self.inspect_bundle(p["receipt"]["review_input"])
+        pending = self.review_summary(p, "--include-source") if self.public_task and self.check_review_source else None
+        if pending is not None and p.get("clarifications"):
+            self.inspect_retained_clarification(p, pending)
         self.decide(p, "approve", note=(f"Synthetic fixture review: the restored candidate changes only {self.file}, "
                                         "has the expected parent, and carries fresh passing isolated verification."))
         final = self.await_status("SUCCEEDED", "handoff", attempts)
@@ -539,12 +623,15 @@ class DeliveryFixture:
         owner = self.verify_owner_records(attempts)
         result = {"admitted": self.admitted, "stages": self.statuses, "decisions": self.decisions, "handoff": exported,
                 "review_authority": "authenticated-local-owner-simulated-by-fixture", "owner_evidence": owner, "independent_restore": True, "synthetic_reservations": attempts,
-                "enrolled_source_unchanged": True, "unenrolled_peer_unchanged": True}
+                "enrolled_source_unchanged": True, "unenrolled_peer_unchanged": True,
+                "git_object_format": self.object_format}
         if self.public_task:
             if self.check_review_source:
                 result["post_handoff_review_source"] = self.review_source(p, rejected=("conflict",))
                 completed = self.review_summary(final, "--include-source")
                 assert completed["decision"] == "local_handoff_recorded" and completed["diff"]["access"] == "retained-handoff"
+                assert completed["unified_diff"] == pending["unified_diff"]
+                assert completed["unified_diff_sha256"] == pending["unified_diff_sha256"]
                 bundle = self.work / "candidates" / p["receipt"]["review_input"]["bundle"]["relative_path"]
                 held = bundle.with_name("held-handoff-bundle")
                 bundle.rename(held)

@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 )
 
 var reviewLink = regexp.MustCompile(`^\s*<[^<>,\s]+>\s*;\s*rel="(next|prev|first|last)"\s*$`)
@@ -27,6 +29,7 @@ type Review struct {
 	State       string    `json:"state"`
 	CommitSHA   string    `json:"commit_sha"`
 	SubmittedAt time.Time `json:"submitted_at"`
+	BodySHA256  string    `json:"body_sha256,omitempty"`
 }
 
 type reviewResponse struct {
@@ -35,6 +38,7 @@ type reviewResponse struct {
 	Commit      string     `json:"commit_id"`
 	PullURL     string     `json:"pull_request_url"`
 	SubmittedAt *time.Time `json:"submitted_at"`
+	Body        *string    `json:"body"`
 	User        struct {
 		ID   uint64 `json:"id"`
 		Type string `json:"type"`
@@ -102,8 +106,11 @@ func reviewInventory(ctx context.Context, p *probe, prPath string, now func() ti
 			if r.User.Type != "User" {
 				return nil, page, "reviewer_identity_unconfirmed"
 			}
-			reviews = append(reviews, Review{ID: r.ID, ReviewerID: r.User.ID, State: r.State,
-				CommitSHA: r.Commit, SubmittedAt: lastSubmitted})
+			review := Review{ID: r.ID, ReviewerID: r.User.ID, State: r.State, CommitSHA: r.Commit, SubmittedAt: lastSubmitted}
+			if r.Body != nil && r.State == "CHANGES_REQUESTED" {
+				review.BodySHA256 = contracts.SHA256([]byte(*r.Body))
+			}
+			reviews = append(reviews, review)
 		}
 		more, confirmed := reviewContinuation(header.Values("Link"))
 		if !confirmed || (!more && len(response) == pageSize) {

@@ -107,6 +107,14 @@ func (v ClampDeliveryConfig) taskTarget() (contracts.DeliveryTarget, error) {
 	if err != nil || check != v.Task.CheckSHA256 {
 		return contracts.DeliveryTarget{}, contracts.WithCause(contracts.CodeConflict, "verifier differs from the task's independently reviewed check", err)
 	}
+	return v.recordedTaskTarget()
+}
+
+// recordedTaskTarget projects the task fields already pinned by enrollment.
+func (v ClampDeliveryConfig) recordedTaskTarget() (contracts.DeliveryTarget, error) {
+	if v.Task == nil {
+		return contracts.DeliveryTarget{}, nil
+	}
 	digest, err := contracts.Digest(*v.Task)
 	return contracts.DeliveryTarget{File: v.Task.File, TaskSHA256: digest, FundedPublicTask: v.Native.FundedPublicTaskGateway}, err
 }

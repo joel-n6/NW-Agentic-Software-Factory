@@ -13,6 +13,19 @@ import (
 	"go.temporal.io/sdk/converter"
 )
 
+func TestPendingRepairEvidenceReservesTimeForFinalStatus(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), pendingReviewStatusReserve/2)
+	defer cancel()
+	proof, stopProof := pendingHandoffEvidenceContext(ctx)
+	defer stopProof()
+	if proof.Err() != context.DeadlineExceeded {
+		t.Fatal("handoff proof did not reserve the short request budget for final status")
+	}
+	if err := ctx.Err(); err != nil {
+		t.Fatalf("repair proof consumed the request time reserved for final status: %v", err)
+	}
+}
+
 func passingReviewAdmission(state string, deadline time.Time) contracts.Admission {
 	verifier := contracts.SHA256([]byte("accepted verifier receipt"))
 	call := contracts.DeliveryCall{Stage: contracts.DeliveryReview, BaseRevision: "base", Candidate: "candidate", Predecessor: verifier}

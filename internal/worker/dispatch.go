@@ -53,7 +53,7 @@ func (b DispatchBinding) WithProjectedDispatch(ctx context.Context, ref contract
 	if err != nil || id != b.JournalSHA256 {
 		return contracts.WithCause(contracts.CodeConflict, "model dispatch journal differs from the approved journal", err)
 	}
-	j, err := openStep(ctx, root, ref, false)
+	j, err := openStep(ctx, root, ref, journalWrite)
 	if err != nil {
 		return err
 	}

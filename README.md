@@ -2,9 +2,13 @@
 
 Open source research into an AI software factory that can pick up a task, build a change, and show the evidence needed to review or ship it. The design lets projects choose from multiple model providers while keeping task ownership, permissions, and publication under separate controls.
 
-For a local candidate delivery, inspect the proposed repository, model, checks, writes and available spend ceiling before dispatch. At review time, open the report for the exact attempt to see which checks need attention and inspect the verified Git diff. [Pre-run view](docs/managed-launch.md) · [Reviewer report](docs/operator.md#read-the-reviewer-report)
+Open the reviewer report for the exact delivery attempt to see which checks need attention and inspect the verified Git diff. [Reviewer report](docs/operator.md#read-the-reviewer-report)
 
 We follow recommendations from DORA (DevOps Research and Assessment) in developing the factory. We ask people and coding agents to work in small batches, integrate changes frequently on protected `main`, and use automated tests for fast feedback. Our engineering guide explains how we apply these practices and which delivery outcomes we can measure. [DORA practices in the factory](docs/engineering.md#dora-practices-in-the-factory)
+
+![DORA’s trunk-based development timeline. Release lines 1.0.x and 1.1.x branch from trunk, with bug fixes merged back into trunk.](docs/images/dora-trunk-based-development.svg)
+
+*DORA’s example shows how release fixes reach trunk. In the factory, changes reach protected `main` through pull requests.* Graphic by DORA / Google LLC, reproduced unchanged. [Trunk-based development](https://dora.dev/capabilities/trunk-based-development/) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
 
 **Standalone alpha in development.** The signed macOS arm64 candidate ran the deterministic fixture in two separate projects and exercised PostgreSQL backup and restore. An earlier protected revision ran one reviewed public coding task through a spend-limited OpenAI gateway and handed off the verified Git bundle. The support matrix lists both tested configurations and the remaining release checks. [Support matrix](docs/fixture.md#pinned-support-matrix)
 

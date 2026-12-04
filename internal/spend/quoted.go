@@ -75,31 +75,137 @@ type ReviewedRouteFiles struct {
 }
 
 func (f ReviewedRouteFiles) matches(q ReviewedQuote) bool {
-	return matchesSealedFile(f.Route, q.HostRouteSHA256) && matchesSealedFile(f.TLSPeerPolicy, q.TLSPeerPolicySHA256)
+	return f.verify(q) == nil
 }
 
-func matchesSealedFile(path, digest string) bool {
-	canonical, err := filepath.EvalSymlinks(path)
-	if err != nil || !filepath.IsAbs(path) || canonical != path {
-		return false
+var (
+	errPricingRead = errors.New("reviewed pricing evidence could not be read")
+	errPricingPath = errors.New("reviewed input requires a canonical path")
+)
+
+// PricingEvidenceUnavailable distinguishes absent or unreadable quote inputs
+// from evidence that could be read and differs from the reviewed pin.
+func PricingEvidenceUnavailable(err error) bool {
+	return errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrPermission) || errors.Is(err, errPricingRead)
+}
+
+func pricingReadError(err error) error {
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return os.ErrNotExist
+	case errors.Is(err, os.ErrPermission):
+		return os.ErrPermission
+	default:
+		return errPricingRead
+	}
+}
+
+func pricingPathError(err error) error {
+	if errors.Is(err, unix.ENOTDIR) || errors.Is(err, unix.ELOOP) ||
+		errors.Is(err, unix.EINVAL) || errors.Is(err, unix.ENAMETOOLONG) {
+		return errPricingPath
+	}
+	return pricingReadError(err)
+}
+
+func openPricingFile(path string) (*os.File, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, pricingPathError(err)
+	}
+	if !privateFile(info) {
+		return nil, errors.New("reviewed input requires a private regular owner file")
 	}
 	f, err := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 	if err != nil {
-		return false
+		return nil, pricingPathError(err)
+	}
+	opened, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, pricingReadError(err)
+	}
+	if !privateFile(opened) || !os.SameFile(info, opened) {
+		f.Close()
+		return nil, errors.New("reviewed pricing input changed while opening")
+	}
+	return f, nil
+}
+
+func (f ReviewedRouteFiles) verify(q ReviewedQuote) error {
+	var unavailable error
+	for _, input := range []struct{ path, digest string }{{f.Route, q.HostRouteSHA256}, {f.TLSPeerPolicy, q.TLSPeerPolicySHA256}} {
+		if err := verifySealedFile(input.path, input.digest); err != nil {
+			if !PricingEvidenceUnavailable(err) {
+				return err
+			}
+			unavailable = err
+		}
+	}
+	return unavailable
+}
+
+func verifySealedFile(path, digest string) error {
+	if err := verifySealedPath(path); err != nil {
+		return err
+	}
+	f, err := openPricingFile(path)
+	if err != nil {
+		return err
 	}
 	defer f.Close()
 	raw, err := readSealedFile(f)
-	return err == nil && contracts.SHA256(raw) == digest
+	if err != nil {
+		return err
+	}
+	if contracts.SHA256(raw) != digest {
+		return errors.New("reviewed input differs from the approved bytes")
+	}
+	return nil
+}
+
+func verifySealedPath(path string) error {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return errPricingPath
+	}
+	// Observe each component without following links so a dangling link
+	// is reported as an invalid seal.
+	separator := string(filepath.Separator)
+	prefix := separator
+	components := strings.Split(strings.TrimPrefix(path, separator), separator)
+	for i, part := range components {
+		prefix = filepath.Join(prefix, part)
+		info, err := os.Lstat(prefix)
+		if err != nil {
+			return pricingPathError(err)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return errPricingPath
+		}
+		if i == len(components)-1 && !info.Mode().IsRegular() {
+			return errors.New("reviewed input requires a regular file")
+		}
+	}
+	return nil
 }
 
 func readSealedFile(f *os.File) ([]byte, error) {
 	info, err := f.Stat()
-	if err != nil || !privateFile(info) || info.Mode().Perm() != 0o400 || info.Size() < 1 || info.Size() > maxRequest {
+	if err != nil {
+		return nil, pricingReadError(err)
+	}
+	if !privateFile(info) || info.Mode().Perm() != 0o400 || info.Size() < 1 || info.Size() > maxRequest {
 		return nil, errors.New("reviewed input requires a sealed owner file with bounded contents")
 	}
 	raw, err := io.ReadAll(io.LimitReader(f, maxRequest+1))
+	if err != nil {
+		return nil, pricingReadError(err)
+	}
 	after, statErr := f.Stat()
-	if err != nil || statErr != nil || len(raw) != int(info.Size()) || after.Size() != info.Size() ||
+	if statErr != nil {
+		return nil, pricingReadError(statErr)
+	}
+	if len(raw) != int(info.Size()) || after.Size() != info.Size() ||
 		after.Mode() != info.Mode() || !after.ModTime().Equal(info.ModTime()) {
 		return nil, errors.New("reviewed input changed during measurement")
 	}
@@ -118,6 +224,11 @@ func ReviewPublicTask(input contracts.PublicTaskInput) (PublicTaskProjection, er
 	return projection, err
 }
 
+// ReviewedClampProjectionSHA256 identifies the fixed legacy text-only request.
+func ReviewedClampProjectionSHA256() (string, error) {
+	return textProjectionDigest(contracts.CodexSmokeModel, taskMessages(contracts.ReviewedClampPrompt))
+}
+
 // ReviewPublicTaskBodies exports the canonical generation and input-count
 // bodies for the same reviewed public task. Neither body carries authority to
 // send a request. The generation body's digest is the existing request pin.
@@ -127,8 +238,7 @@ func ReviewPublicTaskBodies(input contracts.PublicTaskInput) (PublicTaskProjecti
 		return PublicTaskProjection{}, nil, nil, err
 	}
 	model := binding.EffectiveModel()
-	messages := []map[string]any{{"type": "message", "role": "user",
-		"content": []map[string]string{{"type": "input_text", "text": input.Prompt()}}}}
+	messages := taskMessages(input.Prompt())
 	generation, err := textProjectionBody(model, messages)
 	if err != nil {
 		return PublicTaskProjection{}, nil, nil, err
@@ -138,6 +248,11 @@ func ReviewPublicTaskBodies(input contracts.PublicTaskInput) (PublicTaskProjecti
 		return PublicTaskProjection{}, nil, nil, err
 	}
 	return PublicTaskProjection{Binding: binding, RequestSHA256: contracts.SHA256(generation)}, generation, count, nil
+}
+
+func taskMessages(prompt string) []map[string]any {
+	return []map[string]any{{"type": "message", "role": "user",
+		"content": []map[string]string{{"type": "input_text", "text": prompt}}}}
 }
 
 func projectedRequestDigest(raw []byte) (string, error) {
@@ -210,7 +325,7 @@ func projectedRequestDigestFor(raw []byte, model, promptSHA256 string, publicTas
 			}
 		}
 	}
-	if declarations != 1 || len(messages) != 1 || inputTextBytes < 1 || inputTextBytes > 16_384 {
+	if declarations != 1 || len(messages) != 1 || inputTextBytes < 1 || inputTextBytes > contracts.MaxReviewedGatewayInputTextBytes {
 		return "", errors.New("reviewed text fixture input exceeds limits")
 	}
 	return textProjectionDigest(model, messages)
