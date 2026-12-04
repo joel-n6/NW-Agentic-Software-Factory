@@ -18,11 +18,14 @@ import (
 
 func deliveryPlanCommand(ctx context.Context, args []string, help io.Writer) (any, error) {
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" {
-		fmt.Fprintln(help, "Usage: factory delivery <prepare-task|prepare-attempt> [options]")
+		fmt.Fprintln(help, "Usage: factory delivery <pre-run|prepare-task|prepare-attempt> [options]")
 		return nil, flag.ErrHelp
 	}
 	if args[0] == "prepare-task" {
 		return prepareTaskCommand(ctx, args[1:], help)
+	}
+	if args[0] == "pre-run" {
+		return preRunCommand(ctx, args[1:], help)
 	}
 	if args[0] != "prepare-attempt" {
 		return nil, contracts.Reject(contracts.CodeInvalid, "unknown delivery operation")

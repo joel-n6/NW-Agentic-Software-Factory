@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"unicode/utf8"
@@ -101,8 +102,13 @@ func readUTF8(path string, limit int) ([]byte, error) {
 
 // Decode rejects ambiguous routing keys, incompatible fields, and trailing values.
 func Decode(data []byte, out any) error {
-	if len(data) > MaxBytes || !utf8.Valid(data) {
-		return contracts.Reject(contracts.CodeInvalid, "input must be UTF-8 within 64 KiB")
+	return DecodeBounded(data, out, MaxBytes)
+}
+
+// DecodeBounded uses the same strict decoder for an independently bounded document.
+func DecodeBounded(data []byte, out any, limit int) error {
+	if len(data) > limit || !utf8.Valid(data) {
+		return contracts.Reject(contracts.CodeInvalid, fmt.Sprintf("input must be UTF-8 within %d KiB", limit/1024))
 	}
 	return decode(data, out)
 }

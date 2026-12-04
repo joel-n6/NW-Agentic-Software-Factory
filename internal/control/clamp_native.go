@@ -146,6 +146,13 @@ func (n clampNative) CheckPlan(ctx context.Context, call contracts.DeliveryCall,
 	return contracts.Digest(plan)
 }
 
+func (p ClampNativePlan) hasCurrentGrant(now time.Time) bool {
+	invocation, err := p.Request.Invocation()
+	return err == nil && p.Grant.Binding.RequestSHA256 == invocation.RequestDigest &&
+		!now.Before(p.Grant.NotBefore) && now.Before(p.Grant.ExpiresAt) &&
+		!p.Grant.ExpiresAt.Before(p.Request.Deadline) && p.Grant.MaxOutputBytes >= p.Request.OutputLimit
+}
+
 func (n clampNative) readPlan(ctx context.Context, call contracts.DeliveryCall, ref contracts.LaunchRef, wait bool) (ClampNativePlan, error) {
 	if wait {
 		var cancel context.CancelFunc
@@ -175,54 +182,77 @@ func (n clampNative) readPlan(ctx context.Context, call contracts.DeliveryCall, 
 		case <-timer.C:
 		}
 	}
+	return plan, n.validatePlan(call, ref, plan)
+}
+
+func (n clampNative) validatePlan(call contracts.DeliveryCall, ref contracts.LaunchRef, plan ClampNativePlan) error {
 	stage := plan.Call
 	if plan.SchemaVersion != contracts.Version || stage.Validate() != nil || stage.Stage != contracts.DeliveryBuild ||
 		stage.Scope != call.Scope || stage.Run != call.Run || stage.RequestSHA256 != call.RequestSHA256 ||
 		stage.ConfigSHA256 != call.ConfigSHA256 || stage.BaseRevision != call.BaseRevision || stage.Attempt != call.Attempt ||
 		stage.File != call.File || stage.TaskSHA256 != call.TaskSHA256 {
-		return plan, contracts.Reject(contracts.CodeConflict, "native plan differs from enrolled public task and builder")
+		return contracts.Reject(contracts.CodeConflict, "native plan differs from enrolled public task and builder")
 	}
 	expectedStage, _ := contracts.Digest(stage)
 	actualStage, _ := contracts.Digest(call)
 	if !sameDraftRepair(stage.DraftRepair, call.DraftRepair) ||
 		(call.Stage == contracts.DeliveryBuild && expectedStage != actualStage) {
-		return plan, contracts.Reject(contracts.CodeConflict, "native plan differs from the scheduled build stage")
+		return contracts.Reject(contracts.CodeConflict, "native plan differs from the scheduled build stage")
 	}
 	r := plan.Request
 	if r.Ref != ref || r.RunnerID != n.target.RunnerID || r.BootID != n.target.BootID ||
 		r.ProfileSHA256 != n.config.NativeProfileSHA256 || r.PolicySHA256 != policy.Digest() || r.Prepared == nil ||
 		!r.IssuedAt.Equal(stage.IssuedAt) || !r.Deadline.Equal(stage.Deadline) || r.Validate() != nil {
-		return plan, contracts.Reject(contracts.CodeConflict, "native request differs from the scheduled stage and reviewed worker")
+		return contracts.Reject(contracts.CodeConflict, "native request differs from the scheduled stage and reviewed worker")
 	}
 	prompt, base := contracts.ReviewedClampPrompt, contracts.SHA256([]byte(clampBase))
 	if n.task == nil {
 		if r.Kind != contracts.KindReviewedCodex || r.PublicTask != nil || stage.TaskSHA256 != "" {
-			return plan, contracts.Reject(contracts.CodeConflict, "legacy native request differs from the reviewed clamp")
+			return contracts.Reject(contracts.CodeConflict, "legacy native request differs from the reviewed clamp")
 		}
 	} else {
 		digest, _ := contracts.Digest(*n.task)
 		if r.Kind != contracts.KindPublicTaskCodex || r.PublicTask == nil || r.PublicTask.Task != *n.task || r.PublicTask.Model != n.config.PublicTaskModel ||
 			r.PublicTask.FundedPublicTask != n.config.FundedPublicTaskGateway ||
 			stage.File != n.task.File || stage.TaskSHA256 != digest {
-			return plan, contracts.Reject(contracts.CodeConflict, "native request differs from the enrolled public task")
+			return contracts.Reject(contracts.CodeConflict, "native request differs from the enrolled public task")
 		}
 		repair := r.PublicTask.Repair
 		if repair != nil && (repair.CandidateRevision != stage.Candidate || repair.EvidenceSHA256 != stage.Predecessor || repair.Reason != stage.RepairReason) {
-			return plan, contracts.Reject(contracts.CodeConflict, "native repair differs from the scheduled candidate and decision")
+			return contracts.Reject(contracts.CodeConflict, "native repair differs from the scheduled candidate and decision")
 		}
 		prompt, base = r.PublicTask.Prompt(), n.task.PreimageSHA256
 		if stage.DraftRepair != nil {
 			original := stage.DraftRepair.OriginalReview
 			if repair == nil || repair.Correction != stage.DraftRepair.Correction || repair.PriorSHA256 != original.BlobSHA256 {
-				return plan, contracts.Reject(contracts.CodeConflict, "native repair differs from the approved draft and correction")
+				return contracts.Reject(contracts.CodeConflict, "native repair differs from the approved draft and correction")
 			}
 			base = original.BlobSHA256
 		}
 	}
 	if plan.PromptSHA256 != contracts.SHA256([]byte(prompt)) || plan.BaseSHA256 != base {
-		return plan, contracts.Reject(contracts.CodeConflict, "native plan differs from the exact task prompt and preimage")
+		return contracts.Reject(contracts.CodeConflict, "native plan differs from the exact task prompt and preimage")
 	}
-	return plan, nil
+	return nil
+}
+
+func readPrivatePlan(root, name string, out any, limit int) error {
+	data, err := readPrivateDeliveryData(root, name, limit)
+	if err != nil {
+		return err
+	}
+	if limit == jsoninput.MaxDraftRepairBytes {
+		return jsoninput.DecodeDraftRepair(data, out, func() bool { return true })
+	}
+	return jsoninput.Decode(data, out)
+}
+
+var errPrivateDeliveryRead = errors.New("could not read the private delivery input")
+
+// DeliveryInputUnavailable distinguishes a missing or unreadable input from
+// one that was read and failed its format or identity checks.
+func DeliveryInputUnavailable(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) || errors.Is(err, errPrivateDeliveryRead)
 }
 
 func sameDraftRepair(a, b *contracts.DraftRepair) bool {
@@ -232,26 +262,49 @@ func sameDraftRepair(a, b *contracts.DraftRepair) bool {
 	return *a == *b
 }
 
-func readPrivatePlan(root, name string, out any, limit int) error {
-	file, err := os.OpenFile(filepath.Join(root, name), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+func readPrivateDeliveryData(root, name string, limit int) ([]byte, error) {
+	path := filepath.Join(root, name)
+	info, err := os.Lstat(path)
 	if err != nil {
-		return err
+		return nil, privateDeliveryReadError(err)
+	}
+	if !privateDeliveryFile(info) {
+		return nil, contracts.Reject(contracts.CodeInvalid, "delivery input requires a private regular owner file")
+	}
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, privateDeliveryReadError(err)
 	}
 	defer file.Close()
-	info, err := file.Stat()
+	opened, err := file.Stat()
 	if err != nil {
-		return err
+		return nil, privateDeliveryReadError(err)
 	}
-	owner, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || owner.Uid != uint32(os.Geteuid()) || !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
-		return contracts.Reject(contracts.CodeInvalid, "native plan requires a private regular owner file")
+	if !privateDeliveryFile(opened) || !os.SameFile(info, opened) {
+		return nil, contracts.Reject(contracts.CodeConflict, "private delivery input changed while opening")
 	}
 	data, err := io.ReadAll(io.LimitReader(file, int64(limit)+1))
 	if err != nil {
-		return err
+		return nil, errPrivateDeliveryRead
 	}
-	if limit == jsoninput.MaxDraftRepairBytes {
-		return jsoninput.DecodeDraftRepair(data, out, func() bool { return true })
+	return data, nil
+}
+
+func privateDeliveryFile(info os.FileInfo) bool {
+	owner, ok := info.Sys().(*syscall.Stat_t)
+	return ok && owner.Uid == uint32(os.Geteuid()) && info.Mode().IsRegular() && info.Mode().Perm()&0o077 == 0
+}
+
+func privateDeliveryReadError(err error) error {
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return fs.ErrNotExist
+	case errors.Is(err, fs.ErrPermission):
+		return fs.ErrPermission
+	case errors.Is(err, syscall.ELOOP) || errors.Is(err, syscall.ENOTDIR) ||
+		errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENAMETOOLONG):
+		return contracts.Reject(contracts.CodeInvalid, "delivery input requires a private regular owner file")
+	default:
+		return errPrivateDeliveryRead
 	}
-	return jsoninput.Decode(data, out)
 }
