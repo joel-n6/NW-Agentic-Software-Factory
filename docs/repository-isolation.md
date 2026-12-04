@@ -125,34 +125,31 @@ Run the independent PR checks there with the pretrial tests, Makefile
 targets, helpers, fixtures and pins. Record the two revisions, the enrolled
 path and the passing results.
 
-Select a different file if a required job discovers the selected Python test
-on the candidate checkout. For example, the required `check` job discovers
-`tests/test_*.py` through `make check`. A Python product test outside all
-required job discovery can be the selected file if the pinned verifier can
-exercise it independently. Keep its pretrial version for the independent
-repository checks. Verify the exact changed file with the separately pinned
-Python verifier and its pretrial cases. Record the candidate's own test
-result from a clean disposable candidate checkout as supplemental evidence.
+If the enrolled file is a Python product test, keep its pretrial version
+for the independent repository checks. Verify the exact changed file with
+the separately pinned Python verifier and its pretrial cases. Select a
+different trial task if the chosen file governs its own acceptance and the
+pretrial checks cannot independently verify the change.
 
-For every required hosted PR job, retain the successful GitHub Actions run
-and check for the canonical PR with the exact enrolled base and reviewed
-head. Record the workflow path, job, run attempt, trusted Actions app and
-evaluated revision. If GitHub evaluated its temporary test merge, verify
+Every required hosted PR job must pass on the candidate, including any
+changed product test. Retain the successful GitHub Actions run and check for
+the canonical PR with the exact enrolled base and reviewed head. Any result
+from the changed assertion is supplemental to the independent pretrial
+evidence, even if a required job discovers it through `make check`. Record
+the workflow path, job, run attempt, trusted Actions app and evaluated
+revision. If GitHub evaluated its temporary test merge, verify
 that the test merge has those exact base and head parents. This includes
 [Dependency review](../.github/workflows/dependency-review.yml), which uses
 GitHub's dependency graph for the PR base and head.
 
-Freeze each required hosted job's certification inputs at the pretrial
-revision. Include the workflow files, action pins, Makefile targets,
-independent check helpers, policy, discovered tests and fixtures used to
-enforce acceptance.
+Freeze the certification inputs that govern each required hosted job at the
+pretrial revision. Include the workflow files, action pins, Makefile targets,
+independent check helpers, acceptance policy and fixtures.
 For example, the hosted Go checks rely on the Makefile and
 `scripts/check_go_boundaries.py` even when the same checks also run locally.
 Record successful path comparisons of these inputs from the pretrial revision
-to the candidate and to the hosted job's evaluated revision. Keep the
-candidate's added or changed product tests as supplemental evidence and
-retain the independent pretrial check results above. Use a different trial
-task if it alters a frozen certification input.
+to the candidate and to the hosted job's evaluated revision. Select a
+different trial task if it alters a frozen certification input.
 
 The hosted release workflow builds the exact protected merge using its
 committed inputs. Freeze the hosted release workflow, the distribution build,
