@@ -77,6 +77,9 @@ func VerifyReviewedMerge(ctx context.Context, input ReviewedMerge) (_ ReviewedMe
 	if err != nil {
 		return ReviewedMergeProof{}, err
 	}
+	if err := ctx.Err(); err != nil {
+		return ReviewedMergeProof{}, err
+	}
 	return ReviewedMergeProof{SchemaVersion: contracts.Version, Base: input.Base, Candidate: input.Candidate,
 		Merge: input.Merge, Tree: bundle.Tree, BundleSHA256: bundle.BundleSHA256, ObjectFormat: repo.format}, nil
 }

@@ -306,6 +306,25 @@ func TestColdDraftRepairRestore(t *testing.T) {
 					t.Fatalf("damaged bundle was not rejected before restoring Git objects: %v: %s", err, out)
 				}
 			})
+			t.Run(bundle.name+" bundle digest comes from the approved handoff", func(t *testing.T) {
+				bundleSHA256 := digest(bundle.path)
+				manifest := filepath.Join(filepath.Dir(bundle.path), "manifest.json")
+				saved, err := os.ReadFile(manifest)
+				if err != nil {
+					t.Fatal(err)
+				}
+				newDigest := contracts.SHA256([]byte("mismatched snapshot record"))
+				changed := strings.Replace(string(saved), bundleSHA256, newDigest, 1)
+				if changed == string(saved) {
+					t.Fatal("the local snapshot manifest did not contain the retained bundle digest")
+				}
+				putDeliveryFixtureFile(t, manifest, []byte(changed))
+				defer putDeliveryFixtureFile(t, manifest, saved)
+				out, err := invoke(ctx, work, installation.Factory, args...)
+				if err == nil || !strings.Contains(string(out), "stored snapshot manifest differs from the expected bundle digest") {
+					t.Fatalf("local manifest superseded the pin in the approved handoff: %v: %s", err, out)
+				}
+			})
 		}
 	})
 	temporarilyAbsent(t, parentBlob, func() {
