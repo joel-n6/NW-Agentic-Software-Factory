@@ -212,11 +212,8 @@ func TestDeliveryPreRunDoesNotGrantLaunchOrPublication(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "native plan changed") {
 			t.Fatalf("installed plan did not invalidate the waiting preview: %v", err)
 		}
-		invocation, err := request.Invocation()
-		if err != nil {
-			t.Fatal(err)
-		}
-		plan.Grant = policy.Grant{Binding: policy.Binding{RequestSHA256: invocation.RequestDigest},
+		facts := testPreRunFacts(t, request)
+		plan.Grant = policy.Grant{SchemaVersion: policy.Version, GrantID: "grant", Binding: facts.Binding, Effect: facts.Effect,
 			NotBefore: active.IssuedAt.Add(-time.Minute), ExpiresAt: active.IssuedAt, MaxOutputBytes: request.OutputLimit}
 		data, err = json.Marshal(plan)
 		if err != nil {
@@ -254,6 +251,11 @@ func TestDeliveryPreRunDoesNotGrantLaunchOrPublication(t *testing.T) {
 		if err != nil || got.Builder.StoredGrant != "current_for_request" || got.Spend.State != "quote_unavailable" ||
 			got.NextDecision == "review_stored_launch_grant" {
 			t.Fatalf("missing quote changed the current stored grant: %+v %v", got, err)
+		}
+		wrongBoot := plan
+		wrongBoot.Grant.Binding.BootID = "other-boot"
+		if wrongBoot.hasCurrentGrant(active.IssuedAt) {
+			t.Fatal("a contradictory boot identity was described as current")
 		}
 		if os.Geteuid() != 0 {
 			if err := os.Chmod(planPath, 0); err != nil {
@@ -362,6 +364,10 @@ func TestLoadDeliveryPreparationAcceptsLargeIndentedOutput(t *testing.T) {
 		got.Request.PublicTask.Repair.Prior != preparation.Request.PublicTask.Repair.Prior {
 		t.Fatalf("large preparation output did not round trip: %v", err)
 	}
+	rawPath := filepath.Dir(path) + "/not-present/../" + filepath.Base(path)
+	if _, err := LoadDeliveryPreparation(rawPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a non-openable supplied path selected a different record: %v", err)
+	}
 	if os.Geteuid() != 0 {
 		if err := os.Chmod(path, 0); err != nil {
 			t.Fatal(err)
@@ -397,9 +403,11 @@ func TestDeliveryPreRunStopsAdvisingAtEitherDeadline(t *testing.T) {
 	for _, tc := range []struct {
 		enrollment, launch time.Time
 	}{{now, later}, {later, now}} {
-		out := DeliveryPreRun{LaunchDeadline: &tc.launch, NextDecision: "inspect_saved_launch_request"}
+		out := DeliveryPreRun{LaunchDeadline: &tc.launch, NextDecision: "inspect_saved_launch_request",
+			Builder: PreRunBuilder{Source: "prepared_request", RequestEvidence: "not_observed"}}
 		if out.launchWindowCurrent(now, tc.enrollment, tc.launch) ||
-			out.LaunchDeadline != nil || out.NextDecision != "inspect_current_owner_status" {
+			out.LaunchDeadline != nil || out.NextDecision != "inspect_current_owner_status" ||
+			out.Builder.Source != "enrolled_profile" || out.Builder.RequestEvidence != "not_inspected" {
 			t.Fatalf("retained launch advice at its deadline: %+v", out)
 		}
 	}
@@ -423,7 +431,7 @@ func TestPreRunPreparationRequiresExactPublicLaunchWithoutGrant(t *testing.T) {
 		SchemaVersion: contracts.Version, Ref: ref, Kind: contracts.KindPublicTaskCodex,
 		IssuedAt: call.IssuedAt, Deadline: call.Deadline, RunnerID: native.target.RunnerID, BootID: native.target.BootID,
 		OutputLimit: publicTaskOutputLimit, ProfileSHA256: native.config.NativeProfileSHA256, PolicySHA256: policy.Digest(),
-		Prepared:   &contracts.PreparedProfile{ManifestSHA256: hash, SubjectRevision: "synthetic-base", ConfigSHA256: hash},
+		Prepared:   &contracts.PreparedProfile{ManifestSHA256: hash, SubjectRevision: hash, ConfigSHA256: hash},
 		PublicTask: &contracts.PublicTaskInput{Task: task, Preimage: source},
 	}}
 	prepared.Facts = testPreRunFacts(t, prepared.Request)
@@ -431,15 +439,19 @@ func TestPreRunPreparationRequiresExactPublicLaunchWithoutGrant(t *testing.T) {
 		t.Fatalf("could not inspect the prepared request before grant: %+v %v", got, err)
 	}
 	for name, substitute := range map[string]func(*DeliveryPlanPreparation){
-		"grant already written": func(v *DeliveryPlanPreparation) { v.PlanWritten = true },
-		"wrong builder":         func(v *DeliveryPlanPreparation) { v.Request.Ref.Run.RunID = "foreign" },
-		"changed stage":         func(v *DeliveryPlanPreparation) { v.Call.Deadline = v.Call.Deadline.Add(time.Second) },
-		"changed output limit":  func(v *DeliveryPlanPreparation) { v.Request.OutputLimit++ },
-		"wrong facts request":   func(v *DeliveryPlanPreparation) { v.Facts.Binding.RequestSHA256 = hash },
-		"wrong facts launch":    func(v *DeliveryPlanPreparation) { v.Facts.Binding.Launch.Run.RunID = "other" },
-		"wrong facts subject":   func(v *DeliveryPlanPreparation) { v.Facts.Binding.BaseRevision = "other" },
-		"wrong facts deadline":  func(v *DeliveryPlanPreparation) { v.Facts.Deadline = v.Facts.Deadline.Add(time.Second) },
-		"wrong facts effects":   func(v *DeliveryPlanPreparation) { v.Facts.Effect = policy.ReviewedGatewayEffect() },
+		"grant already written":     func(v *DeliveryPlanPreparation) { v.PlanWritten = true },
+		"wrong builder":             func(v *DeliveryPlanPreparation) { v.Request.Ref.Run.RunID = "foreign" },
+		"changed stage":             func(v *DeliveryPlanPreparation) { v.Call.Deadline = v.Call.Deadline.Add(time.Second) },
+		"changed output limit":      func(v *DeliveryPlanPreparation) { v.Request.OutputLimit++ },
+		"wrong facts request":       func(v *DeliveryPlanPreparation) { v.Facts.Binding.RequestSHA256 = hash },
+		"wrong facts launch":        func(v *DeliveryPlanPreparation) { v.Facts.Binding.Launch.Run.RunID = "other" },
+		"wrong facts subject":       func(v *DeliveryPlanPreparation) { v.Facts.Binding.BaseRevision = "other" },
+		"wrong facts deadline":      func(v *DeliveryPlanPreparation) { v.Facts.Deadline = v.Facts.Deadline.Add(time.Second) },
+		"wrong facts effects":       func(v *DeliveryPlanPreparation) { v.Facts.Effect = policy.ReviewedGatewayEffect() },
+		"missing facts observation": func(v *DeliveryPlanPreparation) { v.Facts.ObservedAt = time.Time{} },
+		"missing facts context":     func(v *DeliveryPlanPreparation) { v.Facts.Binding.ContextSHA256 = "" },
+		"missing facts harness":     func(v *DeliveryPlanPreparation) { v.Facts.Binding.HarnessSHA256 = "" },
+		"missing facts recipe":      func(v *DeliveryPlanPreparation) { v.Facts.Binding.RecipeSHA256 = "" },
 		"changed preimage": func(v *DeliveryPlanPreparation) {
 			input := *v.Request.PublicTask
 			input.Preimage = "print(18)\n"
@@ -466,11 +478,12 @@ func testPreRunFacts(t *testing.T, req contracts.LaunchRequest) policy.Facts {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return policy.Facts{SchemaVersion: policy.Version, Deadline: req.Deadline, OutputLimit: req.OutputLimit,
+	pin := contracts.SHA256([]byte("fixture facts"))
+	return policy.Facts{SchemaVersion: policy.Version, ObservedAt: req.IssuedAt, Deadline: req.Deadline, OutputLimit: req.OutputLimit,
 		Effect: policy.SyntheticGatewayEffect(),
 		Binding: policy.Binding{Launch: req.Ref, Role: "builder", RequestSHA256: invocation.RequestDigest,
 			RunnerID: req.RunnerID, BootID: req.BootID, BaseRevision: req.Prepared.SubjectRevision,
-			ManifestSHA256: req.Prepared.ManifestSHA256}}
+			ManifestSHA256: req.Prepared.ManifestSHA256, ContextSHA256: pin, HarnessSHA256: pin, RecipeSHA256: pin}}
 }
 
 func TestDeliveryPreRunSpendCeilingIsBoundToTheRequest(t *testing.T) {

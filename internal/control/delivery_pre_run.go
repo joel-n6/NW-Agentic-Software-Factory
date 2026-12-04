@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"io/fs"
-	"path/filepath"
 	"reflect"
 	"time"
 
@@ -269,13 +268,17 @@ func InspectDeliveryPreRun(ctx context.Context, e contracts.Enrollment, cfg Clam
 	}
 	if planUnreadable {
 		out.Builder.StoredGrant = "unconfirmed"
-		out.Builder.Source = "enrolled_profile"
-		out.Builder.RequestEvidence = "unconfirmed"
 		out.NextDecision = "inspect_private_plan"
-		return out, nil
+		request = preparedRequest
+		if request == nil {
+			out.Builder.Source = "enrolled_profile"
+			out.Builder.RequestEvidence = "unconfirmed"
+			return out, nil
+		}
+		out.Builder.Source = "prepared_request"
 	} else if planExists {
 		out.Builder.StoredGrant = "current_for_request"
-		if !plan.hasCurrentGrant(now) {
+		if !plan.hasCurrentGrant(now) || (prepared != nil && plan.Grant.Binding != prepared.Facts.Binding) {
 			out.Builder.StoredGrant = "not_current_for_request"
 			out.NextDecision = "review_stored_launch_grant"
 		}
@@ -313,6 +316,7 @@ func (out *DeliveryPreRun) launchWindowCurrent(now, enrollmentExpires, deadline 
 		return true
 	}
 	out.LaunchDeadline = nil
+	out.Builder.Source, out.Builder.RequestEvidence = "enrolled_profile", "not_inspected"
 	out.NextDecision = "inspect_current_owner_status"
 	return false
 }
@@ -323,7 +327,7 @@ func LoadDeliveryPreparation(path string) (DeliveryPlanPreparation, error) {
 	// The CLI response includes indented diagnostics alongside the exact
 	// request, while the private dispatch plan has the original contract cap.
 	const limit = 4 * jsoninput.MaxBytes
-	data, err := readPrivateDeliveryData(filepath.Dir(path), filepath.Base(path), limit)
+	data, err := readPrivateDeliveryData(path, limit)
 	if err != nil {
 		return prepared, err
 	}
@@ -348,21 +352,33 @@ func validatePreRunPreparation(native clampNative, call contracts.DeliveryCall, 
 	if err := native.validatePlan(call, ref, draft); err != nil {
 		return request, err
 	}
-	invocation, err := request.Invocation()
 	facts := prepared.Facts
-	binding := facts.Binding
-	effect := policy.SyntheticGatewayEffect()
-	if request.PublicTask.FundedPublicTask {
-		effect = policy.ReviewedGatewayEffect()
-	}
-	if err != nil || facts.SchemaVersion != policy.Version || binding.Launch != request.Ref ||
-		binding.Role != "builder" || binding.CandidateCheckSHA256 != "" ||
-		binding.RequestSHA256 != invocation.RequestDigest || binding.RunnerID != request.RunnerID || binding.BootID != request.BootID ||
-		binding.BaseRevision != request.Prepared.SubjectRevision || binding.ManifestSHA256 != request.Prepared.ManifestSHA256 ||
-		!facts.Deadline.Equal(request.Deadline) || facts.OutputLimit != request.OutputLimit || facts.Effect != effect {
+	if !facts.Valid() || !matchesPreRunBinding(request, facts.Binding, facts.Effect) ||
+		facts.ObservedAt.Before(request.IssuedAt) || !facts.Deadline.Equal(request.Deadline) ||
+		facts.OutputLimit != request.OutputLimit {
 		return request, contracts.Reject(contracts.CodeConflict, "saved grant facts differ from the prepared launch request")
 	}
 	return request, nil
+}
+
+func matchesPreRunBinding(request contracts.LaunchRequest, binding policy.Binding, effect policy.Effect) bool {
+	if request.Prepared == nil {
+		return false
+	}
+	wantEffect := policy.ReviewedGatewayEffect()
+	if request.PublicTask != nil && !request.PublicTask.FundedPublicTask {
+		wantEffect = policy.SyntheticGatewayEffect()
+	}
+	invocation, err := request.Invocation()
+	return err == nil && binding.Launch == request.Ref && binding.Role == "builder" && binding.CandidateCheckSHA256 == "" &&
+		binding.RequestSHA256 == invocation.RequestDigest && binding.RunnerID == request.RunnerID && binding.BootID == request.BootID &&
+		binding.BaseRevision == request.Prepared.SubjectRevision && binding.ManifestSHA256 == request.Prepared.ManifestSHA256 && effect == wantEffect
+}
+
+func (p ClampNativePlan) hasCurrentGrant(now time.Time) bool {
+	return p.Grant.Valid() && matchesPreRunBinding(p.Request, p.Grant.Binding, p.Grant.Effect) &&
+		!now.Before(p.Grant.NotBefore) && now.Before(p.Grant.ExpiresAt) &&
+		!p.Grant.ExpiresAt.Before(p.Request.Deadline) && p.Grant.MaxOutputBytes >= p.Request.OutputLimit
 }
 
 func validatePreRunSpendScope(budget spend.PendingEnrollment, cfg ClampDeliveryConfig, ref contracts.LaunchRef, model string, deadline time.Time) error {
