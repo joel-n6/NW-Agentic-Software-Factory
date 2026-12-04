@@ -66,7 +66,9 @@ For Luna, use the `$enrollment` file from
 Pin the SHA-256 of those exact enrollment file bytes. The quote
 must match the launch, worker journal, model and projected task. The preview
 checks the sealed route and TLS policy before showing the upper bound
-for **one call** in integer micro-USD. A missing or expired quote leaves
+for **one call** in integer micro-USD. It reports the sealed quote's expiry
+and the launch terms expiry separately. The amount is available only during
+the launch terms window. A missing or expired quote leaves
 the amount unavailable, and independent request and stored-grant observations
 remain visible. A running builder has an unconfirmed quote because the
 owner status does not prove which request dispatch used. Balance and

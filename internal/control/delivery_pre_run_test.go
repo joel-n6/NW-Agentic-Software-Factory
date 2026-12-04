@@ -568,7 +568,8 @@ func TestDeliveryPreRunSpendCeilingIsBoundToTheRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	quote := spend.PendingEnrollment{Quote: &spend.ReviewedQuote{ProjectedRequestSHA256: projection},
+	sealedQuoteExpiry := req.Deadline.Add(3 * time.Minute)
+	quote := spend.PendingEnrollment{Quote: &spend.ReviewedQuote{ProjectedRequestSHA256: projection, ExpiresAt: sealedQuoteExpiry},
 		Worker: worker.DispatchBinding{StateRoot: cfg.Native.StateRoot, JournalSHA256: cfg.NativeTarget.JournalID, RequestSHA256: digest},
 		Terms: spend.Grant{Launch: req.Ref, Model: req.NativeModel(), WorstCaseMicroUSD: 100,
 			NotBefore: now.Add(-time.Minute), ExpiresAt: req.Deadline}}
@@ -581,11 +582,14 @@ func TestDeliveryPreRunSpendCeilingIsBoundToTheRequest(t *testing.T) {
 	}
 	out := preRunSpend(base, quote, now)
 	if out.State != "reviewed_one_call_quote" || out.OneCallCeiling == nil || *out.OneCallCeiling != 100 ||
-		out.Balance != "not_inspected" || out.Authorization != "not_inspected" {
+		out.Balance != "not_inspected" || out.Authorization != "not_inspected" ||
+		out.QuoteExpiresAt == nil || !out.QuoteExpiresAt.Equal(sealedQuoteExpiry) ||
+		out.TermsExpiresAt == nil || !out.TermsExpiresAt.Equal(req.Deadline) {
 		t.Fatalf("ceiling was lost or treated as balance or authority: %+v", out)
 	}
 	out = preRunSpend(base, quote, now.Add(2*time.Minute))
-	if out.State != "quote_outside_window" || out.OneCallCeiling != nil {
+	if out.State != "quote_outside_window" || out.OneCallCeiling != nil ||
+		out.QuoteExpiresAt == nil || !out.QuoteExpiresAt.Equal(sealedQuoteExpiry) {
 		t.Fatalf("published an expired amount as current: %+v", out)
 	}
 	for name, substitute := range map[string]func(*spend.PendingEnrollment){
