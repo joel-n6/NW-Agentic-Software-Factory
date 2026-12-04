@@ -26,6 +26,7 @@ const (
 const (
 	CodeInvalid        = "invalid"
 	CodeConflict       = "conflict"
+	CodeCanceled       = "canceled"
 	CodeExpired        = "expired"
 	CodeMissingLineage = "missing_lineage"
 	CodeUnknown        = "unknown"

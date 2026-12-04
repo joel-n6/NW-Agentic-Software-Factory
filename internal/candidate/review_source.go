@@ -22,7 +22,7 @@ func WithReviewedCandidate(ctx context.Context, root string, e contracts.Enrollm
 	if use == nil {
 		return contracts.Reject(contracts.CodeInvalid, "a reviewed candidate consumer is required")
 	}
-	ctx = context.WithValue(ctx, installedGitKey{}, true)
+	ctx = context.WithValue(ctx, installedGitKey{}, installedGitOptions{})
 	_, _, err := readReviewedCandidate(ctx, root, e, ref, view, use)
 	return err
 }
@@ -44,7 +44,7 @@ func readReviewedCandidate(ctx context.Context, root string, e contracts.Enrollm
 		return "", "", contracts.Reject(contracts.CodeConflict, "review source differs from the enrolled snapshot path or base")
 	}
 	consumerContext := ctx
-	_, err = readSnapshot(ctx, root, e, ref, view.CandidateRevision, false, func(ctx context.Context, repo string, actual SnapshotManifest) error {
+	_, err = readSnapshot(ctx, root, e, ref, view.CandidateRevision, view.Bundle.SHA256, false, func(ctx context.Context, repo string, actual SnapshotManifest) error {
 		if actual.Binding.BaseRevision != view.BaseRevision || actual.Binding.ParentRevision != view.ParentRevision || actual.Revision != view.CandidateRevision ||
 			actual.Tree != view.Tree || actual.BundleBytes != view.Bundle.Size || actual.BundleSHA256 != view.Bundle.SHA256 {
 			return contracts.Reject(contracts.CodeConflict, "restored bundle differs from the reviewed candidate")
