@@ -110,12 +110,23 @@ installation's ownership claim pins the enrollment. A new base requires a
 separately authorized enrollment and fresh candidate verification and review.
 
 Before proposing the trial task, record the pretrial revision. Use a clean
-checkout of that revision for the locally reproducible required PR checks and
-the local attestation verification procedure. Record the Makefile targets,
-helpers, fixtures and pins that supply those checks. Run the pretrial checks
-against the exact candidate code in a separate disposable checkout. Retain
-their successful results and both revision IDs. If the candidate updates
-test files, record results from its own product tests as additional evidence.
+checkout of that revision for the local attestation verification procedure.
+For locally reproducible required PR checks, start a separate disposable
+checkout at the same pretrial revision. The enrolled public-file route
+replaces one existing `.py` file, which leaves Go's `_test.go` files unchanged.
+If the task changes Python implementation, take only the enrolled file from
+the exact candidate with `git restore --source CANDIDATE --staged --worktree -- FILE`.
+Confirm the staged file matches that candidate with
+`git diff --cached --exit-code CANDIDATE -- FILE`. Run the independent PR checks
+there with the pretrial tests, Makefile targets, helpers, fixtures and pins.
+Record the two revisions, the enrolled path and the passing results.
+
+If the enrolled file is itself a Python product test, keep its pretrial
+version for the independent repository checks. Use the separately pinned
+Python verifier and its pretrial cases to verify the exact candidate file.
+Run the candidate's own test in a clean disposable checkout of the candidate
+and record its result as supplemental evidence. Select a different task if
+the pinned verifier cannot exercise the selected file independently.
 
 For every required hosted PR job, retain the successful GitHub Actions run
 and check for the canonical PR with the exact enrolled base and reviewed
