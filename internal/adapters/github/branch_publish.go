@@ -50,11 +50,8 @@ func createBranch(ctx context.Context, e contracts.Enrollment, intent DraftInten
 	}
 	t := intent.Target
 	started := now()
-	if _, err := fixturePublicationWindow(e, t, started); err != nil {
+	if _, err := stagedDraftWindow(e, intent, started); err != nil {
 		return out, err
-	}
-	if intent.SchemaVersion != contracts.Version || intent.AppBotID == 0 || !contracts.IsDigest(intent.Marker) {
-		return out, contracts.Reject(contracts.CodeInvalid, "branch creation requires an exact App bot and intent marker")
 	}
 	ctx, cancel := context.WithTimeout(ctx, min(branchDispatchTimeout, t.Deadline.Sub(started)))
 	defer cancel()

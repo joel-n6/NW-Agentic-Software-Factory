@@ -128,6 +128,12 @@ func run(path, workerConfig, deliveryConfig string, bindDelivery bool, socket, r
 		if request.Operation == operator.Status {
 			return c.OperatorStatus(call, receipt, request.Manifest, request.RunID)
 		}
+		if request.DraftRepair != nil {
+			if deliveryConfig == "" {
+				return contracts.Admission{}, contracts.Reject(contracts.CodeConflict, "post-draft repair requires the enrolled delivery configuration")
+			}
+			return c.SubmitDraftRepair(call, receipt, request.Manifest, request.RunID, uid, *request.DraftRepair, delivery)
+		}
 		if request.Clarification != nil {
 			return c.SubmitClarification(call, receipt, request.Manifest, request.RunID, uid, *request.Clarification)
 		}

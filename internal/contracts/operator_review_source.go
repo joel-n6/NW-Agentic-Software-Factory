@@ -12,6 +12,7 @@ type OperatorReviewSource struct {
 	SchemaVersion  int                 `json:"schema_version"`
 	Scope          Scope               `json:"scope"`
 	Run            RunRef              `json:"run"`
+	OriginalRun    *RunRef             `json:"original_run,omitempty"`
 	RequestSHA256  string              `json:"request_sha256"`
 	EvidenceSHA256 string              `json:"evidence_sha256"`
 	Review         DeliveryReviewInput `json:"review_input"`
@@ -26,11 +27,12 @@ func (s OperatorReviewSource) CheckFor(m Manifest, runID, evidenceSHA256 string)
 	review := s.Review
 	if s.SchemaVersion != Version || m.SchemaVersion != Version || !m.DeliverCandidate ||
 		s.Scope != m.Scope || s.Scope.Validate() != nil ||
-		s.Run.WorkflowID != m.WorkflowID() || s.Run.RunID != runID || !temporalRunID.MatchString(runID) ||
+		!m.CheckChildRun(s.Run, s.OriginalRun) || s.Run.RunID != runID ||
 		s.EvidenceSHA256 != evidenceSHA256 || !IsDigest(evidenceSHA256) ||
 		review.BaseRevision != m.BaseRevision || !gitID.MatchString(review.BaseRevision) ||
 		len(review.CandidateRevision) != len(review.BaseRevision) ||
 		review.CandidateRevision == review.BaseRevision || !gitID.MatchString(review.CandidateRevision) ||
+		!validDeliveryParent(review.BaseRevision, review.CandidateRevision, review.ParentRevision, s.OriginalRun) ||
 		len(review.Tree) != len(review.BaseRevision) || !gitID.MatchString(review.Tree) ||
 		!ValidProposalPath(review.File) || !IsDigest(review.ProposalSHA256) ||
 		!IsDigest(review.VerificationSHA256) || !IsDigest(review.ObservedSHA256) || !validDeliveryArtifact(review.Bundle) {

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/workflows"
 	commonpb "go.temporal.io/api/common/v1"
 	"go.temporal.io/api/enums/v1"
 	historypb "go.temporal.io/api/history/v1"
@@ -14,6 +15,15 @@ import (
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/converter"
 )
+
+func TestDeliveryReadbackKeepsVerifiedRepairExpiryWithoutAChildQuery(t *testing.T) {
+	c := Controller{}
+	input := contracts.FixtureInput{DraftRepair: &contracts.DraftRepair{}}
+	a := contracts.Admission{State: "FAILED", Reason: workflows.DraftRepairExpiredReason}
+	if err := c.readDelivery(t.Context(), input, &a); err != nil || a.State != "FAILED" || a.Delivery != nil || a.Artifact != nil {
+		t.Fatalf("terminal repair expiry changed on readback: %+v, %v", a, err)
+	}
+}
 
 func TestDecisionUpdateConfirmsCloseAfterEarlierStatus(t *testing.T) {
 	c, manifest := testController(t)

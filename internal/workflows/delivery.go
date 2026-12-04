@@ -27,11 +27,15 @@ func Delivery(ctx workflow.Context, in contracts.FixtureInput) (contracts.Delive
 	if err != nil || digest != in.RequestDigest || !m.DeliverCandidate || m.Validate(in.Enrollment, m.IssuedAt) != nil {
 		return contracts.DeliveryResult{}, rejected(contracts.Reject(contracts.CodeConflict, "invalid admitted delivery"))
 	}
+	childID, err := deliveryChildStart(ctx, in, m.WorkflowID())
+	if err != nil {
+		return contracts.DeliveryResult{}, rejected(err)
+	}
 	info := workflow.GetInfo(ctx)
 	parent := info.ParentWorkflowExecution
 	if in.Admission == nil || parent == nil || parent.ID != in.Enrollment.WorkflowID() ||
 		parent.ID != in.Admission.WorkflowID || parent.RunID == "" || parent.RunID != in.Admission.RunID ||
-		info.TaskQueueName != in.Enrollment.PollQueue(in.InstallationID) || info.WorkflowExecution.ID != m.WorkflowID() ||
+		info.TaskQueueName != in.Enrollment.PollQueue(in.InstallationID) || info.WorkflowExecution.ID != childID ||
 		(info.FirstRunID != "" && info.FirstRunID != info.WorkflowExecution.RunID) {
 		return contracts.DeliveryResult{}, rejected(contracts.Reject(contracts.CodeConflict, "delivery is outside its pinned initial admission"))
 	}
@@ -174,7 +178,7 @@ func Delivery(ctx workflow.Context, in contracts.FixtureInput) (contracts.Delive
 			ConfigSHA256: in.Enrollment.Delivery.ConfigSHA256, BaseRevision: m.BaseRevision,
 			File: in.Enrollment.Delivery.File, TaskSHA256: in.Enrollment.Delivery.TaskSHA256,
 			Stage: stage, Attempt: attempt, IssuedAt: now, Deadline: minTime(now.Add(contracts.DeliveryStageWindow), deadline),
-			Predecessor: predecessor, Candidate: candidate, Decision: authority}
+			Predecessor: predecessor, Candidate: candidate, Decision: authority, DraftRepair: in.DraftRepair}
 	}
 	planWait := in.Enrollment.Delivery.TaskSHA256 != "" &&
 		workflow.GetVersion(ctx, DeliveryPlanWaitChange, workflow.DefaultVersion, 1) == 1
@@ -284,6 +288,13 @@ func Delivery(ctx workflow.Context, in contracts.FixtureInput) (contracts.Delive
 	attempt := 1
 	previousCandidate := ""
 	call := next(contracts.DeliveryBuild, attempt, "", "", nil)
+	if repair := in.DraftRepair; repair != nil {
+		attempt = 2
+		previousCandidate = repair.OriginalReview.CandidateRevision
+		reviewDigest, _ := contracts.Digest(repair.OriginalReview)
+		call = next(contracts.DeliveryBuild, attempt, reviewDigest, previousCandidate, nil)
+		call.RepairReason = contracts.RepairDraftFeedback
+	}
 	for {
 		if err := execute(call); err != nil {
 			return contracts.DeliveryResult{Progress: progress}, err

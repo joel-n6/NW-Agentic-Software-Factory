@@ -21,7 +21,7 @@ import (
 const (
 	route              = "/v1/responses"
 	callback           = "/permit" + route
-	maxRequest         = 64 << 10
+	maxRequest         = contracts.MaxReviewedGatewayRequestBytes
 	reservationTimeout = time.Second
 )
 

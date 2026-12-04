@@ -185,7 +185,7 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 	service := worker.Service{Root: cfg.StateRoot, Runner: runner, CapacitySHA256: cfg.CapacitySHA256}
 	if command == "start" || command == "inspect" || command == "import-candidate" {
 		var request contracts.LaunchRequest
-		if err := jsoninput.Load(requestFile, &request); err != nil {
+		if err := jsoninput.LoadLaunchRequest(requestFile, &request); err != nil {
 			return nil, err
 		}
 		if err := request.Validate(); err != nil {
