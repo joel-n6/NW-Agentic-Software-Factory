@@ -153,7 +153,9 @@ func (c *Controller) restoreOriginalHandoff(ctx context.Context, r contracts.Enr
 	if err := repair.CheckOriginal(original); err != nil {
 		return err
 	}
-	_, err = c.checkRestore(ctx, r, m, original, candidateRoot, nil)
+	// The original bundle is part of the repaired lineage. Use the same
+	// trusted Git verification as the successor without exposing its objects.
+	_, err = c.checkRestore(ctx, r, m, original, candidateRoot, verifyOnly)
 	return err
 }
 
@@ -187,7 +189,7 @@ func verifyRestoredDeliveryBundle(ctx context.Context, enrollment contracts.Enro
 	ref := deliveryLaunch(call, "builder")
 	if use != nil || view.ParentRevision != "" {
 		if use == nil {
-			use = func(context.Context, string, string) error { return nil }
+			use = verifyOnly
 		}
 		return candidate.WithReviewedCandidate(ctx, canonical, enrollment, ref, *view, use)
 	}
@@ -203,6 +205,8 @@ func verifyRestoredDeliveryBundle(ctx context.Context, enrollment contracts.Enro
 	}
 	return nil
 }
+
+func verifyOnly(context.Context, string, string) error { return nil }
 
 func (c *Controller) checkParentCompletion(ctx context.Context, parent, child contracts.RunRef, result *commonpb.Payloads) error {
 	history := c.client.GetWorkflowHistory(ctx, parent.WorkflowID, parent.RunID, false, enums.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT)

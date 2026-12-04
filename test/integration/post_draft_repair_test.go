@@ -253,6 +253,44 @@ func TestColdDraftRepairRestore(t *testing.T) {
 		}
 	}
 	parentBlob := filepath.Join(root, filepath.FromSlash(input.Bundle.RelativePath))
+	t.Run("publication restores both bundles without PATH lookup", func(t *testing.T) {
+		now := time.Now().UTC()
+		intentPath, approvalPath := filepath.Join(work, "repair-intent.json"), filepath.Join(work, "repair-approval.json")
+		write(t, intentPath, github.DraftIntent{SchemaVersion: contracts.Version, AppBotID: 22,
+			Marker: contracts.SHA256([]byte("trusted Git test")), RepairParentSHA: input.CandidateRevision,
+			Target: github.Target{SchemaVersion: contracts.Version, Scope: e.Scope, EnrollmentSHA256: r.EnrollmentDigest,
+				Owner: "fixture", Repository: "sample", RepositoryID: 51, BaseBranch: "main", BaseSHA: e.BaseRevision,
+				HeadRepositoryID: 51, HeadBranch: "factory-fixture/restored-repair", HeadSHA: revised.Delivery.Call.Candidate,
+				CheckName: "Factory fixture draft", CheckAppID: 15368, Deadline: now.Add(time.Minute)}})
+		digest := func(path string) string {
+			t.Helper()
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return contracts.SHA256(data)
+		}
+		write(t, approvalPath, control.PublicationApproval{SchemaVersion: contracts.Version, Effect: "push",
+			InstallationID: r.InstallationID, NamespaceID: r.NamespaceID, EnrollmentRun: parent, Run: revised.Run,
+			HandoffEvidenceSHA256: revised.Artifact.SHA256, IntentSHA256: digest(intentPath),
+			AppInstallation: github.AppInstallationTarget{SchemaVersion: contracts.Version, AppID: 1, InstallationID: 2, AccountID: 3},
+			ApprovedAt:      now.Add(-time.Minute), ExpiresAt: now.Add(2 * time.Minute),
+			EffectiveActionsReviewed: true, NoPublisherBypass: true, ExclusiveRefCustody: true})
+		args := append(restore(revisedCheckpoint), "--intent", intentPath, "--approval", approvalPath, "--approval-sha256", digest(approvalPath))
+		args[0] = "branch-create"
+		t.Setenv("PATH", t.TempDir())
+		const signingRequired = "supply --app-jwt-stdin for an unreserved publication attempt"
+		// Signing is deliberately absent. The CLI can reach that guard only
+		// after restoring both bundles and checking exact publication authority.
+		if out, err := invoke(ctx, work, installation.Factory, args...); err == nil || !strings.Contains(string(out), signingRequired) {
+			t.Fatalf("verified repaired handoff did not reach the signing guard: %v: %s", err, out)
+		}
+		temporarilyAbsent(t, parentBlob, func() {
+			if out, err := invoke(ctx, work, installation.Factory, args...); err == nil || strings.Contains(string(out), signingRequired) {
+				t.Fatalf("repaired handoff reached publication without the original bundle: %v: %s", err, out)
+			}
+		})
+	})
 	temporarilyAbsent(t, parentBlob, func() {
 		if out, err := invoke(ctx, work, installation.Factory, restore(revisedCheckpoint)...); err == nil {
 			t.Fatalf("missing original bundle did not fence successor restore: %s", out)
