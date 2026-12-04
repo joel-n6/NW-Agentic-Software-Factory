@@ -5,6 +5,8 @@ import hashlib
 from io import StringIO
 from pathlib import Path
 import runpy
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 
@@ -24,6 +26,16 @@ class DeliveryFixtureObjectFormatTest(unittest.TestCase):
         self.assertEqual(options.verified_distribution, distribution)
         with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
             PARSE(["--object-format", "sha512"])
+
+    def test_optimized_python_refuses_delivery_before_setup(self):
+        result = subprocess.run(
+            [sys.executable, "-I", "-O", str(ROOT / "scripts/check-supervised-gateway.py"),
+             "/unused-lima-home", "/unused-gateway", "--public-task-delivery", "--object-format", "sha1"],
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("delivery fixture requires Python assertions", result.stderr)
+        self.assertEqual(result.stdout, "")
 
     def test_restore_both_formats_and_refuse_mismatched_enrollment(self):
         for object_format in ("sha1", "sha256"):
@@ -51,7 +63,8 @@ class DeliveryFixtureObjectFormatTest(unittest.TestCase):
         tree = git("-C", fixture.target, "rev-parse", "HEAD^{tree}").decode().strip()
         bundle = work / "candidates" / "candidate.bundle"
         bundle.parent.mkdir()
-        git("-C", fixture.target, "bundle", "create", bundle, "HEAD")
+        git("-C", fixture.target, "bundle", "create", "--version=3", bundle, "HEAD")
+        self.assertTrue(bundle.read_bytes().startswith(b"# v3 git bundle\n"))
         git("-C", fixture.target, "checkout", "--quiet", "--detach", fixture.base)
         review = {
             "file": fixture.file, "candidate_revision": candidate, "tree_object_id": tree,
