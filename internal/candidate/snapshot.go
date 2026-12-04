@@ -63,7 +63,7 @@ func Snapshot(ctx context.Context, path string, e contracts.Enrollment, ref cont
 	}
 	name := snapshotName(revision)
 	if _, err := attempt.Lstat(name); err == nil {
-		return storedSnapshot(ctx, attempt, name, base.Binding, revision, true, nil)
+		return storedSnapshot(ctx, attempt, name, base.Binding, revision, "", true, nil)
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return SnapshotResult{}, storageError("cannot inspect existing snapshot", err)
 	}
@@ -96,7 +96,7 @@ func Snapshot(ctx context.Context, path string, e contracts.Enrollment, ref cont
 	if err := errors.Join(writeErr, bundle.Sync(), bundle.Close()); err != nil {
 		return SnapshotResult{}, storageError("cannot write bounded candidate bundle", err)
 	}
-	manifest, err := verifySnapshot(ctx, staging, current.Binding, revision, nil)
+	manifest, err := verifyBundle(ctx, staging, "candidate.bundle", current.Binding, revision, "", nil)
 	if err != nil {
 		return SnapshotResult{}, err
 	}
@@ -108,7 +108,7 @@ func Snapshot(ctx context.Context, path string, e contracts.Enrollment, ref cont
 	}
 	if err := attempt.Rename(stage, name); err != nil {
 		if errors.Is(err, unix.EEXIST) || errors.Is(err, unix.ENOTEMPTY) {
-			return storedSnapshot(ctx, attempt, name, current.Binding, revision, true, nil)
+			return storedSnapshot(ctx, attempt, name, current.Binding, revision, "", true, nil)
 		}
 		return SnapshotResult{}, storageError("cannot publish local snapshot", err)
 	}
@@ -118,7 +118,7 @@ func Snapshot(ctx context.Context, path string, e contracts.Enrollment, ref cont
 	return SnapshotResult{manifest, filepath.Join(attempt.Name(), name)}, nil
 }
 
-func storedSnapshot(ctx context.Context, attempt *os.Root, name string, expected binding, revision string, syncPublished bool, read restoredSnapshot) (SnapshotResult, error) {
+func storedSnapshot(ctx context.Context, attempt *os.Root, name string, expected binding, revision, bundleSHA256 string, syncPublished bool, read restoredSnapshot) (SnapshotResult, error) {
 	dir, err := openPrivate(attempt, name)
 	if err != nil {
 		return SnapshotResult{}, storageError("cannot open stored snapshot", err)
@@ -128,7 +128,10 @@ func storedSnapshot(ctx context.Context, attempt *os.Root, name string, expected
 	if err := readRecord(dir, "manifest.json", &recorded); err != nil {
 		return SnapshotResult{}, storageError("snapshot manifest is unavailable", err)
 	}
-	actual, err := verifySnapshot(ctx, dir, expected, revision, func(ctx context.Context, repo string, actual SnapshotManifest) error {
+	if !contracts.IsDigest(recorded.BundleSHA256) || bundleSHA256 != "" && recorded.BundleSHA256 != bundleSHA256 {
+		return SnapshotResult{}, contracts.Reject(contracts.CodeConflict, "stored snapshot manifest differs from the expected bundle digest")
+	}
+	actual, err := verifyBundle(ctx, dir, "candidate.bundle", expected, revision, recorded.BundleSHA256, func(ctx context.Context, repo string, actual SnapshotManifest) error {
 		if actual != recorded {
 			return contracts.Reject(contracts.CodeConflict, "restored bundle differs from its recorded manifest")
 		}
@@ -150,10 +153,6 @@ func storedSnapshot(ctx context.Context, attempt *os.Root, name string, expected
 
 // Restore into an empty object database. Existing candidate or source objects
 // would hide a missing base, a truncated history or prerequisites.
-func verifySnapshot(ctx context.Context, dir *os.Root, b binding, revision string, read restoredSnapshot) (SnapshotManifest, error) {
-	return verifyBundle(ctx, dir, "candidate.bundle", b, revision, "", read)
-}
-
 func verifyBundle(ctx context.Context, dir *os.Root, name string, b binding, revision, expectedSHA256 string, read restoredSnapshot) (SnapshotManifest, error) {
 	info, err := dir.Lstat(name)
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 ||
@@ -262,16 +261,19 @@ func (r bundleCopyReader) Read(p []byte) (int, error) {
 // ReadSnapshot independently verifies the existing snapshot and confirms the
 // publication of its directory entry.
 func ReadSnapshot(ctx context.Context, path string, e contracts.Enrollment, ref contracts.LaunchRef, revision string) (SnapshotResult, error) {
-	return readSnapshot(ctx, path, e, ref, revision, true, nil)
+	return readSnapshot(ctx, path, e, ref, revision, "", true, nil)
 }
 
-// InspectSnapshot verifies a retained snapshot. It writes only to an
-// independent temporary Git object store, which it removes before returning.
-func InspectSnapshot(ctx context.Context, path string, e contracts.Enrollment, ref contracts.LaunchRef, revision string) (SnapshotResult, error) {
-	return readSnapshot(ctx, path, e, ref, revision, false, nil)
+// InspectSnapshot verifies a retained snapshot against the exact reviewed bundle
+// digest. Its independent object store is removed before returning.
+func InspectSnapshot(ctx context.Context, path string, e contracts.Enrollment, ref contracts.LaunchRef, revision, bundleSHA256 string) (SnapshotResult, error) {
+	if !contracts.IsDigest(bundleSHA256) {
+		return SnapshotResult{}, contracts.Reject(contracts.CodeInvalid, "snapshot inspection requires the exact reviewed bundle digest")
+	}
+	return readSnapshot(ctx, path, e, ref, revision, bundleSHA256, false, nil)
 }
 
-func readSnapshot(ctx context.Context, path string, e contracts.Enrollment, ref contracts.LaunchRef, revision string, syncPublished bool, read restoredSnapshot) (SnapshotResult, error) {
+func readSnapshot(ctx context.Context, path string, e contracts.Enrollment, ref contracts.LaunchRef, revision, bundleSHA256 string, syncPublished bool, read restoredSnapshot) (SnapshotResult, error) {
 	ctx, stop := context.WithTimeout(ctx, workspaceTimeout)
 	defer stop()
 	if !objectID(revision) {
@@ -295,7 +297,7 @@ func readSnapshot(ctx context.Context, path string, e contracts.Enrollment, ref 
 	if err != nil {
 		return SnapshotResult{}, err
 	}
-	return storedSnapshot(ctx, attempt, snapshotName(revision), base.Binding, revision, syncPublished, read)
+	return storedSnapshot(ctx, attempt, snapshotName(revision), base.Binding, revision, bundleSHA256, syncPublished, read)
 }
 
 func snapshotName(revision string) string {
