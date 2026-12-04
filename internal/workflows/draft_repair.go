@@ -13,7 +13,7 @@ const (
 	DraftRepairUpdate           = "draft-repair"
 	DraftRepairStatusQuery      = "draft-repair-status"
 	DraftRepairUnreservedReason = "original delivery has no draft repair reservation"
-	DraftRepairExpiredReason    = "draft repair expired before child start"
+	DraftRepairExpiredReason    = contracts.DraftRepairExpiredReason
 )
 
 func registerDraftRepair(ctx workflow.Context, in EnrollmentInput, lookup func(contracts.Manifest) (contracts.Admission, error),

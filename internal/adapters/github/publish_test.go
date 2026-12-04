@@ -72,7 +72,11 @@ func TestCreateDraftSingleDispatchAndReadback(t *testing.T) {
 			wire := strings.ReplaceAll(wirePR(), "fixture/change", target.HeadBranch)
 			wire = strings.Replace(wire, `"id":48`, fmt.Sprintf(`"id":%d`, draftID), 1)
 			wire = strings.ReplaceAll(wire, "9007199254740993", fmt.Sprint(target.RepositoryID))
-			body := "Factory fixture candidate: `" + target.HeadSHA + "`.\n\n<!-- factory-draft-intent: " + intent.Marker + " -->\n"
+			repoURL := "https://github.com/" + target.Owner + "/" + target.Repository
+			body := fmt.Sprintf("**At draft creation, the required PR check is awaiting observation.** "+
+				"Open this pull request's **Checks** tab for `Factory fixture draft` and its logs.\n\n"+
+				"[Compare the reviewed base and candidate](%s/compare/%s...%s). Candidate commit `%s`.\n\n"+
+				"<!-- factory-draft-intent: %s -->\n", repoURL, target.BaseSHA, target.HeadSHA, target.HeadSHA, intent.Marker)
 			wire = strings.TrimSuffix(wire, "}") + fmt.Sprintf(`,"user":{"id":%d,"type":"Bot"},"body":%q}`, intent.AppBotID, body)
 			var mints, reservations, posts, revocations, draftReads atomic.Int32
 			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

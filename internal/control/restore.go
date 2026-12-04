@@ -41,12 +41,14 @@ func (c *Controller) WithReviewedHandoff(ctx context.Context, r contracts.Enroll
 	if !m.DeliverCandidate || use == nil {
 		return contracts.Reject(contracts.CodeInvalid, "a completed delivery and candidate consumer are required")
 	}
-	_, err := c.checkRestore(ctx, r, m, saved, candidateRoot, use)
+	_, err := c.checkRestore(ctx, r, m, saved, candidateRoot, func(ctx context.Context, restored candidate.ReviewedCandidate) error {
+		return use(ctx, restored.ObjectDirectory, restored.ObjectFormat)
+	})
 	return err
 }
 
 func (c *Controller) checkRestore(ctx context.Context, r contracts.EnrollmentReceipt, m contracts.Manifest, saved contracts.Admission, candidateRoot string,
-	use func(context.Context, string, string) error) (contracts.Admission, error) {
+	use func(context.Context, candidate.ReviewedCandidate) error) (contracts.Admission, error) {
 	if err := ValidateRestoreRoute(c.enrollment, m, candidateRoot); err != nil {
 		return saved, err
 	}
@@ -179,7 +181,7 @@ func (c *Controller) completedChildResult(ctx context.Context, parent, child con
 }
 
 func verifyRestoredDeliveryBundle(ctx context.Context, enrollment contracts.Enrollment, root string, progress contracts.DeliveryProgress,
-	use func(context.Context, string, string) error) error {
+	use func(context.Context, candidate.ReviewedCandidate) error) error {
 	call := progress.Call
 	view := progress.Receipt.Review
 	canonical, err := filepath.EvalSymlinks(root)
@@ -206,7 +208,7 @@ func verifyRestoredDeliveryBundle(ctx context.Context, enrollment contracts.Enro
 	return nil
 }
 
-func verifyOnly(context.Context, string, string) error { return nil }
+func verifyOnly(context.Context, candidate.ReviewedCandidate) error { return nil }
 
 func (c *Controller) checkParentCompletion(ctx context.Context, parent, child contracts.RunRef, result *commonpb.Payloads) error {
 	history := c.client.GetWorkflowHistory(ctx, parent.WorkflowID, parent.RunID, false, enums.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT)

@@ -118,38 +118,45 @@ func inspect(ctx context.Context, worktree string, b binding) (Result, error) {
 	return inspectWithStatus(ctx, worktree, b, "")
 }
 
-func inspectWithStatus(ctx context.Context, worktree string, b binding, wantStatus string) (Result, error) {
+func inspectCandidateRepository(ctx context.Context, worktree string, b binding) error {
 	metadata := filepath.Join(worktree, ".git")
 	canonical, err := filepath.EvalSymlinks(worktree)
 	if err != nil || canonical != worktree {
-		return Result{}, contracts.WithCause(contracts.CodeConflict, "candidate checkout path changed", err)
+		return contracts.WithCause(contracts.CodeConflict, "candidate checkout path changed", err)
 	}
 	for _, path := range []string{metadata, filepath.Join(metadata, "objects")} {
 		info, err := os.Lstat(path)
 		if err != nil || !info.IsDir() {
-			return Result{}, contracts.WithCause(contracts.CodeConflict, "candidate must retain its independent Git directory and objects", err)
+			return contracts.WithCause(contracts.CodeConflict, "candidate must retain its independent Git directory and objects", err)
 		}
 	}
 	for _, item := range []string{"objects/info/alternates", "objects/info/http-alternates"} {
 		if _, err := os.Lstat(filepath.Join(metadata, item)); !errors.Is(err, fs.ErrNotExist) {
-			return Result{}, contracts.Reject(contracts.CodeConflict, "candidate Git objects must remain independent")
+			return contracts.Reject(contracts.CodeConflict, "candidate Git objects must remain independent")
 		}
 	}
 	common, err := gitText(ctx, worktree, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil || common != metadata {
-		return Result{}, contracts.WithCause(contracts.CodeConflict, "candidate Git common directory changed", err)
+		return contracts.WithCause(contracts.CodeConflict, "candidate Git common directory changed", err)
 	}
 	top, err := gitText(ctx, worktree, "rev-parse", "--show-toplevel")
 	if err != nil || top != worktree {
-		return Result{}, contracts.WithCause(contracts.CodeConflict, "candidate worktree root changed", err)
+		return contracts.WithCause(contracts.CodeConflict, "candidate worktree root changed", err)
 	}
 	format, err := gitText(ctx, worktree, "rev-parse", "--show-object-format")
 	if err != nil || format != b.ObjectFormat {
-		return Result{}, contracts.WithCause(contracts.CodeConflict, "candidate Git object format changed", err)
+		return contracts.WithCause(contracts.CodeConflict, "candidate Git object format changed", err)
 	}
 	remote, err := gitText(ctx, worktree, "remote")
 	if err != nil || remote != "" {
-		return Result{}, contracts.WithCause(contracts.CodeConflict, "candidate must have no installed Git remotes", err)
+		return contracts.WithCause(contracts.CodeConflict, "candidate must have no installed Git remotes", err)
+	}
+	return nil
+}
+
+func inspectWithStatus(ctx context.Context, worktree string, b binding, wantStatus string) (Result, error) {
+	if err := inspectCandidateRepository(ctx, worktree, b); err != nil {
+		return Result{}, err
 	}
 	revision, err := gitText(ctx, worktree, "rev-parse", "--verify", "HEAD^{commit}")
 	if err != nil || !objectID(revision) {
@@ -246,7 +253,9 @@ func runGitConfigured(ctx context.Context, directory string, stdin io.Reader, st
 	}
 	cmd := exec.CommandContext(ctx, binary, command...)
 	cmd.Dir, cmd.Stdin, cmd.Stdout, cmd.WaitDelay = directory, stdin, stdout, time.Second
-	if options.cancelProcessGroup {
+	cancelGroup, _ := ctx.Value(gitProcessGroupKey{}).(bool)
+	cancelGroup = cancelGroup || options.cancelProcessGroup
+	if cancelGroup {
 		cancelGitProcessGroup(cmd)
 	}
 	cmd.Env = []string{"PATH=" + path, "LC_ALL=C",
@@ -254,11 +263,20 @@ func runGitConfigured(ctx context.Context, directory string, stdin io.Reader, st
 		"GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0", "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL="}
 	cmd.Env = append(cmd.Env, env...)
 	err := cmd.Run()
-	if err != nil && options.cancelProcessGroup && ctx.Err() != nil {
-		return ctx.Err()
+	if err != nil && cancelGroup {
+		// A Git leader can exit while its child still owns an I/O pipe.
+		// WaitDelay closes the pipe, but only the group's cancel stops the child.
+		if cmd.Process != nil {
+			_ = cmd.Cancel()
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 	}
 	return err
 }
+
+type gitProcessGroupKey struct{}
 
 func cancelGitProcessGroup(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

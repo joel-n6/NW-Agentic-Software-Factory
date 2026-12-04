@@ -11,6 +11,7 @@ const (
 	DraftRepairApprovalWindow   = 5 * time.Minute
 	DraftRepairCheckFailure     = "check_failure"
 	DraftRepairChangesRequested = "changes_requested"
+	DraftRepairExpiredReason    = "draft repair expired before child start"
 )
 
 // DraftRepair binds one owner's approved correction to a verified handoff and

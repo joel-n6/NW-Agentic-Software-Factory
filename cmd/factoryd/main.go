@@ -121,10 +121,20 @@ func run(path, workerConfig, deliveryConfig string, bindDelivery bool, socket, r
 	}
 	if deliveryConfig != "" {
 		views.ReviewSource = func(call context.Context, request operator.Request) (contracts.OperatorReviewSource, error) {
+			if request.RetainedHandoff {
+				return c.OperatorRetainedReviewSource(call, receipt, request.Manifest, request.RunID, request.EvidenceSHA256, delivery)
+			}
+			if request.Operation == operator.ReviewSummarySource {
+				return c.OperatorSummaryReviewSource(call, receipt, request.Manifest, request.RunID, request.EvidenceSHA256, delivery)
+			}
 			return c.OperatorReviewSource(call, receipt, request.Manifest, request.RunID, request.EvidenceSHA256, delivery)
 		}
 	}
 	server, err := operator.BindWithViews(ctx, socket, func(call context.Context, uid uint32, request operator.Request) (contracts.Admission, error) {
+		if request.Operation == operator.ExecutedVerification || request.Operation == operator.UnstartedVerification {
+			return c.OperatorVerificationRejection(call, receipt, request.Manifest, request.RunID, request.EvidenceSHA256, delivery,
+				request.Operation == operator.UnstartedVerification)
+		}
 		if request.Operation == operator.Status {
 			return c.OperatorStatus(call, receipt, request.Manifest, request.RunID)
 		}

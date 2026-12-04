@@ -43,6 +43,9 @@ func TestFenceNoDispatchWinsAgainstPreparedStartAndDoesNotHoldCapacity(t *testin
 	}
 	assertWorkerCode(t, <-start, contracts.CodeMissingLineage)
 	restarted := Service{Root: root, Runner: testRunner{start: running, observe: running}}
+	if got, err := restarted.StoredNoDispatch(t.Context(), proof); err != nil || got != proof {
+		t.Fatalf("read-only fence lookup differed after restart: %+v %v", got, err)
+	}
 	if got, err := restarted.FenceNoDispatch(t.Context(), proof); err != nil || got == nil || *got != proof {
 		t.Fatalf("fence replay differed after restart: %+v %v", got, err)
 	}
@@ -50,6 +53,16 @@ func TestFenceNoDispatchWinsAgainstPreparedStartAndDoesNotHoldCapacity(t *testin
 	changed.CallSHA256 = contracts.SHA256([]byte("different call"))
 	_, err = restarted.FenceNoDispatch(t.Context(), changed)
 	assertWorkerCode(t, err, contracts.CodeConflict)
+	_, err = restarted.StoredNoDispatch(t.Context(), changed)
+	assertWorkerCode(t, err, contracts.CodeConflict)
+	missing := proof
+	missing.Ref = capacityRequest("project-a", "never-dispatched").Ref
+	if _, err := restarted.StoredNoDispatch(t.Context(), missing); err == nil {
+		t.Fatal("missing reservation was reported as an existing fence")
+	}
+	if _, err := os.Lstat(stepFile(t, root, missing.Ref, noDispatchFile)); !os.IsNotExist(err) {
+		t.Fatal("historical lookup reserved a missing worker step")
+	}
 	mustStart(t, restarted, capacityRequest("project-a", "other"))
 }
 

@@ -13,6 +13,19 @@ import (
 	"go.temporal.io/sdk/converter"
 )
 
+func TestPendingRepairEvidenceReservesTimeForFinalStatus(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), pendingReviewStatusReserve/2)
+	defer cancel()
+	proof, stopProof := pendingHandoffEvidenceContext(ctx)
+	defer stopProof()
+	if proof.Err() != context.DeadlineExceeded {
+		t.Fatal("handoff proof did not reserve the short request budget for final status")
+	}
+	if err := ctx.Err(); err != nil {
+		t.Fatalf("repair proof consumed the request time reserved for final status: %v", err)
+	}
+}
+
 func passingReviewAdmission(state string, deadline time.Time) contracts.Admission {
 	verifier := contracts.SHA256([]byte("accepted verifier receipt"))
 	call := contracts.DeliveryCall{Stage: contracts.DeliveryReview, BaseRevision: "base", Candidate: "candidate", Predecessor: verifier}
@@ -153,5 +166,44 @@ func TestReviewSourceRefusesForeignDeliveryConfigBeforeLookup(t *testing.T) {
 		"child", contracts.SHA256([]byte("evidence")), ClampDeliveryConfig{CandidateRoot: t.TempDir()})
 	if err == nil || got != (contracts.OperatorReviewSource{}) {
 		t.Fatalf("foreign configuration returned source: %+v, %v", got, err)
+	}
+}
+
+func TestRetainedReviewSourceRequiresExactCompletedHandoff(t *testing.T) {
+	a := passingReviewAdmission("SUCCEEDED", time.Time{})
+	d := a.Delivery
+	view := *d.Receipt.Review
+	d.Call.Stage = contracts.DeliveryHandoff
+	d.Call.Predecessor = d.Receipt.EvidenceSHA256
+	result := stageResult(d.Call, contracts.DeliveryAccepted, d.Call.Candidate, view)
+	result.Artifact = &view.Bundle
+	result.Review = &view
+	d.Receipt = &result
+	a.Artifact = result.Artifact
+	if got, err := retainedReviewSource(a, result.EvidenceSHA256); err != nil || got != view {
+		t.Fatalf("retained handoff did not return the reviewed input: %+v, %v", got, err)
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*contracts.Admission, *contracts.DeliveryProgress)
+	}{
+		{"different evidence", func(_ *contracts.Admission, p *contracts.DeliveryProgress) { p.Receipt = nil }},
+		{"missing artifact", func(a *contracts.Admission, _ *contracts.DeliveryProgress) { a.Artifact = nil }},
+		{"still finalizing", func(a *contracts.Admission, d *contracts.DeliveryProgress) {
+			a.State, d.State = "FINALIZING", "FINALIZING"
+		}},
+		{"cancelled", func(_ *contracts.Admission, d *contracts.DeliveryProgress) { d.CancellationRequested = true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			changed, p := a, *d
+			changed.Delivery = &p
+			tc.change(&changed, &p)
+			if got, err := retainedReviewSource(changed, result.EvidenceSHA256); err == nil || got != (contracts.DeliveryReviewInput{}) {
+				t.Fatalf("retained source was available without an exact completed handoff: %+v, %v", got, err)
+			}
+		})
+	}
+	if got, err := retainedReviewSource(a, view.VerificationSHA256); err == nil || got != (contracts.DeliveryReviewInput{}) {
+		t.Fatalf("retained source accepted a different receipt: %+v, %v", got, err)
 	}
 }

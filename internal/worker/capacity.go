@@ -183,7 +183,7 @@ func (s Service) reserveStart(ctx context.Context, in contracts.LaunchInvocation
 			return nil, journalError("cannot inspect existing launch reservation", err)
 		}
 		_ = lock.Close()
-		return openStep(ctx, root, ref, false)
+		return openStep(ctx, root, ref, journalWrite)
 	}
 	limits, err := readLimits(root)
 	if err != nil {
@@ -203,7 +203,7 @@ func (s Service) reserveStart(ctx context.Context, in contracts.LaunchInvocation
 	if !s.clock().Before(in.Request.Deadline) {
 		return nil, contracts.Reject(contracts.CodeExpired, "launch deadline passed before admission")
 	}
-	j, err := openStep(ctx, root, ref, true)
+	j, err := openStep(ctx, root, ref, journalCreate)
 	if err != nil {
 		return nil, err
 	}

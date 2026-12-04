@@ -377,6 +377,22 @@ func matchesProposalChangedFile(ctx context.Context, repo, base, candidate, file
 // ReadAppliedProposal verifies the published result without applying a new
 // proposal. The exact expected parent, file, tree and HEAD are read back.
 func ReadAppliedProposal(ctx context.Context, path string, e contracts.Enrollment, ref contracts.LaunchRef) (ProposalReceipt, error) {
+	return readAppliedProposal(ctx, path, e, ref, true, true)
+}
+
+// ReadCurrentProposalEvidence checks the strict live checkout without syncing
+// candidate publication. It is for the owner report, which cannot publish.
+func ReadCurrentProposalEvidence(ctx context.Context, path string, e contracts.Enrollment, ref contracts.LaunchRef) (ProposalReceipt, error) {
+	return readAppliedProposal(ctx, path, e, ref, true, false)
+}
+
+// ReadRetainedProposal verifies the exact stored receipt and Git objects for
+// historical evidence without requiring the current index or HEAD to match.
+func ReadRetainedProposal(ctx context.Context, path string, e contracts.Enrollment, ref contracts.LaunchRef) (ProposalReceipt, error) {
+	return readAppliedProposal(ctx, path, e, ref, false, false)
+}
+
+func readAppliedProposal(ctx context.Context, path string, e contracts.Enrollment, ref contracts.LaunchRef, requireCurrent, confirmPublication bool) (ProposalReceipt, error) {
 	ctx, stop := context.WithTimeout(ctx, workspaceTimeout)
 	defer stop()
 	wanted, key, err := bind(e, ref)
@@ -402,9 +418,14 @@ func ReadAppliedProposal(ctx context.Context, path string, e contracts.Enrollmen
 	}
 	scope := result.Scope
 	scopeDigest, _ := contracts.Digest(scope)
-	prepared, err := readPrepared(root, canonical, key, wanted)
+	prepared, err := readPreparedAt(attempt, canonical, key, wanted)
 	if err != nil {
 		return ProposalReceipt{}, err
+	}
+	if confirmPublication {
+		if err := syncDirectory(attempt); err != nil {
+			return ProposalReceipt{}, storageError("cannot confirm candidate preparation durability", err)
+		}
 	}
 	if planned != result || scopeDigest != result.ScopeSHA256 || scope.Launch != ref ||
 		scope.EnrollmentSHA256 != wanted.EnrollmentSHA256 || scope.BaseRevision != wanted.BaseRevision ||
@@ -413,11 +434,20 @@ func ReadAppliedProposal(ctx context.Context, path string, e contracts.Enrollmen
 		!contracts.IsDigest(result.OutputSHA256) || !contracts.IsDigest(scope.PreimageSHA256) {
 		return ProposalReceipt{}, contracts.Reject(contracts.CodeConflict, "applied proposal differs from the prepared checkout")
 	}
-	current, err := inspect(ctx, prepared.Worktree, prepared.Binding)
-	if err != nil || current.Candidate != result.CandidateRevision || current.Tree != result.Tree {
-		return ProposalReceipt{}, contracts.WithCause(contracts.CodeConflict, "current candidate differs from the applied proposal", err)
+	if requireCurrent {
+		current, err := inspect(ctx, prepared.Worktree, prepared.Binding)
+		if err != nil || current.Candidate != result.CandidateRevision || current.Tree != result.Tree {
+			return ProposalReceipt{}, contracts.WithCause(contracts.CodeConflict, "current candidate differs from the applied proposal", err)
+		}
+	} else {
+		if err := inspectCandidateRepository(ctx, prepared.Worktree, prepared.Binding); err != nil {
+			return ProposalReceipt{}, err
+		}
+		if err := verifyTree(ctx, prepared.Worktree, result.CandidateRevision); err != nil {
+			return ProposalReceipt{}, err
+		}
 	}
-	if err := verifyProposalCommit(ctx, current.Worktree, result); err != nil {
+	if err := verifyProposalCommit(ctx, prepared.Worktree, result); err != nil {
 		return ProposalReceipt{}, err
 	}
 	return result, nil

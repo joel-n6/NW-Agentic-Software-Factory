@@ -47,6 +47,11 @@ func TestReviewedMergeGitCancellationStopsChild(t *testing.T) {
 	if err := cmd.Wait(); err == nil {
 		t.Fatal("canceled Git fixture process exited successfully")
 	}
+	assertGitChildStopped(t, pid)
+}
+
+func assertGitChildStopped(t *testing.T, pid string) {
+	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		state, err := exec.Command("/bin/ps", "-o", "state=", "-p", pid).Output()

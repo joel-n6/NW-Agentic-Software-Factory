@@ -117,6 +117,32 @@ func TestScopedProposalProducesOneRealCommit(t *testing.T) {
 			if restored, err := ReadSnapshot(ctx, root, enrolled[0], refs[0], result.CandidateRevision); err != nil || restored != snapshot {
 				t.Fatalf("published snapshot did not read back: %+v %v", restored, err)
 			}
+			t.Run("retained proposal ignores mutable checkout", func(t *testing.T) {
+				if _, err := gitText(ctx, original.Worktree, "checkout", "--detach", original.Candidate); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(stalePath, staleText, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				defer func() {
+					if err := os.WriteFile(stalePath, base, 0o600); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := gitText(ctx, original.Worktree, "checkout", "--detach", result.CandidateRevision); err != nil {
+						t.Fatal(err)
+					}
+				}()
+				if _, err := ReadAppliedProposal(ctx, root, enrolled[0], refs[0]); err == nil {
+					t.Fatal("live proposal reader accepted a dirty, moved checkout")
+				}
+				if historical, err := ReadRetainedProposal(ctx, root, enrolled[0], refs[0]); err != nil || historical != result {
+					t.Fatalf("historic proposal differs from the exact retained candidate: %+v %v", historical, err)
+				}
+				got, err := os.ReadFile(stalePath)
+				if err != nil || string(got) != string(staleText) {
+					t.Fatalf("historical reading changed worktree content: %v", err)
+				}
+			})
 			// Simulate a crash after the exact commit reached HEAD, but before
 			// the output receipt could be published.
 			if err := os.Remove(filepath.Join(filepath.Dir(original.Worktree), proposalResult)); err != nil {
