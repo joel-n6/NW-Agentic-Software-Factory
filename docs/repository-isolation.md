@@ -109,24 +109,30 @@ tip changes before signing, stop this qualification attempt. The
 installation's ownership claim pins the enrollment. A new base requires a
 separately authorized enrollment and fresh candidate verification and review.
 
-Before proposing the trial task, record the pretrial revision. Use a clean
-checkout of that revision for the local attestation verification procedure.
+Before proposing the trial task, record the exact enrolled base as the
+pretrial revision. Use a clean checkout of that revision for the local
+attestation verification procedure. Confirm the pretrial revision and
+enrolled base match before applying or checking the candidate file.
 For locally reproducible required PR checks, start a separate disposable
 checkout at the same pretrial revision. The enrolled public-file route
 replaces one existing `.py` file, which leaves Go's `_test.go` files unchanged.
 If the task changes Python implementation, take only the enrolled file from
 the exact candidate with `git restore --source CANDIDATE --staged --worktree -- FILE`.
 Confirm the staged file matches that candidate with
-`git diff --cached --exit-code CANDIDATE -- FILE`. Run the independent PR checks
-there with the pretrial tests, Makefile targets, helpers, fixtures and pins.
-Record the two revisions, the enrolled path and the passing results.
+`git diff --cached --exit-code CANDIDATE -- FILE`. Check whitespace on the
+staged candidate diff with `git diff --cached --check PRETRIAL -- FILE`.
+Run the independent PR checks there with the pretrial tests, Makefile
+targets, helpers, fixtures and pins. Record the two revisions, the enrolled
+path and the passing results.
 
-If the enrolled file is itself a Python product test, keep its pretrial
-version for the independent repository checks. Use the separately pinned
-Python verifier and its pretrial cases to verify the exact candidate file.
-Run the candidate's own test in a clean disposable checkout of the candidate
-and record its result as supplemental evidence. Select a different task if
-the pinned verifier cannot exercise the selected file independently.
+Select a different file if a required job discovers the selected Python test
+on the candidate checkout. For example, the required `check` job discovers
+`tests/test_*.py` through `make check`. A Python product test outside all
+required job discovery can be the selected file if the pinned verifier can
+exercise it independently. Keep its pretrial version for the independent
+repository checks. Verify the exact changed file with the separately pinned
+Python verifier and its pretrial cases. Record the candidate's own test
+result from a clean disposable candidate checkout as supplemental evidence.
 
 For every required hosted PR job, retain the successful GitHub Actions run
 and check for the canonical PR with the exact enrolled base and reviewed
@@ -138,7 +144,8 @@ GitHub's dependency graph for the PR base and head.
 
 Freeze each required hosted job's certification inputs at the pretrial
 revision. Include the workflow files, action pins, Makefile targets,
-independent check helpers, policy and fixtures used to enforce acceptance.
+independent check helpers, policy, discovered tests and fixtures used to
+enforce acceptance.
 For example, the hosted Go checks rely on the Makefile and
 `scripts/check_go_boundaries.py` even when the same checks also run locally.
 Record successful path comparisons of these inputs from the pretrial revision
