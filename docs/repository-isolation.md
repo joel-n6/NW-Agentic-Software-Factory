@@ -106,14 +106,25 @@ installation's ownership claim pins the enrollment. A new base requires a
 separately authorized enrollment and fresh candidate verification and review.
 
 Before proposing the trial task, record the pretrial revision. Use a clean
-checkout of that revision for the required PR verification inputs and the
-local attestation verification procedure. Record the PR workflows, Makefile
-targets, helpers, fixtures and pins that supply the required checks. Run
-those checks from the pretrial inputs against the exact candidate code in a
-separate disposable checkout. Retain their successful results and both
-revision IDs. If the candidate updates test files, record results from its
-own product tests as additional evidence. Use a different task if the
-pretrial checks cannot independently verify the candidate.
+checkout of that revision for the locally reproducible required PR checks and
+the local attestation verification procedure. Record the Makefile targets,
+helpers, fixtures and pins that supply those checks. Run the pretrial checks
+against the exact candidate code in a separate disposable checkout. Retain
+their successful results and both revision IDs. If the candidate updates
+test files, record results from its own product tests as additional evidence.
+
+For required PR checks that depend on the hosted event or data, retain the
+successful GitHub Actions run and check identities for the canonical PR with
+the exact enrolled base and reviewed head. Record the run attempt, trusted
+Actions app, and evaluated revision. If GitHub evaluated its temporary test
+merge, verify that the test merge has those exact base and head parents.
+Compare the hosted PR workflow files, helpers and action pins used by these
+checks against the pretrial revision in the candidate and the evaluated
+revision. Record the successful path comparisons with the hosted results.
+This includes [Dependency review](../.github/workflows/dependency-review.yml),
+which depends on GitHub's dependency graph for the PR base and head. Use a
+different task if the pinned local or hosted checks cannot independently verify
+the candidate.
 
 The hosted release workflow builds the exact protected merge using its
 committed inputs. Freeze the hosted release workflow, the distribution build,

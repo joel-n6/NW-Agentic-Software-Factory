@@ -193,7 +193,7 @@ func verifyRestoredDeliveryBundle(ctx context.Context, enrollment contracts.Enro
 		}
 		return candidate.WithReviewedCandidate(ctx, canonical, enrollment, ref, *view, use)
 	}
-	snapshot, err := candidate.InspectSnapshot(ctx, canonical, enrollment, ref, call.Candidate)
+	snapshot, err := candidate.InspectSnapshot(ctx, canonical, enrollment, ref, call.Candidate, view.Bundle.SHA256)
 	if err != nil {
 		return err
 	}

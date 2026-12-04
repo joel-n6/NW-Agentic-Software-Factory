@@ -253,6 +253,7 @@ func TestColdDraftRepairRestore(t *testing.T) {
 		}
 	}
 	parentBlob := filepath.Join(root, filepath.FromSlash(input.Bundle.RelativePath))
+	successorBlob := filepath.Join(root, filepath.FromSlash(revised.Delivery.Receipt.Review.Bundle.RelativePath))
 	t.Run("publication restores both bundles without PATH lookup", func(t *testing.T) {
 		now := time.Now().UTC()
 		intentPath, approvalPath := filepath.Join(work, "repair-intent.json"), filepath.Join(work, "repair-approval.json")
@@ -290,6 +291,22 @@ func TestColdDraftRepairRestore(t *testing.T) {
 				t.Fatalf("repaired handoff reached publication without the original bundle: %v: %s", err, out)
 			}
 		})
+		for _, bundle := range []struct {
+			name, path string
+		}{{"original", parentBlob}, {"successor", successorBlob}} {
+			t.Run(bundle.name+" bundle digest checked before parsing", func(t *testing.T) {
+				raw, err := os.ReadFile(bundle.path)
+				if err != nil || len(raw) == 0 {
+					t.Fatalf("read retained bundle: %v", err)
+				}
+				putDeliveryFixtureFile(t, bundle.path, []byte(strings.Repeat("x", len(raw))))
+				defer putDeliveryFixtureFile(t, bundle.path, raw)
+				out, err := invoke(ctx, work, installation.Factory, args...)
+				if err == nil || !strings.Contains(string(out), "Git bundle differs from its reviewed SHA-256") {
+					t.Fatalf("damaged bundle was not rejected before restoring Git objects: %v: %s", err, out)
+				}
+			})
+		}
 	})
 	temporarilyAbsent(t, parentBlob, func() {
 		if out, err := invoke(ctx, work, installation.Factory, restore(revisedCheckpoint)...); err == nil {
@@ -314,10 +331,9 @@ func TestColdDraftRepairRestore(t *testing.T) {
 	putDeliveryFixtureFile(t, decisions[0], []byte(changed))
 	reject(t, work, contracts.CodeEvidenceLost, installation.Factory, restore(revisedCheckpoint)...)
 	putDeliveryFixtureFile(t, decisions[0], decisionBytes)
-	bundle := filepath.Join(root, filepath.FromSlash(revised.Delivery.Receipt.Review.Bundle.RelativePath))
 	bare := filepath.Join(work, "independent.git")
 	command(t, work, "git", "init", "--quiet", "--bare", "--object-format=sha256", bare)
-	command(t, bare, "git", "bundle", "unbundle", bundle)
+	command(t, bare, "git", "bundle", "unbundle", successorBlob)
 	revision := revised.Delivery.Receipt.Review.CandidateRevision
 	commitParents := strings.TrimSpace(string(command(t, bare, "git", "rev-list", "--parents", "-n", "1", revision)))
 	if commitParents != revision+" "+input.CandidateRevision {
