@@ -104,7 +104,10 @@ type checkRun struct {
 	Status      string     `json:"status"`
 	Conclusion  string     `json:"conclusion"`
 	CompletedAt *time.Time `json:"completed_at"`
-	App         struct {
+	Output      struct {
+		AnnotationsCount *int `json:"annotations_count"`
+	} `json:"output"`
+	App struct {
 		ID uint64 `json:"id"`
 	} `json:"app"`
 	PullRequests []pull `json:"pull_requests"`
@@ -172,9 +175,10 @@ func anonymousClient() *http.Client {
 }
 
 type probe struct {
-	client *http.Client
-	origin string
-	count  int
+	client    *http.Client
+	origin    string
+	count     int
+	rateLimit http.Header
 }
 
 // Response hyperlinks only indicate that another page exists. Each next
@@ -197,6 +201,10 @@ func (p *probe) get(ctx context.Context, path string, out any) (http.Header, str
 	switch response.StatusCode {
 	case http.StatusOK:
 	case http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests:
+		if response.StatusCode == http.StatusTooManyRequests || (response.StatusCode == http.StatusForbidden &&
+			(response.Header.Get("X-RateLimit-Remaining") == "0" || response.Header.Get("Retry-After") != "")) {
+			p.rateLimit = response.Header
+		}
 		return nil, "access_or_rate_limit"
 	case http.StatusNotFound:
 		return nil, "resource_unavailable"
@@ -347,7 +355,11 @@ func observeDraft(ctx context.Context, e contracts.Enrollment, t Target, client 
 }
 
 func readDraftChecks(ctx context.Context, requests *probe, repoPath string, t Target) ([]checkRun, int, string, string) {
-	commitPath := repoPath + "/commits/" + t.HeadSHA
+	return readChecksAt(ctx, requests, repoPath, t, t.HeadSHA)
+}
+
+func readChecksAt(ctx context.Context, requests *probe, repoPath string, t Target, sha string) ([]checkRun, int, string, string) {
+	commitPath := repoPath + "/commits/" + sha
 	var suites struct {
 		Total *int `json:"total_count"`
 	}
@@ -412,7 +424,11 @@ func readChecks(ctx context.Context, p *probe, commitPath string, target Target)
 }
 
 func evaluateCheck(t Target, r checkRun, now time.Time) (*Check, string, string) {
-	if r.HeadSHA != t.HeadSHA {
+	return evaluateCheckAt(t, r, t.HeadSHA, now)
+}
+
+func evaluateCheckAt(t Target, r checkRun, expectedSHA string, now time.Time) (*Check, string, string) {
+	if r.HeadSHA != expectedSHA {
 		return nil, "unconfirmed", "check_head_not_exact"
 	}
 	associations := 0

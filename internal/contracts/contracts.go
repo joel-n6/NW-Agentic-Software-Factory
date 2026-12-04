@@ -118,6 +118,7 @@ type Admission struct {
 	Artifact      *Artifact         `json:"artifact,omitempty"`
 	Process       *ProcessProgress  `json:"process,omitempty"`
 	Delivery      *DeliveryProgress `json:"delivery,omitempty"`
+	DraftRepair   *DraftRepair      `json:"draft_repair,omitempty"`
 }
 
 type Artifact struct {
@@ -127,11 +128,12 @@ type Artifact struct {
 }
 
 type FixtureInput struct {
-	Enrollment     Enrollment `json:"enrollment"`
-	Manifest       Manifest   `json:"manifest"`
-	RequestDigest  string     `json:"request_digest"`
-	Admission      *RunRef    `json:"admission,omitempty"`
-	InstallationID string     `json:"installation_id,omitempty"`
+	Enrollment     Enrollment   `json:"enrollment"`
+	Manifest       Manifest     `json:"manifest"`
+	RequestDigest  string       `json:"request_digest"`
+	Admission      *RunRef      `json:"admission,omitempty"`
+	InstallationID string       `json:"installation_id,omitempty"`
+	DraftRepair    *DraftRepair `json:"draft_repair,omitempty"`
 }
 
 type EvidenceWrite struct {

@@ -33,7 +33,7 @@ func (s Store) RecordClarification(ctx context.Context, a contracts.Admission, q
 	if receipt.Validate() != nil || reply.Validate() != nil || q.Run != a.Run || q.RequestSHA256 != a.RequestDigest {
 		return receipt, contracts.Reject(contracts.CodeConflict, "clarification differs from the admitted question")
 	}
-	return receipt, s.publish(ctx, scope, name, raw)
+	return receipt, s.publish(ctx, scope, name, raw, maxArtifactSize)
 }
 
 // VerifyClarification checks the retained owner record without returning notes.
@@ -50,7 +50,7 @@ func (s Store) VerifyClarification(ctx context.Context, a contracts.Admission, r
 		return contracts.WithCause(contracts.CodeEvidenceLost, "open retained clarification evidence", err)
 	}
 	defer dir.Close()
-	raw, err := readFile(dir)
+	raw, err := readFile(dir, maxArtifactSize)
 	var record clarificationRecord
 	if err != nil || receipt.Validate() != nil || contracts.SHA256(raw) != receipt.RecordSHA256 ||
 		jsoninput.Decode(raw, &record) != nil || record.Submission.Validate() != nil ||

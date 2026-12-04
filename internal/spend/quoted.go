@@ -210,7 +210,7 @@ func projectedRequestDigestFor(raw []byte, model, promptSHA256 string, publicTas
 			}
 		}
 	}
-	if declarations != 1 || len(messages) != 1 || inputTextBytes < 1 || inputTextBytes > 16_384 {
+	if declarations != 1 || len(messages) != 1 || inputTextBytes < 1 || inputTextBytes > contracts.MaxReviewedGatewayInputTextBytes {
 		return "", errors.New("reviewed text fixture input exceeds limits")
 	}
 	return textProjectionDigest(model, messages)
