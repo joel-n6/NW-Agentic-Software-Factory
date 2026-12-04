@@ -19,6 +19,8 @@ import (
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/worker"
 )
 
+const publicTaskOutputLimit = 32768
+
 type DeliveryPlanPreparation struct {
 	Call        contracts.DeliveryCall      `json:"call"`
 	Input       launchpolicy.PreparedInputs `json:"input"`
@@ -125,7 +127,7 @@ func PrepareDeliveryPlan(ctx context.Context, enrollment contracts.Enrollment, c
 	request := contracts.LaunchRequest{
 		SchemaVersion: contracts.Version, Ref: ref, Kind: contracts.KindPublicTaskCodex,
 		RunnerID: cfg.NativeTarget.RunnerID, BootID: cfg.NativeTarget.BootID,
-		IssuedAt: call.IssuedAt, Deadline: call.Deadline, OutputLimit: 32768,
+		IssuedAt: call.IssuedAt, Deadline: call.Deadline, OutputLimit: publicTaskOutputLimit,
 		ProfileSHA256: cfg.Native.NativeProfileSHA256, PolicySHA256: policy.Digest(), PublicTask: &task,
 		Prepared: &contracts.PreparedProfile{ManifestSHA256: manifest.Digest, SubjectRevision: manifest.SubjectRevision,
 			ConfigSHA256: contracts.SHA256([]byte(files["config.toml"]))},
