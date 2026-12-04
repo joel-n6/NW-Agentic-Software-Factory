@@ -19,6 +19,8 @@ type DraftCreation struct {
 	Reason         string               `json:"reason"`
 	DispatchStatus string               `json:"dispatch_status"`
 	AppScope       *AppScopeObservation `json:"app_scope,omitempty"`
+	// ResponseDraft contains unverified lookup hints from the creation response.
+	ResponseDraft  *DraftIDs            `json:"response_draft,omitempty"`
 	Reconciliation *DraftReconciliation `json:"reconciliation,omitempty"`
 }
 
@@ -90,6 +92,7 @@ func createDraft(ctx context.Context, e contracts.Enrollment, intent DraftIntent
 			_, _, reason := api.request(ctx, http.MethodPost, root+"/pulls", token, string(payload), http.StatusCreated, &ids)
 			if reason == "" && ids.ID != 0 && ids.Number != 0 {
 				retained = DraftIDs{ID: ids.ID, Number: ids.Number}
+				out.ResponseDraft = &retained
 			}
 			return nil
 		})
