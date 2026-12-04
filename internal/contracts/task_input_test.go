@@ -2,6 +2,7 @@ package contracts
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -77,5 +78,65 @@ func TestPublicTaskRepairPromptsUsePriorFileAndClosedReason(t *testing.T) {
 	repair.Reason = "arbitrary diagnostic text"
 	if _, err := input.Binding(); err == nil {
 		t.Fatal("unknown repair reason was accepted")
+	}
+}
+
+func TestDraftRepairPromptPinsOwnerCorrectionAndPreviousFile(t *testing.T) {
+	const base, prior, correction = "print(0)\n", "print(1)\n", "Use the approved rounding rule for negative minutes."
+	digest := SHA256([]byte("verification"))
+	task := PublicFileTask{SchemaVersion: Version, File: "minutes.py", Instructions: "Round to hours.",
+		PreimageSHA256: SHA256([]byte(base)), CheckSHA256: digest}
+	input := PublicTaskInput{Task: task, Preimage: base, Repair: &PublicTaskRepair{
+		Reason: RepairDraftFeedback, CandidateRevision: "exact-draft-revision", EvidenceSHA256: digest,
+		Prior: prior, PriorSHA256: SHA256([]byte(prior)), Correction: correction,
+	}}
+	first, err := input.Binding()
+	prompt := input.Prompt()
+	if err != nil || !strings.Contains(prompt, correction) || !strings.Contains(prompt, prior) ||
+		strings.Contains(prompt, base) || strings.Contains(prompt, digest) || strings.Contains(prompt, input.Repair.CandidateRevision) {
+		t.Fatalf("repair prompt differs from the approved correction and prior file: %v", err)
+	}
+	input.Repair.Correction = "The new owner correction."
+	second, err := input.Binding()
+	if err != nil || second.TaskSHA256 != first.TaskSHA256 || second.PromptSHA256 == first.PromptSHA256 {
+		t.Fatalf("changing the correction did not preserve the task and change the prompt digest: %v", err)
+	}
+	input.Repair.Reason = RepairOwnerRevision
+	if err := input.Validate(); err == nil {
+		t.Fatal("a different repair mode accepted the draft correction")
+	}
+	input.Repair.Reason = RepairDraftFeedback
+	input.Repair.Correction = ""
+	if err := input.Validate(); err == nil {
+		t.Fatal("draft repair accepted an empty correction")
+	}
+}
+
+func TestDraftRepairPromptTransportBoundary(t *testing.T) {
+	const base = "print(0)\n"
+	prior := strings.Repeat("x", maxPublicTaskPreimage-1) + "\n"
+	check := SHA256([]byte("check"))
+	input := PublicTaskInput{Task: PublicFileTask{
+		SchemaVersion: Version, File: "minutes.py", Instructions: strings.Repeat("x", MaxPublicTaskInstructions),
+		PreimageSHA256: SHA256([]byte(base)), CheckSHA256: check,
+	}, Preimage: base, Repair: &PublicTaskRepair{
+		Reason: RepairDraftFeedback, CandidateRevision: "draft", EvidenceSHA256: check,
+		Prior: prior, PriorSHA256: SHA256([]byte(prior)),
+	}}
+	allowed := 15000 - len(input.Prompt())
+	input.Repair.Correction = strings.Repeat("x", allowed-2) + "é"
+	if got := len(input.Prompt()); got != 15000 {
+		t.Fatalf("rendered %d bytes instead of an exact-limit prompt", got)
+	}
+	if _, err := input.Binding(); err != nil {
+		t.Fatalf("the guest accepts exactly 15,000 bytes: %v", err)
+	}
+	input.Repair.Correction += "x"
+	if got := len(input.Prompt()); got != 15001 {
+		t.Fatalf("rendered %d bytes instead of one byte over the limit", got)
+	}
+	var bound *DraftRepairPromptLimitError
+	if _, err := input.Binding(); !errors.As(err, &bound) || bound.CorrectionBytesAllowed != allowed {
+		t.Fatalf("expected a correction budget of %d UTF-8 bytes, got %v", allowed, err)
 	}
 }

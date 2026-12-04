@@ -265,6 +265,13 @@ def review_pending(socket_path, launch, route_hash, state, finished):
             require(native_fixture["accepted"](check, state["revision"], prompt))
             if state["text_only"]:
                 state["projection"] = text_only_request(body, state["output_tokens"], prompt if state["reviewed_provider"] else None, model)
+            if state["measure_repair_budget"]:
+                text_bytes = sum(len(part["text"].encode("utf-8")) for item in native["input"]
+                                 if item["type"] == "message" for part in item["content"])
+                context_bytes = text_bytes - len(prompt.encode("utf-8"))
+                envelope_bytes = len(body) - len(canonical_body(prompt))
+                require(0 < context_bytes <= 5 * 1024 and 0 < envelope_bytes <= 36 * 1024)
+                state["draft_repair_gateway_context"] = {"decoded_text_bytes": context_bytes, "json_bytes": envelope_bytes}
             state["reviewed"] = body
             state["review_request"] = request
             if prior := state.get("foreign_review"):
@@ -730,6 +737,7 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
     state.update(token=secrets.token_urlsafe(32), revision=launch["prepared_profile"]["subject_revision"],
                  received=0, matched=False, mode=mode, text_only=text_only, reviewed_provider=text_proposal, public_prompt=public_prompt,
                  model=model, observed_model=observed_model,
+                 measure_repair_budget=bool(public_task and delivery and not funded),
                  output_tokens=native_fixture["PROVIDER_OUTPUT_LIMIT"] if text_proposal else 64,
                  deny_upstream=reviewed_preview is not None)
     if recovery is not None:
@@ -1078,6 +1086,8 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
             }
         if text_proposal:
             result["upstream_transport"] = state.get("upstream_transport")
+        if state["measure_repair_budget"]:
+            result["draft_repair_gateway_context"] = state["draft_repair_gateway_context"]
         if text_only:
             result["projected_request"] = {
                 "reviewed_semantic_sha256": projection_sha,
