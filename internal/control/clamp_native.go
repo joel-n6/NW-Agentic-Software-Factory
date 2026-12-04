@@ -146,13 +146,6 @@ func (n clampNative) CheckPlan(ctx context.Context, call contracts.DeliveryCall,
 	return contracts.Digest(plan)
 }
 
-func (p ClampNativePlan) hasCurrentGrant(now time.Time) bool {
-	invocation, err := p.Request.Invocation()
-	return err == nil && p.Grant.Binding.RequestSHA256 == invocation.RequestDigest &&
-		!now.Before(p.Grant.NotBefore) && now.Before(p.Grant.ExpiresAt) &&
-		!p.Grant.ExpiresAt.Before(p.Request.Deadline) && p.Grant.MaxOutputBytes >= p.Request.OutputLimit
-}
-
 func (n clampNative) readPlan(ctx context.Context, call contracts.DeliveryCall, ref contracts.LaunchRef, wait bool) (ClampNativePlan, error) {
 	if wait {
 		var cancel context.CancelFunc
@@ -237,7 +230,7 @@ func (n clampNative) validatePlan(call contracts.DeliveryCall, ref contracts.Lau
 }
 
 func readPrivatePlan(root, name string, out any, limit int) error {
-	data, err := readPrivateDeliveryData(root, name, limit)
+	data, err := readPrivateDeliveryData(filepath.Join(root, name), limit)
 	if err != nil {
 		return err
 	}
@@ -262,8 +255,7 @@ func sameDraftRepair(a, b *contracts.DraftRepair) bool {
 	return *a == *b
 }
 
-func readPrivateDeliveryData(root, name string, limit int) ([]byte, error) {
-	path := filepath.Join(root, name)
+func readPrivateDeliveryData(path string, limit int) ([]byte, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return nil, privateDeliveryReadError(err)

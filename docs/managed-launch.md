@@ -30,15 +30,16 @@ For a public-file task waiting for its launch plan, save the full
 output without supplying `--grant`. Pass the owner-private output as
 `--prepared-attempt`. The preview checks that the request and its saved
 grant facts identify the same admitted stage. A readable stored plan must
-agree with the saved request. The view reads the owner status and plan
-again before reporting its observations. Refresh the preview when either
-changes.
+agree with the saved request. If the plan is unreadable, the view marks the
+stored grant unconfirmed and can still show a quote for the independently
+matched saved request. The owner status and plan are read again before the
+view is returned. Refresh the preview when a readable observation changes.
 
 `dispatch_readiness: not_inspected` means the preview has not reopened the
 worker journal, checked capacity, compiled or staged the profile, opened
 the subject or prior candidate bundle, or rechecked live repair authority.
-It can report whether a stored grant matches the request and covers its
-deadline and output limit. Follow the normal preparation and dispatch
+It can compare the stored grant's saved binding, route effect, deadline and
+output limit to the request. Follow the normal preparation and dispatch
 checks to establish current authorization, including for a repair.
 
 ```sh

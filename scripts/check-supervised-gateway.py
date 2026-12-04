@@ -547,6 +547,7 @@ def check_pre_run_quote(delivery, directory, work, pool_dir, state, progress, pr
     })
     parked_input.rename(parked)
     missing_preview = directory / "missing-preparation.json"
+    unreadable_plan_check = False
     try:
         retained = json.loads(run(delivery.bin, *flags, "--prepared-attempt", missing_preview, *budget))
         require(retained["state"] == "WAITING_PLAN" and retained["builder"]["source"] == "stored_plan"
@@ -555,6 +556,16 @@ def check_pre_run_quote(delivery, directory, work, pool_dir, state, progress, pr
                 and retained["builder"]["stored_grant"] == "not_current_for_request"
                 and retained["next_human_decision"] == "review_stored_launch_grant"
                 and retained["spend"] == observed["spend"])
+        if os.geteuid() != 0:
+            parked.chmod(0)
+            independent = json.loads(run(delivery.bin, *flags, *proposal, *budget))
+            require(independent["state"] == "WAITING_PLAN"
+                    and independent["builder"]["stored_grant"] == "unconfirmed"
+                    and independent["builder"]["source"] == "prepared_request"
+                    and independent["builder"]["request_sha256"] == observed["builder"]["request_sha256"]
+                    and independent["spend"] == observed["spend"]
+                    and independent["next_human_decision"] == "inspect_private_plan")
+            unreadable_plan_check = True
     finally:
         parked.unlink()
     foreign = {**prepared, "request": {**launch, "ref": {**launch["ref"], "run": {
@@ -572,6 +583,7 @@ def check_pre_run_quote(delivery, directory, work, pool_dir, state, progress, pr
     return {"state": observed["state"], "one_call_ceiling_micro_usd": cost["one_call_ceiling_micro_usd"],
             "missing_quote_visible": True, "foreign_preparation_refused": True, "foreign_grant_facts_refused": True,
             "dispatch_readiness": "not_inspected",
+            "saved_quote_preserved_with_unreadable_plan": unreadable_plan_check,
             "reservations_unchanged": True, "upstream_requests": 0, "plan_written": False}
 
 
