@@ -96,31 +96,65 @@ func TestReplayDeliveryHistories(t *testing.T) {
 			{"completed-delivery", workflows.DeliveryWorkflow, 1, clarifications + 1, 6, 0},
 		} {
 			t.Run(variant+"/"+fixture.name, func(t *testing.T) {
-				path := filepath.Join(root, variant, fixture.name+".pb")
-				data, err := os.ReadFile(path)
-				if err != nil {
-					t.Fatal(err)
-				}
-				var events historypb.History
-				if err := events.Unmarshal(data); err != nil {
-					t.Fatal(err)
-				}
-				historyEvents := events.GetEvents()
-				if len(historyEvents) == 0 || historyEvents[0].GetWorkflowExecutionStartedEventAttributes().GetWorkflowType().GetName() != fixture.workflow {
-					t.Fatalf("expected a %s history", fixture.workflow)
-				}
+				events := loadReplayHistory(t, filepath.Join(root, variant, fixture.name+".pb"), fixture.workflow)
 				for event, expected := range map[enumspb.EventType]int{
 					enumspb.EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED:        fixture.completions,
 					enumspb.EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_COMPLETED: fixture.ownerUpdates,
 					enumspb.EVENT_TYPE_ACTIVITY_TASK_COMPLETED:             fixture.activities,
 					enumspb.EVENT_TYPE_CHILD_WORKFLOW_EXECUTION_COMPLETED:  fixture.handoffs,
 				} {
-					if got := count(&events, event); got != expected {
+					if got := count(events, event); got != expected {
 						t.Errorf("%s count is %d, expected %d", event, got, expected)
 					}
 				}
-				verifyDeliveryReplay(t, &events)
+				verifyDeliveryReplay(t, events)
 			})
 		}
+	}
+}
+
+func loadReplayHistory(t *testing.T, path, workflowName string) *historypb.History {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var events historypb.History
+	if err := events.Unmarshal(data); err != nil {
+		t.Fatal(err)
+	}
+	history := events.GetEvents()
+	if len(history) == 0 || history[0].GetWorkflowExecutionStartedEventAttributes().GetWorkflowType().GetName() != workflowName {
+		t.Fatalf("expected a %s history", workflowName)
+	}
+	return &events
+}
+
+// Replay the three captured histories with the workflow implementation from
+// the proposed release. Replay schedules no activities or external effects.
+func TestReplayDraftRepairHistories(t *testing.T) {
+	root := os.Getenv("FACTORY_TEST_DRAFT_REPAIR_REPLAY_INPUT")
+	if root == "" {
+		t.Skip("supply the private TestColdDraftRepairRestore capture directory")
+	}
+	if !filepath.IsAbs(root) {
+		t.Fatal("repair replay requires an absolute path")
+	}
+	for _, fixture := range []struct{ name, workflow string }{
+		{"admission-after-draft-repair", workflows.AdmissionWorkflow},
+		{"original-delivery", workflows.DeliveryWorkflow},
+		{"successor-delivery", workflows.DeliveryWorkflow},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			events := loadReplayHistory(t, filepath.Join(root, fixture.name+".pb"), fixture.workflow)
+			if fixture.workflow == workflows.AdmissionWorkflow {
+				if count(events, enumspb.EVENT_TYPE_CHILD_WORKFLOW_EXECUTION_COMPLETED) != 2 {
+					t.Fatal("expected both completed children in the admission history")
+				}
+			} else if count(events, enumspb.EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED) != 1 {
+				t.Fatal("expected a completed delivery child")
+			}
+			verifyDeliveryReplay(t, events)
+		})
 	}
 }

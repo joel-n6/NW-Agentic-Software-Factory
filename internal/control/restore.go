@@ -54,9 +54,7 @@ func (c *Controller) checkRestore(ctx context.Context, r contracts.EnrollmentRec
 		return saved, err
 	}
 	digest, err := contracts.Digest(m)
-	if err != nil || saved.SchemaVersion != contracts.Version || saved.Scope != m.Scope || saved.TaskID != m.TaskID ||
-		saved.EpochID != m.EpochID || saved.SubmissionID != m.SubmissionID || saved.RequestDigest != digest ||
-		saved.Run.WorkflowID != m.WorkflowID() || saved.Run.RunID == "" || saved.State != "SUCCEEDED" ||
+	if err != nil || !matchesAdmission(m, saved, digest) || saved.Run.RunID == "" || saved.State != "SUCCEEDED" ||
 		saved.Artifact == nil || saved.Reason != "" || (saved.Delivery != nil) != m.DeliverCandidate || (saved.Process != nil) != m.ExecuteWorker {
 		return saved, contracts.Reject(contracts.CodeConflict, "restore checkpoint requires the exact successful admission")
 	}
@@ -64,7 +62,7 @@ func (c *Controller) checkRestore(ctx context.Context, r contracts.EnrollmentRec
 		return saved, err
 	}
 	parent := contracts.RunRef{WorkflowID: r.WorkflowID, RunID: r.RunID}
-	want := contracts.FixtureInput{Enrollment: c.enrollment, Manifest: m, RequestDigest: digest, InstallationID: c.installationID()}
+	want := contracts.FixtureInput{Enrollment: c.enrollment, Manifest: m, RequestDigest: digest, InstallationID: c.installationID(), DraftRepair: saved.DraftRepair}
 	name := workflows.FixtureWorkflow
 	if m.ExecuteWorker {
 		want.Admission = &parent
@@ -81,6 +79,14 @@ func (c *Controller) checkRestore(ctx context.Context, r contracts.EnrollmentRec
 	wantDigest, _ := contracts.Digest(want)
 	if err != nil || gotDigest != wantDigest {
 		return saved, contracts.Reject(contracts.CodeConflict, "restored child has different admitted input")
+	}
+	if repair := saved.DraftRepair; repair != nil {
+		if err := repair.ValidateInput(c.enrollment, m, digest); err != nil {
+			return saved, err
+		}
+		if err := c.restoreOriginalHandoff(ctx, r, m, parent, *repair, candidateRoot); err != nil {
+			return saved, err
+		}
 	}
 	result, err := c.completedChildResult(ctx, parent, saved.Run)
 	if err != nil {
@@ -128,6 +134,31 @@ func (c *Controller) checkRestore(ctx context.Context, r contracts.EnrollmentRec
 	return saved, nil
 }
 
+// Reconstruct the first handoff from its recorded completion. No live poller or
+// GitHub access is available during a cold restore.
+func (c *Controller) restoreOriginalHandoff(ctx context.Context, r contracts.EnrollmentReceipt, m contracts.Manifest,
+	parent contracts.RunRef, repair contracts.DraftRepair, candidateRoot string) error {
+	payloads, err := c.completedChildResult(ctx, parent, repair.OriginalRun)
+	if err != nil {
+		return err
+	}
+	var first contracts.DeliveryResult
+	if err := converter.GetDefaultDataConverter().FromPayloads(payloads, &first); err != nil {
+		return contracts.WithCause(contracts.CodeConflict, "cannot read the original delivery completion", err)
+	}
+	original := contracts.Admission{SchemaVersion: contracts.Version, Scope: m.Scope, EpochID: m.EpochID,
+		TaskID: m.TaskID, SubmissionID: m.SubmissionID, AttemptID: contracts.DeliveryAttemptID,
+		Run: repair.OriginalRun, RequestDigest: repair.OriginalRequestSHA256, State: first.Progress.State,
+		Artifact: first.Evidence, Delivery: &first.Progress}
+	if err := repair.CheckOriginal(original); err != nil {
+		return err
+	}
+	// The original bundle is part of the repaired lineage. Use the same
+	// trusted Git verification as the successor without exposing its objects.
+	_, err = c.checkRestore(ctx, r, m, original, candidateRoot, verifyOnly)
+	return err
+}
+
 func (c *Controller) completedChildResult(ctx context.Context, parent, child contracts.RunRef) (*commonpb.Payloads, error) {
 	closed := c.client.GetWorkflowHistory(ctx, child.WorkflowID, child.RunID, false, enums.HISTORY_EVENT_FILTER_TYPE_CLOSE_EVENT)
 	if !closed.HasNext() {
@@ -156,7 +187,10 @@ func verifyRestoredDeliveryBundle(ctx context.Context, enrollment contracts.Enro
 		return contracts.WithCause(contracts.CodeEvidenceLost, "restored candidate root is unavailable", err)
 	}
 	ref := deliveryLaunch(call, "builder")
-	if use != nil {
+	if use != nil || view.ParentRevision != "" {
+		if use == nil {
+			use = verifyOnly
+		}
 		return candidate.WithReviewedCandidate(ctx, canonical, enrollment, ref, *view, use)
 	}
 	snapshot, err := candidate.InspectSnapshot(ctx, canonical, enrollment, ref, call.Candidate)
@@ -171,6 +205,8 @@ func verifyRestoredDeliveryBundle(ctx context.Context, enrollment contracts.Enro
 	}
 	return nil
 }
+
+func verifyOnly(context.Context, string, string) error { return nil }
 
 func (c *Controller) checkParentCompletion(ctx context.Context, parent, child contracts.RunRef, result *commonpb.Payloads) error {
 	history := c.client.GetWorkflowHistory(ctx, parent.WorkflowID, parent.RunID, false, enums.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT)

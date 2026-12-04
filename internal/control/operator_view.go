@@ -134,7 +134,11 @@ func operatorWork(m contracts.Manifest, a contracts.Admission, now time.Time, fu
 }
 
 func projectDeliveryWork(w *contracts.OperatorWork, d *contracts.DeliveryProgress, now time.Time, funded bool) {
-	w.CandidateRevision = d.Call.Candidate
+	// On a corrective build this is the previous draft supplied to the
+	// builder. The new candidate first appears in the commit receipt.
+	if d.Call.Stage != contracts.DeliveryBuild {
+		w.CandidateRevision = d.Call.Candidate
+	}
 	if d.Receipt != nil {
 		if d.Receipt.Candidate != "" {
 			w.CandidateRevision = d.Receipt.Candidate
