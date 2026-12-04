@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -98,4 +99,19 @@ func releaseVerifyMerge(ctx context.Context, args []string, help io.Writer) (can
 		return candidate.ReviewedMergeProof{}, contracts.Reject(contracts.CodeInvalid, "supply the exact merge verification paths and identities")
 	}
 	return candidate.VerifyReviewedMerge(ctx, proof)
+}
+
+func writeReviewedMergeProof(ctx context.Context, encoder *json.Encoder, proof candidate.ReviewedMergeProof) error {
+	var writeErr error
+	if ctx.Err() == nil {
+		writeErr = encoder.Encode(proof)
+	}
+	switch ctx.Err() {
+	case context.Canceled:
+		return contracts.WithCause(contracts.CodeCanceled, "reviewed merge receipt publication was canceled", context.Canceled)
+	case context.DeadlineExceeded:
+		return contracts.WithCause(contracts.CodeExpired, "reviewed merge receipt publication deadline elapsed", context.DeadlineExceeded)
+	default:
+		return writeErr
+	}
 }

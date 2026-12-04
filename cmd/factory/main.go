@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/candidate"
 	factorycontext "github.com/joel-n6/NW-Agentic-Software-Factory/internal/context"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/control"
@@ -53,7 +54,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if err == nil {
 		encoder := json.NewEncoder(stdout)
 		encoder.SetIndent("", "  ")
-		err = encoder.Encode(result)
+		if proof, ok := result.(candidate.ReviewedMergeProof); ok {
+			err = writeReviewedMergeProof(ctx, encoder, proof)
+		} else {
+			err = encoder.Encode(result)
+		}
 	}
 	if err != nil {
 		var coded *contracts.Error

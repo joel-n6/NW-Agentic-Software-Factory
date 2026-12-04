@@ -93,11 +93,15 @@ factory release verify-merge --repository "$source_checkout" \
 mv "$proof_dir/pending.json" "$proof_dir/reviewed-merge.json"
 ```
 
-Keep the JSON with the qualification record. The verifier checks the reviewed
-SHA-256 on a private copy before Git reads it. It restores those checked bytes
-to a temporary object database and requires the exact reviewed base as
-the first parent, the exact candidate as the second parent and the candidate
-tree as the merge tree. Choose an ordinary two-parent merge for this trial.
+Keep the JSON with the qualification record after a successful command exit.
+An interrupted write can leave a pending file. The command checks
+cancellation before writing the proof and after the write returns. The
+shell promotes the pending file only on a successful exit. The verifier
+checks the reviewed SHA-256 on a private copy before Git reads it. It
+restores those checked bytes to a temporary object database and requires
+the exact reviewed base as the first parent, the exact candidate as the
+second parent and the candidate tree as the merge tree. Choose an ordinary
+two-parent merge for this trial.
 Coordinate with the maintainer so the enrolled base stays current until the
 protected merge. Keep that exact merge at the tip of `main` until the hosted
 release candidate has been signed. If the base changes before merge or the
@@ -113,18 +117,24 @@ against the exact candidate code in a separate disposable checkout. Retain
 their successful results and both revision IDs. If the candidate updates
 test files, record results from its own product tests as additional evidence.
 
-For required PR checks that depend on the hosted event or data, retain the
-successful GitHub Actions run and check identities for the canonical PR with
-the exact enrolled base and reviewed head. Record the run attempt, trusted
-Actions app, and evaluated revision. If GitHub evaluated its temporary test
-merge, verify that the test merge has those exact base and head parents.
-Compare the hosted PR workflow files, helpers and action pins used by these
-checks against the pretrial revision in the candidate and the evaluated
-revision. Record the successful path comparisons with the hosted results.
-This includes [Dependency review](../.github/workflows/dependency-review.yml),
-which depends on GitHub's dependency graph for the PR base and head. Use a
-different task if the pinned local or hosted checks cannot independently verify
-the candidate.
+For every required hosted PR job, retain the successful GitHub Actions run
+and check for the canonical PR with the exact enrolled base and reviewed
+head. Record the workflow path, job, run attempt, trusted Actions app and
+evaluated revision. If GitHub evaluated its temporary test merge, verify
+that the test merge has those exact base and head parents. This includes
+[Dependency review](../.github/workflows/dependency-review.yml), which uses
+GitHub's dependency graph for the PR base and head.
+
+Freeze each required hosted job's certification inputs at the pretrial
+revision. Include the workflow files, action pins, Makefile targets,
+independent check helpers, policy and fixtures used to enforce acceptance.
+For example, the hosted Go checks rely on the Makefile and
+`scripts/check_go_boundaries.py` even when the same checks also run locally.
+Record successful path comparisons of these inputs from the pretrial revision
+to the candidate and to the hosted job's evaluated revision. Keep the
+candidate's added or changed product tests as supplemental evidence and
+retain the independent pretrial check results above. Use a different trial
+task if it alters a frozen certification input.
 
 The hosted release workflow builds the exact protected merge using its
 committed inputs. Freeze the hosted release workflow, the distribution build,
