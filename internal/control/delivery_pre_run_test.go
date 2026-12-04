@@ -299,6 +299,47 @@ func TestDeliveryPreRunDoesNotGrantLaunchOrPublication(t *testing.T) {
 		if wrongBoot.hasCurrentGrant(active.IssuedAt, recipeSHA) {
 			t.Fatal("a contradictory boot identity was described as current")
 		}
+		t.Run("a seal withdrawn during status readback cannot supply an amount", func(t *testing.T) {
+			seals, err := filepath.EvalSymlinks(dir("readback-seals"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			route, tls := filepath.Join(seals, "route"), filepath.Join(seals, "tls")
+			const sealed = "synthetic route test input"
+			for _, path := range []string{route, tls} {
+				if err := os.WriteFile(path, []byte(sealed), 0o400); err != nil {
+					t.Fatal(err)
+				}
+			}
+			projection, err := spend.ReviewPublicTask(*request.PublicTask)
+			if err != nil {
+				t.Fatal(err)
+			}
+			digest, err := contracts.Digest(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sealSHA := contracts.SHA256([]byte(sealed))
+			price := inScope
+			price.Worker.RequestSHA256 = digest
+			price.Terms.NotBefore, price.Terms.WorstCaseMicroUSD = active.IssuedAt, 3
+			price.PublicTask = &projection
+			price.Quote = &spend.ReviewedQuote{ProjectedRequestSHA256: projection.RequestSHA256,
+				HostRouteSHA256: sealSHA, TLSPeerPolicySHA256: sealSHA, ExpiresAt: price.Terms.ExpiresAt}
+			price.ReviewedFiles = &spend.ReviewedRouteFiles{Route: route, TLSPeerPolicy: tls}
+			withPrice := func() (PreRunInputs, error) { return PreRunInputs{Spend: &price}, nil }
+			before, err := InspectDeliveryPreRun(t.Context(), bound, public, m, &waiting, nil, withPrice)
+			if err != nil || before.Spend.OneCallCeiling == nil || *before.Spend.OneCallCeiling != 3 {
+				t.Fatalf("fixture has no sealed quote: %+v %v", before, err)
+			}
+			after, err := InspectDeliveryPreRun(t.Context(), bound, public, m, &waiting, func(context.Context) (contracts.Admission, error) {
+				return waiting, os.Remove(tls)
+			}, withPrice)
+			if err != nil || after.Builder != before.Builder || after.Spend.State != "quote_unavailable" ||
+				after.Spend.OneCallCeiling != nil {
+				t.Fatalf("withdrawing a seal changed independent evidence or kept the old amount: %+v %v", after, err)
+			}
+		})
 		if os.Geteuid() != 0 {
 			if err := os.Chmod(planPath, 0); err != nil {
 				t.Fatal(err)
