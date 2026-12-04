@@ -70,7 +70,10 @@ for **one call** in integer micro-USD. It reports the sealed quote's expiry
 and the launch terms expiry separately. The amount is available only during
 the launch terms window. A missing or expired quote leaves
 the amount unavailable, and independent request and stored-grant observations
-remain visible. A running builder has an unconfirmed quote because the
+remain visible. The preview measures those seals after the final owner
+status and plan reads, then evaluates the expiry times. These observations
+can go stale after they are made. Dispatch revalidates the current evidence.
+A running builder has an unconfirmed quote because the
 owner status does not prove which request dispatch used. Balance and
 dispatch authorization are reported as `not_inspected`.
 The legacy clamp workflow has no pre-dispatch plan wait, so this command

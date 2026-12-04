@@ -230,11 +230,6 @@ func InspectDeliveryPreRun(ctx context.Context, e contracts.Enrollment, cfg Clam
 				return DeliveryPreRun{}, err
 			}
 		}
-		if err := budget.VerifyReviewedRoute(); spend.PricingEvidenceUnavailable(err) {
-			budget = nil
-		} else if err != nil {
-			return DeliveryPreRun{}, err
-		}
 	}
 	if readStatus != nil {
 		// Offline verification may overlap an owner installing a plan or a
@@ -260,6 +255,16 @@ func InspectDeliveryPreRun(ctx context.Context, e contracts.Enrollment, cfg Clam
 			planUnreadable, planExists = true, false
 		} else if planExists != (err == nil) || (planExists && !reflect.DeepEqual(plan, latestPlan)) {
 			return DeliveryPreRun{}, contracts.Reject(contracts.CodeConflict, "native plan changed while reading pre-run evidence; refresh the preview")
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return DeliveryPreRun{}, err
+	}
+	if budget != nil {
+		if err := budget.VerifyReviewedRoute(); spend.PricingEvidenceUnavailable(err) {
+			budget = nil
+		} else if err != nil {
+			return DeliveryPreRun{}, err
 		}
 	}
 	if err := ctx.Err(); err != nil {
