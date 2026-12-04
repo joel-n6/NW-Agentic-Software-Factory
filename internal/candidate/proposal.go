@@ -32,6 +32,7 @@ type ProposalScope struct {
 	EnrollmentSHA256 string              `json:"enrollment_sha256"`
 	WorkspaceSHA256  string              `json:"workspace_sha256"`
 	BaseRevision     string              `json:"base_revision"`
+	ParentRevision   string              `json:"parent_revision,omitempty"`
 	BaseTree         string              `json:"base_tree_object_id"`
 	File             string              `json:"file"`
 	PreimageSHA256   string              `json:"preimage_sha256"`
@@ -88,6 +89,13 @@ func ReadOperatorProposal(path string, ref contracts.LaunchRef) (ProposalArtifac
 	return ProposalArtifact{Launch: ref, Text: data, SHA256: contracts.SHA256(data), Source: OperatorProposal}, nil
 }
 
+func (s ProposalScope) startingRevision() string {
+	if s.ParentRevision != "" {
+		return s.ParentRevision
+	}
+	return s.BaseRevision
+}
+
 func proposalText(data []byte) bool {
 	return contracts.ValidProposalText(string(data))
 }
@@ -134,7 +142,7 @@ func ApplyProposal(ctx context.Context, path string, e contracts.Enrollment, ref
 	if err != nil {
 		return ProposalReceipt{}, err
 	}
-	if prepared.Tree != scope.BaseTree || prepared.WorkspaceSHA256 != scope.WorkspaceSHA256 {
+	if prepared.Binding.ParentRevision != scope.ParentRevision || prepared.Tree != scope.BaseTree || prepared.WorkspaceSHA256 != scope.WorkspaceSHA256 {
 		return ProposalReceipt{}, contracts.Reject(contracts.CodeConflict, "proposal scope belongs to another checkout or base tree")
 	}
 	digest, err := contracts.Digest(scope)
@@ -188,7 +196,7 @@ func applyProposal(ctx context.Context, attempt *os.Root, prepared Result, e con
 	if err != nil {
 		return ProposalReceipt{}, storageError("proposal checkout needs operator reconciliation", err)
 	}
-	if current.Candidate == planned.Scope.BaseRevision && current.Tree == planned.Scope.BaseTree {
+	if current.Candidate == planned.Scope.startingRevision() && current.Tree == planned.Scope.BaseTree {
 		if err := checkProposalWorktree(attempt, planned.Scope.File, planned.Scope.PreimageSHA256); err != nil {
 			return ProposalReceipt{}, err
 		}
@@ -214,10 +222,10 @@ func checkProposalBase(ctx context.Context, attempt *os.Root, prepared Result, s
 	if err != nil {
 		return err
 	}
-	if current.Candidate != scope.BaseRevision || current.Tree != scope.BaseTree {
+	if current.Candidate != scope.startingRevision() || current.Tree != scope.BaseTree {
 		return contracts.Reject(contracts.CodeConflict, "proposal requires the reviewed base checkout")
 	}
-	if err := checkProposalFile(ctx, prepared.Worktree, scope.BaseRevision, scope.File, scope.PreimageSHA256); err != nil {
+	if err := checkProposalFile(ctx, prepared.Worktree, scope.startingRevision(), scope.File, scope.PreimageSHA256); err != nil {
 		return err
 	}
 	return checkProposalWorktree(attempt, scope.File, scope.PreimageSHA256)
@@ -295,7 +303,7 @@ func proposeCommit(ctx context.Context, attempt *os.Root, checkout string, recei
 		err := runGitConfigured(ctx, checkout, input, &boundedWriter{target: &out, remaining: 4096}, env, args...)
 		return strings.TrimSuffix(out.String(), "\n"), err
 	}
-	if _, err := git(nil, "read-tree", receipt.Scope.BaseRevision); err != nil {
+	if _, err := git(nil, "read-tree", receipt.Scope.startingRevision()); err != nil {
 		return ProposalReceipt{}, storageError("cannot populate the isolated proposal index", err)
 	}
 	blob, err := git(bytes.NewReader(text), "hash-object", "-w", "--no-filters", "--stdin")
@@ -309,7 +317,7 @@ func proposeCommit(ctx context.Context, attempt *os.Root, checkout string, recei
 	if err != nil || !objectID(receipt.Tree) || receipt.Tree == receipt.Scope.BaseTree {
 		return ProposalReceipt{}, storageError("cannot produce the proposed candidate tree", err)
 	}
-	receipt.CandidateRevision, err = git(nil, "commit-tree", receipt.Tree, "-p", receipt.Scope.BaseRevision,
+	receipt.CandidateRevision, err = git(nil, "commit-tree", receipt.Tree, "-p", receipt.Scope.startingRevision(),
 		"-m", "Apply scoped builder proposal", "-m", "Proposal scope: "+receipt.ScopeSHA256+"\nOutput SHA-256: "+receipt.OutputSHA256)
 	if err != nil || !objectID(receipt.CandidateRevision) {
 		return ProposalReceipt{}, storageError("cannot write the proposed candidate commit", err)
@@ -319,17 +327,41 @@ func proposeCommit(ctx context.Context, attempt *os.Root, checkout string, recei
 
 func verifyProposalCommit(ctx context.Context, checkout string, receipt ProposalReceipt) error {
 	revision := receipt.CandidateRevision
-	if matches, err := matchesProposalParent(ctx, checkout, receipt.Scope.BaseRevision, revision); err != nil || !matches {
-		return storageError("candidate commit differs from the reviewed parent", err)
+	if err := verifyProposalLineage(ctx, checkout, receipt.Scope.BaseRevision, receipt.Scope.ParentRevision, revision, receipt.Scope.File); err != nil {
+		return storageError("candidate Git lineage differs from the recorded proposal", err)
 	}
 	tree, err := gitText(ctx, checkout, "rev-parse", "--verify", revision+"^{tree}")
 	if err != nil || tree != receipt.Tree {
 		return storageError("candidate tree differs from the proposal receipt", err)
 	}
-	if matches, err := matchesProposalChangedFile(ctx, checkout, receipt.Scope.BaseRevision, revision, receipt.Scope.File); err != nil || !matches {
-		return storageError("candidate changed paths outside the exact approval", err)
-	}
 	return checkProposalFile(ctx, checkout, revision, receipt.Scope.File, receipt.OutputSHA256)
+}
+
+// verifyProposalLineage keeps both edits inside the original approved file
+// and confirms that the repair commit has only the reviewed draft as parent.
+func verifyProposalLineage(ctx context.Context, repo, base, parent, revision, file string) error {
+	if parent == "" {
+		parent = base
+	} else {
+		if matches, err := matchesProposalParent(ctx, repo, base, parent); err != nil || !matches {
+			return contracts.WithCause(contracts.CodeConflict, "repair parent differs from the original enrolled change", err)
+		}
+		if matches, err := matchesProposalChangedFile(ctx, repo, base, parent, file); err != nil || !matches {
+			return contracts.WithCause(contracts.CodeConflict, "repair parent changed paths outside the exact approval", err)
+		}
+	}
+	if matches, err := matchesProposalParent(ctx, repo, parent, revision); err != nil || !matches {
+		return contracts.WithCause(contracts.CodeConflict, "candidate differs from the direct reviewed parent", err)
+	}
+	if matches, err := matchesProposalChangedFile(ctx, repo, parent, revision, file); err != nil || !matches {
+		return contracts.WithCause(contracts.CodeConflict, "candidate differs from its single reviewed file change", err)
+	}
+	if parent != base {
+		if matches, err := matchesProposalChangedFile(ctx, repo, base, revision, file); err != nil || !matches {
+			return contracts.WithCause(contracts.CodeConflict, "repair tree differs from its single enrolled file change", err)
+		}
+	}
+	return nil
 }
 
 func matchesProposalParent(ctx context.Context, repo, base, candidate string) (bool, error) {
@@ -345,6 +377,22 @@ func matchesProposalChangedFile(ctx context.Context, repo, base, candidate, file
 // ReadAppliedProposal verifies the published result without applying a new
 // proposal. The exact expected parent, file, tree and HEAD are read back.
 func ReadAppliedProposal(ctx context.Context, path string, e contracts.Enrollment, ref contracts.LaunchRef) (ProposalReceipt, error) {
+	return readAppliedProposal(ctx, path, e, ref, true, true)
+}
+
+// ReadCurrentProposalEvidence checks the strict live checkout without syncing
+// candidate publication. It is for the owner report, which cannot publish.
+func ReadCurrentProposalEvidence(ctx context.Context, path string, e contracts.Enrollment, ref contracts.LaunchRef) (ProposalReceipt, error) {
+	return readAppliedProposal(ctx, path, e, ref, true, false)
+}
+
+// ReadRetainedProposal verifies the exact stored receipt and Git objects for
+// historical evidence without requiring the current index or HEAD to match.
+func ReadRetainedProposal(ctx context.Context, path string, e contracts.Enrollment, ref contracts.LaunchRef) (ProposalReceipt, error) {
+	return readAppliedProposal(ctx, path, e, ref, false, false)
+}
+
+func readAppliedProposal(ctx context.Context, path string, e contracts.Enrollment, ref contracts.LaunchRef, requireCurrent, confirmPublication bool) (ProposalReceipt, error) {
 	ctx, stop := context.WithTimeout(ctx, workspaceTimeout)
 	defer stop()
 	wanted, key, err := bind(e, ref)
@@ -370,34 +418,48 @@ func ReadAppliedProposal(ctx context.Context, path string, e contracts.Enrollmen
 	}
 	scope := result.Scope
 	scopeDigest, _ := contracts.Digest(scope)
-	prepared, err := readPrepared(root, canonical, key, wanted)
+	prepared, err := readPreparedAt(attempt, canonical, key, wanted)
 	if err != nil {
 		return ProposalReceipt{}, err
 	}
+	if confirmPublication {
+		if err := syncDirectory(attempt); err != nil {
+			return ProposalReceipt{}, storageError("cannot confirm candidate preparation durability", err)
+		}
+	}
 	if planned != result || scopeDigest != result.ScopeSHA256 || scope.Launch != ref ||
 		scope.EnrollmentSHA256 != wanted.EnrollmentSHA256 || scope.BaseRevision != wanted.BaseRevision ||
-		scope.WorkspaceSHA256 != prepared.WorkspaceSHA256 || scope.BaseTree != prepared.Tree ||
+		scope.WorkspaceSHA256 != prepared.WorkspaceSHA256 || scope.BaseTree != prepared.Tree || scope.ParentRevision != prepared.Binding.ParentRevision ||
 		!contracts.ValidProposalPath(scope.File) || !objectID(result.CandidateRevision) || !objectID(result.Tree) ||
 		!contracts.IsDigest(result.OutputSHA256) || !contracts.IsDigest(scope.PreimageSHA256) {
 		return ProposalReceipt{}, contracts.Reject(contracts.CodeConflict, "applied proposal differs from the prepared checkout")
 	}
-	current, err := inspect(ctx, prepared.Worktree, prepared.Binding)
-	if err != nil || current.Candidate != result.CandidateRevision || current.Tree != result.Tree {
-		return ProposalReceipt{}, contracts.WithCause(contracts.CodeConflict, "current candidate differs from the applied proposal", err)
+	if requireCurrent {
+		current, err := inspect(ctx, prepared.Worktree, prepared.Binding)
+		if err != nil || current.Candidate != result.CandidateRevision || current.Tree != result.Tree {
+			return ProposalReceipt{}, contracts.WithCause(contracts.CodeConflict, "current candidate differs from the applied proposal", err)
+		}
+	} else {
+		if err := inspectCandidateRepository(ctx, prepared.Worktree, prepared.Binding); err != nil {
+			return ProposalReceipt{}, err
+		}
+		if err := verifyTree(ctx, prepared.Worktree, result.CandidateRevision); err != nil {
+			return ProposalReceipt{}, err
+		}
 	}
-	if err := verifyProposalCommit(ctx, current.Worktree, result); err != nil {
+	if err := verifyProposalCommit(ctx, prepared.Worktree, result); err != nil {
 		return ProposalReceipt{}, err
 	}
 	return result, nil
 }
 
 // VerifyProposalPreimage checks the public task's immutable Git input. It
-// reads the pinned base rather than any working-tree text.
+// reads the pinned starting commit independently of the working tree.
 func VerifyProposalPreimage(ctx context.Context, prepared Result, name, expected string) error {
 	if !contracts.ValidProposalPath(name) || !contracts.IsDigest(expected) {
 		return contracts.Reject(contracts.CodeInvalid, "invalid approved proposal preimage")
 	}
-	return checkProposalFile(ctx, prepared.Worktree, prepared.Binding.BaseRevision, name, expected)
+	return checkProposalFile(ctx, prepared.Worktree, prepared.Binding.startingRevision(), name, expected)
 }
 
 // VerifyEnrolledProposalPreimage checks the sealed input before candidate state

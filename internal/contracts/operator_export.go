@@ -8,6 +8,7 @@ type EvidenceExport struct {
 	SchemaVersion  int             `json:"schema_version"`
 	Scope          Scope           `json:"scope"`
 	Run            RunRef          `json:"run"`
+	OriginalRun    *RunRef         `json:"original_run,omitempty"`
 	Kind           string          `json:"kind"`
 	State          string          `json:"state"`
 	BaseRevision   string          `json:"base_revision"`
@@ -17,6 +18,7 @@ type EvidenceExport struct {
 
 type DeliveryExport struct {
 	CandidateRevision          string `json:"candidate_revision"`
+	ParentRevision             string `json:"parent_revision,omitempty"`
 	RecordedVerificationSHA256 string `json:"recorded_verification_sha256"`
 	RecordedBundleSHA256       string `json:"recorded_bundle_sha256"`
 }
@@ -28,7 +30,7 @@ var gitID = regexp.MustCompile(`^[0-9a-f]{1,256}$`)
 // pinned base determines the object ID format for its candidate.
 func (e EvidenceExport) CheckFor(m Manifest, runID string) bool {
 	if e.SchemaVersion != Version || e.Scope != m.Scope || e.Scope.Validate() != nil ||
-		e.Run.WorkflowID != m.WorkflowID() || e.Run.RunID != runID || !temporalRunID.MatchString(e.Run.RunID) ||
+		!m.CheckChildRun(e.Run, e.OriginalRun) || e.Run.RunID != runID ||
 		e.State != "SUCCEEDED" || !IsDigest(e.EvidenceSHA256) ||
 		e.BaseRevision != m.BaseRevision || !gitID.MatchString(e.BaseRevision) {
 		return false
@@ -37,6 +39,7 @@ func (e EvidenceExport) CheckFor(m Manifest, runID string) bool {
 		d := e.Delivery
 		return e.Kind == "delivery" && d != nil && len(d.CandidateRevision) == len(e.BaseRevision) &&
 			d.CandidateRevision != e.BaseRevision && gitID.MatchString(d.CandidateRevision) &&
+			validDeliveryParent(e.BaseRevision, d.CandidateRevision, d.ParentRevision, e.OriginalRun) &&
 			IsDigest(d.RecordedVerificationSHA256) && IsDigest(d.RecordedBundleSHA256)
 	}
 	if m.ExecuteWorker {

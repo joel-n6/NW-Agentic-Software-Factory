@@ -12,7 +12,13 @@ Embedding OPA adds no running service. With Go 1.27.4 on macOS arm64, the stripp
 builder harness and model, the required local checks, permitted writes, and
 the next owner decision. Run it first with only the enrollment, delivery
 configuration, and manifest. To inspect an existing child, also pass its
-owner socket and exact run ID.
+owner socket and exact run ID. Recorded state remains readable after the
+enrollment expires or launch inputs are removed, while authenticated owner
+status is available. An expired enrollment cannot show a current launch or quote.
+If the recorded run has no stage progress, its builder configuration and
+candidate controls are unconfirmed.
+The command reads optional preparation and quote records only while an
+active builder is waiting for its plan. [F11](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/43)
 
 ```sh
 factory delivery pre-run --enrollment "$enrollment" --delivery-config "$delivery_config" \
@@ -21,10 +27,20 @@ factory delivery pre-run --enrollment "$enrollment" --delivery-config "$delivery
 
 For a public-file task waiting for its launch plan, save the full
 [prepare-attempt](delivery-fixture.md#deliver-an-enrolled-public-python-file-through-the-synthetic-route)
-output without supplying `--grant`. Pass that owner-private file as a
-`--prepared-attempt`. The command verifies the request against the current
-owner status and enrolled configuration. Any stored plan must agree with the
-prepared request.
+output without supplying `--grant`. Pass the owner-private output as
+`--prepared-attempt`. The preview checks that the request and its saved
+grant facts identify the same admitted stage. A readable stored plan must
+agree with the saved request. If the plan is unreadable, the view marks the
+stored grant unconfirmed and can still show a quote for the independently
+matched saved request. The owner status and plan are read again before the
+view is returned. Refresh the preview when a readable observation changes.
+
+`dispatch_readiness: not_inspected` means the preview has not reopened the
+worker journal, checked capacity, compiled or staged the profile, opened
+the subject or prior candidate bundle, or rechecked live repair authority.
+It can compare the stored grant's saved binding, route effect, deadline and
+output limit to the request. Follow the normal preparation and dispatch
+checks to establish current authorization, including for a repair.
 
 ```sh
 factory delivery pre-run --enrollment "$enrollment" --delivery-config "$delivery_config" \
@@ -33,15 +49,42 @@ factory delivery pre-run --enrollment "$enrollment" --delivery-config "$delivery
   --spend-enrollment-sha256 "$reviewed_spend_file_sha256"
 ```
 
-Supply a separately reviewed [spend enrollment](model-gateway-fixture.md#review-the-exact-pending-callback)
-and the SHA-256 of its exact file bytes to include a quoted ceiling. The quote
-must match the launch, worker journal, model and projected task. A current
-quote describes the upper bound for **one call** in integer micro-USD. The
-view marks a preview-only quote and leaves the amount unavailable when an
-applicable quote is missing or outside its window. It does not inspect the
-available balance, authorize dispatch, or check the guest's live state.
+For a Sol public-file delivery, create a private `preview_only` spend
+enrollment for this exact saved preparation. Set `.terms.launch` from
+`.request.ref` and `.worker.request_sha256` from
+`.facts.binding.request_sha256` in the `prepare-attempt` output. Use the
+enrolled builder's `native_worker.state_root` and `native_target.journal_id`
+for `.worker.state_root` and `.worker.journal_sha256`. Export
+`.request.public_task` to an owner-private file and use
+`factory-spend-authz public-task-projection --input "$task_input"` for
+`.public_task_projection`. Use that projection when setting the quote,
+route and TLS pins, and the single-call ceiling under the
+[Sol public-file quote procedure](model-gateway-fixture.md#preview-the-cost-of-a-public-file-request).
+For Luna, use the `$enrollment` file from
+`prepare-funded-enrollment` in the
+[funded Luna procedure](model-gateway-fixture.md#fund-one-operator-selected-luna-task).
+Pin the SHA-256 of those exact enrollment file bytes. The quote
+must match the launch, worker journal, model and projected task. The preview
+checks the sealed route and TLS policy before showing the upper bound
+for **one call** in integer micro-USD. It reports the sealed quote's expiry
+and the launch terms expiry separately. The amount is available only during
+the launch terms window. A missing or expired quote leaves
+the amount unavailable, and independent request and stored-grant observations
+remain visible. The preview measures those seals after the final owner
+status and plan reads, then evaluates the expiry times. These observations
+can go stale after they are made. Dispatch revalidates the current evidence.
+A running builder has an unconfirmed quote because the
+owner status does not prove which request dispatch used. Balance and
+dispatch authorization are reported as `not_inspected`.
+The legacy clamp workflow has no pre-dispatch plan wait, so this command
+cannot show its exact attempt ceiling. For the independently funded fixed
+clamp trial, review the one-call ceiling (`.terms.worst_case_micro_usd`) in the sealed spend enrollment
+before activation under the original [clamp funding procedure](model-gateway-fixture.md#prepare-a-future-external-transport-release).
 Local handoff requires independent behavioral verification, the exact Git
 bundle, and owner approval. GitHub publication has its own evidence and approval.
+
+Zeroshot’s workflow validation informed the choice to show a proposed execution
+before it starts. [Zeroshot workflow validation](https://github.com/the-open-engine/zeroshot/blob/2e297ec4ec49ce6a43ccae15b1a52758dc7567ca/docs/concepts/execution.md)
 
 ## Exercise the reviewed synthetic fixture
 

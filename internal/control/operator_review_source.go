@@ -6,21 +6,33 @@ import (
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/candidate"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/evidence"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/worker"
+)
+
+const (
+	pendingHandoffEvidenceBudget = 3 * time.Second
+	pendingReviewStatusReserve   = 2 * time.Second
 )
 
 // OperatorReviewSource reads the one changed file from the retained review
 // bundle. The caller pins the evidence shown in the exact child's status.
 func (c *Controller) OperatorReviewSource(ctx context.Context, receipt contracts.EnrollmentReceipt, m contracts.Manifest, runID, evidenceSHA256 string, cfg ClampDeliveryConfig) (contracts.OperatorReviewSource, error) {
-	return c.operatorReviewSource(ctx, receipt, m, runID, evidenceSHA256, cfg, false)
+	return c.operatorReviewSource(ctx, receipt, m, runID, evidenceSHA256, cfg, false, false)
+}
+
+// OperatorSummaryReviewSource adds repair-handoff readiness to the pending diff.
+func (c *Controller) OperatorSummaryReviewSource(ctx context.Context, receipt contracts.EnrollmentReceipt, m contracts.Manifest, runID, evidenceSHA256 string, cfg ClampDeliveryConfig) (contracts.OperatorReviewSource, error) {
+	return c.operatorReviewSource(ctx, receipt, m, runID, evidenceSHA256, cfg, false, true)
 }
 
 // OperatorRetainedReviewSource reads the exact reviewed source from a completed
 // handoff after verifying its retained evidence, approval and candidate bundle.
 func (c *Controller) OperatorRetainedReviewSource(ctx context.Context, receipt contracts.EnrollmentReceipt, m contracts.Manifest, runID, evidenceSHA256 string, cfg ClampDeliveryConfig) (contracts.OperatorReviewSource, error) {
-	return c.operatorReviewSource(ctx, receipt, m, runID, evidenceSHA256, cfg, true)
+	return c.operatorReviewSource(ctx, receipt, m, runID, evidenceSHA256, cfg, true, false)
 }
 
-func (c *Controller) operatorReviewSource(ctx context.Context, receipt contracts.EnrollmentReceipt, m contracts.Manifest, runID, evidenceSHA256 string, cfg ClampDeliveryConfig, retained bool) (contracts.OperatorReviewSource, error) {
+func (c *Controller) operatorReviewSource(ctx context.Context, receipt contracts.EnrollmentReceipt, m contracts.Manifest, runID, evidenceSHA256 string, cfg ClampDeliveryConfig, retained, checkHandoffReadiness bool) (contracts.OperatorReviewSource, error) {
 	var empty contracts.OperatorReviewSource
 	digest, err := contracts.Digest(cfg)
 	if err != nil || !m.DeliverCandidate || c.enrollment.Delivery == nil || digest != c.enrollment.Delivery.ConfigSHA256 {
@@ -39,13 +51,16 @@ func (c *Controller) operatorReviewSource(ctx context.Context, receipt contracts
 	if err != nil {
 		return empty, err
 	}
+	var before, after string
 	if retained {
-		if _, err := c.CheckRestore(ctx, receipt, m, a, cfg.CandidateRoot); err != nil {
-			return empty, err
-		}
+		_, err = c.checkRestore(ctx, receipt, m, a, cfg.CandidateRoot, func(_ context.Context, restored candidate.ReviewedCandidate) error {
+			before, after = restored.Before, restored.After
+			return nil
+		})
+	} else {
+		builder := deliveryLaunch(a.Delivery.Call, "builder")
+		before, after, err = candidate.InspectReviewSource(ctx, cfg.CandidateRoot, c.enrollment, builder, view)
 	}
-	builder := deliveryLaunch(a.Delivery.Call, "builder")
-	before, after, err := candidate.InspectReviewSource(ctx, cfg.CandidateRoot, c.enrollment, builder, view)
 	if err != nil {
 		return empty, err
 	}
@@ -53,11 +68,29 @@ func (c *Controller) operatorReviewSource(ctx context.Context, receipt contracts
 	out := contracts.OperatorReviewSource{SchemaVersion: contracts.Version, Scope: a.Scope, Run: a.Run,
 		RequestSHA256: a.RequestDigest, EvidenceSHA256: evidenceSHA256, Review: view,
 		Before: before, After: after, BeforeSHA256: preimage}
+	if a.DraftRepair != nil {
+		out.OriginalRun = &a.DraftRepair.OriginalRun
+	}
 	if view.File != file || !out.CheckFor(m, runID, evidenceSHA256) {
 		return empty, contracts.Reject(contracts.CodeConflict, "restored source differs from the enrolled task or accepted review input")
 	}
 	if retained {
 		return out, nil
+	}
+	if checkHandoffReadiness {
+		proofCtx, cancel := pendingHandoffEvidenceContext(ctx)
+		defer cancel()
+		call := a.Delivery.Call
+		verifierReady := c.checkPendingVerifierEvidence(proofCtx, cfg, call, view)
+		out.VerifierEvidenceReady = &verifierReady
+		if m.RequireClarification && a.State == "WAITING_DECISION" {
+			clarificationReady := c.checkPendingClarificationEvidence(proofCtx, a)
+			out.ClarificationEvidenceReady = &clarificationReady
+		}
+		if a.DraftRepair != nil {
+			repairReady := c.checkPendingRepairEvidence(proofCtx, receipt, m, call, cfg.CandidateRoot)
+			out.RepairEvidenceReady = &repairReady
+		}
 	}
 	// A decision, repair or cancellation can arrive while Git restores the
 	// bundle. Only return source if the same evidence is still pending.
@@ -68,7 +101,61 @@ func (c *Controller) operatorReviewSource(ctx context.Context, receipt contracts
 	if _, err := c.pendingReviewSource(ctx, current, evidenceSHA256); err != nil {
 		return empty, err
 	}
+	if checkHandoffReadiness {
+		out.CurrentReviewState = current.State
+		out.ReviewStateChanged = current.State != a.State
+	}
 	return out, nil
+}
+
+func pendingHandoffEvidenceContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	// Keep the final owner-window check independent from reading current
+	// handoff prerequisites. An unavailable receipt must not hide a verified diff.
+	deadline := time.Now().Add(pendingHandoffEvidenceBudget)
+	if outer, ok := ctx.Deadline(); ok && outer.Add(-pendingReviewStatusReserve).Before(deadline) {
+		deadline = outer.Add(-pendingReviewStatusReserve)
+	}
+	return context.WithDeadline(ctx, deadline)
+}
+
+func (c *Controller) checkPendingVerifierEvidence(ctx context.Context, cfg ClampDeliveryConfig, call contracts.DeliveryCall, view contracts.DeliveryReviewInput) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	delivery := ClampDelivery{Enrollment: c.enrollment, CandidateRoot: cfg.CandidateRoot, Task: cfg.Task}
+	proposal, err := candidate.ReadCurrentProposalEvidence(ctx, cfg.CandidateRoot, c.enrollment, deliveryLaunch(call, "builder"))
+	if err != nil || delivery.checkProposal(call, proposal) != nil {
+		return false
+	}
+	proposalDigest, err := contracts.Digest(proposal)
+	if err != nil || proposalDigest != view.ProposalSHA256 {
+		return false
+	}
+	service := worker.Service{Root: cfg.Verifier.StateRoot}
+	record, err := service.StoredVerifierEvidence(ctx, deliveryLaunch(call, "verifier"), view.VerificationSHA256)
+	if err != nil {
+		return false
+	}
+	verdict, err := verifiedCheck(record, delivery.candidateCheck(proposal))
+	return err == nil && verdict.Verdict == "passed"
+}
+
+func (c *Controller) checkPendingClarificationEvidence(ctx context.Context, a contracts.Admission) bool {
+	store := evidence.Store{Root: c.enrollment.EvidenceRoot}
+	if a.Delivery == nil || len(a.Delivery.Clarifications) == 0 {
+		return false
+	}
+	return verifyRetainedClarifications(ctx, store, a, a.Delivery.Clarifications) == nil
+}
+
+func (c *Controller) checkPendingRepairEvidence(ctx context.Context, receipt contracts.EnrollmentReceipt, m contracts.Manifest,
+	call contracts.DeliveryCall, candidateRoot string) bool {
+	delivery := ClampDelivery{Enrollment: c.enrollment}
+	if err := delivery.verifyDraftRepair(ctx, call); err != nil {
+		return false
+	}
+	parent := contracts.RunRef{WorkflowID: receipt.WorkflowID, RunID: receipt.RunID}
+	return c.restoreOriginalHandoff(ctx, receipt, m, parent, *call.DraftRepair, candidateRoot) == nil
 }
 
 func retainedReviewSource(a contracts.Admission, evidenceSHA256 string) (contracts.DeliveryReviewInput, error) {

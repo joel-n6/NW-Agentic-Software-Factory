@@ -2,14 +2,17 @@ package control
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/control/launchpolicy"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/jsoninput"
 )
 
 func TestPublishExactDeliveryPlan(t *testing.T) {
@@ -105,5 +108,49 @@ func TestPlanPreparationLeavesHarnessAndBareRepositoryUntouched(t *testing.T) {
 		if _, err := os.Lstat(filepath.Join(path, "config-attempt.json")); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("created a file before validating %s: %v", path, err)
 		}
+	}
+}
+
+func TestEscapedDraftRepairPlanRecoversTheExactOwnerInputs(t *testing.T) {
+	root := clampPrivateRoot(t)
+	correction := strings.Repeat("<", contracts.MaxMessage)
+	base := "#" + strings.Repeat("<", 4092) + "\n"
+	prior := "#" + strings.Repeat(">", 4092) + "\n"
+	digest := contracts.SHA256([]byte("reviewed evidence"))
+	input := &contracts.PublicTaskInput{
+		Task: contracts.PublicFileTask{SchemaVersion: contracts.Version, File: "minutes.py",
+			Instructions: strings.Repeat("&", contracts.MaxPublicTaskInstructions), PreimageSHA256: contracts.SHA256([]byte(base)), CheckSHA256: digest},
+		Preimage: base, Repair: &contracts.PublicTaskRepair{Reason: contracts.RepairDraftFeedback, CandidateRevision: "original-draft",
+			EvidenceSHA256: digest, PriorSHA256: contracts.SHA256([]byte(prior)), Prior: prior, Correction: correction},
+	}
+	if err := input.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	plan := ClampNativePlan{SchemaVersion: contracts.Version, Call: contracts.DeliveryCall{DraftRepair: &contracts.DraftRepair{Correction: correction}},
+		Request: contracts.LaunchRequest{Kind: contracts.KindPublicTaskCodex, PublicTask: input}}
+	raw, err := json.Marshal(plan)
+	if err != nil || len(raw) <= jsoninput.MaxBytes || len(raw) >= jsoninput.MaxDraftRepairBytes {
+		t.Fatalf("fixture needs a valid repair beyond the ordinary encoded limit, got %d bytes: %v", len(raw), err)
+	}
+	for range 2 {
+		if err := publishExactJSON(root, "draft.json", plan); err != nil {
+			t.Fatalf("repair plan publication or exact retry: %v", err)
+		}
+	}
+	var stored ClampNativePlan
+	if err := readPrivatePlan(root, "draft.json", &stored, jsoninput.MaxDraftRepairBytes); err != nil {
+		t.Fatal(err)
+	}
+	want, _ := contracts.Digest(plan)
+	got, _ := contracts.Digest(stored)
+	if got != want || stored.Request.PublicTask.Repair.Correction != correction {
+		t.Fatal("large repair plan lost its exact approved inputs")
+	}
+	if err := readPrivatePlan(root, "draft.json", &stored, jsoninput.MaxBytes); err == nil {
+		t.Fatal("ordinary plan reader accepted a larger repair envelope")
+	}
+	plan.Call.DraftRepair = nil
+	if err := publishExactJSON(root, "ordinary.json", plan); err == nil {
+		t.Fatal("ordinary plan publication accepted an oversized artifact")
 	}
 }

@@ -12,7 +12,8 @@ import (
 // exact decision evidence already kept by the owner.
 func (d ClampDelivery) repairInput(ctx context.Context, c contracts.DeliveryCall) (contracts.PublicTaskRepair, error) {
 	var out contracts.PublicTaskRepair
-	if d.Task == nil || c.Validate() != nil || c.TaskSHA256 == "" || c.Stage != contracts.DeliveryBuild || c.Attempt != 2 || c.Decision == nil {
+	if d.Task == nil || c.Validate() != nil || c.TaskSHA256 == "" || c.Stage != contracts.DeliveryBuild || c.Attempt != 2 ||
+		(c.Decision == nil && c.DraftRepair == nil) {
 		return out, contracts.Reject(contracts.CodeConflict, "repair requires the scheduled public task decision")
 	}
 	task, _ := contracts.Digest(*d.Task)
@@ -21,6 +22,19 @@ func (d ClampDelivery) repairInput(ctx context.Context, c contracts.DeliveryCall
 		c.ConfigSHA256 != target.ConfigSHA256 || c.TaskSHA256 != target.TaskSHA256 || c.TaskSHA256 != task ||
 		c.File != target.File || c.File != d.Task.File {
 		return out, contracts.Reject(contracts.CodeConflict, "repair differs from the enrolled public task")
+	}
+	if c.DraftRepair != nil {
+		repair := c.DraftRepair
+		if err := d.verifyDraftRepair(ctx, c); err != nil {
+			return out, err
+		}
+		_, prior, err := candidate.InspectReviewSource(ctx, d.CandidateRoot, d.Enrollment,
+			originalDraftBuilder(c), repair.OriginalReview)
+		if err != nil {
+			return out, err
+		}
+		return contracts.PublicTaskRepair{Reason: c.RepairReason, CandidateRevision: repair.OriginalReview.CandidateRevision,
+			EvidenceSHA256: c.Predecessor, PriorSHA256: repair.OriginalReview.BlobSHA256, Prior: prior, Correction: repair.Correction}, nil
 	}
 	admitted := contracts.Admission{SchemaVersion: contracts.Version, Scope: c.Scope, EpochID: d.Enrollment.EpochID,
 		Run: c.Run, RequestDigest: c.RequestSHA256}
@@ -61,4 +75,10 @@ func (d ClampDelivery) repairInput(ctx context.Context, c contracts.DeliveryCall
 	}
 	return contracts.PublicTaskRepair{Reason: c.RepairReason, CandidateRevision: p.CandidateRevision,
 		EvidenceSHA256: c.Predecessor, PriorSHA256: p.OutputSHA256, Prior: text}, nil
+}
+
+func (d ClampDelivery) verifyDraftRepair(ctx context.Context, c contracts.DeliveryCall) error {
+	admitted := contracts.Admission{Scope: c.Scope, EpochID: d.Enrollment.EpochID,
+		Run: c.Run, RequestDigest: c.RequestSHA256, DraftRepair: c.DraftRepair}
+	return (evidence.Store{Root: d.Enrollment.EvidenceRoot}).VerifyDraftRepair(ctx, admitted, *c.DraftRepair)
 }

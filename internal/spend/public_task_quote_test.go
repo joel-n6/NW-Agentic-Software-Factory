@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -153,6 +154,105 @@ func TestPublicTaskQuotePreviewBindsWorkerAndCallbackWithoutReserving(t *testing
 	}
 	if _, err := ReservedDispatch(t.Context(), root, enrollment); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("preview identifies a paid dispatch: %v", err)
+	}
+}
+
+func TestVerifyReviewedRouteRefusesChangedSeals(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	route, tls := filepath.Join(dir, "route"), filepath.Join(dir, "tls")
+	if err := os.WriteFile(route, []byte("route"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(tls, []byte("tls"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	e := PendingEnrollment{Quote: &ReviewedQuote{
+		HostRouteSHA256: contracts.SHA256([]byte("route")), TLSPeerPolicySHA256: contracts.SHA256([]byte("tls")),
+	}, ReviewedFiles: &ReviewedRouteFiles{Route: route, TLSPeerPolicy: tls}}
+	if err := e.VerifyReviewedRoute(); err != nil {
+		t.Fatal(err)
+	}
+	resealQuoteFixture(t, tls, []byte("changed policy"))
+	if err := e.VerifyReviewedRoute(); err == nil || errors.Is(err, os.ErrNotExist) {
+		t.Fatal("retained the quote after its TLS policy changed")
+	}
+	if err := os.Remove(route); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.VerifyReviewedRoute(); err == nil || errors.Is(err, os.ErrNotExist) {
+		t.Fatal("treated mismatched policy as unavailable when another seal was missing")
+	}
+	resealQuoteFixture(t, tls, []byte("tls"))
+	if err := e.VerifyReviewedRoute(); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("did not identify a missing route seal")
+	}
+	resealQuoteFixture(t, route, []byte("route"))
+	if os.Geteuid() != 0 {
+		if err := os.Chmod(route, 0); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.VerifyReviewedRoute(); !PricingEvidenceUnavailable(err) || !errors.Is(err, os.ErrPermission) {
+			t.Fatalf("unreadable seal was treated as an observed mismatch: %v", err)
+		}
+	}
+}
+
+func TestSealedPricingFileDistinguishesMissingFromChanged(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	seal := filepath.Join(dir, "seal")
+	missing := filepath.Join(dir, "missing")
+	link := filepath.Join(dir, "dangling")
+	raw := []byte("route")
+	if err := os.WriteFile(seal, raw, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(missing, link); err != nil {
+		t.Fatal(err)
+	}
+	socketDir, err := os.MkdirTemp("", "seal-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(socketDir) })
+	socketRoot, err := filepath.EvalSymlinks(socketDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	socket := filepath.Join(socketRoot, "sock")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	pin := contracts.SHA256(raw)
+	if _, err := LoadPinnedPendingEnrollmentMetadata(socket, pin); err == nil || PricingEvidenceUnavailable(err) {
+		t.Fatalf("a present nonregular enrollment was reported as unreadable: %v", err)
+	}
+	for _, tc := range []struct {
+		name, path, digest string
+		want, unavailable  bool
+	}{
+		{"exact file", seal, pin, true, false},
+		{"wrong pin", seal, contracts.SHA256([]byte("different")), false, false},
+		{"directory", dir, pin, false, false},
+		{"socket", socket, pin, false, false},
+		{"missing", missing, pin, false, true},
+		{"missing parent", filepath.Join(missing, "seal"), pin, false, true},
+		{"dangling link", link, pin, false, false},
+		{"dangling parent link", filepath.Join(link, "seal"), pin, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := verifySealedFile(tc.path, tc.digest)
+			if (err == nil) != tc.want || PricingEvidenceUnavailable(err) != tc.unavailable {
+				t.Fatalf("unexpected seal result: %v", err)
+			}
+		})
 	}
 }
 

@@ -19,19 +19,29 @@ import (
 )
 
 const (
-	endpoint     = "/v1/operate"
-	listEndpoint = "/v1/work"
-	maxWire      = 16 << 10
+	endpoint       = "/v1/operate"
+	repairEndpoint = "/v1/draft-repair"
+	listEndpoint   = "/v1/work"
+	maxWire        = 16 << 10
 	// Review source carries two bounded 8 KiB text blobs and the exact
 	// review input. Only this response gets the larger limit.
 	maxReviewSourceWire = 48 << 10
-	Status              = "status"
-	Cancel              = "cancel"
-	Reconcile           = "reconcile"
-	Clarify             = "clarify"
-	Export              = "export"
-	ReviewSource        = "review-source"
-	FailedVerification  = "failed-verification"
+	// A repair may keep its exact correction in both the admission and current call.
+	maxRepairAdmissionWire = 48 << 10
+	// The repair request carries two original 64 KiB files in base64 plus
+	// the bounded manifest and correction. Only this owner route is wider.
+	maxRepairRequestWire  = jsoninput.MaxDraftRepairBytes
+	repairTimeout         = 32 * time.Second
+	RepairDraft           = "repair-draft"
+	Status                = "status"
+	Cancel                = "cancel"
+	Reconcile             = "reconcile"
+	Clarify               = "clarify"
+	Export                = "export"
+	ReviewSource          = "review-source"
+	ReviewSummarySource   = "review-summary-source"
+	ExecutedVerification  = "executed-verification"
+	UnstartedVerification = "unstarted-verification"
 )
 
 // Request targets an existing admitted child. The connection selects the
@@ -43,6 +53,7 @@ type Request struct {
 	Manifest        contracts.Manifest               `json:"manifest"`
 	Review          *contracts.OperatorReview        `json:"review,omitempty"`
 	Clarification   *contracts.OperatorClarification `json:"clarification,omitempty"`
+	DraftRepair     *contracts.OperatorDraftRepair   `json:"draft_repair,omitempty"`
 	EvidenceSHA256  string                           `json:"evidence_sha256,omitempty"`
 	RetainedHandoff bool                             `json:"retained_handoff,omitempty"`
 }
@@ -52,11 +63,19 @@ func (r Request) Validate() error {
 		return contracts.Reject(contracts.CodeInvalid, "operator request requires an exact child run")
 	}
 	if (r.Operation != ReviewSource && r.RetainedHandoff) ||
-		(r.Operation != ReviewSource && r.Operation != FailedVerification && r.EvidenceSHA256 != "") {
+		(!reviewSourceOperation(r.Operation) && r.Operation != ExecutedVerification && r.Operation != UnstartedVerification && r.EvidenceSHA256 != "") {
 		return contracts.Reject(contracts.CodeInvalid, "operator evidence options require the matching read operation")
 	}
+	if r.Operation != RepairDraft && r.DraftRepair != nil {
+		return contracts.Reject(contracts.CodeInvalid, "publication proof is only accepted by repair-draft")
+	}
 	switch r.Operation {
-	case ReviewSource, FailedVerification:
+	case RepairDraft:
+		if !r.Manifest.DeliverCandidate || r.DraftRepair == nil || r.Review != nil || r.Clarification != nil {
+			return contracts.Reject(contracts.CodeConflict, "draft repair requires its completed delivery and owner correction")
+		}
+		return r.DraftRepair.Validate()
+	case ReviewSource, ReviewSummarySource, ExecutedVerification, UnstartedVerification:
 		if !r.Manifest.DeliverCandidate || r.Review != nil || r.Clarification != nil ||
 			!contracts.IsDigest(r.EvidenceSHA256) {
 			return contracts.Reject(contracts.CodeInvalid, "candidate delivery requires its exact evidence digest")
@@ -71,7 +90,7 @@ func (r Request) Validate() error {
 		}
 		return r.Clarification.Validate()
 	case contracts.DeliveryApprove, contracts.DeliveryRepair:
-		if !r.Manifest.DeliverCandidate || r.Review == nil || r.Clarification != nil || r.Review.Decision.Action != r.Operation || r.Review.Decision.Run.RunID != r.RunID || r.Review.Decision.Run.WorkflowID != r.Manifest.WorkflowID() {
+		if !r.Manifest.DeliverCandidate || r.Review == nil || r.Clarification != nil || r.Review.Decision.Action != r.Operation || r.Review.Decision.Run.RunID != r.RunID {
 			return contracts.Reject(contracts.CodeConflict, "review operation differs from its exact delivery")
 		}
 		return r.Review.Validate()
@@ -79,6 +98,10 @@ func (r Request) Validate() error {
 		return contracts.Reject(contracts.CodeInvalid, "unsupported operator request")
 	}
 	return nil
+}
+
+func reviewSourceOperation(operation string) bool {
+	return operation == ReviewSource || operation == ReviewSummarySource
 }
 
 type listRequest struct {
@@ -125,19 +148,24 @@ func handle(owner uint32, operation Handler, views ViewHandlers) http.Handler {
 			writeResponse(w, http.StatusForbidden, nil, &failure{"forbidden", "operator socket requires its owner"})
 			return
 		}
-		if r.Method != http.MethodPost || (r.RequestURI != endpoint && (r.RequestURI != listEndpoint || views.List == nil)) || r.Header.Get("Content-Type") != "application/json" ||
-			r.Header.Get("Content-Encoding") != "" || r.ContentLength > maxWire {
+		limit := int64(maxWire)
+		if r.RequestURI == repairEndpoint {
+			limit = maxRepairRequestWire
+		}
+		if r.Method != http.MethodPost || (r.RequestURI != endpoint && r.RequestURI != repairEndpoint &&
+			(r.RequestURI != listEndpoint || views.List == nil)) || r.Header.Get("Content-Type") != "application/json" ||
+			r.Header.Get("Content-Encoding") != "" || r.ContentLength > limit {
 			writeResponse(w, http.StatusBadRequest, nil, &failure{contracts.CodeInvalid, "unsupported operator request"})
 			return
 		}
-		data, err := io.ReadAll(io.LimitReader(r.Body, maxWire+1))
-		if err != nil || len(data) > maxWire {
+		data, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
+		if err != nil || int64(len(data)) > limit {
 			writeResponse(w, http.StatusBadRequest, nil, &failure{contracts.CodeInvalid, "invalid bounded operator request"})
 			return
 		}
-		ctx, stop := context.WithTimeout(r.Context(), 8*time.Second)
-		defer stop()
 		if r.RequestURI == listEndpoint {
+			ctx, stop := context.WithTimeout(r.Context(), 8*time.Second)
+			defer stop()
 			var view listRequest
 			if jsoninput.Decode(data, &view) != nil || view.SchemaVersion != contracts.Version || !contracts.ValidOperatorCursor(view.After) {
 				writeResponse(w, http.StatusBadRequest, nil, &failure{contracts.CodeInvalid, "invalid operator work request"})
@@ -152,10 +180,26 @@ func handle(owner uint32, operation Handler, views ViewHandlers) http.Handler {
 			return
 		}
 		var request Request
-		if jsoninput.Decode(data, &request) != nil || request.Validate() != nil {
+		var decodeErr error
+		if r.RequestURI == repairEndpoint {
+			decodeErr = jsoninput.DecodeDraftRepair(data, &request, func() bool { return request.Operation == RepairDraft })
+		} else {
+			decodeErr = jsoninput.Decode(data, &request)
+		}
+		if decodeErr != nil || request.Validate() != nil ||
+			(request.Operation == RepairDraft) != (r.RequestURI == repairEndpoint) {
 			writeResponse(w, http.StatusBadRequest, nil, &failure{contracts.CodeInvalid, "invalid bounded operator request"})
 			return
 		}
+		requestTimeout := 8 * time.Second
+		if request.Operation == RepairDraft {
+			requestTimeout = repairTimeout
+			// The original history, Git bundle and external observations are all
+			// read before reserving a repair. Keep their limit off other routes.
+			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(repairTimeout + 3*time.Second))
+		}
+		ctx, stop := context.WithTimeout(r.Context(), requestTimeout)
+		defer stop()
 		if request.Operation == Export {
 			if views.Export == nil {
 				writeResponse(w, http.StatusBadRequest, nil, &failure{contracts.CodeInvalid, "operator export is unavailable"})
@@ -173,7 +217,7 @@ func handle(owner uint32, operation Handler, views ViewHandlers) http.Handler {
 			writeValue(w, http.StatusOK, response{SchemaVersion: contracts.Version, Evidence: &exported})
 			return
 		}
-		if request.Operation == ReviewSource {
+		if reviewSourceOperation(request.Operation) {
 			if views.ReviewSource == nil {
 				writeResponse(w, http.StatusBadRequest, nil, &failure{contracts.CodeInvalid, "operator review source is unavailable"})
 				return
@@ -200,6 +244,14 @@ func handle(owner uint32, operation Handler, views ViewHandlers) http.Handler {
 }
 
 func safeFailure(err error) *failure {
+	var readLimit *contracts.DraftRepairReadLimitError
+	if errors.As(err, &readLimit) {
+		return &failure{contracts.CodeUnknown, readLimit.Error()}
+	}
+	var promptLimit *contracts.DraftRepairPromptLimitError
+	if errors.As(err, &promptLimit) {
+		return &failure{contracts.CodeInvalid, promptLimit.Error()}
+	}
 	var coded *contracts.Error
 	if errors.As(err, &coded) {
 		switch coded.Code {
@@ -236,6 +288,9 @@ func writeValue(w http.ResponseWriter, status int, value response) {
 		encoder.SetEscapeHTML(false)
 		err = encoder.Encode(value)
 		data = buffer.Bytes()
+	} else if value.Admission != nil && value.Admission.DraftRepair != nil {
+		limit = maxRepairAdmissionWire
+		data, err = encodeWire(value)
 	} else {
 		data, err = json.Marshal(value)
 	}
@@ -251,7 +306,7 @@ func writeValue(w http.ResponseWriter, status int, value response) {
 
 // Call performs one bounded operation over a direct Unix-domain connection.
 func Call(ctx context.Context, socket string, action Request) (contracts.Admission, error) {
-	if action.Operation == ReviewSource {
+	if reviewSourceOperation(action.Operation) {
 		return contracts.Admission{}, contracts.Reject(contracts.CodeInvalid, "use the review source request path")
 	}
 	if err := action.Validate(); err != nil {
@@ -261,30 +316,51 @@ func Call(ctx context.Context, socket string, action Request) (contracts.Admissi
 	if err != nil {
 		return contracts.Admission{}, contracts.Reject(contracts.CodeInvalid, "operator task cannot be encoded")
 	}
-	result, err := exchange(ctx, socket, endpoint, action, maxWire)
+	route := endpoint
+	if action.Operation == RepairDraft {
+		route = repairEndpoint
+	}
+	result, err := exchange(ctx, socket, route, action, maxRepairAdmissionWire)
 	if err != nil {
 		return contracts.Admission{}, err
 	}
-	if result.Admission == nil || result.Work != nil || result.Evidence != nil || result.ReviewSource != nil || result.Admission.Run.RunID != action.RunID ||
-		result.Admission.SchemaVersion != contracts.Version || result.Admission.Scope != action.Manifest.Scope ||
-		result.Admission.EpochID != action.Manifest.EpochID || result.Admission.TaskID != action.Manifest.TaskID ||
-		result.Admission.SubmissionID != action.Manifest.SubmissionID || result.Admission.RequestDigest != digest ||
-		result.Admission.Run.WorkflowID != action.Manifest.WorkflowID() {
+	a := result.Admission
+	if a == nil || result.Work != nil || result.Evidence != nil || result.ReviewSource != nil ||
+		a.SchemaVersion != contracts.Version || a.Scope != action.Manifest.Scope ||
+		a.EpochID != action.Manifest.EpochID || a.TaskID != action.Manifest.TaskID ||
+		a.SubmissionID != action.Manifest.SubmissionID || a.RequestDigest != digest {
+		return contracts.Admission{}, contracts.Reject(contracts.CodeUnknown, "operator response did not match the requested task")
+	}
+	var original *contracts.RunRef
+	if a.DraftRepair != nil {
+		original = &a.DraftRepair.OriginalRun
+	}
+	if (original == nil && a.Run.WorkflowID != action.Manifest.WorkflowID()) ||
+		(original != nil && !action.Manifest.CheckChildRun(a.Run, original)) {
 		return contracts.Admission{}, contracts.Reject(contracts.CodeUnknown, "operator response did not match the requested child")
 	}
-	return *result.Admission, nil
+	if action.Operation == RepairDraft {
+		expected := contracts.RunRef{WorkflowID: action.Manifest.WorkflowID(), RunID: action.RunID}
+		if !action.DraftRepair.Matches(expected, a.DraftRepair) || a.DraftRepair.OwnerUID != uint32(os.Geteuid()) {
+			return contracts.Admission{}, contracts.Reject(contracts.CodeUnknown, "operator response did not match the owner correction")
+		}
+	} else if a.Run.RunID != action.RunID {
+		return contracts.Admission{}, contracts.Reject(contracts.CodeUnknown, "operator response did not match the requested child")
+	}
+	return *a, nil
 }
 
-// CallFailedVerification confirms a rejected stage against the retained verifier receipt.
-func CallFailedVerification(ctx context.Context, socket string, request Request) error {
-	if request.Operation != FailedVerification {
-		return contracts.Reject(contracts.CodeInvalid, "expected a failed verification read")
+// CallVerificationRejection confirms a rejected stage against the selected
+// retained verifier receipt or unstarted fence.
+func CallVerificationRejection(ctx context.Context, socket string, request Request) (contracts.Admission, error) {
+	if request.Operation != ExecutedVerification && request.Operation != UnstartedVerification {
+		return contracts.Admission{}, contracts.Reject(contracts.CodeInvalid, "expected an exact verification rejection read")
 	}
 	admission, err := Call(ctx, socket, request)
 	if err != nil {
-		return err
+		return contracts.Admission{}, err
 	}
-	return admission.CheckFailedVerification(request.EvidenceSHA256)
+	return admission, admission.CheckVerificationRejection(request.EvidenceSHA256)
 }
 
 // List returns one bounded, enrollment-local page without selecting a run.
@@ -322,7 +398,7 @@ func CallExport(ctx context.Context, socket string, action Request) (contracts.E
 
 // CallReviewSource reads two bounded blobs from one exact owner review.
 func CallReviewSource(ctx context.Context, socket string, action Request) (contracts.OperatorReviewSource, error) {
-	if action.Operation != ReviewSource {
+	if !reviewSourceOperation(action.Operation) {
 		return contracts.OperatorReviewSource{}, contracts.Reject(contracts.CodeInvalid, "operator request is not a source review")
 	}
 	if err := action.Validate(); err != nil {
@@ -334,7 +410,9 @@ func CallReviewSource(ctx context.Context, socket string, action Request) (contr
 	}
 	source := result.ReviewSource
 	if result.Admission != nil || result.Work != nil || result.Evidence != nil || source == nil ||
-		!source.CheckFor(action.Manifest, action.RunID, action.EvidenceSHA256) {
+		!source.CheckFor(action.Manifest, action.RunID, action.EvidenceSHA256) ||
+		(action.Operation == ReviewSource && (source.RepairEvidenceReady != nil || source.VerifierEvidenceReady != nil ||
+			source.ClarificationEvidenceReady != nil || source.ReviewStateChanged || source.CurrentReviewState != "")) {
 		return contracts.OperatorReviewSource{}, contracts.Reject(contracts.CodeUnknown, "operator review source did not match the requested child")
 	}
 	return *source, nil
@@ -344,8 +422,12 @@ func exchange(ctx context.Context, socket, route string, action any, responseLim
 	if !filepath.IsAbs(socket) {
 		return response{}, contracts.Reject(contracts.CodeInvalid, "operator socket path must be absolute")
 	}
-	data, err := json.Marshal(action)
-	if err != nil || len(data) > maxWire {
+	requestLimit := maxWire
+	if route == repairEndpoint {
+		requestLimit = maxRepairRequestWire
+	}
+	data, err := encodeWire(action)
+	if err != nil || len(data) > requestLimit {
 		return response{}, contracts.Reject(contracts.CodeInvalid, "operator request exceeds its wire limit")
 	}
 	transport := &http.Transport{DisableKeepAlives: true, MaxResponseHeaderBytes: 4096,
@@ -362,7 +444,11 @@ func exchange(ctx context.Context, socket, route string, action any, responseLim
 			return conn, nil
 		}}
 	defer transport.CloseIdleConnections()
-	client := http.Client{Transport: transport, Timeout: 12 * time.Second,
+	requestTimeout := 12 * time.Second
+	if route == repairEndpoint {
+		requestTimeout = repairTimeout + 4*time.Second
+	}
+	client := http.Client{Transport: transport, Timeout: requestTimeout,
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://operator"+route, bytes.NewReader(data))
 	if err != nil {
@@ -386,4 +472,14 @@ func exchange(ctx context.Context, socket, route string, action any, responseLim
 		return response{}, contracts.Reject(contracts.CodeUnknown, "invalid operator response")
 	}
 	return result, nil
+}
+
+func encodeWire(value any) ([]byte, error) {
+	var buffer bytes.Buffer
+	encoder := json.NewEncoder(&buffer)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(value); err != nil {
+		return nil, err
+	}
+	return buffer.Bytes(), nil
 }

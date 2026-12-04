@@ -64,3 +64,12 @@ func (c *Controller) SubmitClarification(ctx context.Context, enrollment contrac
 	}
 	return c.OperatorStatus(ctx, enrollment, m, runID)
 }
+
+func verifyRetainedClarifications(ctx context.Context, store evidence.Store, a contracts.Admission, receipts []contracts.ClarificationReceipt) error {
+	for _, receipt := range receipts {
+		if err := store.VerifyClarification(ctx, a, receipt); err != nil {
+			return err
+		}
+	}
+	return nil
+}

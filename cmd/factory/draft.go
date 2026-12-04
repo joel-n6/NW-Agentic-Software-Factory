@@ -56,11 +56,11 @@ func draftCommand(ctx context.Context, command string, args []string, help io.Wr
 		return nil, err
 	}
 	if command == "branch-reconcile" {
-		var approval draftApproval
+		var approval control.PublicationApproval
 		if err := jsoninput.LoadPinned(approvalPath, approvalSHA256, &approval); err != nil {
 			return nil, err
 		}
-		if approval.SchemaVersion != contracts.Version || !approval.authorizes("branch-create") {
+		if approval.SchemaVersion != contracts.Version || !approval.Authorizes("branch-create") {
 			return nil, contracts.Reject(contracts.CodeConflict, "branch readback requires the original push approval")
 		}
 		var intent github.DraftIntent

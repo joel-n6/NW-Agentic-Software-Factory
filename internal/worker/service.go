@@ -62,7 +62,7 @@ func (s Service) Start(ctx context.Context, request contracts.LaunchRequest) (co
 	if s.Prepare != nil || s.Authorize != nil || request.PolicySHA256 != "" || !now.Before(request.Deadline) {
 		// The scoped journal, when present, is the launch authority even if
 		// local preparation inputs are unavailable or the deadline has passed.
-		j, err := openJournal(ctx, s.Root, request.Ref)
+		j, err := openJournal(ctx, s.Root, request.Ref, journalWrite)
 		if err == nil {
 			defer j.close()
 			return s.retry(ctx, j, in)
@@ -172,20 +172,64 @@ func (s Service) Observe(ctx context.Context, ref contracts.LaunchRef) (contract
 	return s.observe(ctx, j, in, r)
 }
 
-// StoredReceipt reads the exact private journal record without contacting the runner.
+// StoredReceipt reads the exact private journal record without changing it or contacting the runner.
 func (s Service) StoredReceipt(ctx context.Context, request contracts.LaunchRequest) (contracts.LaunchReceipt, error) {
-	wanted, err := request.Invocation()
+	return s.storedReceipt(ctx, request, false)
+}
+
+// StoredVerificationReceipt permits a historical verifier policy only for
+// reading evidence. All other request fields still have to match.
+func (s Service) StoredVerificationReceipt(ctx context.Context, request contracts.LaunchRequest) (contracts.LaunchReceipt, error) {
+	if request.Verification == nil {
+		return contracts.LaunchReceipt{}, contracts.Reject(contracts.CodeInvalid, "historical receipt lookup requires an exact verifier request")
+	}
+	return s.storedReceipt(ctx, request, true)
+}
+
+// StoredVerifierEvidence reads only the exact verifier receipt referenced by
+// a recorded review. Missing journal evidence cannot dispatch or recover work.
+func (s Service) StoredVerifierEvidence(ctx context.Context, ref contracts.LaunchRef, expected string) (contracts.LaunchReceipt, error) {
+	var empty contracts.LaunchReceipt
+	if ref.Validate() != nil || !contracts.IsDigest(expected) {
+		return empty, contracts.Reject(contracts.CodeInvalid, "historical receipt lookup requires an exact verifier reference")
+	}
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	j, err := openJournal(ctx, s.Root, ref, journalRead)
 	if err != nil {
+		return empty, err
+	}
+	defer j.close()
+	in, record, err := j.read(ref)
+	if err != nil {
+		return empty, err
+	}
+	actual, err := contracts.Digest(record)
+	if err != nil || actual != expected || in.Request.Verification == nil {
+		return empty, contracts.Reject(contracts.CodeConflict, "stored verifier receipt differs from the recorded review")
+	}
+	return record, nil
+}
+
+func (s Service) storedReceipt(ctx context.Context, request contracts.LaunchRequest, historicalPolicy bool) (contracts.LaunchReceipt, error) {
+	if err := request.Validate(); err != nil {
 		return contracts.LaunchReceipt{}, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
-	j, err := openJournal(ctx, s.Root, request.Ref)
+	j, err := openJournal(ctx, s.Root, request.Ref, journalRead)
 	if err != nil {
 		return contracts.LaunchReceipt{}, err
 	}
 	defer j.close()
 	in, r, err := j.read(request.Ref)
+	if err != nil {
+		return contracts.LaunchReceipt{}, err
+	}
+	if historicalPolicy {
+		request.PolicySHA256 = in.Request.PolicySHA256
+	}
+	wanted, err := request.Invocation()
 	if err != nil {
 		return contracts.LaunchReceipt{}, err
 	}
@@ -230,7 +274,7 @@ func (s Service) existing(ctx context.Context, ref contracts.LaunchRef) (*journa
 	if s.Runner == nil {
 		return nil, contracts.Reject(contracts.CodeInvalid, "worker runner is required")
 	}
-	return openJournal(ctx, s.Root, ref)
+	return openJournal(ctx, s.Root, ref, journalWrite)
 }
 
 func (s Service) observe(ctx context.Context, j *journal, in contracts.LaunchInvocation, r contracts.LaunchReceipt) (contracts.LaunchReceipt, error) {

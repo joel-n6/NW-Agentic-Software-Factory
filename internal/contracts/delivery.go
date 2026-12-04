@@ -61,6 +61,7 @@ type DeliveryCall struct {
 	Candidate     string            `json:"candidate_revision,omitempty"`
 	Decision      *DeliveryDecision `json:"decision,omitempty"`
 	RepairReason  string            `json:"repair_reason,omitempty"`
+	DraftRepair   *DraftRepair      `json:"draft_repair,omitempty"`
 }
 
 type DeliveryControl struct {
@@ -89,6 +90,7 @@ type DeliveryStageResult struct {
 type DeliveryReviewInput struct {
 	BaseRevision       string   `json:"base_revision"`
 	CandidateRevision  string   `json:"candidate_revision"`
+	ParentRevision     string   `json:"parent_revision,omitempty"`
 	Tree               string   `json:"tree_object_id"`
 	File               string   `json:"file"`
 	BlobSHA256         string   `json:"blob_sha256"`
@@ -169,6 +171,17 @@ func (c DeliveryCall) Validate() error {
 	if genericRepair && !validRepairReason(c.RepairReason) || !genericRepair && c.RepairReason != "" {
 		return Reject(CodeInvalid, "only the scheduled public task repair carries a closed reason")
 	}
+	if c.DraftRepair != nil {
+		repair := c.DraftRepair
+		if repair.Validate() != nil || c.TaskSHA256 == "" || c.Attempt != 2 ||
+			c.Run.WorkflowID != repair.WorkflowID() || c.RequestSHA256 != repair.OriginalRequestSHA256 ||
+			c.BaseRevision != repair.OriginalReview.BaseRevision || c.File != repair.OriginalReview.File ||
+			c.IssuedAt.Before(repair.AuthorizedAt) {
+			return Reject(CodeConflict, "delivery stage differs from its admitted draft repair")
+		}
+	} else if c.RepairReason == RepairDraftFeedback {
+		return Reject(CodeConflict, "draft feedback requires the admitted owner correction")
+	}
 	if c.Decision != nil && (c.Decision.Validate() != nil || c.Decision.Run != c.Run ||
 		c.Decision.RequestSHA256 != c.RequestSHA256 || c.Decision.Candidate != c.Candidate ||
 		c.Decision.EvidenceSHA256 != c.Predecessor) {
@@ -176,6 +189,14 @@ func (c DeliveryCall) Validate() error {
 	}
 	switch c.Stage {
 	case DeliveryBuild:
+		if c.DraftRepair != nil {
+			digest, _ := Digest(c.DraftRepair.OriginalReview)
+			if c.Candidate == c.DraftRepair.OriginalReview.CandidateRevision && c.Predecessor == digest &&
+				c.Decision == nil && c.RepairReason == RepairDraftFeedback {
+				return nil
+			}
+			break
+		}
 		if c.Attempt == 1 && c.Candidate == "" && c.Predecessor == "" && c.Decision == nil ||
 			c.Attempt == 2 && c.Decision != nil && c.Decision.Action == DeliveryRepair {
 			return nil
@@ -196,13 +217,14 @@ func (c DeliveryCall) Validate() error {
 	return Reject(CodeConflict, "delivery stage lacks the required predecessor or authority")
 }
 
-// CheckFailedVerification binds an evidence lookup to the current verifier rejection.
-// The rejection alone does not establish whether the verifier executed.
-func (a Admission) CheckFailedVerification(evidence string) error {
+// CheckVerificationRejection binds an evidence lookup to the current verifier
+// stage. The result alone does not establish whether the verifier launched.
+func (a Admission) CheckVerificationRejection(evidence string) error {
 	d := a.Delivery
 	if d == nil || d.State != a.State || d.Call.Scope != a.Scope || d.Call.Run != a.Run ||
 		d.Call.RequestSHA256 != a.RequestDigest || d.Call.Stage != DeliveryVerify || d.Receipt == nil ||
-		d.Receipt.Outcome != DeliveryRejected || d.Receipt.EvidenceSHA256 != evidence || !IsDigest(evidence) {
+		(d.Receipt.Outcome != DeliveryRejected && d.Receipt.Outcome != DeliveryStopped) ||
+		d.Receipt.EvidenceSHA256 != evidence || !IsDigest(evidence) {
 		return Reject(CodeConflict, "evidence differs from the current rejected verifier stage")
 	}
 	return d.Call.CheckResult(*d.Receipt)
@@ -228,13 +250,20 @@ func (c DeliveryCall) CheckResult(r DeliveryStageResult) error {
 			validCandidate = r.Candidate == ""
 		} else if c.Stage == DeliveryCommit && r.Outcome == DeliveryAccepted {
 			validCandidate = opaque(r.Candidate, 256) && r.Candidate != c.BaseRevision
+			if c.DraftRepair != nil {
+				validCandidate = validCandidate && r.Candidate != c.DraftRepair.OriginalReview.CandidateRevision
+			}
 		}
 		if !validCandidate {
 			return Reject(CodeConflict, "delivery result differs from its candidate")
 		}
 		if (c.Stage == DeliveryReview || c.Stage == DeliveryHandoff) && r.Outcome == DeliveryAccepted {
 			view := r.Review
-			if view != nil && view.BaseRevision == c.BaseRevision && view.CandidateRevision == c.Candidate &&
+			var parent string
+			if c.DraftRepair != nil {
+				parent = c.DraftRepair.OriginalReview.CandidateRevision
+			}
+			if view != nil && view.ParentRevision == parent && view.BaseRevision == c.BaseRevision && view.CandidateRevision == c.Candidate &&
 				opaque(view.Tree, 256) && view.File == c.ApprovedFile() && IsDigest(view.BlobSHA256) &&
 				IsDigest(view.ProposalSHA256) && IsDigest(view.VerificationSHA256) && IsDigest(view.ObservedSHA256) &&
 				validDeliveryArtifact(view.Bundle) {
@@ -272,6 +301,10 @@ func (p DeliveryProgress) Validate(in FixtureInput, run RunRef) error {
 		c.ConfigSHA256 != in.Enrollment.Delivery.ConfigSHA256 || c.BaseRevision != in.Manifest.BaseRevision ||
 		c.File != in.Enrollment.Delivery.File || c.TaskSHA256 != in.Enrollment.Delivery.TaskSHA256 {
 		return Reject(CodeConflict, "delivery progress does not match the admitted run")
+	}
+	if (c.DraftRepair == nil) != (in.DraftRepair == nil) ||
+		c.DraftRepair != nil && (*c.DraftRepair != *in.DraftRepair || in.DraftRepair.ValidateInput(in.Enrollment, in.Manifest, in.RequestDigest) != nil) {
+		return Reject(CodeConflict, "delivery progress differs from its admitted draft repair")
 	}
 	if p.Receipt != nil {
 		if err := c.CheckResult(*p.Receipt); err != nil {

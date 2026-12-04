@@ -3,6 +3,7 @@ package control
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/lima"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/candidate"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/evidence"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/worker"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/workflows"
 	"go.temporal.io/sdk/activity"
@@ -135,6 +137,140 @@ func TestClampRepairRejectsIdenticalBlobBeforeWritingAnotherCommit(t *testing.T)
 	got, err = d.Advance(t.Context(), step)
 	if err != nil || call.CheckResult(got) != nil || got.Outcome != contracts.DeliveryAccepted {
 		t.Fatalf("a content-changing repair was refused: %+v %v", got, err)
+	}
+}
+
+func TestDraftRepairBuildUsesTheSealedDraftAsItsParent(t *testing.T) {
+	e, m, root := clampTestTask(t)
+	ctx := t.Context()
+	digest, _ := contracts.Digest(m)
+	task := contracts.PublicFileTask{SchemaVersion: contracts.Version, File: contracts.CheckFixturePath,
+		Instructions: "Clamp the percentage.", PreimageSHA256: contracts.SHA256([]byte(clampBase)), CheckSHA256: digest}
+	taskSHA, _ := contracts.Digest(task)
+	e.Delivery.File, e.Delivery.TaskSHA256 = task.File, taskSHA
+	e.TaskQueue = contracts.ExpectedDeliveryTaskQueue(e.EvidenceRoot, e.Scope, *e.Delivery)
+	original := contracts.RunRef{WorkflowID: m.WorkflowID(), RunID: "original-run"}
+	ref := deliveryLaunch(contracts.DeliveryCall{Scope: e.Scope, Run: original, TaskSHA256: taskSHA, Attempt: 1}, "builder")
+	start, err := candidate.Prepare(ctx, root, e, ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	priorBytes := []byte("def clamp_percent(value):\n    return min(99, max(value, 0))\n")
+	priorSHA := contracts.SHA256(priorBytes)
+	prior, err := candidate.ApplyProposal(ctx, root, e, ref, candidate.ProposalScope{
+		SchemaVersion: contracts.Version, Launch: ref, EnrollmentSHA256: start.Binding.EnrollmentSHA256,
+		BaseRevision: e.BaseRevision, WorkspaceSHA256: start.WorkspaceSHA256, BaseTree: start.Tree,
+		File: task.File, PreimageSHA256: task.PreimageSHA256,
+	}, candidate.ProposalArtifact{Launch: ref, Text: priorBytes, SHA256: priorSHA, Source: candidate.WorkerProposal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundle, err := candidate.Snapshot(ctx, root, e, ref, prior.CandidateRevision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := filepath.Rel(root, filepath.Join(bundle.Directory, "candidate.bundle"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	view := contracts.DeliveryReviewInput{BaseRevision: e.BaseRevision, CandidateRevision: prior.CandidateRevision, Tree: prior.Tree,
+		File: task.File, BlobSHA256: priorSHA, ProposalSHA256: prior.ScopeSHA256, VerificationSHA256: digest, ObservedSHA256: digest,
+		Bundle: contracts.Artifact{RelativePath: path, Size: bundle.Manifest.BundleBytes, SHA256: bundle.Manifest.BundleSHA256}}
+	reviewSHA, _ := contracts.Digest(view)
+	now := time.Now().UTC()
+	repair := contracts.DraftRepair{
+		SchemaVersion: contracts.Version, OriginalRun: original, OriginalRequestSHA256: digest, HandoffEvidenceSHA256: digest,
+		OriginalReview: view, Correction: "Allow a percentage of 100.", OwnerUID: uint32(os.Geteuid()), AuthorizedAt: now, Deadline: now.Add(time.Minute),
+		Feedback: contracts.DraftRepairFeedback{RepositoryID: "11", PullRequestID: "22", PullRequestNumber: "1", EvidenceID: "33",
+			Kind: contracts.DraftRepairCheckFailure, HeadRevision: prior.CandidateRevision, BaseRevision: e.BaseRevision,
+			EvidenceSHA256: digest, PublicationSHA256: digest},
+	}
+	call := contracts.DeliveryCall{Scope: e.Scope, Run: contracts.RunRef{WorkflowID: repair.WorkflowID(), RunID: "repair-run"},
+		RequestSHA256: digest, ConfigSHA256: e.Delivery.ConfigSHA256, BaseRevision: e.BaseRevision, File: task.File, TaskSHA256: taskSHA,
+		Stage: contracts.DeliveryBuild, Attempt: 2, IssuedAt: now, Deadline: now.Add(time.Minute), Candidate: prior.CandidateRevision,
+		Predecessor: reviewSHA, RepairReason: contracts.RepairDraftFeedback, DraftRepair: &repair}
+	d := ClampDelivery{Enrollment: e, CandidateRoot: root, Task: &task}
+	requireRefusal := func() {
+		t.Helper()
+		var rejected *contracts.Error
+		if _, err := d.repairInput(ctx, call); !errors.As(err, &rejected) || rejected.Code != contracts.CodeEvidenceLost {
+			t.Fatalf("plan accepted an unverified owner correction: %v", err)
+		}
+		if _, err := d.Advance(ctx, contracts.DeliveryStep{Call: call, Action: contracts.DeliveryStart}); !errors.As(err, &rejected) || rejected.Code != contracts.CodeEvidenceLost {
+			t.Fatalf("builder accepted an unverified owner correction: %v", err)
+		}
+	}
+	requireRefusal()
+	originalHandoff := contracts.DeliveryCall{Scope: e.Scope, Run: original, RequestSHA256: digest,
+		ConfigSHA256: e.Delivery.ConfigSHA256, BaseRevision: e.BaseRevision, File: task.File, TaskSHA256: taskSHA,
+		Stage: contracts.DeliveryHandoff, Attempt: 1, IssuedAt: now, Deadline: now.Add(time.Minute), Candidate: prior.CandidateRevision,
+		Predecessor: reviewSHA, Decision: &contracts.DeliveryDecision{ID: "approve-draft-original", Action: contracts.DeliveryApprove,
+			Run: original, RequestSHA256: digest, Candidate: prior.CandidateRevision, EvidenceSHA256: reviewSHA, FindingsSHA256: digest}}
+	stage := stageResult(originalHandoff, contracts.DeliveryAccepted, prior.CandidateRevision, view)
+	stage.Review, stage.Artifact = &view, &view.Bundle
+	_, err = (evidence.Store{Root: e.EvidenceRoot}).RecordDraftRepair(ctx,
+		contracts.Admission{Scope: e.Scope, EpochID: e.EpochID, Run: original, RequestDigest: digest,
+			State: "SUCCEEDED", Artifact: &contracts.Artifact{SHA256: digest},
+			Delivery: &contracts.DeliveryProgress{Call: originalHandoff, State: "SUCCEEDED", Receipt: &stage}},
+		uint32(os.Geteuid()), repair)
+	if err != nil {
+		t.Fatal(err)
+	}
+	records, err := filepath.Glob(filepath.Join(e.EvidenceRoot, "*", "draft-repair-*", "evidence.json"))
+	if err != nil || len(records) != 1 {
+		t.Fatalf("expected one retained owner correction, found %v: %v", records, err)
+	}
+	retained, err := os.ReadFile(records[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(records[0], []byte(strings.Replace(string(retained), repair.Correction, "Altered correction.", 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	requireRefusal()
+	if err := os.WriteFile(records[0], retained, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	modelInput, err := d.repairInput(ctx, call)
+	if err != nil || modelInput.Correction != repair.Correction || modelInput.Prior != string(priorBytes) ||
+		modelInput.CandidateRevision != prior.CandidateRevision || modelInput.EvidenceSHA256 != reviewSHA {
+		t.Fatalf("builder inputs differ from the approved draft repair: %+v, %v", modelInput, err)
+	}
+	next := deliveryLaunch(call, "builder")
+	bytes := []byte("def clamp_percent(value):\n    return min(100, max(value, 0))\n")
+	d.Builder = clampTestBuilder{candidate.ProposalArtifact{Launch: next, Text: bytes,
+		SHA256: contracts.SHA256(bytes), Source: candidate.WorkerProposal}}
+	built, err := d.Advance(ctx, contracts.DeliveryStep{Call: call, Action: contracts.DeliveryStart})
+	if err != nil || built.Outcome != contracts.DeliveryAccepted || call.CheckResult(built) != nil {
+		t.Fatalf("approved draft repair did not produce a bound build: %+v, %v", built, err)
+	}
+	call.Stage, call.Candidate, call.Predecessor, call.RepairReason = contracts.DeliveryCommit, "", built.EvidenceSHA256, ""
+	committed, err := d.Advance(ctx, contracts.DeliveryStep{Call: call, Action: contracts.DeliveryStart})
+	if err != nil || committed.Outcome != contracts.DeliveryAccepted || call.CheckResult(committed) != nil {
+		t.Fatalf("approved draft repair did not produce a bound commit: %+v, %v", committed, err)
+	}
+	saved, err := candidate.ReadAppliedProposal(ctx, root, e, next)
+	if err != nil || saved.Scope.BaseRevision != e.BaseRevision || saved.Scope.ParentRevision != prior.CandidateRevision ||
+		saved.Scope.PreimageSHA256 != priorSHA || saved.CandidateRevision != committed.Candidate {
+		t.Fatalf("repair did not bind both the enrolled base and original draft: %+v, %v", saved, err)
+	}
+	if err := os.Rename(records[0], records[0]+".missing"); err != nil {
+		t.Fatal(err)
+	}
+	call.Candidate, call.Predecessor = committed.Candidate, digest
+	for _, stage := range []string{contracts.DeliveryReview, contracts.DeliveryHandoff} {
+		call.Stage = stage
+		if stage == contracts.DeliveryHandoff {
+			call.Decision = &contracts.DeliveryDecision{ID: "approve-repaired-draft", Action: contracts.DeliveryApprove,
+				Run: call.Run, RequestSHA256: digest, Candidate: committed.Candidate, EvidenceSHA256: digest, FindingsSHA256: digest}
+		}
+		if err := call.Validate(); err != nil {
+			t.Fatalf("test must reach the retained decision boundary: %v", err)
+		}
+		var rejected *contracts.Error
+		if _, err := d.Advance(ctx, contracts.DeliveryStep{Call: call, Action: contracts.DeliveryStart}); !errors.As(err, &rejected) || rejected.Code != contracts.CodeEvidenceLost {
+			t.Fatalf("%s treated the committed candidate as authorized after the owner decision was lost: %v", stage, err)
+		}
 	}
 }
 

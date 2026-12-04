@@ -139,6 +139,20 @@ A model switch needs its own grant and launch. The keyless
 candidate and repair workflow.
 This tuple uses a dummy credential and synthetic pricing. The [funded task profile](#fund-one-operator-selected-luna-task) has its own worker identity and authorization.
 
+The post-draft repair preflight uses the measured allocation for these pinned public-task
+profiles. It reserves 5 KiB of the gateway's 16 KiB text limit and 36 KiB of its 64 KiB
+JSON limit for the harness context and request envelope. The remaining budget covers the
+complete repair prompt, including JSON escaping. The guest also checks its own transport
+limit. Both delivery fixture modes report the decoded non-task text size and the JSON size
+outside the task string, and fail if those observations exceed the allocation. The profiles
+pin the Codex binary, configuration, instructions and skills. Measure the envelope again
+when qualifying a new pin.
+
+The allocation reflects the supervised fixture. The guest and authorizer still enforce
+their actual limits. If the harness unexpectedly exceeds those limits after a repair is
+reserved, the callback is rejected before the gateway reserves spend or forwards inference.
+The existing repair reservation may need reconciliation.
+
 ### Preview the cost of a public-file request
 
 An owner can inspect the cost assumptions for an enrolled Sol file task before funding it.

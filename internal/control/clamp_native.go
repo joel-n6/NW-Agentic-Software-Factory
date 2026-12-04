@@ -152,11 +152,10 @@ func (n clampNative) readPlan(ctx context.Context, call contracts.DeliveryCall, 
 		ctx, cancel = context.WithDeadline(ctx, call.Deadline)
 		defer cancel()
 	}
-	key, _ := contracts.Digest(ref)
-	filename := key + ".json"
+	filename, limit := privatePlanLocation(call, ref)
 	var plan ClampNativePlan
 	for {
-		err := readPrivatePlan(n.plans, filename, &plan)
+		err := readPrivatePlan(n.plans, filename, &plan, limit)
 		if err == nil {
 			break
 		}
@@ -184,7 +183,8 @@ func (n clampNative) validatePlan(call contracts.DeliveryCall, ref contracts.Lau
 	}
 	expectedStage, _ := contracts.Digest(stage)
 	actualStage, _ := contracts.Digest(call)
-	if call.Stage == contracts.DeliveryBuild && expectedStage != actualStage {
+	if !sameDraftRepair(stage.DraftRepair, call.DraftRepair) ||
+		(call.Stage == contracts.DeliveryBuild && expectedStage != actualStage) {
 		return contracts.Reject(contracts.CodeConflict, "native plan differs from the scheduled build stage")
 	}
 	r := plan.Request
@@ -205,11 +205,18 @@ func (n clampNative) validatePlan(call contracts.DeliveryCall, ref contracts.Lau
 			stage.File != n.task.File || stage.TaskSHA256 != digest {
 			return contracts.Reject(contracts.CodeConflict, "native request differs from the enrolled public task")
 		}
-		if repair := r.PublicTask.Repair; repair != nil &&
-			(repair.CandidateRevision != stage.Candidate || repair.EvidenceSHA256 != stage.Predecessor || repair.Reason != stage.RepairReason) {
+		repair := r.PublicTask.Repair
+		if repair != nil && (repair.CandidateRevision != stage.Candidate || repair.EvidenceSHA256 != stage.Predecessor || repair.Reason != stage.RepairReason) {
 			return contracts.Reject(contracts.CodeConflict, "native repair differs from the scheduled candidate and decision")
 		}
 		prompt, base = r.PublicTask.Prompt(), n.task.PreimageSHA256
+		if stage.DraftRepair != nil {
+			original := stage.DraftRepair.OriginalReview
+			if repair == nil || repair.Correction != stage.DraftRepair.Correction || repair.PriorSHA256 != original.BlobSHA256 {
+				return contracts.Reject(contracts.CodeConflict, "native repair differs from the approved draft and correction")
+			}
+			base = original.BlobSHA256
+		}
 	}
 	if plan.PromptSHA256 != contracts.SHA256([]byte(prompt)) || plan.BaseSHA256 != base {
 		return contracts.Reject(contracts.CodeConflict, "native plan differs from the exact task prompt and preimage")
@@ -217,23 +224,91 @@ func (n clampNative) validatePlan(call contracts.DeliveryCall, ref contracts.Lau
 	return nil
 }
 
-func readPrivatePlan(root, name string, out any) error {
-	file, err := os.OpenFile(filepath.Join(root, name), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+func privatePlanLocation(call contracts.DeliveryCall, ref contracts.LaunchRef) (string, int) {
+	key, _ := contracts.Digest(ref)
+	limit := jsoninput.MaxBytes
+	if call.DraftRepair != nil {
+		limit = jsoninput.MaxDraftRepairBytes
+	}
+	return key + ".json", limit
+}
+
+func readPrivatePlan(root, name string, out any, limit int) error {
+	return readPrivatePlanAt(filepath.Join(root, name), out, limit, nil)
+}
+
+func readPrivatePlanAt(path string, out any, limit int, root *os.Root) error {
+	data, err := readPrivateDeliveryData(path, limit, root)
 	if err != nil {
 		return err
 	}
-	defer file.Close()
-	info, err := file.Stat()
-	if err != nil {
-		return err
-	}
-	owner, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || owner.Uid != uint32(os.Geteuid()) || !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
-		return contracts.Reject(contracts.CodeInvalid, "native plan requires a private regular owner file")
-	}
-	data, err := io.ReadAll(io.LimitReader(file, jsoninput.MaxBytes+1))
-	if err != nil {
-		return err
+	if limit == jsoninput.MaxDraftRepairBytes {
+		return jsoninput.DecodeDraftRepair(data, out, func() bool { return true })
 	}
 	return jsoninput.Decode(data, out)
+}
+
+var errPrivateDeliveryRead = errors.New("could not read the private delivery input")
+
+// DeliveryInputUnavailable distinguishes a missing or unreadable input from
+// one that was read and failed its format or identity checks.
+func DeliveryInputUnavailable(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) || errors.Is(err, errPrivateDeliveryRead)
+}
+
+func sameDraftRepair(a, b *contracts.DraftRepair) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+func readPrivateDeliveryData(path string, limit int, root *os.Root) ([]byte, error) {
+	lstat, open := os.Lstat, os.OpenFile
+	if root != nil {
+		lstat, open = root.Lstat, root.OpenFile
+	}
+	info, err := lstat(path)
+	if err != nil {
+		return nil, privateDeliveryReadError(err)
+	}
+	if !privateDeliveryFile(info) {
+		return nil, contracts.Reject(contracts.CodeInvalid, "delivery input requires a private regular owner file")
+	}
+	file, err := open(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, privateDeliveryReadError(err)
+	}
+	defer file.Close()
+	opened, err := file.Stat()
+	if err != nil {
+		return nil, privateDeliveryReadError(err)
+	}
+	if !privateDeliveryFile(opened) || !os.SameFile(info, opened) {
+		return nil, contracts.Reject(contracts.CodeConflict, "private delivery input changed while opening")
+	}
+	data, err := io.ReadAll(io.LimitReader(file, int64(limit)+1))
+	if err != nil {
+		return nil, errPrivateDeliveryRead
+	}
+	return data, nil
+}
+
+func privateDeliveryFile(info os.FileInfo) bool {
+	owner, ok := info.Sys().(*syscall.Stat_t)
+	return ok && owner.Uid == uint32(os.Geteuid()) && info.Mode().IsRegular() && info.Mode().Perm()&0o077 == 0
+}
+
+func privateDeliveryReadError(err error) error {
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return fs.ErrNotExist
+	case errors.Is(err, fs.ErrPermission):
+		return fs.ErrPermission
+	case errors.Is(err, syscall.ELOOP) || errors.Is(err, syscall.ENOTDIR) ||
+		errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENAMETOOLONG):
+		return contracts.Reject(contracts.CodeInvalid, "delivery input requires a private regular owner file")
+	default:
+		return errPrivateDeliveryRead
+	}
 }

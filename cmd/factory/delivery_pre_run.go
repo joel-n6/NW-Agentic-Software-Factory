@@ -51,29 +51,45 @@ func preRunCommand(ctx context.Context, args []string, help io.Writer) (control.
 		return control.DeliveryPreRun{}, err
 	}
 	var a *contracts.Admission
+	var readStatus func(context.Context) (contracts.Admission, error)
 	if *socket != "" {
-		status, err := operator.Call(ctx, *socket, operator.Request{SchemaVersion: contracts.Version,
-			Operation: operator.Status, RunID: *runID, Manifest: m})
+		request := operator.Request{SchemaVersion: contracts.Version,
+			Operation: operator.Status, RunID: *runID, Manifest: m}
+		readStatus = func(ctx context.Context) (contracts.Admission, error) {
+			return operator.Call(ctx, *socket, request)
+		}
+		status, err := readStatus(ctx)
 		if err != nil {
 			return control.DeliveryPreRun{}, err
 		}
 		a = &status
 	}
-	var pricing *spend.PendingEnrollment
-	if *budget != "" {
-		terms, err := spend.LoadPinnedPendingEnrollment(*budget, *budgetDigest)
-		if err != nil {
-			return control.DeliveryPreRun{}, err
+	var loadInputs func() (control.PreRunInputs, error)
+	if *prepared != "" || *budget != "" {
+		loadInputs = func() (control.PreRunInputs, error) {
+			var out control.PreRunInputs
+			if *budget != "" {
+				terms, err := spend.LoadPinnedPendingEnrollmentMetadata(*budget, *budgetDigest)
+				switch {
+				case err == nil:
+					out.Spend = &terms
+				case !spend.PricingEvidenceUnavailable(err):
+					return control.PreRunInputs{}, err
+				}
+			}
+			if *prepared != "" {
+				preview, err := control.LoadDeliveryPreparation(*prepared)
+				switch {
+				case err == nil:
+					out.Preparation = &preview
+				case control.DeliveryInputUnavailable(err):
+					out.PreparationUnavailable = true
+				default:
+					return control.PreRunInputs{}, err
+				}
+			}
+			return out, nil
 		}
-		pricing = &terms
 	}
-	var plan *control.DeliveryPlanPreparation
-	if *prepared != "" {
-		preview, err := control.LoadDeliveryPreparation(*prepared)
-		if err != nil {
-			return control.DeliveryPreRun{}, err
-		}
-		plan = &preview
-	}
-	return control.InspectDeliveryPreRun(ctx, e, cfg, m, a, plan, pricing)
+	return control.InspectDeliveryPreRun(ctx, e, cfg, m, a, readStatus, loadInputs)
 }

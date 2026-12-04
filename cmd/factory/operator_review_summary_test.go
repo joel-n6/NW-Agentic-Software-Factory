@@ -36,7 +36,8 @@ func TestReviewSummaryRanksOnlyProvedEvidence(t *testing.T) {
 			failed.State, failed.Delivery = proof.State, &proof
 			summary := summarizeReview(manifest, failed)
 			if summary.Decision != "hold" || summary.Diff.Access != "unavailable" ||
-				summary.Checks[0].Name != "Isolated behavioral verifier" || summary.Checks[0].Status != test.result {
+				summary.Checks[0].Name != "Isolated behavioral verifier" || summary.Checks[0].Status != test.result ||
+				checkInReview(summary, gitReviewCheck).Status != "not_run" {
 				t.Fatalf("rejection promoted or obscured: %+v", summary)
 			}
 		})
@@ -88,6 +89,19 @@ func TestReviewSummaryKeepsRepairAndCompletedCandidateSeparate(t *testing.T) {
 		current.Checks[0].Status != "not_run" || current.Diff.Access != "unavailable" {
 		t.Fatalf("stopped repair advertised its previous candidate: %+v", current)
 	}
+	rejected := *repair.Delivery
+	rejected.State = "FAILED"
+	callSHA, _ := contracts.Digest(rejected.Call)
+	rejectionSHA := contracts.SHA256([]byte("build-stage rejection"))
+	rejected.Receipt = &contracts.DeliveryStageResult{CallSHA256: callSHA, Outcome: contracts.DeliveryRejected,
+		EvidenceSHA256: rejectionSHA}
+	repair.State, repair.Delivery = rejected.State, &rejected
+	current = summarizeReview(manifest, repair)
+	if current.CandidateRevision != "" || current.Checks[0].Name != "Candidate build" ||
+		current.Checks[0].Status != "failed" || current.Checks[0].EvidenceSHA256 != rejectionSHA ||
+		checkInReview(current, behavioralVerifierCheck).Status != "not_run" {
+		t.Fatalf("build rejection lost its evidence or promoted repair input: %+v", current)
+	}
 	accepted := reviewSummaryCompletedAdmission(t, admission, source)
 	done := summarizeReview(manifest, accepted)
 	if done.Decision != "local_handoff_recorded" || done.CandidateRevision != source.Review.CandidateRevision ||
@@ -99,6 +113,207 @@ func TestReviewSummaryKeepsRepairAndCompletedCandidateSeparate(t *testing.T) {
 	accepted.Artifact = nil
 	if unsupported := summarizeReview(manifest, accepted); unsupported.Decision != "hold" || unsupported.Diff.Access != "unavailable" {
 		t.Fatalf("claimed a completed handoff without the retained evidence pointer: %+v", unsupported)
+	}
+}
+
+func TestReviewSummaryShowsPendingGitReviewDuringSnapshot(t *testing.T) {
+	manifest, admission, _ := reviewSummaryFixture(t)
+	admission.State, admission.Delivery.State, admission.Delivery.Receipt = "RUNNING", "RUNNING", nil
+	got := summarizeReview(manifest, admission)
+	git := checkInReview(got, gitReviewCheck)
+	if got.Decision != "hold" || got.Diff.Access != "unavailable" || !git.RequiredForLocalHandoff ||
+		git.Status != "pending" || git.EvidenceSHA256 != "" {
+		t.Fatalf("pending snapshot lost its required Git check: %+v", got)
+	}
+}
+
+func TestReviewSummaryShowsRecordedApprovalBeforeHandoffCompletes(t *testing.T) {
+	manifest, admission, source := reviewSummaryFixture(t)
+	admission = reviewSummaryCompletedAdmission(t, admission, source)
+	admission.State, admission.Delivery.State = "RUNNING", "RUNNING"
+	admission.Artifact, admission.Delivery.Receipt = nil, nil
+	got := summarizeReview(manifest, admission)
+	ownerSHA, _ := contracts.Digest(*admission.Delivery.Call.Decision)
+	verifier, owner, handoff := checkInReview(got, behavioralVerifierCheck), checkInReview(got, ownerDecisionCheck),
+		checkInReview(got, "Retained handoff")
+	if got.Decision != "owner_approved_handoff_pending" || got.Diff.Access != "unavailable" || got.HandoffEvidenceSHA256 != "" ||
+		verifier.Status != "passed" || verifier.EvidenceSHA256 != "" || owner.Status != "passed" ||
+		owner.EvidenceSHA256 != ownerSHA || checkInReview(got, gitReviewCheck).EvidenceSHA256 != source.EvidenceSHA256 ||
+		handoff.Status != "pending" || handoff.EvidenceSHA256 != "" ||
+		got.Checks[0].Name != handoff.Name {
+		t.Fatalf("recorded approval and incomplete handoff were not kept separate: %+v", got)
+	}
+	admission.Delivery.Call.Decision.Candidate = "another-candidate"
+	bad := summarizeReview(manifest, admission)
+	if bad.Decision != "hold" || checkInReview(bad, ownerDecisionCheck).Status != "pending" {
+		t.Fatalf("invalid approval contributed to report: %+v", bad)
+	}
+	manifest, admission, source = reviewSummaryFixture(t)
+	admission = reviewSummaryCompletedAdmission(t, admission, source)
+	admission.State, admission.Delivery.State, admission.Artifact = "FINALIZING", "FINALIZING", nil
+	if got := summarizeReview(manifest, admission); got.Decision != "owner_approved_handoff_pending" ||
+		got.Diff.Access != "unavailable" || got.HandoffEvidenceSHA256 != "" || got.Checks[0].Status != "pending" ||
+		got.Checks[0].Name != "Retained handoff" || got.Checks[0].EvidenceSHA256 != "" {
+		t.Fatalf("writing final evidence concealed the recorded approval or claimed a handoff: %+v", got)
+	}
+}
+
+func TestReviewSummaryKeepsApprovalWhenHandoffIsInterrupted(t *testing.T) {
+	for _, tc := range []struct {
+		state, decision string
+		cancelling      bool
+	}{
+		{"UNKNOWN", "owner_approved_handoff_unconfirmed", false},
+		{"CANCEL_REQUESTED", "owner_approved_handoff_unconfirmed", true},
+		{"RUNNING", "owner_approved_handoff_unconfirmed", true},
+		{"STOPPED", "hold", true},
+		{"FAILED", "hold", false},
+	} {
+		t.Run(tc.state, func(t *testing.T) {
+			manifest, admission, source := reviewSummaryFixture(t)
+			admission = reviewSummaryCompletedAdmission(t, admission, source)
+			admission.State, admission.Delivery.State = tc.state, tc.state
+			admission.Artifact, admission.Delivery.Receipt = nil, nil
+			admission.Delivery.CancellationRequested = tc.cancelling
+			got := summarizeReview(manifest, admission)
+			verifier, owner := checkInReview(got, behavioralVerifierCheck), checkInReview(got, ownerDecisionCheck)
+			ownerSHA, _ := contracts.Digest(*admission.Delivery.Call.Decision)
+			if got.RecordedState != tc.state || got.Decision != tc.decision || got.Diff.Access != "unavailable" ||
+				got.HandoffEvidenceSHA256 != "" || got.CandidateRevision != source.Review.CandidateRevision ||
+				owner.Name != ownerDecisionCheck || owner.Status != "passed" || owner.EvidenceSHA256 != ownerSHA ||
+				checkInReview(got, gitReviewCheck).EvidenceSHA256 != source.EvidenceSHA256 ||
+				verifier.Name != behavioralVerifierCheck || verifier.Status != "passed" || verifier.EvidenceSHA256 != "" {
+				t.Fatalf("interrupted handoff changed the recorded approval: %+v", got)
+			}
+			if tc.decision == "owner_approved_handoff_unconfirmed" &&
+				(got.Checks[0].Name != "Retained handoff" || got.Checks[0].Status != "unconfirmed") {
+				t.Fatalf("interrupted handoff omitted the blocked local check: %+v", got)
+			}
+			if (tc.state == "STOPPED" || tc.state == "FAILED") &&
+				(got.Checks[0].Name != "Retained handoff" || got.Checks[0].Status != strings.ToLower(tc.state) ||
+					!got.Checks[0].RequiredForLocalHandoff) {
+				t.Fatalf("terminal handoff omitted the required outcome: %+v", got)
+			}
+		})
+	}
+	manifest, admission, source := reviewSummaryFixture(t)
+	admission = reviewSummaryCompletedAdmission(t, admission, source)
+	admission.State, admission.Delivery.State = "UNKNOWN", "UNKNOWN"
+	got := summarizeReview(manifest, admission)
+	if got.Checks[0].Name != "Retained handoff" || got.Checks[0].Status != "unconfirmed" ||
+		!strings.Contains(got.Checks[0].Detail, "Final evidence persistence") || got.HandoffEvidenceSHA256 != "" {
+		t.Fatalf("lost the accepted stage or claimed persistence from a parked handoff: %+v", got)
+	}
+	admission.Delivery.Call.Run.RunID = "foreign"
+	admission.Delivery.Call.Decision.Run = admission.Delivery.Call.Run
+	got = summarizeReview(manifest, admission)
+	if got.Decision != "hold" {
+		t.Fatalf("reported approval for a different run: %+v", got)
+	}
+}
+
+func TestReviewSummaryShowsUnknownRequiredChecksWithoutProgress(t *testing.T) {
+	manifest, admission, _ := reviewSummaryFixture(t)
+	manifest.RequireClarification = true
+	admission.State, admission.Delivery = "UNKNOWN", nil
+	got := summarizeReview(manifest, admission)
+	for _, name := range []string{gitReviewCheck, ownerClarificationCheck} {
+		check := checkInReview(got, name)
+		if check.Status != "unconfirmed" || !check.RequiredForLocalHandoff || check.EvidenceSHA256 != "" {
+			t.Fatalf("unknown delivery supplied an unsupported outcome for %s: %+v", name, got)
+		}
+	}
+}
+
+func TestReviewSummaryPreservesReservedRepairAttemptWithUnknownProgress(t *testing.T) {
+	manifest, admission, _ := reviewSummaryFixture(t)
+	admission.State, admission.Delivery = "UNKNOWN", nil
+	admission.DraftRepair = &contracts.DraftRepair{OriginalRun: admission.Run}
+	got := summarizeReview(manifest, admission)
+	if got.Attempt != 2 || got.Stage != "" || got.CandidateRevision != "" || got.Decision != "hold" {
+		t.Fatalf("unknown repair lost its known reservation or inferred activity: %+v", got)
+	}
+}
+
+func TestReviewSummaryShowsRepairExpiryBeforeChildStarts(t *testing.T) {
+	manifest, admission, _ := reviewSummaryFixture(t)
+	manifest.RequireClarification = true
+	admission.State, admission.Reason, admission.Delivery = "FAILED", contracts.DraftRepairExpiredReason, nil
+	admission.DraftRepair = &contracts.DraftRepair{OriginalRun: admission.Run}
+	got := summarizeReview(manifest, admission)
+	for _, name := range []string{behavioralVerifierCheck, gitReviewCheck, ownerClarificationCheck} {
+		check := checkInReview(got, name)
+		if check.Status != "not_run" || !check.RequiredForLocalHandoff || check.EvidenceSHA256 != "" {
+			t.Fatalf("pre-start expiry implied activity for %s: %+v", name, got)
+		}
+	}
+	if got.Decision != "hold" || got.Attempt != 2 || got.Stage != "" || got.CandidateRevision != "" ||
+		checkInReview(got, ownerDecisionCheck).Status != "unavailable" {
+		t.Fatalf("pre-start expiry lost its reserved attempt or implied candidate activity: %+v", got)
+	}
+}
+
+func TestReviewSummaryKeepsClarificationBoundToItsCandidate(t *testing.T) {
+	manifest, admission, source := reviewSummaryFixture(t)
+	manifest.RequireClarification = true
+	admission.State, admission.Delivery.State = "WAITING_CLARIFICATION", "WAITING_CLARIFICATION"
+	call := &admission.Delivery.Call
+	q := contracts.ClarificationQuestion{Run: call.Run, RequestSHA256: call.RequestSHA256,
+		ConfigSHA256: call.ConfigSHA256, Candidate: call.Candidate, ReviewSHA256: source.EvidenceSHA256,
+		Attempt: call.Attempt, ExpiresAt: call.Deadline}
+	qSHA, _ := contracts.Digest(q)
+	admission.Delivery.Question, admission.Delivery.QuestionSHA256 = &q, qSHA
+	owner := checkInReview(summarizeReview(manifest, admission), ownerClarificationCheck)
+	if owner.Status != "pending" || owner.EvidenceSHA256 != qSHA || !owner.RequiredForLocalHandoff {
+		t.Fatalf("pending candidate clarification missing: %+v", owner)
+	}
+	admission.State, admission.Delivery.State = "FAILED", "FAILED"
+	admission.Delivery.Question, admission.Delivery.QuestionSHA256 = nil, ""
+	if got := checkInReview(summarizeReview(manifest, admission), ownerClarificationCheck); got.Status != "unconfirmed" {
+		t.Fatalf("timeout implied a clarification answer: %+v", got)
+	}
+	reply := contracts.ClarificationReceipt{Question: q, Reply: contracts.ClarificationReply{
+		ID: "reply", Action: contracts.ContinueCandidate, QuestionSHA256: qSHA, NotesSHA256: strings.Repeat("7", 64)},
+		RecordSHA256: strings.Repeat("8", 64)}
+	admission.State, admission.Delivery.State = "WAITING_DECISION", "WAITING_DECISION"
+	admission.Delivery.Clarifications = []contracts.ClarificationReceipt{reply}
+	accepted := checkInReview(summarizeReview(manifest, admission), ownerClarificationCheck)
+	if accepted.Status != "passed" || accepted.EvidenceSHA256 != reply.RecordSHA256 {
+		t.Fatalf("accepted owner clarification missing from its candidate: %+v", accepted)
+	}
+	call.Attempt++
+	admission.Delivery.Receipt.CallSHA256, _ = contracts.Digest(*call)
+	if got := checkInReview(summarizeReview(manifest, admission), ownerClarificationCheck); got.Status != "unconfirmed" {
+		t.Fatalf("first-attempt reply satisfied a later attempt: %+v", got)
+	}
+	call.Candidate = strings.Repeat("d", 40)
+	receipt := admission.Delivery.Receipt
+	receipt.Candidate, receipt.Review.CandidateRevision = call.Candidate, call.Candidate
+	receipt.EvidenceSHA256, _ = contracts.Digest(*receipt.Review)
+	receipt.CallSHA256, _ = contracts.Digest(*call)
+	if got := checkInReview(summarizeReview(manifest, admission), ownerClarificationCheck); got.Status != "unconfirmed" ||
+		got.EvidenceSHA256 != "" {
+		t.Fatalf("earlier candidate clarification leaked onto its repair: %+v", got)
+	}
+}
+
+func checkInReview(report taskReviewSummary, name string) taskReviewCheck {
+	for _, check := range report.Checks {
+		if check.Name == name {
+			return check
+		}
+	}
+	return taskReviewCheck{}
+}
+
+func TestReviewSummaryKeepsRecordedGitResultAfterOwnerWindowCloses(t *testing.T) {
+	manifest, admission, source := reviewSummaryFixture(t)
+	admission.State, admission.Delivery.State = "FAILED", "FAILED"
+	got := summarizeReview(manifest, admission)
+	git := got.Checks[len(got.Checks)-1]
+	if got.Decision != "hold" || got.Diff.Access != "unavailable" || got.Diff.BundleSHA256 != "" ||
+		git.Name != gitReviewCheck || git.Status != "passed" || git.EvidenceSHA256 != source.EvidenceSHA256 {
+		t.Fatalf("historical Git review result or closed review window was lost: %+v", got)
 	}
 }
 

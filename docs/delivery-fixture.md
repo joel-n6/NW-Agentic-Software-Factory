@@ -259,6 +259,14 @@ stock gateway from this runbook.
 python3 -I scripts/check-supervised-gateway.py "$lima_home" "$agentgateway" --public-task-delivery
 ```
 
+The target repository defaults to SHA-256. Add `--object-format sha1` after
+`--public-task-delivery` to exercise the SHA-1 format used by the disposable
+GitHub publication targets. The fixture derives the format for independent
+bundle restore from the enrolled checkout, verifies the restore uses that
+format, and records it as `delivery.git_object_format` in the receipt.
+The format option also works with `--verified-distribution`. The independent
+restore tests use the v3 Git bundle format emitted by delivery.
+
 To exercise a hosted candidate, choose an archive whose signed source includes
 `--verified-distribution` and obtain its SHA-256 through the [signature verification procedure](release-candidate-attestations.md).
 The [initial signed candidate at `9af7270`](https://github.com/joel-n6/NW-Agentic-Software-Factory/commit/9af7270a4a8e572fc69817ef01ff67458be010b6fcc6947bc4b47829c5f468bd)
@@ -376,8 +384,8 @@ approval. A repair plan also binds the retained prior candidate and its exact
 evidence. The command derives those bytes from the first attempt, keeping review
 notes and verifier expectations out of the new model request.
 
-The enrollment pins the task for every attempt. For the one supported
-repair, the controller reopens the previous candidate and verifies its
+The enrollment pins the task for every attempt. For a repair before
+handoff, the controller reopens the previous candidate and verifies its
 file bytes against the retained proposal and the accepted owner decision.
 The second model request carries those bytes and a fixed reason for the
 repair: verification rejected the candidate, or the owner requested a
@@ -386,6 +394,10 @@ cases and diagnostic text. The second attempt requires its own exact
 projection approval, spend reservation and independent verification.
 The calibration checks that the two projected requests have different
 digests and that the repair's prior file matches the first worker artifact.
+
+After a first-build handoff, the installed fixture can use its remaining build on a reviewed draft correction. Follow the [owner procedure](operator.md#repair-a-published-draft) to select the current feedback, authorize the new child and inspect its source. The request includes the owner's correction and the exact draft file. The draft commit becomes the successor's sole Git parent. The original enrollment still sets the scope and the private verifier cases.
+
+An installed macOS arm64 rehearsal exercised this path with a sandboxed coding CLI, a synthetic model gateway, a local publication reservation and loopback GitHub review responses. A moved head and a conflicting correction were refused. Restarting the poller preserved the pending plan. Two separately authorized builds completed independent verification and produced two restored bundles. The dedicated CI assertion path was exercised with synthetic GitHub responses. Live GitHub feedback and paid model calls for a repair remain unqualified. The [recovery test and replay procedure](adr/0013-post-draft-continuation.md#evidence-and-revisit-conditions) reproduce the durable workflow checks.
 
 A different task needs its own reviewed enrollment. This mode uses the
 synthetic-only worker route. Live paid delivery retains the separately

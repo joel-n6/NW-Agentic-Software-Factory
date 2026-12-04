@@ -19,6 +19,8 @@ import (
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/worker"
 )
 
+const publicTaskOutputLimit = 32768
+
 type DeliveryPlanPreparation struct {
 	Call        contracts.DeliveryCall      `json:"call"`
 	Input       launchpolicy.PreparedInputs `json:"input"`
@@ -125,7 +127,7 @@ func PrepareDeliveryPlan(ctx context.Context, enrollment contracts.Enrollment, c
 	request := contracts.LaunchRequest{
 		SchemaVersion: contracts.Version, Ref: ref, Kind: contracts.KindPublicTaskCodex,
 		RunnerID: cfg.NativeTarget.RunnerID, BootID: cfg.NativeTarget.BootID,
-		IssuedAt: call.IssuedAt, Deadline: call.Deadline, OutputLimit: 32768,
+		IssuedAt: call.IssuedAt, Deadline: call.Deadline, OutputLimit: publicTaskOutputLimit,
 		ProfileSHA256: cfg.Native.NativeProfileSHA256, PolicySHA256: policy.Digest(), PublicTask: &task,
 		Prepared: &contracts.PreparedProfile{ManifestSHA256: manifest.Digest, SubjectRevision: manifest.SubjectRevision,
 			ConfigSHA256: contracts.SHA256([]byte(files["config.toml"]))},
@@ -155,8 +157,12 @@ func PrepareDeliveryPlan(ctx context.Context, enrollment contracts.Enrollment, c
 	if _, err := launchpolicy.AuthorizeFacts(ctx, *grant, facts); err != nil {
 		return DeliveryPlanPreparation{}, err
 	}
+	baseSHA256 := cfg.Task.PreimageSHA256
+	if call.DraftRepair != nil {
+		baseSHA256 = call.DraftRepair.OriginalReview.BlobSHA256
+	}
 	plan := ClampNativePlan{SchemaVersion: contracts.Version, Call: call, PromptSHA256: binding.PromptSHA256,
-		BaseSHA256: cfg.Task.PreimageSHA256, Input: input, Request: request, Grant: *grant}
+		BaseSHA256: baseSHA256, Input: input, Request: request, Grant: *grant}
 	if err := publishExactJSON(cfg.PlansRoot, name+".json", plan); err != nil {
 		return DeliveryPlanPreparation{}, err
 	}
@@ -171,7 +177,11 @@ func publishExactJSON(path, name string, value any) error {
 	if err != nil {
 		return err
 	}
-	if len(data) > jsoninput.MaxBytes {
+	limit := jsoninput.MaxBytes
+	if plan, ok := value.(ClampNativePlan); ok && plan.Call.DraftRepair != nil {
+		limit = jsoninput.MaxDraftRepairBytes
+	}
+	if len(data) > limit {
 		return contracts.Reject(contracts.CodeInvalid, "delivery input exceeds the private JSON bound")
 	}
 	root, err := profiles.OpenOutputRoot(path)
@@ -194,7 +204,7 @@ func publishExactJSON(path, name string, value any) error {
 			return err
 		}
 		var existing json.RawMessage
-		if err := readPrivatePlan(path, name, &existing); err != nil {
+		if err := readPrivatePlan(path, name, &existing, limit); err != nil {
 			return err
 		}
 		if string(existing) != string(data) {

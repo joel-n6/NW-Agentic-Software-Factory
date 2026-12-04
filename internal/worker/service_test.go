@@ -131,6 +131,19 @@ func TestLostStartReplyKeepsJournalAndRetryOnlyObserves(t *testing.T) {
 	if err != nil || stored.State != contracts.LaunchUnknown || stored.RequestDigest != first.RequestDigest || !stored.LeaseOccupied {
 		t.Fatalf("stored receipt changed unconfirmed lineage: %+v %v", stored, err)
 	}
+	lock := stepFile(t, root, request.Ref, "lock")
+	if err := os.Rename(lock, lock+".held"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := local.StoredReceipt(t.Context(), request); err == nil {
+		t.Fatal("read an exact receipt without its journal lock")
+	}
+	if _, err := os.Lstat(lock); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("reading an exact receipt recreated the journal lock: %v", err)
+	}
+	if err := os.Rename(lock+".held", lock); err != nil {
+		t.Fatal(err)
+	}
 
 	// A fresh supervisor with the same private directory reattaches through
 	// Observe. A call to Start on this replacement runner would panic.

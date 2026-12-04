@@ -46,6 +46,129 @@ A fixed suite covers ordinary delivery, requested-change repair with fresh evide
 
 Merge does not update the running factory. Build and qualify a versioned artifact from the observed merged revision of that same task, recording source provenance and checksum. An unmerged candidate or unrelated artifact cannot satisfy the proving chain. Activate through the existing operator or explicitly authorized release process, never candidate-worker authority. Drain incompatible in-flight work or demonstrate history compatibility; test upgrade and rollback on representative durable histories. Rollback cannot reset stores, erase lineage, repeat completed effects or assume an older binary can read newly migrated state. Retain a known compatible artifact/configuration and recovery evidence.
 
+#### Bind the reviewed candidate to its release merge
+
+Retain the independently verified handoff, the reviewed base and candidate commit
+IDs, and the SHA-256 of the sealed bundle. Record who independently reviewed the
+exact candidate and their decision. Use the canonical GitHub PR to record the
+final head, merge commit, base branch and merge actor. Confirm the final head
+equals the reviewed candidate, the destination is protected `main`, and the
+merge met the effective branch rules, required checks and human review
+requirements. Preserve that GitHub evidence alongside the review record.
+
+Use a trusted factory binary and a full local checkout of the canonical source
+containing the observed merge and its tree. The verifier uses the host Git at
+`/usr/bin/git`. Keep the bundle at an absolute path outside Git worktrees and
+metadata, with owner-only file and directory permissions. Use local storage
+for the checkout, bundle and temporary directory. The verifier bounds bytes
+and checks for cancellation between copy operations. A filesystem operation
+already blocked in the kernel depends on that storage recovering. Use full
+commit IDs and the digest retained at review. Set `evidence_root` to your
+private evidence directory. Each attempt gets a fresh directory for its
+receipt.
+
+Use the bundle retained by the installed factory for the exact successful
+handoff. Use the enrolled daemon's owner socket to
+[export its successful run evidence](operator.md#export-redacted-evidence).
+Take `bundle_sha256` from `delivery.recorded_bundle_sha256` in that evidence
+and match the retained bundle, base and candidate to the same accepted review.
+The installed handoff records establish provenance. The verifier uses the
+digest as a pin for the exact bytes it opens.
+
+The builder supplies one bounded replacement file. The controller constructs
+the commit on the trusted enrolled base, verifies the exact candidate and
+seals its bundle for the owner's decision. Use that scoped handoff and trusted
+base history for this trial. The byte limit covers the sealed bundle file,
+and the deadline governs the Git process group. Git expands history on the
+trusted host using its available memory and scratch space. The verifier has
+no independent quota for expanded objects, memory or scratch space. Importing
+arbitrary bundles requires a separately qualified resource boundary.
+
+```sh
+proof_dir=$(mktemp -d "$evidence_root/merge-XXXXXX") &&
+factory release verify-merge --repository "$source_checkout" \
+  --bundle "$reviewed_bundle" --bundle-sha256 "$bundle_sha256" \
+  --base "$reviewed_base" --candidate "$reviewed_candidate" \
+  --merge "$observed_merge" > "$proof_dir/pending.json" &&
+mv "$proof_dir/pending.json" "$proof_dir/reviewed-merge.json"
+```
+
+Keep the JSON with the qualification record after a successful command exit.
+An interrupted write can leave a pending file. The command checks
+cancellation before writing the proof and after the write returns. The
+shell promotes the pending file only on a successful exit. The verifier
+checks the reviewed SHA-256 on a private copy before Git reads it. It
+restores those checked bytes to a temporary object database and requires
+the exact reviewed base as the first parent, the exact candidate as the
+second parent and the candidate tree as the merge tree. Choose an ordinary
+two-parent merge for this trial.
+Coordinate with the maintainer so the enrolled base stays current until the
+protected merge. Keep that exact merge at the tip of `main` until the hosted
+release candidate has been signed. If the base changes before merge or the
+tip changes before signing, stop this qualification attempt. The
+installation's ownership claim pins the enrollment. A new base requires a
+separately authorized enrollment and fresh candidate verification and review.
+
+Before proposing the trial task, record the exact enrolled base as the
+pretrial revision. Use a clean checkout of that revision for the local
+attestation verification procedure. Confirm the pretrial revision and
+enrolled base match before applying or checking the candidate file.
+For locally reproducible required PR checks, start a separate disposable
+checkout at the same pretrial revision. The enrolled public-file route
+replaces one existing `.py` file, which leaves Go's `_test.go` files unchanged.
+If the task changes Python implementation, take only the enrolled file from
+the exact candidate with `git restore --source CANDIDATE --staged --worktree -- FILE`.
+Confirm the staged file matches that candidate with
+`git diff --cached --exit-code CANDIDATE -- FILE`. Check whitespace on the
+staged candidate diff with `git diff --cached --check PRETRIAL -- FILE`.
+Run the independent PR checks there with the pretrial tests, Makefile
+targets, helpers, fixtures and pins. Record the two revisions, the enrolled
+path and the passing results.
+
+If the enrolled file is a Python product test, keep its pretrial version
+for the independent repository checks. Verify the exact changed file with
+the separately pinned Python verifier and its pretrial cases. Select a
+different trial task if the chosen file governs its own acceptance and the
+pretrial checks cannot independently verify the change.
+
+Every required hosted PR job must pass on the candidate, including any
+changed product test. Retain the successful GitHub Actions run and check for
+the canonical PR with the exact enrolled base and reviewed head. Any result
+from the changed assertion is supplemental to the independent pretrial
+evidence, even if a required job discovers it through `make check`. Record
+the workflow path, job, run attempt, trusted Actions app and evaluated
+revision. If GitHub evaluated its temporary test merge, verify
+that the test merge has those exact base and head parents. This includes
+[Dependency review](../.github/workflows/dependency-review.yml), which uses
+GitHub's dependency graph for the PR base and head.
+
+Freeze the certification inputs that govern each required hosted job at the
+pretrial revision. Include the workflow files, action pins, Makefile targets,
+independent check helpers, acceptance policy and fixtures.
+For example, the hosted Go checks rely on the Makefile and
+`scripts/check_go_boundaries.py` even when the same checks also run locally.
+Record successful path comparisons of these inputs from the pretrial revision
+to the candidate and to the hosted job's evaluated revision. Select a
+different trial task if it alters a frozen certification input.
+
+The hosted release workflow builds the exact protected merge using its
+committed inputs. Freeze the hosted release workflow, the distribution build,
+inventory and install check scripts, and the helpers and tool pins they use
+at the pretrial revision. Record those paths with the evidence. Before
+dispatching the hosted release candidate, record two successful Git path
+comparisons for the frozen inputs, from the pretrial revision to the exact
+candidate and from the pretrial revision to the exact protected merge. For
+example, use `git diff --exit-code PRETRIAL TARGET -- PATHS` for each target,
+with the recorded commit IDs and paths. Select a different trial task if a
+change would replace any frozen hosted input.
+
+Use the verified merge ID as the source revision for the
+[release candidate and attestation checks](release-candidate-attestations.md).
+Those checks bind the archive and inventory to this source and its hosted build.
+The local Git receipt proves the object link only. The live builder run,
+reviewer eligibility, protected merge and artifact signatures need the
+independent records above.
+
 ### 2. Enroll the second real application
 
 The owner's selected second application is Cruuvo. Its code, private repository addresses, credentials, tracker mappings and product rules stay outside this public repository. The factory remains a separate development system; Cruuvo does not acquire a runtime dependency on it.

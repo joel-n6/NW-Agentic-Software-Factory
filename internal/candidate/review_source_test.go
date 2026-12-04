@@ -5,7 +5,10 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
@@ -79,7 +82,7 @@ func TestInspectReviewSourceUsesRetainedBundle(t *testing.T) {
 				if before != "" || after != "" {
 					t.Fatal("failed inspection returned source")
 				}
-				err = WithReviewedCandidate(ctx, root, e, ref, view, func(context.Context, string, string) error {
+				err = WithReviewedCandidate(ctx, root, e, ref, view, func(context.Context, ReviewedCandidate) error {
 					t.Fatal("consumer received an unverified bundle")
 					return nil
 				})
@@ -97,6 +100,115 @@ func TestInspectReviewSourceUsesRetainedBundle(t *testing.T) {
 				t.Fatal(err)
 			}
 			snapshot, view := makeView(ref, change.CandidateRevision, text)
+			if format == "sha256" {
+				t.Run("early Git leader exit stops its bundle child", func(t *testing.T) {
+					actualGit, err := exec.LookPath("git")
+					if err != nil {
+						t.Fatal(err)
+					}
+					probe := t.TempDir()
+					pidFile := filepath.Join(probe, "child.pid")
+					wrapper := `#!/bin/sh
+for arg do
+	if [ "$arg" = unbundle ]; then
+		/bin/sleep 30 &
+		printf '%s\n' "$!" > ` + strconv.Quote(pidFile) + `
+		exit 7
+	fi
+done
+exec ` + strconv.Quote(actualGit) + ` "$@"
+`
+					if err := os.WriteFile(filepath.Join(probe, "git"), []byte(wrapper), 0o700); err != nil {
+						t.Fatal(err)
+					}
+					t.Setenv("PATH", probe+string(os.PathListSeparator)+os.Getenv("PATH"))
+					before, after, err := InspectReviewSource(t.Context(), root, enrollment, ref, view)
+					if err == nil || before != "" || after != "" {
+						t.Fatalf("an interrupted bundle restore returned source: %v", err)
+					}
+					data, err := os.ReadFile(pidFile)
+					if err != nil {
+						t.Fatal(err)
+					}
+					pid := strings.TrimSpace(string(data))
+					if id, err := strconv.Atoi(pid); err != nil || id <= 1 {
+						t.Fatalf("expected the exact fixture child, got %q", pid)
+					}
+					assertGitChildStopped(t, pid)
+				})
+			}
+			func() {
+				// The builder reads from the sealed draft even when its checkout no longer exists.
+				retired := p.Worktree + "-during-repair"
+				if err := os.Rename(p.Worktree, retired); err != nil {
+					t.Fatal(err)
+				}
+				defer func() {
+					if err := os.Rename(retired, p.Worktree); err != nil {
+						t.Error(err)
+					}
+				}()
+				successor := ref
+				successor.Run.RunID = "two"
+				successor.StepID, successor.AttemptID = "builder-repair", "two"
+				start, err := PrepareDraftRepair(ctx, root, enrollment, successor, ref, view)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if start.Candidate != view.CandidateRevision || start.Binding.BaseRevision != enrollment.BaseRevision ||
+					start.Binding.ParentRevision != view.CandidateRevision ||
+					run(start.Worktree, "rev-parse", "HEAD") != view.CandidateRevision {
+					t.Fatalf("wrong prepared repair source: %+v", start)
+				}
+				if _, err := Prepare(ctx, root, enrollment, successor); err == nil {
+					t.Fatal("ordinary preparation accepted the repair checkout")
+				}
+				if err := VerifyProposalPreimage(ctx, start, file, view.BlobSHA256); err != nil {
+					t.Fatal(err)
+				}
+				repairScope := ProposalScope{SchemaVersion: contracts.Version, Launch: successor, EnrollmentSHA256: start.Binding.EnrollmentSHA256,
+					WorkspaceSHA256: start.WorkspaceSHA256, BaseRevision: enrollment.BaseRevision, ParentRevision: view.CandidateRevision,
+					BaseTree: start.Tree, File: file, PreimageSHA256: view.BlobSHA256}
+				fixed := []byte("Corrected reviewed candidate.\n")
+				artifact := ProposalArtifact{Launch: successor, Text: fixed, SHA256: contracts.SHA256(fixed), Source: WorkerProposal}
+				wrongScope := repairScope
+				wrongScope.ParentRevision = ""
+				if _, err := ApplyProposal(ctx, root, enrollment, successor, wrongScope, artifact); err == nil {
+					t.Fatal("repair accepted a proposal for the enrolled base as parent")
+				}
+				repaired, err := ApplyProposal(ctx, root, enrollment, successor, repairScope, artifact)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if run(start.Worktree, "rev-list", "--parents", "-n", "1", repaired.CandidateRevision) != repaired.CandidateRevision+" "+view.CandidateRevision {
+					t.Fatal("successor does not have the reviewed draft as its sole parent")
+				}
+				_, successorView := makeView(successor, repaired.CandidateRevision, fixed)
+				refuse(enrollment, successor, successorView, contracts.CodeConflict)
+				successorView.ParentRevision = view.CandidateRevision
+				before, after, err := InspectReviewSource(ctx, root, enrollment, successor, successorView)
+				if err != nil || before != string(base) || after != string(fixed) {
+					t.Fatalf("repaired source unavailable: %v", err)
+				}
+				var restoredSource ReviewedCandidate
+				err = WithReviewedCandidate(ctx, root, enrollment, successor, successorView, func(_ context.Context, checked ReviewedCandidate) error {
+					restoredSource = checked
+					return nil
+				})
+				if err != nil || restoredSource.Before != string(base) || restoredSource.After != string(fixed) {
+					t.Fatalf("repaired restore did not return the exact base and successor source: %v", err)
+				}
+				another := successor
+				another.Run.RunID = "three"
+				if _, err := PrepareDraftRepair(ctx, root, enrollment, another, successor, successorView); err == nil {
+					t.Fatal("successor mistakenly offered a third build")
+				}
+				missing := view
+				missing.Bundle.SHA256 = successorView.Bundle.SHA256
+				if _, err := PrepareDraftRepair(ctx, root, enrollment, successor, ref, missing); err == nil {
+					t.Fatal("prepared repair accepted a different retained bundle")
+				}
+			}()
 			for _, reason := range []string{"extra-file", "indirect-parent", "executable", "oversized", "invalid-utf8"} {
 				newRef := ref
 				newRef.AttemptID = reason
@@ -150,12 +262,15 @@ func TestInspectReviewSourceUsesRetainedBundle(t *testing.T) {
 			}
 			var restored string
 			done := errors.New("consumer finished")
-			err = WithReviewedCandidate(ctx, root, enrollment, ref, view, func(_ context.Context, dir, objectFormat string) error {
-				if objectFormat != format || run(dir, "rev-parse", "--is-bare-repository") != "true" ||
-					run(dir, "rev-parse", view.CandidateRevision+"^{tree}") != view.Tree {
+			err = WithReviewedCandidate(ctx, root, enrollment, ref, view, func(_ context.Context, checked ReviewedCandidate) error {
+				if checked.ObjectFormat != format || run(checked.ObjectDirectory, "rev-parse", "--is-bare-repository") != "true" ||
+					run(checked.ObjectDirectory, "rev-parse", view.CandidateRevision+"^{tree}") != view.Tree {
 					t.Fatal("consumer did not receive the exact restored bare Git repository")
 				}
-				restored = dir
+				if checked.Before != string(base) || checked.After != string(text) {
+					t.Fatal("consumer did not receive the exact reviewed source from the restored repository")
+				}
+				restored = checked.ObjectDirectory
 				return done
 			})
 			if !errors.Is(err, done) || restored == "" {
@@ -167,7 +282,7 @@ func TestInspectReviewSourceUsesRetainedBundle(t *testing.T) {
 			t.Run("installed publication ignores shell Git lookup", func(t *testing.T) {
 				t.Setenv("PATH", t.TempDir())
 				called := false
-				err := WithReviewedCandidate(t.Context(), root, enrollment, ref, view, func(context.Context, string, string) error {
+				err := WithReviewedCandidate(t.Context(), root, enrollment, ref, view, func(context.Context, ReviewedCandidate) error {
 					called = true
 					return nil
 				})

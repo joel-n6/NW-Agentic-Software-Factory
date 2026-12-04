@@ -84,6 +84,31 @@ func (d ClampDelivery) file() (name, preimage string) {
 	return contracts.CheckFixturePath, contracts.SHA256([]byte(clampBase))
 }
 
+func (d ClampDelivery) proposalInput(c contracts.DeliveryCall) (file, preimage, parent string) {
+	file, preimage = d.file()
+	if c.DraftRepair != nil {
+		review := c.DraftRepair.OriginalReview
+		preimage, parent = review.BlobSHA256, review.CandidateRevision
+	}
+	return file, preimage, parent
+}
+
+func originalDraftBuilder(c contracts.DeliveryCall) contracts.LaunchRef {
+	original := c
+	original.Run, original.Attempt = c.DraftRepair.OriginalRun, 1
+	return deliveryLaunch(original, "builder")
+}
+
+func (d ClampDelivery) prepareCandidate(ctx context.Context, c contracts.DeliveryCall, ref contracts.LaunchRef) (candidate.Result, error) {
+	if c.DraftRepair != nil {
+		if err := d.verifyDraftRepair(ctx, c); err != nil {
+			return candidate.Result{}, err
+		}
+		return candidate.PrepareDraftRepair(ctx, d.CandidateRoot, d.Enrollment, ref, originalDraftBuilder(c), c.DraftRepair.OriginalReview)
+	}
+	return candidate.Prepare(ctx, d.CandidateRoot, d.Enrollment, ref)
+}
+
 func stageResult(c contracts.DeliveryCall, outcome, revision string, evidence any) contracts.DeliveryStageResult {
 	result := contracts.DeliveryStageResult{Outcome: outcome, Candidate: revision}
 	result.CallSHA256, _ = contracts.Digest(c)
@@ -117,11 +142,11 @@ func (d ClampDelivery) build(ctx context.Context, step contracts.DeliveryStep, r
 		step.Action, step.PlanSHA256 = contracts.DeliveryObserve, ""
 	}
 	if step.Action == contracts.DeliveryStart {
-		prepared, err := candidate.Prepare(ctx, d.CandidateRoot, d.Enrollment, ref)
+		prepared, err := d.prepareCandidate(ctx, c, ref)
 		if err != nil {
 			return contracts.DeliveryStageResult{}, err
 		}
-		file, preimage := d.file()
+		file, preimage, _ := d.proposalInput(c)
 		if err := candidate.VerifyProposalPreimage(ctx, prepared, file, preimage); err != nil {
 			return contracts.DeliveryStageResult{}, err
 		}
@@ -146,25 +171,37 @@ func (d ClampDelivery) build(ctx context.Context, step contracts.DeliveryStep, r
 		outcome = contracts.DeliveryStopped
 	case p.Artifact != nil:
 		if c.Attempt == 2 {
-			previous := c
-			previous.Attempt = 1
-			prior, err := d.readProposal(ctx, c, deliveryLaunch(previous, "builder"))
+			prior, err := d.previousProposalDigest(ctx, c)
 			if err != nil {
 				return contracts.DeliveryStageResult{}, err
 			}
-			// This route changes one fixed blob against the same pinned base.
-			// Commit IDs differ by launch even for byte-identical proposals.
-			if p.Artifact.SHA256 == prior.OutputSHA256 {
+			reason := ""
+			if p.Artifact.SHA256 == prior {
+				reason = "unchanged_repair"
+			} else if _, base := d.file(); c.DraftRepair != nil && p.Artifact.SHA256 == base {
+				reason = "repair_removed_enrolled_change"
+			}
+			if reason != "" {
 				return stageResult(c, contracts.DeliveryRejected, "", struct {
 					Reason               string                  `json:"reason"`
 					PreviousOutputSHA256 string                  `json:"previous_output_sha256"`
 					Launch               contracts.LaunchReceipt `json:"launch"`
-				}{"unchanged_repair", prior.OutputSHA256, p.Receipt}), nil
+				}{reason, prior, p.Receipt}), nil
 			}
 		}
 		outcome = contracts.DeliveryAccepted
 	}
 	return stageResult(c, outcome, "", p.Receipt), nil
+}
+
+func (d ClampDelivery) previousProposalDigest(ctx context.Context, c contracts.DeliveryCall) (string, error) {
+	if c.DraftRepair != nil {
+		return c.DraftRepair.OriginalReview.BlobSHA256, nil
+	}
+	previous := c
+	previous.Attempt = 1
+	prior, err := d.readProposal(ctx, c, deliveryLaunch(previous, "builder"))
+	return prior.OutputSHA256, err
 }
 
 func (d ClampDelivery) commit(ctx context.Context, step contracts.DeliveryStep, ref contracts.LaunchRef) (contracts.DeliveryStageResult, error) {
@@ -177,11 +214,11 @@ func (d ClampDelivery) commit(ctx context.Context, step contracts.DeliveryStep, 
 	if builder.Artifact == nil || proof != c.Predecessor {
 		return contracts.DeliveryStageResult{}, contracts.Reject(contracts.CodeConflict, "proposal differs from the scheduled build result")
 	}
-	file, preimage := d.file()
+	file, preimage, parent := d.proposalInput(c)
 	proposal, err := candidate.ReadAppliedProposal(ctx, d.CandidateRoot, d.Enrollment, ref)
 	if err == nil {
-		if proposal.Scope.File != file || proposal.OutputSHA256 != builder.Artifact.SHA256 ||
-			proposal.Scope.PreimageSHA256 != preimage || proposal.OutputSource != candidate.WorkerProposal {
+		if proposal.Scope.File != file || proposal.Scope.BaseRevision != c.BaseRevision || proposal.Scope.ParentRevision != parent ||
+			proposal.OutputSHA256 != builder.Artifact.SHA256 || proposal.Scope.PreimageSHA256 != preimage || proposal.OutputSource != candidate.WorkerProposal {
 			return contracts.DeliveryStageResult{}, contracts.Reject(contracts.CodeConflict, "applied commit differs from the approved native proposal")
 		}
 		return stageResult(c, contracts.DeliveryAccepted, proposal.CandidateRevision, proposal), nil
@@ -192,12 +229,12 @@ func (d ClampDelivery) commit(ctx context.Context, step contracts.DeliveryStep, 
 	if !time.Now().Before(c.Deadline) {
 		return contracts.DeliveryStageResult{}, contracts.Reject(contracts.CodeExpired, "cannot start an expired candidate write")
 	}
-	prepared, err := candidate.Prepare(ctx, d.CandidateRoot, d.Enrollment, ref)
+	prepared, err := d.prepareCandidate(ctx, c, ref)
 	if err != nil {
 		return contracts.DeliveryStageResult{}, err
 	}
 	scope := candidate.ProposalScope{SchemaVersion: contracts.Version, Launch: ref,
-		EnrollmentSHA256: prepared.Binding.EnrollmentSHA256, BaseRevision: c.BaseRevision,
+		EnrollmentSHA256: prepared.Binding.EnrollmentSHA256, BaseRevision: c.BaseRevision, ParentRevision: parent,
 		WorkspaceSHA256: prepared.WorkspaceSHA256, BaseTree: prepared.Tree,
 		File: file, PreimageSHA256: preimage}
 	proposal, err = candidate.ApplyProposal(ctx, d.CandidateRoot, d.Enrollment, ref, scope, *builder.Artifact)
@@ -231,18 +268,21 @@ func (d ClampDelivery) readProposal(ctx context.Context, c contracts.DeliveryCal
 	if err != nil {
 		return p, err
 	}
-	file, preimage := d.file()
-	if p.CandidateRevision != c.Candidate || p.Scope.BaseRevision != c.BaseRevision ||
-		p.Scope.File != file || p.Scope.PreimageSHA256 != preimage ||
-		p.OutputSource != candidate.WorkerProposal {
-		return p, contracts.Reject(contracts.CodeConflict, "candidate differs from this scoped supervised commit")
-	}
-	return p, nil
+	return p, d.checkProposal(c, p)
 }
 
-func (d ClampDelivery) verificationRequest(ctx context.Context, c contracts.DeliveryCall) (contracts.LaunchRequest, error) {
-	p, err := d.readProposal(ctx, c, deliveryLaunch(c, "builder"))
-	if err != nil {
+func (d ClampDelivery) checkProposal(c contracts.DeliveryCall, p candidate.ProposalReceipt) error {
+	file, preimage, parent := d.proposalInput(c)
+	if p.CandidateRevision != c.Candidate || p.Scope.BaseRevision != c.BaseRevision || p.Scope.ParentRevision != parent ||
+		p.Scope.File != file || p.Scope.PreimageSHA256 != preimage ||
+		p.OutputSource != candidate.WorkerProposal {
+		return contracts.Reject(contracts.CodeConflict, "candidate differs from this scoped supervised commit")
+	}
+	return nil
+}
+
+func (d ClampDelivery) verificationRequest(c contracts.DeliveryCall, p candidate.ProposalReceipt) (contracts.LaunchRequest, error) {
+	if err := d.checkProposal(c, p); err != nil {
 		return contracts.LaunchRequest{}, err
 	}
 	digest, _ := contracts.Digest(p)
@@ -261,7 +301,11 @@ func (d ClampDelivery) verificationRequest(ctx context.Context, c contracts.Deli
 
 func (d ClampDelivery) verify(ctx context.Context, step contracts.DeliveryStep) (contracts.DeliveryStageResult, error) {
 	c := step.Call
-	request, err := d.verificationRequest(ctx, c)
+	proposal, err := candidate.ReadAppliedProposal(ctx, d.CandidateRoot, d.Enrollment, deliveryLaunch(c, "builder"))
+	if err != nil {
+		return contracts.DeliveryStageResult{}, err
+	}
+	request, err := d.verificationRequest(c, proposal)
 	if err != nil {
 		return contracts.DeliveryStageResult{}, err
 	}
@@ -343,10 +387,14 @@ func (d ClampDelivery) verify(ctx context.Context, step contracts.DeliveryStep) 
 }
 
 func verifiedCheck(r contracts.LaunchReceipt, check contracts.CandidateCheck) (contracts.CandidateCheckResult, error) {
+	return verifiedCheckForPolicy(r, check, policy.Digest())
+}
+
+func verifiedCheckForPolicy(r contracts.LaunchReceipt, check contracts.CandidateCheck, policySHA256 string) (contracts.CandidateCheckResult, error) {
 	digest, _ := contracts.Digest(check)
 	o := r.Observation
 	if r.LeaseOccupied || r.State != contracts.LaunchExited || r.Authorization == nil ||
-		r.Authorization.Validate(r.RequestDigest, policy.Digest()) != nil || o == nil || !o.StopProof.Complete() ||
+		r.Authorization.Validate(r.RequestDigest, policySHA256) != nil || o == nil || !o.StopProof.Complete() ||
 		o.Verification == nil || o.Verification.BindingSHA256 != digest ||
 		!contracts.IsDigest(o.Verification.ObservedSHA256) || o.Verification.ObservedSHA256 != o.Output.StdoutSHA256 ||
 		o.Output.Truncated || o.ExitCode == nil || *o.ExitCode != 0 {
@@ -357,6 +405,11 @@ func verifiedCheck(r contracts.LaunchReceipt, check contracts.CandidateCheck) (c
 
 func (d ClampDelivery) review(ctx context.Context, step contracts.DeliveryStep, ref contracts.LaunchRef) (contracts.DeliveryStageResult, error) {
 	c := step.Call
+	if c.DraftRepair != nil {
+		if err := d.verifyDraftRepair(ctx, c); err != nil {
+			return contracts.DeliveryStageResult{}, err
+		}
+	}
 	p, err := d.readProposal(ctx, c, ref)
 	if err != nil {
 		return contracts.DeliveryStageResult{}, err
@@ -391,7 +444,7 @@ func (d ClampDelivery) review(ctx context.Context, step contracts.DeliveryStep, 
 		return contracts.DeliveryStageResult{}, contracts.WithCause(contracts.CodeConflict, "verified artifact is outside the managed candidate root", err)
 	}
 	proposalDigest, _ := contracts.Digest(p)
-	view := contracts.DeliveryReviewInput{BaseRevision: c.BaseRevision, CandidateRevision: c.Candidate,
+	view := contracts.DeliveryReviewInput{BaseRevision: c.BaseRevision, CandidateRevision: c.Candidate, ParentRevision: p.Scope.ParentRevision,
 		Tree: p.Tree, File: p.Scope.File, BlobSHA256: p.OutputSHA256,
 		ProposalSHA256: proposalDigest, VerificationSHA256: verifierDigest, ObservedSHA256: proof.ObservedSHA256,
 		Bundle: contracts.Artifact{RelativePath: path, Size: snapshot.Manifest.BundleBytes, SHA256: snapshot.Manifest.BundleSHA256}}
