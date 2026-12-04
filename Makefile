@@ -24,7 +24,8 @@ check-go-deps:
 	go run github.com/google/go-licenses/v2@v2.0.1 check --include_tests --allowed_licenses=Apache-2.0,BSD-2-Clause,BSD-3-Clause,ISC,MIT ./...
 
 check-integration:
-	go test -tags integration -count=1 -timeout 180s -skip '^TestInstalledReleaseGeneration$$' -v ./test/integration/...
+	go test -tags integration -count=1 -timeout 180s -skip '^(TestColdDraftRepairRestore|TestInstalledReleaseGeneration)$$' -v ./test/integration/...
+	go test -tags integration -count=1 -timeout 150s -run '^TestColdDraftRepairRestore$$' -v ./test/integration
 	go test -tags integration -count=1 -timeout 150s -run '^TestInstalledReleaseGeneration$$' -v ./test/integration
 
 check-profile-rollout:

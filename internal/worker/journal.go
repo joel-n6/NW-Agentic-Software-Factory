@@ -380,19 +380,36 @@ func readFile(dir *os.Root, name string, out any) error {
 	if !privateFile(info) {
 		return errors.New("worker journal file must be private and regular")
 	}
-	raw, err := io.ReadAll(io.LimitReader(f, jsoninput.MaxBytes+1))
+	limit := jsoninput.MaxBytes
+	intent, intentRecord := out.(*contracts.LaunchInvocation)
+	if name == intentFile && intentRecord {
+		limit = jsoninput.MaxDraftRepairBytes
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, int64(limit)+1))
 	if err != nil {
 		return err
+	}
+	if limit == jsoninput.MaxDraftRepairBytes {
+		return jsoninput.DecodeDraftRepair(raw, intent, func() bool { return jsoninput.IsDraftRepairTask(intent.Request.PublicTask) })
 	}
 	return jsoninput.Decode(raw, out)
 }
 
 func writeExclusive(dir *os.Root, name string, value any) error {
+	data, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	if intent, ok := value.(contracts.LaunchInvocation); ok && jsoninput.IsDraftRepairTask(intent.Request.PublicTask) &&
+		len(data) > jsoninput.MaxDraftRepairBytes {
+		return errors.New("draft repair launch intent exceeds its journal size limit")
+	}
 	f, err := dir.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL|unix.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return err
 	}
-	writeErr := json.NewEncoder(f).Encode(value)
+	_, writeErr := f.Write(data)
 	return errors.Join(writeErr, f.Sync(), f.Close(), syncDir(dir))
 }
 

@@ -53,6 +53,11 @@ func stagedDraftWindow(e contracts.Enrollment, intent DraftIntent, now time.Time
 	if intent.SchemaVersion != contracts.Version || !contracts.IsDigest(intent.Marker) || intent.AppBotID == 0 {
 		return 0, contracts.Reject(contracts.CodeInvalid, "draft creation requires an exact App bot and intent marker")
 	}
+	if parent := intent.RepairParentSHA; parent != "" &&
+		(!revision.MatchString(parent) || len(parent) != len(intent.Target.HeadSHA) ||
+			parent == intent.Target.BaseSHA || parent == intent.Target.HeadSHA) {
+		return 0, contracts.Reject(contracts.CodeInvalid, "draft publication requires a distinct full repair parent in the same object format")
+	}
 	return window, nil
 }
 
@@ -74,11 +79,18 @@ func verifyStagedDraft(ctx context.Context, e contracts.Enrollment, intent Draft
 	if err := checkStagedPublicationRules(ctx, &requests, root, target); err != nil {
 		return err
 	}
-	githubTrees := make(map[string]bool, 2)
-	for _, commit := range []string{target.BaseSHA, target.HeadSHA} {
-		if err := checkStagedWorkflow(ctx, &requests, root, target, commit, githubTrees); err != nil {
+	githubTrees := make(map[string]bool, 3)
+	chain := []string{target.BaseSHA}
+	if intent.RepairParentSHA != "" {
+		chain = append(chain, intent.RepairParentSHA)
+	}
+	chain = append(chain, target.HeadSHA)
+	parent := ""
+	for _, commit := range chain {
+		if err := checkStagedWorkflow(ctx, &requests, root, commit, parent, githubTrees); err != nil {
 			return err
 		}
+		parent = commit
 	}
 	if err := ctx.Err(); err != nil {
 		return contracts.WithCause(contracts.CodeUnknown, "staged verification window ended", err)
@@ -334,18 +346,28 @@ func stagedChildTree(entries []stagedTreeEntry, expected, commit string) (string
 	return sha, nil
 }
 
-func checkStagedWorkflow(ctx context.Context, requests *probe, root string, t Target, commit string, checked map[string]bool) error {
-	var gitCommit struct {
-		stagedGitObject
-		Tree    stagedGitObject   `json:"tree"`
-		Parents []stagedGitObject `json:"parents"`
-	}
+type stagedGitCommit struct {
+	stagedGitObject
+	Tree    stagedGitObject   `json:"tree"`
+	Parents []stagedGitObject `json:"parents"`
+}
+
+func readStagedCommit(ctx context.Context, requests *probe, root, commit string) (stagedGitCommit, error) {
+	var gitCommit stagedGitCommit
 	if _, reason := requests.get(ctx, root+"/git/commits/"+commit, &gitCommit); reason != "" ||
 		gitCommit.SHA != commit || !gitCommit.Tree.validFor(commit) {
-		return contracts.Reject(contracts.CodeUnknown, "cannot verify the exact commit and its Git tree")
+		return gitCommit, contracts.Reject(contracts.CodeUnknown, "cannot verify the exact commit and its Git tree")
 	}
-	if commit == t.HeadSHA && (len(gitCommit.Parents) != 1 || gitCommit.Parents[0].SHA != t.BaseSHA) {
-		return contracts.Reject(contracts.CodeConflict, "staged candidate must directly descend from the enrolled base")
+	return gitCommit, nil
+}
+
+func checkStagedWorkflow(ctx context.Context, requests *probe, root, commit, parent string, checked map[string]bool) error {
+	gitCommit, err := readStagedCommit(ctx, requests, root, commit)
+	if err != nil {
+		return err
+	}
+	if parent != "" && (len(gitCommit.Parents) != 1 || gitCommit.Parents[0].SHA != parent) {
+		return contracts.Reject(contracts.CodeConflict, "staged commit does not directly descend from its reviewed parent")
 	}
 	rootEntries, err := readStagedTree(ctx, requests, root, gitCommit.Tree.SHA)
 	if err != nil {

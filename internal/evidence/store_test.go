@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -130,5 +131,17 @@ func verifyCode(t *testing.T, err error, want string) {
 	var coded *contracts.Error
 	if !errors.As(err, &coded) || coded.Code != want {
 		t.Fatalf("got %v, want %s", err, want)
+	}
+}
+
+func TestEvidenceDoesNotPublishFilesOverTheirLimit(t *testing.T) {
+	for _, limit := range []int{maxArtifactSize, maxRepairArtifactSize} {
+		store := Store{Root: filepath.Join(t.TempDir(), "evidence")}
+		oversized := []byte(strings.Repeat("x", limit+1))
+		err := store.publish(t.Context(), "fixture", "run", oversized, limit)
+		verifyCode(t, err, contracts.CodeInvalid)
+		if _, err := os.Stat(store.Root); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("over-limit evidence reached the immutable store: %v", err)
+		}
 	}
 }
