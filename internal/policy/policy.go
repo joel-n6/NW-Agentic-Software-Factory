@@ -172,7 +172,7 @@ func (e *Evaluator) Evaluate(ctx context.Context, grant Grant, facts Facts) (Dec
 	ctx, cancel := context.WithTimeout(ctx, evaluationBudget)
 	defer cancel()
 	d := Decision{SchemaVersion: Version, PolicySHA256: e.Digest()}
-	if !validGrant(grant) || !validFacts(facts) {
+	if !grant.Valid() || !facts.Valid() {
 		d.Reason = ReasonInvalid
 		return seal(d, contracts.Reject(contracts.CodeInvalid, "invalid managed launch grant or measured facts"))
 	}
@@ -244,13 +244,15 @@ func seal(d Decision, evaluationErr error) (Decision, error) {
 	return d, evaluationErr
 }
 
-func validGrant(grant Grant) bool {
+// Valid checks the shape of the saved grant. Authorization also requires evaluating it.
+func (grant Grant) Valid() bool {
 	return grant.SchemaVersion == Version && slug.MatchString(grant.GrantID) &&
 		validBinding(grant.Binding) && validEffect(grant.Effect) &&
 		validWindow(grant.NotBefore, grant.ExpiresAt) && validOutput(grant.MaxOutputBytes)
 }
 
-func validFacts(facts Facts) bool {
+// Valid checks the shape of saved facts without evaluating managed launch policy.
+func (facts Facts) Valid() bool {
 	return facts.SchemaVersion == Version && validBinding(facts.Binding) && validEffect(facts.Effect) &&
 		validWindow(facts.ObservedAt, facts.Deadline) && validOutput(facts.OutputLimit)
 }

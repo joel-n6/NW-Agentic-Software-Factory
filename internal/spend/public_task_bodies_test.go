@@ -74,6 +74,15 @@ func TestTextProjectionInputCountMatchesReviewedClamp(t *testing.T) {
 	if err != nil || contracts.SHA256(count) != want {
 		t.Fatalf("reviewed clamp count body differs: %s (%v)", count, err)
 	}
+	projected, err := ReviewedClampProjectionSHA256()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire := publicTaskEnvelope(t, contracts.CodexSmokeModel, contracts.ReviewedClampPrompt)
+	canonical, err := projectedRequestDigest([]byte(wire))
+	if err != nil || projected != canonical {
+		t.Fatalf("clamp preview digest differs from gateway dispatch: %s (%v)", canonical, err)
+	}
 }
 
 func TestPublicTaskBodiesBindRepairAndModel(t *testing.T) {

@@ -22,6 +22,8 @@ The delivery path is F01 → F02 → isolated execution and recovery → F18 →
 
 Use public GitHub Issues for community intake. An operator turns an approved issue into a native task manifest or an enrolled Bead with the source URI recorded for traceability. The selected task source owns its execution claim. A public issue, PR comment or Linear update supplies context, never dispatch or merge authority. The [portable backlog](backlog.json) keeps stable issue keys without requiring a tracker.
 
+The [F11 pre-run preview](managed-launch.md#inspect-the-next-delivery-before-authorizing-it) shows enrolled facts and any exact reviewed one-call quote before dispatch.
+
 ### Phase 1 — Runnable fixture
 
 - **F01 — Scaffold the standalone repository and development loop.** Establish the development CLI, pinned evaluation environment, two disposable repositories and required Go and documentation checks. Capture setup and resource measurements.
