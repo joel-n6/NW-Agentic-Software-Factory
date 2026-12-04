@@ -36,11 +36,15 @@ type ReviewedMergeProof struct {
 // VerifyReviewedMerge links a reviewed Git bundle to the exact objects of an
 // independently observed merge. It writes only within a private temporary
 // directory. GitHub authorization and artifact provenance are separate checks.
-func VerifyReviewedMerge(ctx context.Context, input ReviewedMerge) (_ ReviewedMergeProof, resultErr error) {
+func VerifyReviewedMerge(ctx context.Context, input ReviewedMerge) (proof ReviewedMergeProof, resultErr error) {
 	ctx, stop := context.WithTimeout(ctx, workspaceTimeout)
 	defer stop()
 	ctx = context.WithValue(ctx, installedGitKey{}, installedGitOptions{cancelProcessGroup: true})
 	defer func() {
+		// The temporary store and bundle directory have closed by this point.
+		if resultErr == nil && ctx.Err() != nil {
+			proof, resultErr = ReviewedMergeProof{}, ctx.Err()
+		}
 		switch {
 		case errors.Is(resultErr, context.Canceled):
 			resultErr = contracts.WithCause(contracts.CodeCanceled, "reviewed merge verification was canceled", resultErr)
@@ -75,9 +79,6 @@ func VerifyReviewedMerge(ctx context.Context, input ReviewedMerge) (_ ReviewedMe
 			return verifyMergeObject(ctx, repo.path, restoredRepo, input, snapshot.Tree)
 		})
 	if err != nil {
-		return ReviewedMergeProof{}, err
-	}
-	if err := ctx.Err(); err != nil {
 		return ReviewedMergeProof{}, err
 	}
 	return ReviewedMergeProof{SchemaVersion: contracts.Version, Base: input.Base, Candidate: input.Candidate,
