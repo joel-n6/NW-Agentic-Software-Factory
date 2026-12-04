@@ -264,7 +264,10 @@ The target repository defaults to SHA-256. Add `--object-format sha1` after
 GitHub publication targets. The fixture derives the format for independent
 bundle restore from the enrolled checkout, verifies the restore uses that
 format, and records it as `delivery.git_object_format` in the receipt.
-The format option also works with `--verified-distribution`.
+The format option also works with `--verified-distribution`. Independent
+restore tests use the v3 Git bundle format emitted by delivery. Run the
+supervised delivery fixture without `-O`, since its assertions verify the
+handoff and the unchanged source repositories.
 
 To exercise a hosted candidate, choose an archive whose signed source includes
 `--verified-distribution` and obtain its SHA-256 through the [signature verification procedure](release-candidate-attestations.md).

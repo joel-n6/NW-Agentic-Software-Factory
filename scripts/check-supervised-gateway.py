@@ -1161,7 +1161,8 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
           delivery_object_format="sha256"):
     require(delivery_object_format in ("sha1", "sha256"))
     require(delivery_object_format == "sha256" or (installed and public_task and delivery_check and not paired_delivery))
-    require(not funded_public_task or __debug__, "funded delivery fixture requires Python assertions")
+    # A delivery receipt depends on fixture assertions for its verified handoff.
+    require(not (delivery_check or funded_public_task) or __debug__, "delivery fixture requires Python assertions")
     require(not funded_public_task or (public_task and public_task_model == LUNA and linux_gateway and custodian_home
                                       and delivery_check and installed and not recovery_check and not wait_for_plan))
     require(postgres is None or bool(paired_delivery))
