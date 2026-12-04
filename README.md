@@ -2,6 +2,8 @@
 
 Open source research into an AI software factory that can pick up a task, build a change, and show the evidence needed to review or ship it. The design lets projects choose from multiple model providers while keeping task ownership, permissions, and publication under separate controls.
 
+Open the reviewer report for the exact delivery attempt to see which checks need attention and inspect the verified Git diff. [Reviewer report](docs/operator.md#read-the-reviewer-report)
+
 We follow recommendations from DORA (DevOps Research and Assessment) in developing the factory. We ask people and coding agents to work in small batches, integrate changes frequently on protected `main`, and use automated tests for fast feedback. Our engineering guide explains how we apply these practices and which delivery outcomes we can measure. [DORA practices in the factory](docs/engineering.md#dora-practices-in-the-factory)
 
 ![DORA’s trunk-based development timeline. Release lines 1.0.x and 1.1.x branch from trunk, with bug fixes merged back into trunk.](docs/images/dora-trunk-based-development.svg)
@@ -36,4 +38,4 @@ Start here:
 
 Run `make check` for the documentation, `make check-go` for Go checks, and `make check-go-deps` for dependency checks. See [Contributing](CONTRIBUTING.md) for review expectations and [Security](SECURITY.md) for private reporting.
 
-An independent [NW Agentic](https://nwagentic.ai/) project. Licensed under [Apache-2.0](LICENSE). See [NOTICE](NOTICE).
+An independent [NW Agentic](https://nwagentic.ai/) project. [Project credits](CREDITS.md) name the people and projects behind the factory’s software and design. Licensed under [Apache-2.0](LICENSE). See [NOTICE](NOTICE).

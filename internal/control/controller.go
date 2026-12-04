@@ -727,10 +727,8 @@ func (c *Controller) readEvidence(ctx context.Context, m contracts.Manifest, a c
 		return doc, contracts.Reject(contracts.CodeConflict, "evidence contents differ from the admitted task")
 	}
 	if doc.Delivery != nil {
-		for _, accepted := range doc.Delivery.Clarifications {
-			if err := store.VerifyClarification(ctx, a, accepted); err != nil {
-				return doc, err
-			}
+		if err := verifyRetainedClarifications(ctx, store, a, doc.Delivery.Clarifications); err != nil {
+			return doc, err
 		}
 	}
 	return doc, nil

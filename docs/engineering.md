@@ -28,6 +28,29 @@ Start from a reproducible problem and an acceptance criterion. Keep changes smal
 
 Every PR explains observable behavior, relevant validation, compatibility effects, and remaining limitations. An independent reviewer checks the actual candidate and its acceptance criteria. A new candidate requires fresh evidence for affected checks. Tests and reviews support permission decisions; they cannot grant authority. Releasing or merging requires the repository's configured policy, which may preauthorize bounded work.
 
+### Acceptance review pilot
+
+On December 3, 2026, an independent reviewer evaluated the factory's reviewer
+report against criteria set before inspection. The focused Go and Python
+tests passed. An existing two-attempt fixture exposed one missed requirement.
+The first verifier had run and rejected the change, but the report could only
+say its outcome was unconfirmed. The durable stage also allows a rejection
+before dispatch, so changing the label alone would have misled reviewers.
+
+The corrected report checks the exact retained worker receipt. In the installed
+synthetic trial, the first candidate showed **failed** with that receipt and
+**unconfirmed** when the fixture temporarily removed it. The second candidate's
+unified diff applied to the reviewed base and matched the diff after handoff.
+Removing its bundle made the diff unavailable. Reading the reports preserved
+the workflow activities, spending reservations and worker receipts.
+
+Reproduce this case on the [prepared disposable guest](model-gateway-fixture.md)
+with `python3 -I scripts/check-supervised-gateway.py "$lima_home" "$agentgateway" --public-task-review-source`.
+This pilot supports using an independent acceptance pass
+on further changes that affect reviewer trust. Measure additional findings and
+review effort before making it a required role. The factory's protected
+self-development and release qualification remains a separate F27 outcome.
+
 ## Code and contracts
 
 - Follow the [package boundaries](repository-structure.md). Keep orchestration deterministic and external effects explicit. Avoid speculative interfaces and a generic framework before a second real use case.

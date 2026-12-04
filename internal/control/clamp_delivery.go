@@ -69,7 +69,7 @@ func (d ClampDelivery) Advance(ctx context.Context, step contracts.DeliveryStep)
 	case contracts.DeliveryCommit:
 		return d.commit(ctx, step, ref)
 	case contracts.DeliveryVerify:
-		return d.verify(ctx, step, ref)
+		return d.verify(ctx, step)
 	case contracts.DeliveryReview, contracts.DeliveryHandoff:
 		return d.review(ctx, step, ref)
 	default:
@@ -268,33 +268,48 @@ func (d ClampDelivery) readProposal(ctx context.Context, c contracts.DeliveryCal
 	if err != nil {
 		return p, err
 	}
+	return p, d.checkProposal(c, p)
+}
+
+func (d ClampDelivery) checkProposal(c contracts.DeliveryCall, p candidate.ProposalReceipt) error {
 	file, preimage, parent := d.proposalInput(c)
 	if p.CandidateRevision != c.Candidate || p.Scope.BaseRevision != c.BaseRevision || p.Scope.ParentRevision != parent ||
 		p.Scope.File != file || p.Scope.PreimageSHA256 != preimage ||
 		p.OutputSource != candidate.WorkerProposal {
-		return p, contracts.Reject(contracts.CodeConflict, "candidate differs from this scoped supervised commit")
+		return contracts.Reject(contracts.CodeConflict, "candidate differs from this scoped supervised commit")
 	}
-	return p, nil
+	return nil
 }
 
-func (d ClampDelivery) verify(ctx context.Context, step contracts.DeliveryStep, ref contracts.LaunchRef) (contracts.DeliveryStageResult, error) {
-	c := step.Call
-	p, err := d.readProposal(ctx, c, ref)
-	if err != nil {
-		return contracts.DeliveryStageResult{}, err
+func (d ClampDelivery) verificationRequest(c contracts.DeliveryCall, p candidate.ProposalReceipt) (contracts.LaunchRequest, error) {
+	if err := d.checkProposal(c, p); err != nil {
+		return contracts.LaunchRequest{}, err
 	}
 	digest, _ := contracts.Digest(p)
 	if digest != c.Predecessor {
-		return contracts.DeliveryStageResult{}, contracts.Reject(contracts.CodeConflict, "candidate commit receipt changed before verification")
+		return contracts.LaunchRequest{}, contracts.Reject(contracts.CodeConflict, "candidate commit receipt changed before verification")
 	}
 	check := d.candidateCheck(p)
 	verifyRef := deliveryLaunch(c, "verifier")
 	target := d.VerificationTarget
-	request := contracts.LaunchRequest{
+	return contracts.LaunchRequest{
 		SchemaVersion: contracts.Version, Ref: verifyRef, Kind: contracts.KindFixture, IssuedAt: c.IssuedAt,
 		Deadline: c.Deadline, RunnerID: target.RunnerID, BootID: target.BootID, OutputLimit: 4096,
 		Verification: &check, PolicySHA256: policy.Digest(),
+	}, nil
+}
+
+func (d ClampDelivery) verify(ctx context.Context, step contracts.DeliveryStep) (contracts.DeliveryStageResult, error) {
+	c := step.Call
+	proposal, err := candidate.ReadAppliedProposal(ctx, d.CandidateRoot, d.Enrollment, deliveryLaunch(c, "builder"))
+	if err != nil {
+		return contracts.DeliveryStageResult{}, err
 	}
+	request, err := d.verificationRequest(c, proposal)
+	if err != nil {
+		return contracts.DeliveryStageResult{}, err
+	}
+	verifyRef, target := request.Ref, d.VerificationTarget
 	service := d.verifier()
 	if step.Action == contracts.DeliveryCancel || step.Action == contracts.DeliveryObserve && !time.Now().Before(c.Deadline) {
 		digest, _ := contracts.Digest(c)
@@ -358,7 +373,7 @@ func (d ClampDelivery) verify(ctx context.Context, step contracts.DeliveryStep, 
 	if r.State == contracts.LaunchStopped && r.Observation != nil && r.Observation.StopProof.Complete() {
 		return stageResult(c, contracts.DeliveryStopped, c.Candidate, r), nil
 	}
-	result, err := verifiedCheck(r, check)
+	result, err := verifiedCheck(r, *request.Verification)
 	if err != nil {
 		return contracts.DeliveryStageResult{}, err
 	}
@@ -372,10 +387,14 @@ func (d ClampDelivery) verify(ctx context.Context, step contracts.DeliveryStep, 
 }
 
 func verifiedCheck(r contracts.LaunchReceipt, check contracts.CandidateCheck) (contracts.CandidateCheckResult, error) {
+	return verifiedCheckForPolicy(r, check, policy.Digest())
+}
+
+func verifiedCheckForPolicy(r contracts.LaunchReceipt, check contracts.CandidateCheck, policySHA256 string) (contracts.CandidateCheckResult, error) {
 	digest, _ := contracts.Digest(check)
 	o := r.Observation
 	if r.LeaseOccupied || r.State != contracts.LaunchExited || r.Authorization == nil ||
-		r.Authorization.Validate(r.RequestDigest, policy.Digest()) != nil || o == nil || !o.StopProof.Complete() ||
+		r.Authorization.Validate(r.RequestDigest, policySHA256) != nil || o == nil || !o.StopProof.Complete() ||
 		o.Verification == nil || o.Verification.BindingSHA256 != digest ||
 		!contracts.IsDigest(o.Verification.ObservedSHA256) || o.Verification.ObservedSHA256 != o.Output.StdoutSHA256 ||
 		o.Output.Truncated || o.ExitCode == nil || *o.ExitCode != 0 {

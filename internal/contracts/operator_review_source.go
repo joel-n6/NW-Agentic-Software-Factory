@@ -9,16 +9,21 @@ import (
 // candidate review input. The controller reads both source blobs from the
 // pinned Git objects and independently verifies the original preimage.
 type OperatorReviewSource struct {
-	SchemaVersion  int                 `json:"schema_version"`
-	Scope          Scope               `json:"scope"`
-	Run            RunRef              `json:"run"`
-	OriginalRun    *RunRef             `json:"original_run,omitempty"`
-	RequestSHA256  string              `json:"request_sha256"`
-	EvidenceSHA256 string              `json:"evidence_sha256"`
-	Review         DeliveryReviewInput `json:"review_input"`
-	Before         string              `json:"before"`
-	After          string              `json:"after"`
-	BeforeSHA256   string              `json:"before_sha256"`
+	SchemaVersion              int                 `json:"schema_version"`
+	Scope                      Scope               `json:"scope"`
+	Run                        RunRef              `json:"run"`
+	OriginalRun                *RunRef             `json:"original_run,omitempty"`
+	RepairEvidenceReady        *bool               `json:"repair_evidence_ready,omitempty"`
+	VerifierEvidenceReady      *bool               `json:"verifier_evidence_ready,omitempty"`
+	ClarificationEvidenceReady *bool               `json:"clarification_evidence_ready,omitempty"`
+	ReviewStateChanged         bool                `json:"review_state_changed,omitempty"`
+	CurrentReviewState         string              `json:"current_review_state,omitempty"`
+	RequestSHA256              string              `json:"request_sha256"`
+	EvidenceSHA256             string              `json:"evidence_sha256"`
+	Review                     DeliveryReviewInput `json:"review_input"`
+	Before                     string              `json:"before"`
+	After                      string              `json:"after"`
+	BeforeSHA256               string              `json:"before_sha256"`
 }
 
 // CheckFor binds the response to the manifest, child and exact review receipt.
@@ -28,6 +33,9 @@ func (s OperatorReviewSource) CheckFor(m Manifest, runID, evidenceSHA256 string)
 	if s.SchemaVersion != Version || m.SchemaVersion != Version || !m.DeliverCandidate ||
 		s.Scope != m.Scope || s.Scope.Validate() != nil ||
 		!m.CheckChildRun(s.Run, s.OriginalRun) || s.Run.RunID != runID ||
+		(s.RepairEvidenceReady != nil && s.OriginalRun == nil) ||
+		(s.ClarificationEvidenceReady != nil && !m.RequireClarification) ||
+		(s.CurrentReviewState != "" && s.CurrentReviewState != "WAITING_DECISION" && s.CurrentReviewState != "WAITING_CLARIFICATION") ||
 		s.EvidenceSHA256 != evidenceSHA256 || !IsDigest(evidenceSHA256) ||
 		review.BaseRevision != m.BaseRevision || !gitID.MatchString(review.BaseRevision) ||
 		len(review.CandidateRevision) != len(review.BaseRevision) ||

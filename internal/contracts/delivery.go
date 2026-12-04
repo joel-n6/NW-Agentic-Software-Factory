@@ -217,6 +217,19 @@ func (c DeliveryCall) Validate() error {
 	return Reject(CodeConflict, "delivery stage lacks the required predecessor or authority")
 }
 
+// CheckVerificationRejection binds an evidence lookup to the current verifier
+// stage. The result alone does not establish whether the verifier launched.
+func (a Admission) CheckVerificationRejection(evidence string) error {
+	d := a.Delivery
+	if d == nil || d.State != a.State || d.Call.Scope != a.Scope || d.Call.Run != a.Run ||
+		d.Call.RequestSHA256 != a.RequestDigest || d.Call.Stage != DeliveryVerify || d.Receipt == nil ||
+		(d.Receipt.Outcome != DeliveryRejected && d.Receipt.Outcome != DeliveryStopped) ||
+		d.Receipt.EvidenceSHA256 != evidence || !IsDigest(evidence) {
+		return Reject(CodeConflict, "evidence differs from the current rejected verifier stage")
+	}
+	return d.Call.CheckResult(*d.Receipt)
+}
+
 func (c DeliveryCall) CheckResult(r DeliveryStageResult) error {
 	digest, _ := Digest(c)
 	if r.CallSHA256 != digest {

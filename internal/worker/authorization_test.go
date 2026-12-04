@@ -37,6 +37,37 @@ func authorizeWith(a *contracts.LaunchAuthorization) func(context.Context, contr
 	return func(context.Context, contracts.LaunchRequest) (*contracts.LaunchAuthorization, error) { return a, nil }
 }
 
+func TestStoredVerificationReceiptMatchesHistoricalPolicyOnly(t *testing.T) {
+	request, approval := managedRequest(t)
+	builder := request.Ref
+	request.Ref.StepID = "verifier"
+	request.Kind, request.ProfileSHA256, request.Prepared, request.FixtureSeconds = contracts.KindFixture, "", nil, 0
+	digest := contracts.SHA256([]byte("reviewed candidate"))
+	request.Verification = &contracts.CandidateCheck{Builder: builder, EnrollmentSHA256: digest,
+		BaseRevision: "base", CandidateRevision: "candidate", TreeObjectID: "tree",
+		SourceSHA256: digest, CheckSHA256: digest}
+	in, err := request.Invocation()
+	if err != nil {
+		t.Fatal(err)
+	}
+	approval.RequestSHA256 = in.RequestDigest
+	worker := Service{Root: privateRoot(t), Runner: testRunner{start: running}, Authorize: authorizeWith(&approval)}
+	recorded := mustStart(t, worker, request)
+	lookup := Service{Root: worker.Root}
+	request.PolicySHA256 = contracts.SHA256([]byte("upgraded policy"))
+	if _, err := lookup.StoredReceipt(t.Context(), request); err == nil {
+		t.Fatal("ordinary lookup accepted a different policy")
+	}
+	actual, err := lookup.StoredVerificationReceipt(t.Context(), request)
+	if err != nil || actual.RequestDigest != recorded.RequestDigest || actual.Authorization == nil ||
+		actual.Authorization.PolicySHA256 != approval.PolicySHA256 {
+		t.Fatalf("historical verifier policy failed evidence lookup: %+v %v", actual, err)
+	}
+	request.Verification.SourceSHA256 = contracts.SHA256([]byte("different source"))
+	_, err = lookup.StoredVerificationReceipt(t.Context(), request)
+	assertWorkerCode(t, err, contracts.CodeConflict)
+}
+
 func TestUnauthorizedFreshRequestLeavesNoReservation(t *testing.T) {
 	for name, configure := range map[string]func(*Service, *contracts.LaunchRequest, *contracts.LaunchAuthorization){
 		"missing authorizer": func(s *Service, _ *contracts.LaunchRequest, _ *contracts.LaunchAuthorization) {

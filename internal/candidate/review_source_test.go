@@ -5,7 +5,10 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
@@ -79,7 +82,7 @@ func TestInspectReviewSourceUsesRetainedBundle(t *testing.T) {
 				if before != "" || after != "" {
 					t.Fatal("failed inspection returned source")
 				}
-				err = WithReviewedCandidate(ctx, root, e, ref, view, func(context.Context, string, string) error {
+				err = WithReviewedCandidate(ctx, root, e, ref, view, func(context.Context, ReviewedCandidate) error {
 					t.Fatal("consumer received an unverified bundle")
 					return nil
 				})
@@ -97,6 +100,43 @@ func TestInspectReviewSourceUsesRetainedBundle(t *testing.T) {
 				t.Fatal(err)
 			}
 			snapshot, view := makeView(ref, change.CandidateRevision, text)
+			if format == "sha256" {
+				t.Run("early Git leader exit stops its bundle child", func(t *testing.T) {
+					actualGit, err := exec.LookPath("git")
+					if err != nil {
+						t.Fatal(err)
+					}
+					probe := t.TempDir()
+					pidFile := filepath.Join(probe, "child.pid")
+					wrapper := `#!/bin/sh
+for arg do
+	if [ "$arg" = unbundle ]; then
+		/bin/sleep 30 &
+		printf '%s\n' "$!" > ` + strconv.Quote(pidFile) + `
+		exit 7
+	fi
+done
+exec ` + strconv.Quote(actualGit) + ` "$@"
+`
+					if err := os.WriteFile(filepath.Join(probe, "git"), []byte(wrapper), 0o700); err != nil {
+						t.Fatal(err)
+					}
+					t.Setenv("PATH", probe+string(os.PathListSeparator)+os.Getenv("PATH"))
+					before, after, err := InspectReviewSource(t.Context(), root, enrollment, ref, view)
+					if err == nil || before != "" || after != "" {
+						t.Fatalf("an interrupted bundle restore returned source: %v", err)
+					}
+					data, err := os.ReadFile(pidFile)
+					if err != nil {
+						t.Fatal(err)
+					}
+					pid := strings.TrimSpace(string(data))
+					if id, err := strconv.Atoi(pid); err != nil || id <= 1 {
+						t.Fatalf("expected the exact fixture child, got %q", pid)
+					}
+					assertGitChildStopped(t, pid)
+				})
+			}
 			func() {
 				// The builder reads from the sealed draft even when its checkout no longer exists.
 				retired := p.Worktree + "-during-repair"
@@ -149,6 +189,14 @@ func TestInspectReviewSourceUsesRetainedBundle(t *testing.T) {
 				before, after, err := InspectReviewSource(ctx, root, enrollment, successor, successorView)
 				if err != nil || before != string(base) || after != string(fixed) {
 					t.Fatalf("repaired source unavailable: %v", err)
+				}
+				var restoredSource ReviewedCandidate
+				err = WithReviewedCandidate(ctx, root, enrollment, successor, successorView, func(_ context.Context, checked ReviewedCandidate) error {
+					restoredSource = checked
+					return nil
+				})
+				if err != nil || restoredSource.Before != string(base) || restoredSource.After != string(fixed) {
+					t.Fatalf("repaired restore did not return the exact base and successor source: %v", err)
 				}
 				another := successor
 				another.Run.RunID = "three"
@@ -214,12 +262,15 @@ func TestInspectReviewSourceUsesRetainedBundle(t *testing.T) {
 			}
 			var restored string
 			done := errors.New("consumer finished")
-			err = WithReviewedCandidate(ctx, root, enrollment, ref, view, func(_ context.Context, dir, objectFormat string) error {
-				if objectFormat != format || run(dir, "rev-parse", "--is-bare-repository") != "true" ||
-					run(dir, "rev-parse", view.CandidateRevision+"^{tree}") != view.Tree {
+			err = WithReviewedCandidate(ctx, root, enrollment, ref, view, func(_ context.Context, checked ReviewedCandidate) error {
+				if checked.ObjectFormat != format || run(checked.ObjectDirectory, "rev-parse", "--is-bare-repository") != "true" ||
+					run(checked.ObjectDirectory, "rev-parse", view.CandidateRevision+"^{tree}") != view.Tree {
 					t.Fatal("consumer did not receive the exact restored bare Git repository")
 				}
-				restored = dir
+				if checked.Before != string(base) || checked.After != string(text) {
+					t.Fatal("consumer did not receive the exact reviewed source from the restored repository")
+				}
+				restored = checked.ObjectDirectory
 				return done
 			})
 			if !errors.Is(err, done) || restored == "" {
@@ -231,7 +282,7 @@ func TestInspectReviewSourceUsesRetainedBundle(t *testing.T) {
 			t.Run("installed publication ignores shell Git lookup", func(t *testing.T) {
 				t.Setenv("PATH", t.TempDir())
 				called := false
-				err := WithReviewedCandidate(t.Context(), root, enrollment, ref, view, func(context.Context, string, string) error {
+				err := WithReviewedCandidate(t.Context(), root, enrollment, ref, view, func(context.Context, ReviewedCandidate) error {
 					called = true
 					return nil
 				})

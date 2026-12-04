@@ -89,13 +89,21 @@ func validateRoot(path string) (string, os.FileInfo, error) {
 	return canonical, info, nil
 }
 
-func openJournal(ctx context.Context, path string, ref contracts.LaunchRef) (*journal, error) {
+type journalAccess uint8
+
+const (
+	journalRead journalAccess = iota
+	journalWrite
+	journalCreate
+)
+
+func openJournal(ctx context.Context, path string, ref contracts.LaunchRef, access journalAccess) (*journal, error) {
 	root, err := openJournalRoot(path)
 	if err != nil {
 		return nil, err
 	}
 	defer root.Close()
-	return openStep(ctx, root, ref, false)
+	return openStep(ctx, root, ref, access)
 }
 
 func openJournalRoot(path string) (*os.Root, error) {
@@ -125,13 +133,13 @@ func stepKey(ref contracts.LaunchRef) (string, error) {
 	return contracts.Digest(stepIdentity{Scope: ref.Scope, Run: ref.Run, StepID: ref.StepID})
 }
 
-func openStep(ctx context.Context, root *os.Root, ref contracts.LaunchRef, create bool) (*journal, error) {
+func openStep(ctx context.Context, root *os.Root, ref contracts.LaunchRef, access journalAccess) (*journal, error) {
 	key, err := stepKey(ref)
 	if err != nil {
 		return nil, err
 	}
 	fresh := false
-	if create {
+	if access == journalCreate {
 		err = root.Mkdir(key, 0o700)
 		if err == nil {
 			fresh = true
@@ -154,14 +162,14 @@ func openStep(ctx context.Context, root *os.Root, ref contracts.LaunchRef, creat
 		return nil, journalError("cannot open worker step directory", err)
 	}
 	j := &journal{dir: dir, fresh: fresh}
-	if err := j.acquire(ctx, info); err != nil {
+	if err := j.acquire(ctx, info, access != journalRead); err != nil {
 		j.close()
 		return nil, err
 	}
 	return j, nil
 }
 
-func (j *journal) acquire(ctx context.Context, expected os.FileInfo) error {
+func (j *journal) acquire(ctx context.Context, expected os.FileInfo, allowCreate bool) error {
 	d, err := j.dir.Open(".")
 	if err != nil {
 		return journalError("cannot pin worker step directory", err)
@@ -171,11 +179,15 @@ func (j *journal) acquire(ctx context.Context, expected os.FileInfo) error {
 	if err != nil || !os.SameFile(expected, actual) {
 		return journalError("worker step directory changed while opening", err)
 	}
-	j.lock, err = lockJournal(ctx, j.dir, "lock")
+	j.lock, err = openJournalLock(ctx, j.dir, "lock", allowCreate)
 	return err
 }
 
 func lockJournal(ctx context.Context, dir *os.Root, name string) (*os.File, error) {
+	return openJournalLock(ctx, dir, name, true)
+}
+
+func openJournalLock(ctx context.Context, dir *os.Root, name string, allowCreate bool) (*os.File, error) {
 	if !filepath.IsLocal(name) || filepath.Base(name) != name || name == "." {
 		return nil, journalError("invalid worker journal lock name", nil)
 	}
@@ -187,10 +199,13 @@ func lockJournal(ctx context.Context, dir *os.Root, name string) (*os.File, erro
 
 	// Anchor openat to the pinned directory so O_NOFOLLOW also rejects
 	// symlinks that point elsewhere within this journal.
-	const openFlags = unix.O_RDWR | unix.O_NOFOLLOW | unix.O_NONBLOCK | unix.O_CLOEXEC
+	const openFlags = unix.O_NOFOLLOW | unix.O_NONBLOCK | unix.O_CLOEXEC
 	// Concurrent O_CREAT opens without O_EXCL can fail with ENOENT on macOS.
 	// Let one caller create the lock, then open the existing inode.
-	flags := openFlags | unix.O_CREAT | unix.O_EXCL
+	flags := openFlags | unix.O_RDONLY
+	if allowCreate {
+		flags = openFlags | unix.O_RDWR | unix.O_CREAT | unix.O_EXCL
+	}
 	var fd int
 	for {
 		if err := ctx.Err(); err != nil {
@@ -200,8 +215,8 @@ func lockJournal(ctx context.Context, dir *os.Root, name string) (*os.File, erro
 		if errors.Is(err, unix.EINTR) {
 			continue
 		}
-		if flags != openFlags && errors.Is(err, unix.EEXIST) {
-			flags = openFlags
+		if flags&unix.O_CREAT != 0 && errors.Is(err, unix.EEXIST) {
+			flags = openFlags | unix.O_RDWR
 			continue
 		}
 		break

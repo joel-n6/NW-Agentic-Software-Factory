@@ -190,6 +190,76 @@ func TestColdDraftRepairRestore(t *testing.T) {
 	}
 	putDeliveryFixtureFile(t, filepath.Join(root, "repair-plan-ready"), []byte("fixture accepted the exact repair plan"))
 	pending = wait(successor.Run, "WAITING_DECISION")
+	type reviewSummary struct {
+		Decision          string `json:"decision"`
+		CandidateRevision string `json:"candidate_revision"`
+		UnifiedDiff       string `json:"unified_diff"`
+		UnifiedDiffSHA256 string `json:"unified_diff_sha256"`
+		RepairEvidence    string `json:"-"`
+		VerifierEvidence  string `json:"-"`
+	}
+	readSummary := func() reviewSummary {
+		t.Helper()
+		type summaryView struct {
+			reviewSummary
+			Checks []struct{ Name, Status string }
+		}
+		view := decode[summaryView](t, command(t, work, installation.Factory, "operator", "review-summary", "--socket", socket,
+			"--manifest", target.Manifest, "--run-id", successor.Run.RunID, "--include-source"))
+		for _, check := range view.Checks {
+			switch check.Name {
+			case "Draft repair evidence":
+				view.RepairEvidence = check.Status
+			case "Retained verifier evidence":
+				view.VerifierEvidence = check.Status
+			}
+		}
+		return view.reviewSummary
+	}
+	pendingSummary := readSummary()
+	legacySource := decode[map[string]json.RawMessage](t, command(t, work, installation.Factory, "operator", "review-source",
+		"--socket", socket, "--manifest", target.Manifest, "--run-id", successor.Run.RunID,
+		"--evidence-sha256", pending.Delivery.Receipt.EvidenceSHA256))
+	if _, found := legacySource["repair_evidence_ready"]; found || len(legacySource["after"]) == 0 {
+		t.Fatal("the pre-existing source response changed instead of opting in via review-summary")
+	}
+	// This cold-history fixture substitutes the verifier runner and does not
+	// retain worker receipts. Its review diff and separate repair proof still exist.
+	if pendingSummary.Decision != "hold" || pendingSummary.RepairEvidence != "passed" ||
+		pendingSummary.VerifierEvidence != "unconfirmed" || pendingSummary.CandidateRevision != pending.Delivery.Receipt.Candidate ||
+		pendingSummary.UnifiedDiff == "" || pendingSummary.UnifiedDiffSHA256 != contracts.SHA256([]byte(pendingSummary.UnifiedDiff)) {
+		t.Fatal("open repaired-candidate review did not bind the displayed change to the exact child")
+	}
+	decisions, err := filepath.Glob(filepath.Join(e.EvidenceRoot, "*", "draft-repair-*", "evidence.json"))
+	if err != nil || len(decisions) != 1 {
+		t.Fatalf("expected retained independent owner authority: %v", err)
+	}
+	originalArtifact := filepath.Join(e.EvidenceRoot, filepath.FromSlash(original.Artifact.RelativePath))
+	approvalSHA, err := contracts.Digest(*original.Delivery.Call.Decision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	approval := filepath.Join(filepath.Dir(filepath.Dir(originalArtifact)), "review-"+approvalSHA, "evidence.json")
+	for _, missing := range []struct{ name, path string }{
+		{"original bundle", filepath.Join(root, filepath.FromSlash(input.Bundle.RelativePath))},
+		{"original approval", approval},
+		{"original handoff evidence", originalArtifact},
+		{"owner correction", decisions[0]},
+	} {
+		t.Run("pending summary with missing "+missing.name, func(t *testing.T) {
+			temporarilyAbsent(t, missing.path, func() {
+				blocked := readSummary()
+				if blocked.Decision != "hold" || blocked.RepairEvidence != "unconfirmed" ||
+					blocked.CandidateRevision != pendingSummary.CandidateRevision ||
+					blocked.UnifiedDiffSHA256 != pendingSummary.UnifiedDiffSHA256 {
+					t.Fatal("missing repair evidence should hold owner review and preserve the verified successor diff")
+				}
+			})
+		})
+	}
+	if recovered := readSummary(); recovered != pendingSummary {
+		t.Fatal("restoring the repair evidence did not restore owner review readiness")
+	}
 	if err := review(pending, "forbidden-third-build", contracts.DeliveryRepair); err == nil {
 		t.Fatal("owner could authorize a third build")
 	}
@@ -197,6 +267,40 @@ func TestColdDraftRepairRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	revised := wait(successor.Run, "SUCCEEDED")
+	doneSummary := readSummary()
+	if doneSummary.Decision != "local_handoff_recorded" || doneSummary.CandidateRevision != pendingSummary.CandidateRevision ||
+		doneSummary.UnifiedDiff != pendingSummary.UnifiedDiff || doneSummary.UnifiedDiffSHA256 != pendingSummary.UnifiedDiffSHA256 {
+		t.Fatal("retained review replaced the exact repaired-candidate change")
+	}
+	for _, b := range []struct {
+		name   string
+		bundle contracts.Artifact
+	}{
+		{"original", input.Bundle}, {"successor", revised.Delivery.Receipt.Review.Bundle},
+	} {
+		t.Run("review summary pins "+b.name+" bundle", func(t *testing.T) {
+			bundlePath := filepath.Join(root, filepath.FromSlash(b.bundle.RelativePath))
+			manifest := filepath.Join(filepath.Dir(bundlePath), "manifest.json")
+			saved, err := os.ReadFile(manifest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			changed := strings.Replace(string(saved), b.bundle.SHA256, contracts.SHA256([]byte("changed local pin")), 1)
+			if changed == string(saved) {
+				t.Fatal("snapshot manifest did not contain the bundle digest")
+			}
+			putDeliveryFixtureFile(t, manifest, []byte(changed))
+			defer putDeliveryFixtureFile(t, manifest, saved)
+			out, err := invoke(ctx, work, installation.Factory, "operator", "review-summary", "--socket", socket,
+				"--manifest", target.Manifest, "--run-id", revised.Run.RunID, "--include-source")
+			if err == nil || !strings.Contains(string(out), `"code":"conflict"`) || strings.Contains(string(out), `"unified_diff"`) {
+				t.Fatalf("retained diff bypassed the independently approved pin: %v: %s", err, out)
+			}
+		})
+	}
+	if restored := readSummary(); restored != doneSummary {
+		t.Fatal("restoring the exact bundle pins changed the retained-handoff review summary")
+	}
 	redactedRaw := command(t, work, installation.Factory, "operator", "export", "--socket", socket,
 		"--manifest", target.Manifest, "--run-id", revised.Run.RunID)
 	redacted := decode[contracts.EvidenceExport](t, redactedRaw)
@@ -332,10 +436,6 @@ func TestColdDraftRepairRestore(t *testing.T) {
 			t.Fatalf("missing original bundle did not fence successor restore: %s", out)
 		}
 	})
-	decisions, err := filepath.Glob(filepath.Join(e.EvidenceRoot, "*", "draft-repair-*", "evidence.json"))
-	if err != nil || len(decisions) != 1 {
-		t.Fatalf("expected retained independent owner authority: %v", err)
-	}
 	temporarilyAbsent(t, decisions[0], func() {
 		reject(t, work, contracts.CodeEvidenceLost, installation.Factory, restore(revisedCheckpoint)...)
 	})

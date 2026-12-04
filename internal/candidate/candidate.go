@@ -62,9 +62,10 @@ func PrepareDraftRepair(ctx context.Context, path string, enrollment contracts.E
 		return Result{}, contracts.Reject(contracts.CodeConflict, "repair requires a separate scoped launch and an original candidate")
 	}
 	var prepared Result
-	_, _, err := readReviewedCandidate(ctx, path, enrollment, original, view, func(ctx context.Context, repo, format string) error {
+	_, _, err := readReviewedCandidate(ctx, path, enrollment, original, view, func(ctx context.Context, restored ReviewedCandidate) error {
 		var err error
-		prepared, err = prepareFrom(ctx, path, enrollment, launch, time.Now().UTC(), view.CandidateRevision, repository{repo, format})
+		prepared, err = prepareFrom(ctx, path, enrollment, launch, time.Now().UTC(), view.CandidateRevision,
+			repository{restored.ObjectDirectory, restored.ObjectFormat})
 		return err
 	})
 	return prepared, err
@@ -177,15 +178,24 @@ func readPrepared(root *os.Root, canonical, key string, wanted binding) (Result,
 		return Result{}, contracts.WithCause(contracts.CodeMissingLineage, "candidate reservation is not available", err)
 	}
 	defer dir.Close()
+	result, err := readPreparedAt(dir, canonical, key, wanted)
+	if err != nil {
+		return Result{}, err
+	}
+	if err := syncDirectory(dir); err != nil {
+		return Result{}, storageError("cannot confirm candidate preparation durability", err)
+	}
+	return result, nil
+}
+
+// readPreparedAt validates released preparation records without syncing them.
+func readPreparedAt(dir *os.Root, canonical, key string, wanted binding) (Result, error) {
 	ready, err := readPreparation(dir, wanted)
 	if err != nil {
 		return Result{}, err
 	}
 	if info, err := dir.Lstat("repo"); err != nil || !info.IsDir() {
 		return Result{}, storageError("prepared candidate checkout is unavailable", err)
-	}
-	if err := syncDirectory(dir); err != nil {
-		return Result{}, storageError("cannot confirm candidate preparation durability", err)
 	}
 	return resultAt(filepath.Join(canonical, key, "repo"), ready.Binding, ready.Binding.startingRevision(), ready.Tree), nil
 }

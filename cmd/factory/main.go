@@ -21,7 +21,12 @@ import (
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/operator"
 )
 
-const commandTimeout = 15 * time.Second
+const (
+	commandTimeout = 15 * time.Second
+	// A summary can use three serial socket calls, each bounded at 12 seconds,
+	// followed by local diff rendering.
+	reviewSummaryTimeout = 42 * time.Second
+)
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -36,9 +41,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	limit := commandTimeout
-	if len(args) > 1 && args[0] == "operator" && args[1] == operator.RepairDraft {
-		// The socket bounds GitHub and restored history checks separately.
-		limit = 37 * time.Second
+	if len(args) > 1 && args[0] == "operator" {
+		switch args[1] {
+		case operator.RepairDraft:
+			// The socket bounds GitHub and restored history checks separately.
+			limit = 37 * time.Second
+		case reviewSummaryOperation:
+			limit = reviewSummaryTimeout
+		}
 	}
 	if args[0] == "branch-create" {
 		// The push covers local bundle restoration, Git transfer and readback.

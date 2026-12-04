@@ -120,6 +120,71 @@ opens both project sockets with the installed CLI and tests access from a
 second OS account. It uses two synthetic tasks and exits without requesting
 model or tracker credentials.
 
+## Read the reviewer report
+
+Use the enrolled owner socket, task manifest and exact child run ID to get a
+ranked report for a candidate delivery. It identifies the repository scope,
+attempt, base and candidate, and shows failed or unconfirmed required checks
+before passing checks.
+
+```bash
+review_dir="$(mktemp -d)"
+factory operator review-summary --socket "$operator_socket" --manifest "$manifest" \
+  --run-id "$run_id" > "$review_dir/report.json"
+jq '{decision, attempt, stage, recorded_state, base_revision, candidate_revision, checks, diff}' "$review_dir/report.json"
+```
+
+The default report omits source text and private paths. To inspect the actual
+change, add `--include-source` and read `.unified_diff` in the private output.
+The report separates the recorded Git review and current Git source access
+from the owner decision.
+A Git check is pending while its snapshot is being verified and has not run
+if an earlier stage has blocked the attempt. When the manifest requires
+clarification, the report lists the reply result for that candidate and attempt.
+A recorded Git review can still show a pass after the owner window closes.
+Source access follows the current review window or verified retained handoff.
+If `.unified_diff_escaped` is true, the display spells Unicode format and
+default-ignorable marks, non-tab and non-newline controls, and Unicode line
+and paragraph separators as `\u{XXXX}`. It doubles literal backslashes.
+The display omits the scratch diff's Git blob IDs.
+Use the verified Git bundle for patch application. Candidate bytes and their
+evidence digests remain exact.
+While local handoff is running, the report shows the recorded owner approval
+without marking the handoff complete.
+An interrupted handoff keeps the exact decision evidence. An unknown or
+cancelling handoff reports `owner_approved_handoff_unconfirmed` without
+offering a retained diff or handoff evidence digest.
+The daemon checks the open review window and retained Git objects. The report
+offers owner review when the exact applied candidate and retained passing
+verifier receipt are available. A missing receipt keeps the historical pass
+and verified diff visible while the next decision remains on hold. When
+clarification is required, the report also checks the saved accepted replies.
+These checks describe the evidence available when the report was read. For a
+completed handoff it checks the recorded decision, evidence and bundle again.
+A missing bundle leaves the historical handoff recorded and makes the current
+diff unavailable. A pending draft repair can show a verified successor diff
+while the original handoff or owner correction is unavailable. The report holds
+the owner review invitation until it can verify both. A rejected verification
+gets a failed result when the factory can prove the check ran on the exact
+recorded commit, even if the checkout moved. A verified pre-dispatch fence
+shows that the check did not run. The report confirms a verifier stop when
+the retained receipt proves launch and stop. Missing proof is reported as
+unconfirmed.
+A recorded build rejection appears with its evidence digest even when the
+attempt never produced a candidate.
+Per-test results are available only from runners that recorded them.
+
+For a factory-generated draft, the PR body links the exact Git comparison and
+names the required check in the pull request's **Checks** tab. GitHub Actions
+can attach that check to the generated merge commit. The factory repository's
+Go workflow also summarizes the integration commands in GitHub Actions.
+It lists failures, missing results and explicit skips before passing counts,
+identifies the candidate and tested checkout, and links the job log for test
+output and skip reasons. The summary flags retained output that reaches its
+size limit or cannot be saved. Each invocation uses a fresh private evidence
+directory. The test command keeps its own exit status.
+The report and links do not grant approval.
+
 ## Review a delivery candidate
 
 Start the enrolled delivery poller with its reviewed `--delivery-config`, `--operator-socket` and `--operator-receipt`. Once the independent verifier passes, inspect the changed file while the delivery awaits clarification or an owner decision. Pin the evidence digest from that child's status. Keep the output in a private directory.
@@ -133,8 +198,10 @@ factory operator review-source --socket "$operator_socket" --manifest "$manifest
   --run-id "$run_id" --evidence-sha256 "$evidence" > "$review_dir/source.json"
 jq -j '.before' "$review_dir/source.json" > "$review_dir/before"
 jq -j '.after'  "$review_dir/source.json" > "$review_dir/after"
-diff -u "$review_dir/before" "$review_dir/after"
 ```
+
+The extracted files preserve the raw bytes for independent verification. Use
+`review-summary --include-source` to display the change for a reviewer.
 
 The daemon restores the retained Git bundle into a fresh object database and reads the file from the base and candidate commits. Before returning either file, it checks that the same evidence is still pending and the review window is open. The result includes both file contents, their hashes, and the original review input identifying the candidate, verification and bundle. Give an independent reviewer the private result and retain control of the owner socket. A stale digest, a closed review window or a damaged bundle returns an error. You can also [inspect the Git objects independently](delivery-fixture.md#inspect-the-candidate-and-decide).
 
