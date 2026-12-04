@@ -14,10 +14,11 @@ import (
 // DraftIntent is the operator-approved binding recorded before dispatch. The
 // target has no draft IDs because GitHub can only assign them afterward.
 type DraftIntent struct {
-	SchemaVersion int    `json:"schema_version"`
-	Target        Target `json:"target"`
-	AppBotID      uint64 `json:"app_bot_id,string"`
-	Marker        string `json:"marker"`
+	SchemaVersion   int    `json:"schema_version"`
+	Target          Target `json:"target"`
+	AppBotID        uint64 `json:"app_bot_id,string"`
+	Marker          string `json:"marker"`
+	RepairParentSHA string `json:"repair_parent_sha,omitempty"`
 }
 
 // DraftIDs identifies a pull request observed independently of its intent.

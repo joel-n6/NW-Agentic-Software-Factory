@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/control"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/fixture"
 )
 
@@ -44,7 +45,7 @@ func TestDraftReconcileRejectsChangedIntentBeforeRead(t *testing.T) {
 		rejected.Message != "input differs from the reviewed SHA-256 digest" {
 		t.Fatalf("wrong refusal: %s (%v)", &stderr, err)
 	}
-	approval, err := json.Marshal(draftApproval{SchemaVersion: contracts.Version, Effect: "push", IntentSHA256: contracts.SHA256(reviewed)})
+	approval, err := json.Marshal(control.PublicationApproval{SchemaVersion: contracts.Version, Effect: "push", IntentSHA256: contracts.SHA256(reviewed)})
 	if err != nil {
 		t.Fatal(err)
 	}

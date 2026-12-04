@@ -195,6 +195,12 @@ func putDeliveryFixtureFile(t *testing.T, path string, raw []byte) {
 
 func prepareRestoreDelivery(t *testing.T, work, binary, port string, clarify bool) fixture.Target {
 	t.Helper()
+	return prepareRestoreDeliveryWith(t, work, binary, port, clarify, nil)
+}
+
+func prepareRestoreDeliveryWith(t *testing.T, work, binary, port string, clarify bool,
+	bind func(*contracts.Enrollment, *contracts.Manifest)) fixture.Target {
+	t.Helper()
 	pair := decode[fixture.Pair](t, command(t, work, binary, "fixture", "--dir", filepath.Join(work, "sources"),
 		"--object-format", "sha256", "--port", port))
 	target := pair.Repositories[0]
@@ -209,6 +215,9 @@ func prepareRestoreDelivery(t *testing.T, work, binary, port string, clarify boo
 	enrollment.TaskQueue = contracts.ExpectedDeliveryTaskQueue(enrollment.EvidenceRoot, enrollment.Scope, *enrollment.Delivery)
 	manifest := read[contracts.Manifest](t, target.Manifest)
 	manifest.DeliverCandidate, manifest.RequireClarification, manifest.DelaySeconds, manifest.BaseRevision = true, clarify, 0, enrollment.BaseRevision
+	if bind != nil {
+		bind(&enrollment, &manifest)
+	}
 	write(t, target.Enrollment, enrollment)
 	write(t, target.Manifest, manifest)
 	root := filepath.Join(work, "candidates")

@@ -80,7 +80,7 @@ func checkBranchPush(ctx context.Context, e contracts.Enrollment, t Target, app 
 		return err
 	}
 	if workflow {
-		if err := checkStagedWorkflow(ctx, &requests, root, t, t.BaseSHA, make(map[string]bool, 1)); err != nil {
+		if err := checkStagedWorkflow(ctx, &requests, root, t.BaseSHA, "", make(map[string]bool, 1)); err != nil {
 			return err
 		}
 	}

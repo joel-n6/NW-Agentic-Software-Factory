@@ -33,6 +33,9 @@ func (c *Controller) OperatorReviewSource(ctx context.Context, receipt contracts
 	out := contracts.OperatorReviewSource{SchemaVersion: contracts.Version, Scope: a.Scope, Run: a.Run,
 		RequestSHA256: a.RequestDigest, EvidenceSHA256: evidenceSHA256, Review: view,
 		Before: before, After: after, BeforeSHA256: preimage}
+	if a.DraftRepair != nil {
+		out.OriginalRun = &a.DraftRepair.OriginalRun
+	}
 	if view.File != file || !out.CheckFor(m, runID, evidenceSHA256) {
 		return empty, contracts.Reject(contracts.CodeConflict, "restored source differs from the enrolled task or accepted review input")
 	}
