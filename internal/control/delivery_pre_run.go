@@ -173,7 +173,7 @@ func InspectDeliveryPreRun(ctx context.Context, e contracts.Enrollment, cfg Clam
 	out.Attempt, out.Stage = call.Attempt, call.Stage
 	if call.Stage != contracts.DeliveryBuild || progress.CancellationRequested ||
 		(status.State != contracts.DeliveryWaitingPlan && status.State != "RUNNING") || status.State != progress.State ||
-		!now.Before(e.ExpiresAt) || !now.Before(call.Deadline) {
+		!preRunWindowOpen(now, e.ExpiresAt, call) {
 		return out, nil
 	}
 	out.LaunchDeadline = &call.Deadline
@@ -221,7 +221,7 @@ func InspectDeliveryPreRun(ctx context.Context, e contracts.Enrollment, cfg Clam
 		out.NextDecision = "inspect_dispatch_state_before_any_new_approval"
 	}
 	if budget != nil {
-		if err := validatePreRunSpendScope(*budget, cfg, ref, model, call.Deadline); err != nil {
+		if err := validatePreRunSpendScope(*budget, cfg, ref, model, call); err != nil {
 			return DeliveryPreRun{}, err
 		}
 		if request != nil {
@@ -267,7 +267,7 @@ func InspectDeliveryPreRun(ctx context.Context, e contracts.Enrollment, cfg Clam
 	// The observations above are bounded reads. Launch and quote deadlines
 	// still apply, and dispatch independently verifies the current authority.
 	now = time.Now().UTC()
-	if !out.launchWindowCurrent(now, e.ExpiresAt, call.Deadline) {
+	if !out.launchWindowCurrent(now, e.ExpiresAt, call) {
 		return out, nil
 	}
 	if planUnreadable {
@@ -282,7 +282,8 @@ func InspectDeliveryPreRun(ctx context.Context, e contracts.Enrollment, cfg Clam
 		out.Builder.Source = "prepared_request"
 	} else if planExists {
 		out.Builder.StoredGrant = "current_for_request"
-		if !plan.hasCurrentGrant(now) || (prepared != nil && plan.Grant.Binding != prepared.Facts.Binding) {
+		if !plan.hasCurrentGrant(now, cfg.Native.Runner().ExpectedNativeRecipeSHA256()) ||
+			(prepared != nil && plan.Grant.Binding != prepared.Facts.Binding) {
 			out.Builder.StoredGrant = "not_current_for_request"
 			out.NextDecision = "review_stored_launch_grant"
 		}
@@ -315,8 +316,12 @@ func matchesPreparedRequest(prepared *contracts.LaunchRequest, plan contracts.La
 	return want == got
 }
 
-func (out *DeliveryPreRun) launchWindowCurrent(now, enrollmentExpires, deadline time.Time) bool {
-	if now.Before(enrollmentExpires) && now.Before(deadline) {
+func preRunWindowOpen(now, enrollmentExpires time.Time, call contracts.DeliveryCall) bool {
+	return !now.Before(call.IssuedAt) && now.Before(enrollmentExpires) && now.Before(call.Deadline)
+}
+
+func (out *DeliveryPreRun) launchWindowCurrent(now, enrollmentExpires time.Time, call contracts.DeliveryCall) bool {
+	if preRunWindowOpen(now, enrollmentExpires, call) {
 		return true
 	}
 	out.LaunchDeadline = nil
@@ -357,7 +362,7 @@ func validatePreRunPreparation(native clampNative, call contracts.DeliveryCall, 
 		return request, err
 	}
 	facts := prepared.Facts
-	if !facts.Valid() || !matchesPreRunBinding(request, facts.Binding, facts.Effect) ||
+	if !facts.Valid() || !matchesPreRunBinding(request, facts.Binding, facts.Effect, native.config.Runner().ExpectedNativeRecipeSHA256()) ||
 		facts.ObservedAt.Before(request.IssuedAt) || !facts.Deadline.Equal(request.Deadline) ||
 		facts.OutputLimit != request.OutputLimit {
 		return request, contracts.Reject(contracts.CodeConflict, "saved grant facts differ from the prepared launch request")
@@ -369,6 +374,9 @@ func (n clampNative) readPreRunPlan(call contracts.DeliveryCall, ref contracts.L
 	var plan ClampNativePlan
 	root, err := profiles.OpenOutputRoot(n.plans)
 	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return plan, errPrivateDeliveryRead
+		}
 		var pathError *fs.PathError
 		if errors.As(err, &pathError) {
 			return plan, privateDeliveryReadError(err)
@@ -390,10 +398,13 @@ func (n clampNative) validatePreRunPlan(call contracts.DeliveryCall, ref contrac
 	if !lima.PreparedModelMatches(plan.Request.Prepared.ConfigSHA256, plan.Request.NativeModel()) {
 		return contracts.Reject(contracts.CodeConflict, "saved profile configuration differs from the enrolled model")
 	}
+	if !lima.SupportsPreparedSubject(plan.Request.Prepared.SubjectRevision) {
+		return contracts.Reject(contracts.CodeConflict, "saved profile subject is outside the reviewed fixture")
+	}
 	return nil
 }
 
-func matchesPreRunBinding(request contracts.LaunchRequest, binding policy.Binding, effect policy.Effect) bool {
+func matchesPreRunBinding(request contracts.LaunchRequest, binding policy.Binding, effect policy.Effect, recipeSHA string) bool {
 	if request.Prepared == nil {
 		return false
 	}
@@ -404,21 +415,31 @@ func matchesPreRunBinding(request contracts.LaunchRequest, binding policy.Bindin
 	invocation, err := request.Invocation()
 	return err == nil && binding.Launch == request.Ref && binding.Role == "builder" && binding.CandidateCheckSHA256 == "" &&
 		binding.RequestSHA256 == invocation.RequestDigest && binding.HarnessSHA256 == contracts.CodexSmokeSHA256 &&
-		binding.RunnerID == request.RunnerID && binding.BootID == request.BootID &&
+		binding.RecipeSHA256 == recipeSHA && binding.RunnerID == request.RunnerID && binding.BootID == request.BootID &&
 		binding.BaseRevision == request.Prepared.SubjectRevision && binding.ManifestSHA256 == request.Prepared.ManifestSHA256 && effect == wantEffect
 }
 
-func (p ClampNativePlan) hasCurrentGrant(now time.Time) bool {
-	return p.Grant.Valid() && matchesPreRunBinding(p.Request, p.Grant.Binding, p.Grant.Effect) &&
+func (p ClampNativePlan) hasCurrentGrant(now time.Time, recipeSHA string) bool {
+	return p.Grant.Valid() && matchesPreRunBinding(p.Request, p.Grant.Binding, p.Grant.Effect, recipeSHA) &&
 		!now.Before(p.Grant.NotBefore) && now.Before(p.Grant.ExpiresAt) &&
 		!p.Grant.ExpiresAt.Before(p.Request.Deadline) && p.Grant.MaxOutputBytes >= p.Request.OutputLimit
 }
 
-func validatePreRunSpendScope(budget spend.PendingEnrollment, cfg ClampDeliveryConfig, ref contracts.LaunchRef, model string, deadline time.Time) error {
+func validatePreRunSpendScope(budget spend.PendingEnrollment, cfg ClampDeliveryConfig, ref contracts.LaunchRef, model string, call contracts.DeliveryCall) error {
 	terms := budget.Terms
-	if terms.Launch != ref || terms.Model != model || terms.ExpiresAt.After(deadline) ||
+	if terms.Launch != ref || terms.Model != model || terms.ExpiresAt.After(call.Deadline) ||
 		budget.Worker.JournalSHA256 != cfg.NativeTarget.JournalID || budget.Worker.StateRoot != cfg.Native.StateRoot {
 		return contracts.Reject(contracts.CodeConflict, "spend quote differs from the admitted builder or journal")
+	}
+	projection := budget.PublicTask
+	if budget.FundedPublicTask != nil {
+		projection = &budget.FundedPublicTask.Projection
+	}
+	missingTaskProjection := budget.Quote != nil && projection == nil && call.TaskSHA256 != ""
+	if missingTaskProjection ||
+		(projection != nil && (projection.Binding.TaskSHA256 != call.TaskSHA256 ||
+			projection.Binding.FundedPublicTask != cfg.Native.FundedPublicTaskGateway)) {
+		return contracts.Reject(contracts.CodeConflict, "spend quote differs from the admitted task or funded route")
 	}
 	return nil
 }
