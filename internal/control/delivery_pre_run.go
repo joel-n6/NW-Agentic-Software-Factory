@@ -54,6 +54,7 @@ type PreRunSpend struct {
 	OneCallCeiling *int64     `json:"one_call_ceiling_micro_usd,omitempty"`
 	QuoteSHA256    string     `json:"quote_sha256,omitempty"`
 	QuoteExpiresAt *time.Time `json:"quote_expires_at,omitempty"`
+	TermsExpiresAt *time.Time `json:"terms_expires_at,omitempty"`
 	Balance        string     `json:"available_balance"`
 	Authorization  string     `json:"dispatch_authorization"`
 }
@@ -476,7 +477,8 @@ func preRunSpend(out PreRunSpend, budget spend.PendingEnrollment, now time.Time)
 		return out
 	}
 	terms := budget.Terms
-	out.State, out.QuoteSHA256, out.QuoteExpiresAt = "reviewed_one_call_quote", terms.PricingBasisSHA256, &terms.ExpiresAt
+	out.State, out.QuoteSHA256 = "reviewed_one_call_quote", terms.PricingBasisSHA256
+	out.QuoteExpiresAt, out.TermsExpiresAt = &budget.Quote.ExpiresAt, &terms.ExpiresAt
 	if now.Before(terms.NotBefore) || !now.Before(terms.ExpiresAt) {
 		out.State = "quote_outside_window"
 		return out
