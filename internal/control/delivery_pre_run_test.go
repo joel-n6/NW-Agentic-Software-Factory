@@ -20,6 +20,8 @@ import (
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/worker"
 )
 
+const testSolPreparedConfigSHA256 = "bb8a557585b2141402fcbd51b00b27644c2ed38c2224e19aa3141fbd69a86435"
+
 func TestDeliveryPreRunDoesNotGrantLaunchOrPublication(t *testing.T) {
 	source, m, root := clampTestTask(t)
 	source.Delivery = nil
@@ -150,6 +152,21 @@ func TestDeliveryPreRunDoesNotGrantLaunchOrPublication(t *testing.T) {
 		if err != nil || got.NextDecision != "review_exact_launch_plan" {
 			t.Fatalf("could not inspect an active public-file builder: %+v %v", got, err)
 		}
+		moved := public.PlansRoot + ".moved"
+		if err := os.Rename(public.PlansRoot, moved); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(moved, public.PlansRoot); err != nil {
+			t.Fatal(err)
+		}
+		_, err = InspectDeliveryPreRun(t.Context(), bound, public, m, &waiting, nil, nil)
+		expectCode(t, err, contracts.CodeInvalid)
+		if err := os.Remove(public.PlansRoot); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(moved, public.PlansRoot); err != nil {
+			t.Fatal(err)
+		}
 		ref := deliveryLaunch(active, "builder")
 		inScope := spend.PendingEnrollment{Terms: spend.Grant{Launch: ref, Model: contracts.CodexSmokeModel, ExpiresAt: active.Deadline},
 			Worker: worker.DispatchBinding{StateRoot: public.Native.StateRoot, JournalSHA256: public.NativeTarget.JournalID}}
@@ -193,7 +210,7 @@ func TestDeliveryPreRunDoesNotGrantLaunchOrPublication(t *testing.T) {
 			RunnerID: public.NativeTarget.RunnerID, BootID: public.NativeTarget.BootID,
 			ProfileSHA256: public.Native.NativeProfileSHA256, PolicySHA256: policy.Digest(), OutputLimit: publicTaskOutputLimit,
 			IssuedAt: active.IssuedAt, Deadline: active.Deadline,
-			Prepared:   &contracts.PreparedProfile{ManifestSHA256: pin, SubjectRevision: bound.BaseRevision, ConfigSHA256: pin},
+			Prepared:   &contracts.PreparedProfile{ManifestSHA256: pin, SubjectRevision: bound.BaseRevision, ConfigSHA256: testSolPreparedConfigSHA256},
 			PublicTask: &contracts.PublicTaskInput{Task: *public.Task, Preimage: clampBase}}
 		plan := ClampNativePlan{SchemaVersion: contracts.Version, Call: active, Request: request,
 			Input: launchpolicy.PreparedInputs{Config: filepath.Join(root, "missing-profile.json"),
@@ -271,7 +288,7 @@ func TestDeliveryPreRunDoesNotGrantLaunchOrPublication(t *testing.T) {
 			saved := DeliveryPlanPreparation{Call: active, Request: request, Input: plan.Input, Facts: testPreRunFacts(t, request)}
 			different := plan
 			binding := *different.Request.Prepared
-			binding.ConfigSHA256 = contracts.SHA256([]byte("other setup"))
+			binding.ManifestSHA256 = contracts.SHA256([]byte("other setup"))
 			different.Request.Prepared = &binding
 			updated, err := json.Marshal(different)
 			if err != nil {
@@ -285,6 +302,16 @@ func TestDeliveryPreRunDoesNotGrantLaunchOrPublication(t *testing.T) {
 			}, func() (PreRunInputs, error) { return PreRunInputs{Preparation: &saved}, nil })
 			if err == nil || !strings.Contains(err.Error(), "differs from the latest stored plan") {
 				t.Fatalf("a later-readable conflicting plan was not reported: %v", err)
+			}
+			expectCode(t, err, contracts.CodeConflict)
+			if err := os.Chmod(planPath, 0); err != nil {
+				t.Fatal(err)
+			}
+			_, err = InspectDeliveryPreRun(t.Context(), bound, public, m, &waiting, func(context.Context) (contracts.Admission, error) {
+				return waiting, os.Chmod(planPath, 0o600)
+			}, nil)
+			if err == nil || !strings.Contains(err.Error(), "became readable") {
+				t.Fatalf("plan becoming readable did not demand a fresh preview: %v", err)
 			}
 			expectCode(t, err, contracts.CodeConflict)
 		}
@@ -431,7 +458,7 @@ func TestPreRunPreparationRequiresExactPublicLaunchWithoutGrant(t *testing.T) {
 		SchemaVersion: contracts.Version, Ref: ref, Kind: contracts.KindPublicTaskCodex,
 		IssuedAt: call.IssuedAt, Deadline: call.Deadline, RunnerID: native.target.RunnerID, BootID: native.target.BootID,
 		OutputLimit: publicTaskOutputLimit, ProfileSHA256: native.config.NativeProfileSHA256, PolicySHA256: policy.Digest(),
-		Prepared:   &contracts.PreparedProfile{ManifestSHA256: hash, SubjectRevision: hash, ConfigSHA256: hash},
+		Prepared:   &contracts.PreparedProfile{ManifestSHA256: hash, SubjectRevision: hash, ConfigSHA256: testSolPreparedConfigSHA256},
 		PublicTask: &contracts.PublicTaskInput{Task: task, Preimage: source},
 	}}
 	prepared.Facts = testPreRunFacts(t, prepared.Request)
@@ -452,6 +479,13 @@ func TestPreRunPreparationRequiresExactPublicLaunchWithoutGrant(t *testing.T) {
 		"missing facts context":     func(v *DeliveryPlanPreparation) { v.Facts.Binding.ContextSHA256 = "" },
 		"missing facts harness":     func(v *DeliveryPlanPreparation) { v.Facts.Binding.HarnessSHA256 = "" },
 		"missing facts recipe":      func(v *DeliveryPlanPreparation) { v.Facts.Binding.RecipeSHA256 = "" },
+		"wrong pinned harness":      func(v *DeliveryPlanPreparation) { v.Facts.Binding.HarnessSHA256 = hash },
+		"config for Luna": func(v *DeliveryPlanPreparation) {
+			binding := *v.Request.Prepared
+			binding.ConfigSHA256 = "7313133b932235e2579bfac625b56cac015d099c9435b5462dfc57ac3a068093"
+			v.Request.Prepared = &binding
+			v.Facts = testPreRunFacts(t, v.Request)
+		},
 		"changed preimage": func(v *DeliveryPlanPreparation) {
 			input := *v.Request.PublicTask
 			input.Preimage = "print(18)\n"
@@ -483,7 +517,7 @@ func testPreRunFacts(t *testing.T, req contracts.LaunchRequest) policy.Facts {
 		Effect: policy.SyntheticGatewayEffect(),
 		Binding: policy.Binding{Launch: req.Ref, Role: "builder", RequestSHA256: invocation.RequestDigest,
 			RunnerID: req.RunnerID, BootID: req.BootID, BaseRevision: req.Prepared.SubjectRevision,
-			ManifestSHA256: req.Prepared.ManifestSHA256, ContextSHA256: pin, HarnessSHA256: pin, RecipeSHA256: pin}}
+			ManifestSHA256: req.Prepared.ManifestSHA256, ContextSHA256: pin, HarnessSHA256: contracts.CodexSmokeSHA256, RecipeSHA256: pin}}
 }
 
 func TestDeliveryPreRunSpendCeilingIsBoundToTheRequest(t *testing.T) {

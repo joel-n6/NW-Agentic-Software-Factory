@@ -152,13 +152,8 @@ func (n clampNative) readPlan(ctx context.Context, call contracts.DeliveryCall, 
 		ctx, cancel = context.WithDeadline(ctx, call.Deadline)
 		defer cancel()
 	}
-	key, _ := contracts.Digest(ref)
-	filename := key + ".json"
+	filename, limit := privatePlanLocation(call, ref)
 	var plan ClampNativePlan
-	limit := jsoninput.MaxBytes
-	if call.DraftRepair != nil {
-		limit = jsoninput.MaxDraftRepairBytes
-	}
 	for {
 		err := readPrivatePlan(n.plans, filename, &plan, limit)
 		if err == nil {
@@ -229,8 +224,21 @@ func (n clampNative) validatePlan(call contracts.DeliveryCall, ref contracts.Lau
 	return nil
 }
 
+func privatePlanLocation(call contracts.DeliveryCall, ref contracts.LaunchRef) (string, int) {
+	key, _ := contracts.Digest(ref)
+	limit := jsoninput.MaxBytes
+	if call.DraftRepair != nil {
+		limit = jsoninput.MaxDraftRepairBytes
+	}
+	return key + ".json", limit
+}
+
 func readPrivatePlan(root, name string, out any, limit int) error {
-	data, err := readPrivateDeliveryData(filepath.Join(root, name), limit)
+	return readPrivatePlanAt(filepath.Join(root, name), out, limit, nil)
+}
+
+func readPrivatePlanAt(path string, out any, limit int, root *os.Root) error {
+	data, err := readPrivateDeliveryData(path, limit, root)
 	if err != nil {
 		return err
 	}
@@ -255,15 +263,19 @@ func sameDraftRepair(a, b *contracts.DraftRepair) bool {
 	return *a == *b
 }
 
-func readPrivateDeliveryData(path string, limit int) ([]byte, error) {
-	info, err := os.Lstat(path)
+func readPrivateDeliveryData(path string, limit int, root *os.Root) ([]byte, error) {
+	lstat, open := os.Lstat, os.OpenFile
+	if root != nil {
+		lstat, open = root.Lstat, root.OpenFile
+	}
+	info, err := lstat(path)
 	if err != nil {
 		return nil, privateDeliveryReadError(err)
 	}
 	if !privateDeliveryFile(info) {
 		return nil, contracts.Reject(contracts.CodeInvalid, "delivery input requires a private regular owner file")
 	}
-	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	file, err := open(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, privateDeliveryReadError(err)
 	}
