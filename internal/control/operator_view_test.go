@@ -118,10 +118,10 @@ func TestOperatorWorkLabelsHandoffAsRecordedAfterArtifactLoss(t *testing.T) {
 func TestOperatorWorkShowsPlanWaitBeforeDispatch(t *testing.T) {
 	now := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
 	wait := &contracts.DeliveryProgress{State: contracts.DeliveryWaitingPlan,
-		Call: contracts.DeliveryCall{Stage: contracts.DeliveryBuild, Deadline: now.Add(time.Minute)}}
+		Call: contracts.DeliveryCall{Stage: contracts.DeliveryBuild, Candidate: "previous-draft", Deadline: now.Add(time.Minute)}}
 	a := contracts.Admission{State: wait.State, Delivery: wait}
 	view := operatorWork(contracts.Manifest{}, a, now, false)
-	if view.State != "waiting-for-input" || view.Deadline == nil || !view.Deadline.Equal(wait.Call.Deadline) ||
+	if view.State != "waiting-for-input" || view.CandidateRevision != "" || view.Deadline == nil || !view.Deadline.Equal(wait.Call.Deadline) ||
 		!slices.Equal(view.PermittedNextActions, []string{"prepare-attempt", "cancel"}) {
 		t.Fatalf("plan wait did not expose correct authority: %+v", view)
 	}

@@ -64,6 +64,7 @@ func Admission(ctx workflow.Context, in EnrollmentInput) error {
 		return rejected(err)
 	}
 	records := make(map[string]*contracts.Admission)
+	repairs := make(map[contracts.RunRef]*contracts.Admission)
 	manifests := make(map[string]contracts.Manifest)
 	inFlight := 0
 	lookup := func(m contracts.Manifest) (contracts.Admission, error) {
@@ -106,7 +107,11 @@ func Admission(ctx workflow.Context, in EnrollmentInput) error {
 				page.NextAfter = page.Items[len(page.Items)-1].Admission.SubmissionID
 				break
 			}
-			page.Items = append(page.Items, AdmissionListItem{Manifest: manifests[id], Admission: *records[id]})
+			current := records[id]
+			if repair := repairs[current.Run]; repair != nil {
+				current = repair
+			}
+			page.Items = append(page.Items, AdmissionListItem{Manifest: manifests[id], Admission: *current})
 		}
 		return page, nil
 	}); err != nil {
@@ -182,13 +187,7 @@ func Admission(ctx workflow.Context, in EnrollmentInput) error {
 		workflow.Go(ctx, func(ctx workflow.Context) {
 			defer func() { inFlight-- }()
 			if m.DeliverCandidate {
-				var result contracts.DeliveryResult
-				if err := future.Get(ctx, &result); err != nil || result.Progress.Validate(input, r.Run) != nil ||
-					(result.Evidence != nil) != (result.Progress.State == "SUCCEEDED") {
-					r.State, r.Reason = "UNKNOWN", "delivery ended without accepted stage proof"
-					return
-				}
-				r.Delivery, r.Artifact, r.State = &result.Progress, result.Evidence, result.Progress.State
+				recordDeliveryResult(ctx, future, input, r)
 				return
 			}
 			if m.ExecuteWorker {
@@ -214,6 +213,9 @@ func Admission(ctx workflow.Context, in EnrollmentInput) error {
 		return *r, nil
 	}, workflow.UpdateHandlerOptions{Validator: validate})
 	if err != nil {
+		return err
+	}
+	if err := registerDraftRepair(ctx, in, lookup, repairs, &inFlight); err != nil {
 		return err
 	}
 	if err := workflow.Sleep(ctx, e.ExpiresAt.Sub(workflow.Now(ctx))); err != nil {

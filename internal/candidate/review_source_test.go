@@ -97,6 +97,70 @@ func TestInspectReviewSourceUsesRetainedBundle(t *testing.T) {
 				t.Fatal(err)
 			}
 			snapshot, view := makeView(ref, change.CandidateRevision, text)
+			func() {
+				// The builder reads from the sealed draft even when its checkout no longer exists.
+				retired := p.Worktree + "-during-repair"
+				if err := os.Rename(p.Worktree, retired); err != nil {
+					t.Fatal(err)
+				}
+				defer func() {
+					if err := os.Rename(retired, p.Worktree); err != nil {
+						t.Error(err)
+					}
+				}()
+				successor := ref
+				successor.Run.RunID = "two"
+				successor.StepID, successor.AttemptID = "builder-repair", "two"
+				start, err := PrepareDraftRepair(ctx, root, enrollment, successor, ref, view)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if start.Candidate != view.CandidateRevision || start.Binding.BaseRevision != enrollment.BaseRevision ||
+					start.Binding.ParentRevision != view.CandidateRevision ||
+					run(start.Worktree, "rev-parse", "HEAD") != view.CandidateRevision {
+					t.Fatalf("wrong prepared repair source: %+v", start)
+				}
+				if _, err := Prepare(ctx, root, enrollment, successor); err == nil {
+					t.Fatal("ordinary preparation accepted the repair checkout")
+				}
+				if err := VerifyProposalPreimage(ctx, start, file, view.BlobSHA256); err != nil {
+					t.Fatal(err)
+				}
+				repairScope := ProposalScope{SchemaVersion: contracts.Version, Launch: successor, EnrollmentSHA256: start.Binding.EnrollmentSHA256,
+					WorkspaceSHA256: start.WorkspaceSHA256, BaseRevision: enrollment.BaseRevision, ParentRevision: view.CandidateRevision,
+					BaseTree: start.Tree, File: file, PreimageSHA256: view.BlobSHA256}
+				fixed := []byte("Corrected reviewed candidate.\n")
+				artifact := ProposalArtifact{Launch: successor, Text: fixed, SHA256: contracts.SHA256(fixed), Source: WorkerProposal}
+				wrongScope := repairScope
+				wrongScope.ParentRevision = ""
+				if _, err := ApplyProposal(ctx, root, enrollment, successor, wrongScope, artifact); err == nil {
+					t.Fatal("repair accepted a proposal for the enrolled base as parent")
+				}
+				repaired, err := ApplyProposal(ctx, root, enrollment, successor, repairScope, artifact)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if run(start.Worktree, "rev-list", "--parents", "-n", "1", repaired.CandidateRevision) != repaired.CandidateRevision+" "+view.CandidateRevision {
+					t.Fatal("successor does not have the reviewed draft as its sole parent")
+				}
+				_, successorView := makeView(successor, repaired.CandidateRevision, fixed)
+				refuse(enrollment, successor, successorView, contracts.CodeConflict)
+				successorView.ParentRevision = view.CandidateRevision
+				before, after, err := InspectReviewSource(ctx, root, enrollment, successor, successorView)
+				if err != nil || before != string(base) || after != string(fixed) {
+					t.Fatalf("repaired source unavailable: %v", err)
+				}
+				another := successor
+				another.Run.RunID = "three"
+				if _, err := PrepareDraftRepair(ctx, root, enrollment, another, successor, successorView); err == nil {
+					t.Fatal("successor mistakenly offered a third build")
+				}
+				missing := view
+				missing.Bundle.SHA256 = successorView.Bundle.SHA256
+				if _, err := PrepareDraftRepair(ctx, root, enrollment, successor, ref, missing); err == nil {
+					t.Fatal("prepared repair accepted a different retained bundle")
+				}
+			}()
 			for _, reason := range []string{"extra-file", "indirect-parent", "executable", "oversized", "invalid-utf8"} {
 				newRef := ref
 				newRef.AttemptID = reason

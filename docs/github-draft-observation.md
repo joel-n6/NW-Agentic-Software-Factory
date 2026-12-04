@@ -7,6 +7,12 @@ The separately approved `draft-create` command opens a draft from that branch
 or from an operator-staged candidate on the disposable profile. The local Git bundle
 path continues to work without a GitHub installation.
 
+Anonymous GitHub REST reads share a rate limit by source IP. Branch creation,
+draft creation and repair feedback each have their own bounded read stage. The
+combined sequence can exhaust GitHub's 60-request hourly quota on one IP.
+Allow the quota to reset between stages as needed, and use a current approval
+for each write. [GitHub REST API rate limits](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api)
+
 Use the repository enrollment and a separate operator-reviewed target file.
 Pin the numeric repository, draft and App IDs from independently reviewed
 GitHub metadata. Pin the precise base ref and SHA, the head ref and SHA, and
@@ -117,8 +123,17 @@ separate `action_required` conclusion calls for inspecting the requested
 action. Use GitHub to confirm any actual pending approval. [Check statuses](https://docs.github.com/en/pull-requests/reference/status-checks) · [Deployment protection rules](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments)
 
 These observations leave the successful handoff and its evidence intact.
-The allowed next action is inspection only. Publication, rerunning checks,
-and requesting changes after a draft each need separate authority.
+The observer returns evidence for inspection. An owner who wants a correction
+can use the separate [draft repair command](operator.md#repair-a-published-draft).
+Rerunning checks and publishing a revised commit each need their own authority.
+
+For CI-driven repair, the controller matches a failure annotation to the
+selected check and file. The selected check must belong to that draft alone.
+An unselected check with one complete association to a different pull request
+does not compete for the draft, even when both pull requests share a commit.
+A final full annotation page needs corroboration from the selected run's
+reported annotation count. The controller rejects incomplete inventories.
+[GitHub check run annotations](https://docs.github.com/en/rest/checks/runs#list-check-run-annotations)
 
 ### Read the draft's review feedback
 
@@ -134,6 +149,8 @@ inventory unconfirmed.
 
 `exact` gives the GitHub review ID, reviewer account ID, state, submission
 time, and reviewed commit for each reported exact comment or disposition.
+Exact change requests also carry `body_sha256` when GitHub supplies the body.
+It identifies the reviewed prose version without including the text.
 The observer excludes pending reviews and GitHub Bot accounts. For each
 GitHub User account, the newest submitted approval, changes request, or
 dismissal replaces its earlier dispositions. A dismissal suppresses earlier
@@ -501,7 +518,12 @@ SHA-256 of its file bytes. The intent wraps the same `target` described above,
 with both draft IDs omitted. It supplies `schema_version: 1`, the App bot's
 numeric user ID as the decimal string `app_bot_id`, and a unique,
 precommitted 64-character lowercase
-hexadecimal `marker`. GitHub's numeric App bot user ID is distinct from an
+hexadecimal `marker`. For a verified post-draft successor, the independently
+approved branch and draft intents also carry `repair_parent_sha` from the
+successor’s review. The draft preflight verifies the exact chain from
+the enrolled base through the original published candidate to the successor
+and checks the fixture workflow at all three commits.
+GitHub's numeric App bot user ID is distinct from an
 App's ID or installation ID. The draft body must have the exact marker once on
 its own line in this form.
 

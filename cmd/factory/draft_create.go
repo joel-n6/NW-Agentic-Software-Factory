@@ -14,25 +14,6 @@ import (
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/jsoninput"
 )
 
-const draftApprovalMaxAge = 5 * time.Minute
-
-type draftApproval struct {
-	SchemaVersion            int                          `json:"schema_version"`
-	Effect                   string                       `json:"effect,omitempty"`
-	InstallationID           string                       `json:"installation_id"`
-	NamespaceID              string                       `json:"namespace_id"`
-	EnrollmentRun            contracts.RunRef             `json:"enrollment_run"`
-	Run                      contracts.RunRef             `json:"run"`
-	HandoffEvidenceSHA256    string                       `json:"handoff_evidence_sha256"`
-	IntentSHA256             string                       `json:"intent_sha256"`
-	AppInstallation          github.AppInstallationTarget `json:"app_installation"`
-	ApprovedAt               time.Time                    `json:"approved_at"`
-	ExpiresAt                time.Time                    `json:"expires_at"`
-	EffectiveActionsReviewed bool                         `json:"effective_actions_reviewed"`
-	NoPublisherBypass        bool                         `json:"no_publisher_bypass"`
-	ExclusiveRefCustody      bool                         `json:"exclusive_ref_custody"`
-}
-
 func createPublicationCommand(ctx context.Context, command string, args []string, help io.Writer, jwt io.Reader, installed *control.Installation) (any, error) {
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
@@ -59,7 +40,7 @@ func createPublicationCommand(ctx context.Context, command string, args []string
 		return nil, contracts.Reject(contracts.CodeInvalid, "publication requires the installed factory launcher")
 	}
 
-	var approval draftApproval
+	var approval control.PublicationApproval
 	if err := jsoninput.LoadPinned(*approvalPath, *approvalSHA, &approval); err != nil {
 		return nil, err
 	}
@@ -92,10 +73,10 @@ func createPublicationCommand(ctx context.Context, command string, args []string
 	if err := jsoninput.Load(*checkpointPath, &checkpoint); err != nil {
 		return nil, err
 	}
-	if err := approval.validate(installed.ID, enrollment, receipt, checkpoint, intent); err != nil {
+	if err := approval.Validate(installed.ID, enrollment, receipt, checkpoint, intent); err != nil {
 		return nil, err
 	}
-	if !approval.authorizes(command) {
+	if !approval.Authorizes(command) {
 		return nil, contracts.Reject(contracts.CodeConflict, "the reviewed approval does not authorize this publication operation")
 	}
 
@@ -125,7 +106,7 @@ type publicationAttempt struct {
 	installed     *control.Installation
 	enrollment    contracts.Enrollment
 	namespaceID   string
-	approval      draftApproval
+	approval      control.PublicationApproval
 	approvalSHA   string
 	intent        github.DraftIntent
 	jwt           io.Reader
@@ -154,7 +135,7 @@ func (p publicationAttempt) publish(ctx context.Context, objectDirectory, object
 		return github.DraftCreation{SchemaVersion: contracts.Version, State: "unconfirmed", Reason: "reservation_already_recorded",
 			DispatchStatus: "reserved", Reconciliation: &readback}, err
 	}
-	if !p.approval.current(time.Now()) {
+	if !p.approval.Current(time.Now()) {
 		return nil, contracts.Reject(contracts.CodeExpired, "publication approval is outside its dispatch window")
 	}
 	if !p.signerEnabled {
@@ -173,38 +154,4 @@ func (p publicationAttempt) publish(ctx context.Context, objectDirectory, object
 		return github.CreateBranch(ctx, p.enrollment, p.intent, p.approval.AppInstallation, objectDirectory, objectFormat, jwt, reserve)
 	}
 	return github.CreateDraft(ctx, p.enrollment, p.intent, p.approval.AppInstallation, jwt, reserve)
-}
-
-func (a draftApproval) authorizes(command string) bool {
-	// Approvals issued before branch publication existed authorize a draft only.
-	return command == "draft-create" && (a.Effect == "" || a.Effect == "draft") ||
-		command == "branch-create" && a.Effect == "push"
-}
-
-func (a draftApproval) validate(installationID string, e contracts.Enrollment, receipt contracts.EnrollmentReceipt,
-	handoff contracts.Admission, intent github.DraftIntent) error {
-	app := a.AppInstallation
-	if a.SchemaVersion != contracts.Version || !a.EffectiveActionsReviewed || !a.NoPublisherBypass || !a.ExclusiveRefCustody ||
-		!contracts.IsDigest(a.InstallationID) || !contracts.IsDigest(a.HandoffEvidenceSHA256) || !contracts.IsDigest(a.IntentSHA256) ||
-		a.NamespaceID == "" || app.SchemaVersion != contracts.Version || app.AppID == 0 || app.InstallationID == 0 || app.AccountID == 0 ||
-		a.ApprovedAt.IsZero() || a.ApprovedAt.Location() != time.UTC || a.ExpiresAt.Location() != time.UTC ||
-		!a.ExpiresAt.After(a.ApprovedAt) || a.ExpiresAt.Sub(a.ApprovedAt) > draftApprovalMaxAge {
-		return contracts.Reject(contracts.CodeInvalid, "draft requires a short owner approval confirming effective Actions policy, no bypass and custody of both refs")
-	}
-	if intent.Target.Deadline.After(a.ExpiresAt) || !intent.Target.Deadline.After(a.ApprovedAt) {
-		return contracts.Reject(contracts.CodeConflict, "draft target deadline differs from the approved dispatch window")
-	}
-	if err := github.ValidateHandoffTarget(e, handoff, intent.Target); err != nil {
-		return err
-	}
-	if a.InstallationID != installationID || a.InstallationID != receipt.InstallationID || a.NamespaceID != receipt.NamespaceID ||
-		a.EnrollmentRun != (contracts.RunRef{WorkflowID: receipt.WorkflowID, RunID: receipt.RunID}) ||
-		a.Run != handoff.Run || a.HandoffEvidenceSHA256 != handoff.Artifact.SHA256 {
-		return contracts.Reject(contracts.CodeConflict, "draft approval differs from the installed enrollment or verified handoff")
-	}
-	return nil
-}
-
-func (a draftApproval) current(now time.Time) bool {
-	return !now.Before(a.ApprovedAt) && now.Before(a.ExpiresAt)
 }
