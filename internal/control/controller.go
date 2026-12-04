@@ -515,6 +515,9 @@ func (c *Controller) Status(ctx context.Context, r contracts.EnrollmentReceipt, 
 	if result.Error != nil {
 		return contracts.Admission{}, result.Error
 	}
+	if result.Admission.DraftRepair != nil {
+		return contracts.Admission{}, contracts.Reject(contracts.CodeConflict, "submission status returned a different child")
+	}
 	return c.readAdmission(ctx, r, m, result.Admission)
 }
 
@@ -536,7 +539,7 @@ func (c *Controller) readAdmission(ctx context.Context, r contracts.EnrollmentRe
 			return a, err
 		}
 		actual, err := contracts.Digest(input)
-		expectedInput := contracts.FixtureInput{Enrollment: c.enrollment, Manifest: m, RequestDigest: digest, InstallationID: c.installationID()}
+		expectedInput := contracts.FixtureInput{Enrollment: c.enrollment, Manifest: m, RequestDigest: digest, InstallationID: c.installationID(), DraftRepair: a.DraftRepair}
 		if m.ExecuteWorker || m.DeliverCandidate {
 			expectedInput.Admission = &parent
 		}
@@ -560,8 +563,16 @@ func (c *Controller) readAdmission(ctx context.Context, r contracts.EnrollmentRe
 }
 
 func matchesAdmission(m contracts.Manifest, a contracts.Admission, digest string) bool {
+	id := m.WorkflowID()
+	if repair := a.DraftRepair; repair != nil {
+		if !m.DeliverCandidate || repair.OriginalRun.WorkflowID != id || repair.OriginalRun.RunID == "" ||
+			repair.OriginalRequestSHA256 != digest || repair.OriginalRun.RunID == a.Run.RunID {
+			return false
+		}
+		id = repair.WorkflowID()
+	}
 	return a.SchemaVersion == contracts.Version && a.Scope == m.Scope && a.EpochID == m.EpochID && a.TaskID == m.TaskID &&
-		a.SubmissionID == m.SubmissionID && a.RequestDigest == digest && a.Run.WorkflowID == m.WorkflowID()
+		a.SubmissionID == m.SubmissionID && a.RequestDigest == digest && a.Run.WorkflowID == id
 }
 
 func (c *Controller) readProcess(ctx context.Context, input contracts.FixtureInput, a *contracts.Admission) error {
@@ -606,16 +617,44 @@ func (c *Controller) VerifyOperatorReceipt(ctx context.Context, r contracts.Enro
 	return err
 }
 
-// OperatorStatus verifies that the readback is the requested first child run.
+// OperatorStatus follows the admitted manifest to the exact original or corrective child.
 func (c *Controller) OperatorStatus(ctx context.Context, r contracts.EnrollmentReceipt, m contracts.Manifest, runID string) (contracts.Admission, error) {
 	a, err := c.Status(ctx, r, m)
 	if err != nil {
 		return contracts.Admission{}, err
 	}
-	if runID == "" || a.Run.RunID != runID {
-		return contracts.Admission{}, contracts.Reject(contracts.CodeConflict, "operator targets a different child run")
+	if runID != "" && a.Run.RunID == runID {
+		return a, nil
 	}
-	return a, nil
+	if runID != "" && a.State == "SUCCEEDED" && a.Delivery != nil && a.Delivery.Call.Attempt == 1 {
+		repair, err := c.draftRepairStatus(ctx, r, m, a.Run)
+		if err == nil && repair.Run.RunID == runID {
+			return repair, nil
+		}
+		var coded *contracts.Error
+		if err != nil && (!errors.As(err, &coded) || coded.Code != contracts.CodeMissingLineage) {
+			return contracts.Admission{}, err
+		}
+	}
+	return contracts.Admission{}, contracts.Reject(contracts.CodeConflict, "operator targets a different child run")
+}
+
+func (c *Controller) draftRepairStatus(ctx context.Context, r contracts.EnrollmentReceipt, m contracts.Manifest, original contracts.RunRef) (contracts.Admission, error) {
+	value, err := c.client.QueryWorkflow(ctx, r.WorkflowID, r.RunID, workflows.DraftRepairStatusQuery, m, original)
+	if err != nil {
+		return contracts.Admission{}, lineageError(err)
+	}
+	var result workflows.StatusResult
+	if err := value.Get(&result); err != nil {
+		return contracts.Admission{}, contracts.WithCause(contracts.CodeUnknown, "invalid draft repair status", err)
+	}
+	if result.Error != nil {
+		return contracts.Admission{}, result.Error
+	}
+	if result.Admission.DraftRepair == nil || result.Admission.DraftRepair.OriginalRun != original {
+		return contracts.Admission{}, contracts.Reject(contracts.CodeConflict, "draft repair status differs from its original run")
+	}
+	return c.readAdmission(ctx, r, m, result.Admission)
 }
 
 // SignalOperatorProcess accepts only a nonempty pinned child run.
@@ -673,6 +712,11 @@ func (c *Controller) readEvidence(ctx context.Context, m contracts.Manifest, a c
 	doc, err := store.Read(ctx, a)
 	if err != nil {
 		return doc, err
+	}
+	if repair := a.DraftRepair; repair != nil {
+		if err := store.VerifyDraftRepair(ctx, a, *repair); err != nil {
+			return doc, err
+		}
 	}
 	documentProcess, processErr := contracts.Digest(doc.Process)
 	expectedProcess, _ := contracts.Digest(a.Process)

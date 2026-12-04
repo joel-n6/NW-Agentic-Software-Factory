@@ -17,6 +17,7 @@ import (
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/control"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/fixture"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/jsoninput"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/operator"
 )
 
 const commandTimeout = 15 * time.Second
@@ -34,6 +35,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	limit := commandTimeout
+	if len(args) > 1 && args[0] == "operator" && args[1] == operator.RepairDraft {
+		// The socket bounds GitHub and restored history checks separately.
+		limit = 37 * time.Second
+	}
 	if args[0] == "branch-create" {
 		// The push covers local bundle restoration, Git transfer and readback.
 		limit = 90 * time.Second

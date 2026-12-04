@@ -88,7 +88,7 @@ func run(ctx context.Context, args []string) error {
 			return errors.New("public task projection format must be proof, generation, or input-tokens")
 		}
 		var task contracts.PublicTaskInput
-		if err := jsoninput.Load(*input, &task); err != nil {
+		if err := jsoninput.LoadPublicTask(*input, &task); err != nil {
 			return err
 		}
 		if *format == "proof" {
