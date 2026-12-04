@@ -27,15 +27,21 @@ class DeliveryFixtureObjectFormatTest(unittest.TestCase):
         with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
             PARSE(["--object-format", "sha512"])
 
-    def test_optimized_python_refuses_delivery_before_setup(self):
+    def test_optimized_python_still_verifies_object_format(self):
+        run_restore_test = """
+import runpy
+import sys
+import unittest
+
+case = runpy.run_path(sys.argv[1])["DeliveryFixtureObjectFormatTest"]
+result = unittest.TextTestRunner().run(case("test_restore_both_formats_and_refuse_mismatched_enrollment"))
+raise SystemExit(not result.wasSuccessful())
+"""
         result = subprocess.run(
-            [sys.executable, "-I", "-O", str(ROOT / "scripts/check-supervised-gateway.py"),
-             "/unused-lima-home", "/unused-gateway", "--public-task-delivery", "--object-format", "sha1"],
+            [sys.executable, "-I", "-O", "-c", run_restore_test, str(Path(__file__).resolve())],
             capture_output=True, text=True, timeout=10,
         )
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("delivery fixture requires Python assertions", result.stderr)
-        self.assertEqual(result.stdout, "")
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_restore_both_formats_and_refuse_mismatched_enrollment(self):
         for object_format in ("sha1", "sha256"):
@@ -75,7 +81,18 @@ class DeliveryFixtureObjectFormatTest(unittest.TestCase):
         restored = fixture.inspect_bundle(review)
         self.assertEqual(git("-C", restored, "rev-parse", "--show-object-format").decode().strip(), object_format)
 
-        fixture.object_format = "sha256" if object_format == "sha1" else "sha1"
+        opposite_format = "sha256" if object_format == "sha1" else "sha1"
+        fixture.object_format = opposite_format
         with self.assertRaisesRegex(AssertionError, "enrolled repository object format"):
             fixture.inspect_bundle(review, directory="mismatched")
         self.assertFalse((work / "mismatched").exists())
+        fixture.object_format = object_format
+
+        def git_with_wrong_restore_format(*argv):
+            if argv == ("-C", work / "wrong-restore", "rev-parse", "--show-object-format"):
+                return opposite_format.encode()
+            return git(*argv)
+
+        fixture.git = git_with_wrong_restore_format
+        with self.assertRaisesRegex(AssertionError, "independent restore object format"):
+            fixture.inspect_bundle(review, directory="wrong-restore")

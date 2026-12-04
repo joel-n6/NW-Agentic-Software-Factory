@@ -317,11 +317,13 @@ class DeliveryFixture:
         source = self.work / "candidates" / artifact["relative_path"]
         assert digest(source.read_bytes()) == artifact["sha256"] and source.stat().st_size == artifact["size"]
         object_format = self.git("-C", self.target, "rev-parse", "--show-object-format").decode().strip()
-        assert object_format == self.object_format, "enrolled repository object format differs from the fixture"
+        if object_format != self.object_format:
+            raise AssertionError("enrolled repository object format differs from the fixture")
         restore = self.work / directory
         self.git("init", "--bare", "--template=", f"--object-format={object_format}", str(restore))
         restored_format = self.git("-C", restore, "rev-parse", "--show-object-format").decode().strip()
-        assert restored_format == object_format, "independent restore object format differs from the enrollment"
+        if restored_format != object_format:
+            raise AssertionError("independent restore object format differs from the enrollment")
         actual = self.git("-C", restore, "bundle", "unbundle", source).decode().strip()
         revision = review["candidate_revision"]
         assert actual == revision + " HEAD"
