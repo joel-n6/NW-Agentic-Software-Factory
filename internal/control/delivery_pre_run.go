@@ -11,6 +11,7 @@ import (
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/jsoninput"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/policy"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/profiles"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/spend"
 )
 
@@ -195,7 +196,7 @@ func InspectDeliveryPreRun(ctx context.Context, e contracts.Enrollment, cfg Clam
 	prepared, budget := options.Preparation, options.Spend
 	native := clampNative{config: cfg.Native, target: cfg.NativeTarget, plans: cfg.PlansRoot, task: cfg.Task}
 	ref := deliveryLaunch(call, "builder")
-	plan, err := native.readPlan(ctx, call, ref, false)
+	plan, err := native.readPreRunPlan(call, ref)
 	planExists, planUnreadable := err == nil, unreadablePlan(err)
 	if err != nil && !DeliveryInputUnavailable(err) {
 		return DeliveryPreRun{}, err
@@ -244,12 +245,15 @@ func InspectDeliveryPreRun(ctx context.Context, e contracts.Enrollment, cfg Clam
 		if !reflect.DeepEqual(*status, current) {
 			return DeliveryPreRun{}, contracts.Reject(contracts.CodeConflict, "owner status changed while reading pre-run evidence; refresh the preview")
 		}
-		latestPlan, err := native.readPlan(ctx, call, ref, false)
+		latestPlan, err := native.readPreRunPlan(call, ref)
 		if err != nil && !DeliveryInputUnavailable(err) {
 			return DeliveryPreRun{}, err
 		}
 		if err == nil && !matchesPreparedRequest(preparedRequest, latestPlan.Request) {
 			return DeliveryPreRun{}, contracts.Reject(contracts.CodeConflict, "saved preparation differs from the latest stored plan")
+		}
+		if planUnreadable && err == nil {
+			return DeliveryPreRun{}, contracts.Reject(contracts.CodeConflict, "stored plan became readable; refresh the preview")
 		}
 		if planUnreadable || unreadablePlan(err) {
 			planUnreadable, planExists = true, false
@@ -327,7 +331,7 @@ func LoadDeliveryPreparation(path string) (DeliveryPlanPreparation, error) {
 	// The CLI response includes indented diagnostics alongside the exact
 	// request, while the private dispatch plan has the original contract cap.
 	const limit = 4 * jsoninput.MaxBytes
-	data, err := readPrivateDeliveryData(path, limit)
+	data, err := readPrivateDeliveryData(path, limit, nil)
 	if err != nil {
 		return prepared, err
 	}
@@ -349,7 +353,7 @@ func validatePreRunPreparation(native clampNative, call contracts.DeliveryCall, 
 	}
 	draft := ClampNativePlan{SchemaVersion: contracts.Version, Call: prepared.Call, Request: request,
 		PromptSHA256: contracts.SHA256([]byte(request.PublicTask.Prompt())), BaseSHA256: base}
-	if err := native.validatePlan(call, ref, draft); err != nil {
+	if err := native.validatePreRunPlan(call, ref, draft); err != nil {
 		return request, err
 	}
 	facts := prepared.Facts
@@ -359,6 +363,34 @@ func validatePreRunPreparation(native clampNative, call contracts.DeliveryCall, 
 		return request, contracts.Reject(contracts.CodeConflict, "saved grant facts differ from the prepared launch request")
 	}
 	return request, nil
+}
+
+func (n clampNative) readPreRunPlan(call contracts.DeliveryCall, ref contracts.LaunchRef) (ClampNativePlan, error) {
+	var plan ClampNativePlan
+	root, err := profiles.OpenOutputRoot(n.plans)
+	if err != nil {
+		var pathError *fs.PathError
+		if errors.As(err, &pathError) {
+			return plan, privateDeliveryReadError(err)
+		}
+		return plan, err
+	}
+	defer root.Close()
+	path, limit := privatePlanLocation(call, ref)
+	if err := readPrivatePlanAt(path, &plan, limit, root); err != nil {
+		return plan, err
+	}
+	return plan, n.validatePreRunPlan(call, ref, plan)
+}
+
+func (n clampNative) validatePreRunPlan(call contracts.DeliveryCall, ref contracts.LaunchRef, plan ClampNativePlan) error {
+	if err := n.validatePlan(call, ref, plan); err != nil {
+		return err
+	}
+	if !lima.PreparedModelMatches(plan.Request.Prepared.ConfigSHA256, plan.Request.NativeModel()) {
+		return contracts.Reject(contracts.CodeConflict, "saved profile configuration differs from the enrolled model")
+	}
+	return nil
 }
 
 func matchesPreRunBinding(request contracts.LaunchRequest, binding policy.Binding, effect policy.Effect) bool {
@@ -371,7 +403,8 @@ func matchesPreRunBinding(request contracts.LaunchRequest, binding policy.Bindin
 	}
 	invocation, err := request.Invocation()
 	return err == nil && binding.Launch == request.Ref && binding.Role == "builder" && binding.CandidateCheckSHA256 == "" &&
-		binding.RequestSHA256 == invocation.RequestDigest && binding.RunnerID == request.RunnerID && binding.BootID == request.BootID &&
+		binding.RequestSHA256 == invocation.RequestDigest && binding.HarnessSHA256 == contracts.CodexSmokeSHA256 &&
+		binding.RunnerID == request.RunnerID && binding.BootID == request.BootID &&
 		binding.BaseRevision == request.Prepared.SubjectRevision && binding.ManifestSHA256 == request.Prepared.ManifestSHA256 && effect == wantEffect
 }
 
