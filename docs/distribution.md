@@ -70,14 +70,20 @@ same archive digest. [Release practices](engineering.md#dependencies-compatibili
 
 1. Identify the private directory passed to `factory install --root`. If you
    grouped the install with its fixture repositories, evidence and local
-   database, identify that enclosing evaluation directory too. Pause new
-   submissions, let active runs finish or reconcile them, and stop this
-   installation's pollers and workers after saving the exact status of the runs
-   you want to recover. Stop its dedicated test Temporal server before moving
-   its database. For a generation-based installation, save the output of
-   `"$install_root/bin/factory" release status --root "$install_root"` with
-   those checkpoints in a private location outside the directory being removed.
-2. Move the install root to a private sibling on the same filesystem. For a
+   database, identify that enclosing evaluation directory too. Pause submissions
+   and new writes. Let running CLI operations finish, including publication and
+   release switches. Reconcile outstanding effects, uncertain worker stops and
+   release transitions before taking a final checkpoint. Save the exact status
+   for each run you need while its poller can still answer queries. For a
+   generation-based install, save `"$install_root/bin/factory" release status
+   --root "$install_root"`. For a flat install, record the installation ID and
+   the SHA-256 of each installed executable against the verified package.
+   Keep these checkpoints outside the evaluation directory.
+2. Stop the installation's pollers, workers and remaining writers. Shut down
+   its dedicated Temporal server before moving a SQLite database. If the move
+   includes a PostgreSQL cluster, stop Temporal and then shut PostgreSQL down
+   cleanly. Follow the recovery runbook for external databases and storage.
+3. Move the install root to a private sibling on the same filesystem. For a
    self-contained evaluation, move the whole evaluation directory together.
    This removes the launchers and retained binary generations from their
    original paths and preserves the Git checkouts' filesystem identity. Keep
@@ -86,7 +92,7 @@ same archive digest. [Release practices](engineering.md#dependencies-compatibili
    Keep the verified archive and its attestations for reinstalling. If any data
    lives outside the moved directory, keep it at its original path and back it
    up separately. [Complete recovery set](postgres-recovery.md#keep-a-complete-recovery-set)
-3. Confirm that `bin/factory` and `bin/factoryd` are gone from the original
+4. Confirm that `bin/factory` and `bin/factoryd` are gone from the original
    install root. If you added shell aliases, PATH entries or service definitions,
    remove those entries. Keep any separate `reviews` directory and any other
    installations in the parent folder. Git checkouts, evidence and databases
@@ -114,9 +120,13 @@ install_root="$evaluation/installed"
 )
 ```
 
-Keep the printed recovery directory private. For permanent removal, first
-verify your independent backups of anything you want to keep, then move only
-that recovery directory to the Trash. Emptying the Trash deletes the saved
+Keep the printed recovery directory private. Keep the original records for any
+active, waiting or unresolved runs and effects. Before permanent removal,
+confirm the entire saved directory is eligible under the [evidence retention
+policy](postgres-recovery.md#decide-when-evidence-may-be-deleted), including
+shared references and outstanding review, handoff and recovery obligations.
+Verify independent backups of anything you need to keep. Move only the
+eligible recovery directory to the Trash. Emptying the Trash deletes the saved
 programs, fixture repositories, local history, evidence and any review records
 inside it. A sibling `reviews/` directory stays in place. A same-volume move
 preserves the Git directories' device and inode numbers; copying their files
@@ -137,15 +147,20 @@ saved="/absolute/path/to/the/printed/recovery/directory"
   test -d "$saved/evaluation"
   test ! -e "$evaluation"
   test ! -L "$evaluation"
+  test "$(stat -f '%d' "$saved/evaluation")" = "$(stat -f '%d' "$(dirname "$evaluation")")"
   mv "$saved/evaluation" "$evaluation"
 )
 ```
 
-Compare the release status with the saved installation ID and generation.
-Restart Temporal at the enrolled address using the recovered database. With
-pollers still stopped, run `factory restore-check` against the saved status
-checkpoint for each completed run. The [recovery runbook](postgres-recovery.md#keep-a-complete-recovery-set)
-also covers outstanding work and optional profiles.
+For a generation-based install, compare release status with the saved ID,
+generation and binary hashes. For a flat install, verify the original CLI and
+daemon against their saved hashes and installation identity. If you stopped
+PostgreSQL, start it before Temporal. Restart Temporal at the enrolled address
+using the recovered database. With pollers still stopped, use `factory
+restore-check` for each saved `SUCCEEDED` run. Inspect the original history
+for other outcomes and reconcile outstanding work before restarting writers.
+The [recovery runbook](postgres-recovery.md#keep-a-complete-recovery-set)
+gives the checks for each supported profile.
 [Installation recovery](fixture.md#evaluate-installed-repository-ownership)
 
 ## Exercise the installed archive
