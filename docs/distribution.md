@@ -81,7 +81,11 @@ through the restored owner socket before attempting to resume the run.
    Drain admitted work and active CLI operations, including publication and
    release switches. Reconcile outstanding effects, uncertain worker stops and
    release transitions. Save exact run status while the poller can answer
-   queries. For a generation-based install, save the output of
+   queries. For a completed draft repair, save separate successful status
+   checkpoints for the original and corrective child. Query the live owner
+   socket with `"$install_root/bin/factory" operator status --socket "$operator_socket" --manifest "$manifest" --run-id "$child_run_id"`
+   once per child, saving each response separately. [Draft repair](operator.md#repair-a-published-draft)
+   For a generation-based install, save the output of
    `"$install_root/bin/factory" release status --root "$install_root"`.
    For a flat install, record the installation ID and
    the SHA-256 of each installed executable against the verified package.
@@ -96,14 +100,15 @@ through the restored owner socket before attempting to resume the run.
    its dedicated Temporal server before moving a SQLite database. If the move
    includes a dedicated PostgreSQL cluster, stop its dedicated Temporal service
    and then shut PostgreSQL down cleanly. Leave shared services running.
-3. Move the install root to a private sibling on the same filesystem. For a
+3. Move the install root into durable private storage on the same filesystem. For a
    self-contained evaluation, move the whole evaluation directory together.
    This removes the launchers and retained binary generations from their
    original paths and preserves the Git checkouts' filesystem identity. Keep
    the ownership registry and lock, publication journal, enrollment receipts,
    manifests, evidence and candidate bundles with the matching Temporal data.
-   Keep data outside the moved directory at its original path and back it up
-   separately. [Complete recovery set](postgres-recovery.md#keep-a-complete-recovery-set)
+   Back up data outside the moved directory separately, including any review
+   archive or fixture dependencies in temporary storage. Preserve their original
+   paths for recovery. [Complete recovery set](postgres-recovery.md#keep-a-complete-recovery-set)
 4. Confirm that `bin/factory` and `bin/factoryd` are gone from the original
    install root. If you added shell aliases, PATH entries or service definitions,
    remove those entries. Keep any separate `reviews` directory and any other
@@ -112,16 +117,21 @@ through the restored owner socket before attempting to resume the run.
    repositories and trackers are managed separately.
 
 For example, use the following commands in one shell for a stopped,
-self-contained evaluation in a private parent directory. Keep other writers
-out of that parent during the move and restore. Set `evaluation` to the
+self-contained evaluation in an operator-controlled parent directory. Keep other
+writers out of the source and destination during the move and restore. Set `evaluation` to the
 evaluation directory's absolute path, ending in its directory name. The
 example uses its `installed` child. Use `installation` if that is the child
-you created. Save both printed paths. Python's `os.rename` refuses a move
-across filesystems.
+you created. Set `recovery_parent` to an existing owner-only directory on
+durable storage outside the evaluation, such as a private directory under
+`~/Library/Application Support`. A fixture created under `$TMPDIR` can be
+cleaned up by macOS. Use a durable destination on the same filesystem even
+for that fixture. Save both printed paths outside temporary storage. If the
+volumes differ, Python's `os.rename` fails and leaves the original in place.
 
 ```sh
 evaluation="/absolute/path/to/your/evaluation"
 install_root="$evaluation/installed"
+recovery_parent="/absolute/path/to/private/durable/storage"
 (
   set -eu
   case "$evaluation" in */|*/.|*/..) exit 1 ;; /*) ;; *) exit 1 ;; esac
@@ -134,10 +144,12 @@ install_root="$evaluation/installed"
   install_root=$physical_root
   test -x "$install_root/bin/factory"
   test -x "$install_root/bin/factoryd"
-  saved=$(mktemp -d "$(dirname "$evaluation")/.factory-uninstall.XXXXXXXX")
+  recovery_parent=$(cd "$recovery_parent" && pwd -P)
+  case "$recovery_parent" in "$evaluation"|"$evaluation"/*) exit 1 ;; esac
+  saved=$(mktemp -d "$recovery_parent/.factory-uninstall.XXXXXXXX")
+  python3 -c 'import os, sys; os.rename(*sys.argv[1:])' "$evaluation" "$saved/evaluation"
   printf 'Original directory: %s\n' "$evaluation"
   printf 'Recovery directory: %s\n' "$saved"
-  python3 -c 'import os, sys; os.rename(*sys.argv[1:])' "$evaluation" "$saved/evaluation"
   test ! -e "$evaluation"
   test ! -x "$install_root/bin/factory"
   test ! -x "$install_root/bin/factoryd"
