@@ -71,12 +71,14 @@ same archive digest. [Release practices](engineering.md#dependencies-compatibili
 1. Identify the private directory passed to `factory install --root`. If you
    grouped the install with its fixture repositories, evidence and local
    database, identify that enclosing evaluation directory too. Pause submissions
-   and new writes. Let running CLI operations finish, including publication and
-   release switches. Reconcile outstanding effects, uncertain worker stops and
-   release transitions before taking a final checkpoint. Save the exact status
-   for each run you need while its poller can still answer queries. For a
-   generation-based install, save `"$install_root/bin/factory" release status
-   --root "$install_root"`. For a flat install, record the installation ID and
+   and new writes. Drain admitted work and active CLI operations, including
+   publication and release switches. Reconcile outstanding effects, uncertain
+   worker stops and release transitions. Save exact run status while the poller
+   can answer queries. For a run intentionally left waiting, follow the recovery
+   runbook to confirm the pending history against its checkpoint with writers
+   stopped. For a generation-based install, save the output of
+   `"$install_root/bin/factory" release status --root "$install_root"`.
+   For a flat install, record the installation ID and
    the SHA-256 of each installed executable against the verified package.
    Keep these checkpoints outside the evaluation directory.
 2. Stop the installation's pollers, workers and remaining writers. Shut down
@@ -100,23 +102,29 @@ same archive digest. [Release practices](engineering.md#dependencies-compatibili
    repositories and trackers are managed separately.
 
 For example, use the following commands in one shell for a stopped,
-self-contained evaluation. Set the first two variables to the existing paths
-you used. The build example above uses `installation` for the install root;
-some evaluation layouts use `installed`.
+self-contained evaluation whose parent directory you control. Set `evaluation`
+to the original absolute path. The example uses its `installed` child; use
+`installation` if that is the child you created. Python's `os.rename` refuses
+a move across filesystems.
 
 ```sh
 evaluation="/absolute/path/to/your/evaluation"
 install_root="$evaluation/installed"
 (
   set -eu
+  physical_evaluation=$(cd "$evaluation" && pwd -P)
+  physical_root=$(cd "$install_root" && pwd -P)
+  test "$evaluation" = "$physical_evaluation"
+  test "$install_root" = "$physical_root"
+  case "$physical_root" in "$physical_evaluation"/*) ;; *) exit 1 ;; esac
   test -x "$install_root/bin/factory"
   test -x "$install_root/bin/factoryd"
-  test ! -L "$evaluation"
   saved=$(mktemp -d "$(dirname "$evaluation")/.factory-uninstall.XXXXXXXX")
-  test "$(stat -f '%d' "$evaluation")" = "$(stat -f '%d' "$saved")"
   printf 'Recovery directory: %s\n' "$saved"
-  mv "$evaluation" "$saved/evaluation"
-  test ! -e "$evaluation" && test ! -L "$evaluation"
+  python3 -c 'import os, sys; os.rename(*sys.argv[1:])' "$evaluation" "$saved/evaluation"
+  test ! -e "$evaluation"
+  test ! -x "$install_root/bin/factory"
+  test ! -x "$install_root/bin/factoryd"
 )
 ```
 
@@ -125,8 +133,11 @@ active, waiting or unresolved runs and effects. Before permanent removal,
 confirm the entire saved directory is eligible under the [evidence retention
 policy](postgres-recovery.md#decide-when-evidence-may-be-deleted), including
 shared references and outstanding review, handoff and recovery obligations.
-Verify independent backups of anything you need to keep. Move only the
-eligible recovery directory to the Trash. Emptying the Trash deletes the saved
+Before discarding the originals, test recovery of anything you need to keep
+from an independent backup. Verify the installation identity, the enrolled
+repositories, and the expected run history and evidence. If that recovery
+fails, retain the originals. Move only the eligible recovery directory to
+the Trash. Emptying the Trash deletes the saved
 programs, fixture repositories, local history, evidence and any review records
 inside it. A sibling `reviews/` directory stays in place. A same-volume move
 preserves the Git directories' device and inode numbers; copying their files
@@ -147,8 +158,7 @@ saved="/absolute/path/to/the/printed/recovery/directory"
   test -d "$saved/evaluation"
   test ! -e "$evaluation"
   test ! -L "$evaluation"
-  test "$(stat -f '%d' "$saved/evaluation")" = "$(stat -f '%d' "$(dirname "$evaluation")")"
-  mv "$saved/evaluation" "$evaluation"
+  python3 -c 'import os, sys; os.rename(*sys.argv[1:])' "$saved/evaluation" "$evaluation"
 )
 ```
 
@@ -156,8 +166,8 @@ For a generation-based install, compare release status with the saved ID,
 generation and binary hashes. For a flat install, verify the original CLI and
 daemon against their saved hashes and installation identity. If you stopped
 PostgreSQL, start it before Temporal. Restart Temporal at the enrolled address
-using the recovered database. With pollers still stopped, use `factory
-restore-check` for each saved `SUCCEEDED` run. Inspect the original history
+using the recovered database. With pollers still stopped, use `factory restore-check`
+for each saved `SUCCEEDED` run. Inspect the original history
 for other outcomes and reconcile outstanding work before restarting writers.
 The [recovery runbook](postgres-recovery.md#keep-a-complete-recovery-set)
 gives the checks for each supported profile.
