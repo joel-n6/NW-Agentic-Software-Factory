@@ -83,6 +83,11 @@ same archive digest. [Release practices](engineering.md#dependencies-compatibili
    Keep these checkpoints outside every directory you plan to move. In a
    separate private location, keep the verified archive and its checksum.
    For a hosted build, keep the matching SBOM and attestations there too.
+   Check when each closed Temporal history will expire under the namespace's
+   retention period. If you need to inspect a run beyond that date, preserve
+   its original parent and child histories with the matching recovery set and
+   verify an isolated restore before uninstalling. Local evidence alone cannot
+   reconstruct expired history.
 2. Stop the installation's pollers, workers and remaining writers. Shut down
    its dedicated Temporal server before moving a SQLite database. If the move
    includes a dedicated PostgreSQL cluster, stop its dedicated Temporal service
@@ -173,13 +178,16 @@ generation and binary hashes. For a flat install, verify the original CLI and
 daemon against their saved hashes and installation identity. Restart only
 the dedicated services you stopped, PostgreSQL first if applicable, then
 Temporal at the enrolled address. For a running shared Temporal service,
-use its existing address and namespace. To recover from a shared database
-backup, follow the [isolated restore procedure](postgres-recovery.md#keep-a-complete-recovery-set).
-With pollers still stopped, use `factory restore-check`
-for each saved `SUCCEEDED` run. Inspect the original history
-for other outcomes and reconcile outstanding work before restarting writers.
-The [recovery runbook](postgres-recovery.md#keep-a-complete-recovery-set)
-gives the checks for each supported profile.
+use its existing address and namespace. To inspect a shared database backup,
+restore it in a separate environment where the original enrolled address
+and namespace reach the restored service. Keep the enrollment receipt and
+live service intact. [Isolated restore procedure](postgres-recovery.md#keep-a-complete-recovery-set)
+
+Set `install_root` to the restored installation. With pollers still stopped,
+use `"$install_root/bin/factory" restore-check` for each saved `SUCCEEDED` run,
+following the [completed delivery check](postgres-recovery.md#inspect-a-completed-delivery-after-restart)
+for its arguments. Inspect the original history for other outcomes. Keep
+writers stopped until the expected records match and outstanding work is reconciled.
 [Installation recovery](fixture.md#evaluate-installed-repository-ownership)
 
 ## Exercise the installed archive
