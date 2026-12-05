@@ -80,8 +80,10 @@ poller per enrollment. The automated archive smoke test below removes its
 temporary installation when it exits.
 
 1. Locate the directory passed to `factory install --root`. For each enrolled
-   checkout, run `git -C "$checkout" rev-parse --path-format=absolute --git-common-dir`
-   and resolve the physical directory. A linked worktree can point outside the
+   checkout, run `/usr/bin/env -i /usr/bin/git -C "$checkout" rev-parse --path-format=absolute --git-common-dir`
+   and resolve the physical directory. Use the absolute enrolled checkout path
+   and compare the result with the installation's recorded ownership claim.
+   Resolve any mismatch before moving files. A linked worktree can point outside the
    checkout. Record its physical path and macOS device and inode numbers
    (`stat -f '%d:%i' "$common_dir"`). Preserve each **original** Git common directory. If an external
    one lives in temporary storage, arrange a durable same-filesystem move and
@@ -103,7 +105,10 @@ temporary installation when it exits.
    `--run-id`). For an outstanding owner decision, retain the deadline and
    confirm the remaining window through the restored socket before resuming.
    If the installation ever attempted a branch push or draft PR, independently
-   checkpoint its publication journal, witness, intents and receipts. Before
+   checkpoint its publication journal and witness, reviewed intents, separate
+   branch and draft approvals with their reviewed SHA-256 digests, and all
+   creation or readback receipts. Retain these through reconciliation even
+   when the enrollment expires. Before
    enabling any writers, compare the restored journal and witness with the
    checkpoint and reconcile remote attempts using the [publication readback procedure](github-draft-observation.md#read-back-a-previously-requested-draft).
    Workflow verification alone cannot confirm a GitHub write.
