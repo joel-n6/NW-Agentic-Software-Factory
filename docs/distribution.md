@@ -71,8 +71,9 @@ same archive digest. [Release practices](engineering.md#dependencies-compatibili
 Uninstalling the macOS package removes its launchers from their installed
 paths. Moving the stopped install root intact also preserves the installation
 ID, ownership registry, publication journal and binary generations. The worked
-example takes a whole two-project SQLite evaluation offline after both fixture
-runs have finished. It restores the original checkouts on the same Mac.
+example takes a whole two-project SQLite evaluation offline after both
+deterministic fixture runs have succeeded. Those runs use no live provider,
+candidate delivery or GitHub publication. Recovery uses the original Mac.
 Use a [manually installed fixture](fixture.md#evaluate-installed-repository-ownership)
 in a directory you retain, with separate project checkouts and one installed
 poller per enrollment. The automated archive smoke test below removes its
@@ -101,10 +102,18 @@ temporary installation when it exits.
    from the live owner socket (`factory operator status` with each child's
    `--run-id`). For an outstanding owner decision, retain the deadline and
    confirm the remaining window through the restored socket before resuming.
-   For offline review beyond Temporal namespace retention, export the exact
-   parent and child histories while the service still serves them, before
-   shutdown or expiry. Store the exports with the checkpoints. They support
-   offline inspection. `restore-check` requires both histories from Temporal.
+   If the installation ever attempted a branch push or draft PR, independently
+   checkpoint its publication journal, witness, intents and receipts. Before
+   enabling any writers, compare the restored journal and witness with the
+   checkpoint and reconcile remote attempts using the [publication readback procedure](github-draft-observation.md#read-back-a-previously-requested-draft).
+   Workflow verification alone cannot confirm a GitHub write.
+   Check the retention deadline of each closed history before parking the
+   fixture. The namespace retention clock runs from workflow close, even while
+   Temporal is stopped. An intact restored database can lose expired histories
+   when Temporal restarts. Schedule live verification while both original
+   parent and child histories will still be served. For longer offline review,
+   export them before shutdown or expiry and keep the exports with the
+   checkpoints. `restore-check` cannot use offline exports.
 3. Stop this installation's pollers, workers and remaining writers. For the
    example, shut down its dedicated Temporal server with its SQLite database.
    Check the actual storage paths of all databases and services before moving
@@ -215,8 +224,9 @@ Keep writers stopped and reconcile any mismatch.
 
 Verify each successful fixture run with `"$install_root/bin/factory" restore-check`
 and its original `--enrollment`, `--receipt`, `--manifest` and `--checkpoint`.
-Only delivery manifests also require the absolute `--candidate-root`.
-Resume writers once the expected records match. [Delivery verification](postgres-recovery.md#inspect-a-completed-delivery-after-restart)
+The deterministic fixture omits `--candidate-root`. After both verifications
+succeed, its pollers can resume. For a candidate delivery, use the absolute
+`--candidate-root` and the [delivery verification procedure](postgres-recovery.md#inspect-a-completed-delivery-after-restart).
 
 ## Exercise the installed archive
 
