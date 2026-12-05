@@ -80,20 +80,21 @@ same archive digest. [Release practices](engineering.md#dependencies-compatibili
    `"$install_root/bin/factory" release status --root "$install_root"`.
    For a flat install, record the installation ID and
    the SHA-256 of each installed executable against the verified package.
-   Keep these checkpoints outside the evaluation directory.
+   Keep these checkpoints outside every directory you plan to move. In a
+   separate private location, keep the verified archive and its checksum.
+   For a hosted build, keep the matching SBOM and attestations there too.
 2. Stop the installation's pollers, workers and remaining writers. Shut down
    its dedicated Temporal server before moving a SQLite database. If the move
-   includes a PostgreSQL cluster, stop Temporal and then shut PostgreSQL down
-   cleanly. Follow the recovery runbook for external databases and storage.
+   includes a dedicated PostgreSQL cluster, stop its dedicated Temporal service
+   and then shut PostgreSQL down cleanly. Leave shared services running.
 3. Move the install root to a private sibling on the same filesystem. For a
    self-contained evaluation, move the whole evaluation directory together.
    This removes the launchers and retained binary generations from their
    original paths and preserves the Git checkouts' filesystem identity. Keep
    the ownership registry and lock, publication journal, enrollment receipts,
    manifests, evidence and candidate bundles with the matching Temporal data.
-   Keep the verified archive and its attestations for reinstalling. If any data
-   lives outside the moved directory, keep it at its original path and back it
-   up separately. [Complete recovery set](postgres-recovery.md#keep-a-complete-recovery-set)
+   Keep data outside the moved directory at its original path and back it up
+   separately. [Complete recovery set](postgres-recovery.md#keep-a-complete-recovery-set)
 4. Confirm that `bin/factory` and `bin/factoryd` are gone from the original
    install root. If you added shell aliases, PATH entries or service definitions,
    remove those entries. Keep any separate `reviews` directory and any other
@@ -102,24 +103,30 @@ same archive digest. [Release practices](engineering.md#dependencies-compatibili
    repositories and trackers are managed separately.
 
 For example, use the following commands in one shell for a stopped,
-self-contained evaluation whose parent directory you control. Set `evaluation`
-to the original absolute path. The example uses its `installed` child; use
-`installation` if that is the child you created. Python's `os.rename` refuses
-a move across filesystems.
+self-contained evaluation in a private parent directory. Keep other writers
+out of that parent during the move and restore. Set `evaluation` to the
+evaluation directory's absolute path, ending in its directory name. The
+example uses its `installed` child. Use `installation` if that is the child
+you created. Save both printed paths. Python's `os.rename` refuses a move
+across filesystems.
 
 ```sh
 evaluation="/absolute/path/to/your/evaluation"
 install_root="$evaluation/installed"
 (
   set -eu
+  case "$evaluation" in */|*/.|*/..) exit 1 ;; /*) ;; *) exit 1 ;; esac
+  test ! -L "$evaluation"
+  test ! -L "$install_root"
   physical_evaluation=$(cd "$evaluation" && pwd -P)
   physical_root=$(cd "$install_root" && pwd -P)
-  test "$evaluation" = "$physical_evaluation"
-  test "$install_root" = "$physical_root"
   case "$physical_root" in "$physical_evaluation"/*) ;; *) exit 1 ;; esac
+  evaluation=$physical_evaluation
+  install_root=$physical_root
   test -x "$install_root/bin/factory"
   test -x "$install_root/bin/factoryd"
   saved=$(mktemp -d "$(dirname "$evaluation")/.factory-uninstall.XXXXXXXX")
+  printf 'Original directory: %s\n' "$evaluation"
   printf 'Recovery directory: %s\n' "$saved"
   python3 -c 'import os, sys; os.rename(*sys.argv[1:])' "$evaluation" "$saved/evaluation"
   test ! -e "$evaluation"
@@ -128,34 +135,33 @@ install_root="$evaluation/installed"
 )
 ```
 
-Keep the printed recovery directory private. Keep the original records for any
-active, waiting or unresolved runs and effects. Before permanent removal,
-confirm the entire saved directory is eligible under the [evidence retention
-policy](postgres-recovery.md#decide-when-evidence-may-be-deleted), including
-shared references and outstanding review, handoff and recovery obligations.
-Before discarding the originals, test recovery of anything you need to keep
-from an independent backup. Verify the installation identity, the enrolled
-repositories, and the expected run history and evidence. If that recovery
-fails, retain the originals. Move only the eligible recovery directory to
-the Trash. Emptying the Trash deletes the saved
-programs, fixture repositories, local history, evidence and any review records
-inside it. A sibling `reviews/` directory stays in place. A same-volume move
-preserves the Git directories' device and inode numbers; copying their files
-into a new checkout can invalidate an existing ownership claim.
+The uninstall is complete when the launchers are gone from their original
+paths. Keep the recovery directory private and intact. A sibling `reviews/`
+directory stays in place. Reviews stored inside the evaluation move with it.
+The rename preserves the Git directories' device and inode numbers. A copied
+checkout can invalidate an existing ownership claim.
+
+Keep the evidence root and enrollment intents. Retire only an individual
+terminal run's evidence and snapshot after the owner checks shared references,
+retention and outstanding obligations. Deleting those files prevents later
+verification of that run. Test an independent backup before relying on it to
+preserve records. [Evidence retention](postgres-recovery.md#decide-when-evidence-may-be-deleted)
 
 To start fresh, repeat [Verify and install](#verify-and-install) from the
-verified archive into an empty private directory and enroll fresh fixtures.
+separately saved archive into an empty private directory and enroll fresh fixtures.
 This creates a new installation ID. To recover the old runs, return the saved
 directory to its original path and restore the matching data together. Check
 that the original path is vacant first. If you tested a clean install there,
 stop and move that install aside as a whole before returning the saved
-directory. Use the same `evaluation` path for the restore.
+directory. Use the two physical paths printed during the uninstall.
 
 ```sh
+evaluation="/absolute/path/to/the/printed/original/directory"
 saved="/absolute/path/to/the/printed/recovery/directory"
 (
   set -eu
   test -d "$saved/evaluation"
+  test ! -L "$saved/evaluation"
   test ! -e "$evaluation"
   test ! -L "$evaluation"
   python3 -c 'import os, sys; os.rename(*sys.argv[1:])' "$saved/evaluation" "$evaluation"
@@ -164,9 +170,12 @@ saved="/absolute/path/to/the/printed/recovery/directory"
 
 For a generation-based install, compare release status with the saved ID,
 generation and binary hashes. For a flat install, verify the original CLI and
-daemon against their saved hashes and installation identity. If you stopped
-PostgreSQL, start it before Temporal. Restart Temporal at the enrolled address
-using the recovered database. With pollers still stopped, use `factory restore-check`
+daemon against their saved hashes and installation identity. Restart only
+the dedicated services you stopped, PostgreSQL first if applicable, then
+Temporal at the enrolled address. For a running shared Temporal service,
+use its existing address and namespace. To recover from a shared database
+backup, follow the [isolated restore procedure](postgres-recovery.md#keep-a-complete-recovery-set).
+With pollers still stopped, use `factory restore-check`
 for each saved `SUCCEEDED` run. Inspect the original history
 for other outcomes and reconcile outstanding work before restarting writers.
 The [recovery runbook](postgres-recovery.md#keep-a-complete-recovery-set)
