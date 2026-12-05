@@ -77,7 +77,8 @@ runs have finished. It restores the original checkouts on the same Mac.
 1. Locate the directory passed to `factory install --root`. For each enrolled
    checkout, run `git -C "$checkout" rev-parse --path-format=absolute --git-common-dir`
    and resolve the physical directory. A linked worktree can point outside the
-   checkout. Preserve each **original** Git common directory. If an external
+   checkout. Record its physical path and macOS device and inode numbers
+   (`stat -f '%d:%i' "$common_dir"`). Preserve each **original** Git common directory. If an external
    one lives in temporary storage, arrange a durable same-filesystem move and
    return to its original path before recovery. Coordinate that move with every
    worktree that uses it. A file backup cannot preserve its inode.
@@ -92,6 +93,10 @@ runs have finished. It restores the original checkouts on the same Mac.
    from the live owner socket (`factory operator status` with each child's
    `--run-id`). For an outstanding owner decision, retain the deadline and
    confirm the remaining window through the restored socket before resuming.
+   For offline review beyond Temporal namespace retention, export the exact
+   parent and child histories while the service still serves them, before
+   shutdown or expiry. Store the exports with the checkpoints. They support
+   offline inspection. `restore-check` requires both histories from Temporal.
 3. Stop this installation's pollers, workers and remaining writers. For the
    example, shut down its dedicated Temporal server with its SQLite database.
    Check the actual storage paths of all databases and services before moving
@@ -162,7 +167,10 @@ This creates a new installation ID. To recover the old runs, return the saved
 directory to its original path and restore the matching data together. Check
 that the original path is vacant first. If you tested a clean install there,
 stop and move that install aside as a whole before returning the saved
-directory. Use the two physical paths printed during the uninstall.
+directory. Use the two physical paths printed during the uninstall. If macOS
+removed a temporary parent in the meantime, recreate only its missing parent
+directories at their original physical path with their original ownership and
+permissions. Stop if you cannot reestablish that path.
 
 ```sh
 evaluation="/absolute/path/to/the/printed/original/directory"
@@ -171,6 +179,9 @@ saved="/absolute/path/to/the/printed/recovery/directory"
   set -eu
   test -d "$saved/evaluation"
   test ! -L "$saved/evaluation"
+  parent=$(dirname "$evaluation")
+  physical_parent=$(cd "$parent" && pwd -P)
+  test "$physical_parent" = "$parent"
   test ! -e "$evaluation"
   test ! -L "$evaluation"
   python3 -c 'import os, sys; os.rename(*sys.argv[1:])' "$saved/evaluation" "$evaluation"
@@ -183,11 +194,13 @@ compare the installation ID and both binary hashes. For the SQLite example,
 restart its dedicated Temporal server with the restored database at its
 enrolled address and namespace, leaving pollers stopped.
 
+Compare every enrolled Git common directory's physical path, device number
+and inode to its saved identity, including after a remount on the same Mac.
+Keep writers stopped and reconcile any mismatch.
+
 Verify each successful fixture run with `"$install_root/bin/factory" restore-check`
 and its original `--enrollment`, `--receipt`, `--manifest` and `--checkpoint`.
-Only delivery manifests also require the absolute `--candidate-root`. The
-check reads the original parent and child histories from Temporal. For offline
-review beyond namespace retention, export both histories before they expire.
+Only delivery manifests also require the absolute `--candidate-root`.
 Resume writers once the expected records match. [Delivery verification](postgres-recovery.md#inspect-a-completed-delivery-after-restart)
 
 ## Exercise the installed archive
