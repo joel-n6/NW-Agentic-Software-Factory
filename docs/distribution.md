@@ -68,26 +68,30 @@ same archive digest. [Release practices](engineering.md#dependencies-compatibili
 
 ## Uninstall and keep your data
 
-1. Identify the private directory passed to `factory install --root`. If you
-   grouped the install with its fixture repositories, evidence and local
-   database, identify that enclosing evaluation directory too. Pause submissions
-   and new writes. Drain admitted work and active CLI operations, including
-   publication and release switches. Reconcile outstanding effects, uncertain
-   worker stops and release transitions. Save exact run status while the poller
-   can answer queries. For a run intentionally left waiting, follow the recovery
-   runbook to confirm the pending history against its checkpoint with writers
-   stopped. For a generation-based install, save the output of
+This procedure takes a local macOS installation offline and keeps its records.
+The example moves a complete SQLite evaluation on the original Mac after its
+fixture runs have finished. For an installation with active or uncertain work,
+follow the [recovery runbook](postgres-recovery.md#keep-a-complete-recovery-set)
+before moving files. If a run awaits owner approval, record its deadline.
+Stopping pollers does not extend it. Confirm the remaining decision window
+through the restored owner socket before attempting to resume the run.
+
+1. Identify the private directory passed to `factory install --root` and the
+   enclosing evaluation directory, if any. Pause submissions and new writes.
+   Drain admitted work and active CLI operations, including publication and
+   release switches. Reconcile outstanding effects, uncertain worker stops and
+   release transitions. Save exact run status while the poller can answer
+   queries. For a generation-based install, save the output of
    `"$install_root/bin/factory" release status --root "$install_root"`.
    For a flat install, record the installation ID and
    the SHA-256 of each installed executable against the verified package.
    Keep these checkpoints outside every directory you plan to move. In a
    separate private location, keep the verified archive and its checksum.
    For a hosted build, keep the matching SBOM and attestations there too.
-   Check when each closed Temporal history will expire under the namespace's
-   retention period. If you need to inspect a run beyond that date, preserve
-   its original parent and child histories with the matching recovery set and
-   verify an isolated restore before uninstalling. Local evidence alone cannot
-   reconstruct expired history.
+   If review records must outlive Temporal namespace retention, export each
+   run's exact parent and child histories before expiry. Keep the exports
+   with the checkpoints for offline inspection. `restore-check` reads live
+   Temporal histories and cannot use those exports.
 2. Stop the installation's pollers, workers and remaining writers. Shut down
    its dedicated Temporal server before moving a SQLite database. If the move
    includes a dedicated PostgreSQL cluster, stop its dedicated Temporal service
@@ -177,17 +181,21 @@ For a generation-based install, compare release status with the saved ID,
 generation and binary hashes. For a flat install, verify the original CLI and
 daemon against their saved hashes and installation identity. Restart only
 the dedicated services you stopped, PostgreSQL first if applicable, then
-Temporal at the enrolled address. For a running shared Temporal service,
-use its existing address and namespace. To inspect a shared database backup,
-restore it in a separate environment where the original enrolled address
-and namespace reach the restored service. Keep the enrollment receipt and
-live service intact. [Isolated restore procedure](postgres-recovery.md#keep-a-complete-recovery-set)
+Temporal at the enrolled address. For a running shared Temporal service, use
+its existing address and namespace. If inspecting a shared backup, isolate
+the restored service at the original enrolled address and namespace. A
+different host with copied repositories supports history inspection only.
+Installed verification also requires the original Git common directory at its
+enrolled path with the same device and inode. [Isolated restore procedure](postgres-recovery.md#keep-a-complete-recovery-set)
 
-Set `install_root` to the restored installation. With pollers still stopped,
-use `"$install_root/bin/factory" restore-check` for each saved `SUCCEEDED` run,
-following the [completed delivery check](postgres-recovery.md#inspect-a-completed-delivery-after-restart)
-for its arguments. Inspect the original history for other outcomes. Keep
-writers stopped until the expected records match and outstanding work is reconciled.
+Set `install_root` to the restored installation. With pollers still stopped
+and the original histories available from Temporal, run
+`"$install_root/bin/factory" restore-check` for each saved `SUCCEEDED` run.
+Supply its `--enrollment`, `--receipt`, `--manifest` and `--checkpoint`.
+For a delivery manifest, also supply the absolute `--candidate-root`.
+Omit that flag for the deterministic two-project fixture. Inspect original
+histories for other outcomes. Resume writers after the expected records
+match and outstanding work is reconciled. [Delivery verification](postgres-recovery.md#inspect-a-completed-delivery-after-restart)
 [Installation recovery](fixture.md#evaluate-installed-repository-ownership)
 
 ## Exercise the installed archive
