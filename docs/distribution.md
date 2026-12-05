@@ -66,6 +66,88 @@ Archive checksums identify bytes for an independent comparison. Distributed
 builds need separately generated SBOM and build provenance associated with the
 same archive digest. [Release practices](engineering.md#dependencies-compatibility-and-releases)
 
+## Uninstall and keep your data
+
+1. Identify the private directory passed to `factory install --root`. If you
+   grouped the install with its fixture repositories, evidence and local
+   database, identify that enclosing evaluation directory too. Pause new
+   submissions, let active runs finish or reconcile them, and stop this
+   installation's pollers and workers after saving the exact status of the runs
+   you want to recover. Stop its dedicated test Temporal server before moving
+   its database. For a generation-based installation, save the output of
+   `"$install_root/bin/factory" release status --root "$install_root"` with
+   those checkpoints in a private location outside the directory being removed.
+2. Move the install root to a private sibling on the same filesystem. For a
+   self-contained evaluation, move the whole evaluation directory together.
+   This removes the launchers and retained binary generations from their
+   original paths and preserves the Git checkouts' filesystem identity. Keep
+   the ownership registry and lock, publication journal, enrollment receipts,
+   manifests, evidence and candidate bundles with the matching Temporal data.
+   Keep the verified archive and its attestations for reinstalling. If any data
+   lives outside the moved directory, keep it at its original path and back it
+   up separately. [Complete recovery set](postgres-recovery.md#keep-a-complete-recovery-set)
+3. Confirm that `bin/factory` and `bin/factoryd` are gone from the original
+   install root. If you added shell aliases, PATH entries or service definitions,
+   remove those entries. Keep any separate `reviews` directory and any other
+   installations in the parent folder. Git checkouts, evidence and databases
+   outside the selected directory, shared tools and services, and remote
+   repositories and trackers are managed separately.
+
+For example, use the following commands in one shell for a stopped,
+self-contained evaluation. Set the first two variables to the existing paths
+you used. The build example above uses `installation` for the install root;
+some evaluation layouts use `installed`.
+
+```sh
+evaluation="/absolute/path/to/your/evaluation"
+install_root="$evaluation/installed"
+(
+  set -eu
+  test -x "$install_root/bin/factory"
+  test -x "$install_root/bin/factoryd"
+  test ! -L "$evaluation"
+  saved=$(mktemp -d "$(dirname "$evaluation")/.factory-uninstall.XXXXXXXX")
+  test "$(stat -f '%d' "$evaluation")" = "$(stat -f '%d' "$saved")"
+  printf 'Recovery directory: %s\n' "$saved"
+  mv "$evaluation" "$saved/evaluation"
+  test ! -e "$evaluation" && test ! -L "$evaluation"
+)
+```
+
+Keep the printed recovery directory private. For permanent removal, first
+verify your independent backups of anything you want to keep, then move only
+that recovery directory to the Trash. Emptying the Trash deletes the saved
+programs, fixture repositories, local history, evidence and any review records
+inside it. A sibling `reviews/` directory stays in place. A same-volume move
+preserves the Git directories' device and inode numbers; copying their files
+into a new checkout can invalidate an existing ownership claim.
+
+To start fresh, repeat [Verify and install](#verify-and-install) from the
+verified archive into an empty private directory and enroll fresh fixtures.
+This creates a new installation ID. To recover the old runs, return the saved
+directory to its original path and restore the matching data together. Check
+that the original path is vacant first. If you tested a clean install there,
+stop and move that install aside as a whole before returning the saved
+directory. Use the same `evaluation` path for the restore.
+
+```sh
+saved="/absolute/path/to/the/printed/recovery/directory"
+(
+  set -eu
+  test -d "$saved/evaluation"
+  test ! -e "$evaluation"
+  test ! -L "$evaluation"
+  mv "$saved/evaluation" "$evaluation"
+)
+```
+
+Compare the release status with the saved installation ID and generation.
+Restart Temporal at the enrolled address using the recovered database. With
+pollers still stopped, run `factory restore-check` against the saved status
+checkpoint for each completed run. The [recovery runbook](postgres-recovery.md#keep-a-complete-recovery-set)
+also covers outstanding work and optional profiles.
+[Installation recovery](fixture.md#evaluate-installed-repository-ownership)
+
 ## Exercise the installed archive
 
 From a checkout of the same reviewed revision, run the following check with
