@@ -73,6 +73,10 @@ paths. Moving the stopped install root intact also preserves the installation
 ID, ownership registry, publication journal and binary generations. The worked
 example takes a whole two-project SQLite evaluation offline after both fixture
 runs have finished. It restores the original checkouts on the same Mac.
+Use a [manually installed fixture](fixture.md#evaluate-installed-repository-ownership)
+in a directory you retain, with separate project checkouts and one installed
+poller per enrollment. The automated archive smoke test below removes its
+temporary installation when it exits.
 
 1. Locate the directory passed to `factory install --root`. For each enrolled
    checkout, run `git -C "$checkout" rev-parse --path-format=absolute --git-common-dir`
@@ -84,10 +88,14 @@ runs have finished. It restores the original checkouts on the same Mac.
    worktree that uses it. A file backup cannot preserve its inode.
 2. Pause submissions, drain admitted work and finish all writes, including
    releases and publication. While the pollers still answer, save each run's
-   status JSON and the installed release status (`"$install_root/bin/factory" release status --root "$install_root"`).
-   Keep checkpoints and the verified archive, checksum, SBOM and attestations
-   in durable private storage outside the move. For older flat installs, save
-   the installation ID and both executable hashes. Use the [recovery runbook](postgres-recovery.md#keep-a-complete-recovery-set)
+   status JSON. For a generation-based layout, save the output of
+   `"$install_root/bin/factory" release status --root "$install_root"`.
+   For an older flat layout, record the installation ID from the installed
+   receipt and hash both launcher targets with
+   `shasum -a 256 "$install_root/bin/factory" "$install_root/bin/factoryd"`.
+   Keep checkpoints and the verified archive, checksum and any matching SBOM
+   and attestations in durable private storage outside the move.
+   Use the [recovery runbook](postgres-recovery.md#keep-a-complete-recovery-set)
    for pending work, repaired drafts or persistent deployments before uninstalling.
    A repaired draft needs separate original and corrective child checkpoints
    from the live owner socket (`factory operator status` with each child's
@@ -113,7 +121,8 @@ self-contained evaluation in an operator-controlled parent directory. Keep other
 writers out of the source and destination during the move and restore. Set `evaluation` to the
 evaluation directory's absolute path, ending in its directory name. The
 example uses its `installed` child. Use `installation` if that is the child
-you created. Set `recovery_parent` to an existing owner-only directory on
+you created. Set `recovery_parent` to an existing private directory you own
+(mode 0700) on
 durable storage outside the evaluation, such as a private directory under
 `~/Library/Application Support`. A fixture created under `$TMPDIR` can be
 cleaned up by macOS. Use a durable destination on the same filesystem even
@@ -138,8 +147,9 @@ recovery_parent="/absolute/path/to/private/durable/storage"
   test -x "$install_root/bin/factoryd"
   recovery_parent=$(cd "$recovery_parent" && pwd -P)
   case "$recovery_parent" in "$evaluation"|"$evaluation"/*) exit 1 ;; esac
+  test "$(stat -f '%u:%Lp' "$recovery_parent")" = "$(id -u):700"
   saved=$(mktemp -d "$recovery_parent/.factory-uninstall.XXXXXXXX")
-  python3 -c 'import os, sys; os.rename(*sys.argv[1:])' "$evaluation" "$saved/evaluation"
+  python3 -I -S -c 'import os, sys; os.rename(*sys.argv[1:])' "$evaluation" "$saved/evaluation"
   printf 'Original directory: %s\n' "$evaluation"
   printf 'Recovery directory: %s\n' "$saved"
   test ! -e "$evaluation"
@@ -177,6 +187,9 @@ evaluation="/absolute/path/to/the/printed/original/directory"
 saved="/absolute/path/to/the/printed/recovery/directory"
 (
   set -eu
+  physical_saved=$(cd "$saved" && pwd -P)
+  test "$physical_saved" = "$saved"
+  test "$(stat -f '%u:%Lp' "$saved")" = "$(id -u):700"
   test -d "$saved/evaluation"
   test ! -L "$saved/evaluation"
   parent=$(dirname "$evaluation")
@@ -184,13 +197,15 @@ saved="/absolute/path/to/the/printed/recovery/directory"
   test "$physical_parent" = "$parent"
   test ! -e "$evaluation"
   test ! -L "$evaluation"
-  python3 -c 'import os, sys; os.rename(*sys.argv[1:])' "$saved/evaluation" "$evaluation"
+  python3 -I -S -c 'import os, sys; os.rename(*sys.argv[1:])' "$saved/evaluation" "$evaluation"
 )
 ```
 
-Set `install_root` to the restored installation. Compare its release status
-with the saved ID, generation and executable hashes. For a flat install,
-compare the installation ID and both binary hashes. For the SQLite example,
+Set `install_root` to the restored installation. For a generation-based
+layout, compare its release status with the saved ID, generation and
+executable hashes. For a flat layout, compare the ID in the restored
+ownership registry and both launcher target hashes with the checkpoint.
+For the SQLite example,
 restart its dedicated Temporal server with the restored database at its
 enrolled address and namespace, leaving pollers stopped.
 
