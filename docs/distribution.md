@@ -139,7 +139,9 @@ Git identities. [Installation recovery](fixture.md#evaluate-installed-repository
    JSON files, manifests, receipts, evidence and repositories to confirm
    they are physically inside the evaluation. Keep durable copies of any
    external enrollment files with their original paths.
-   Use the external recovery procedure above if any resolve outside it.
+   If the database or another required input resolves outside the evaluation,
+   leave the tree in place. The move below covers only a self-contained SQLite
+   evaluation.
    Stop both installed pollers and the dedicated Temporal server cleanly.
    Confirm no process still uses the SQLite database or writes inside the tree.
    Keep other writers out of its parent directories during both moves.
@@ -220,11 +222,27 @@ both signatures from that workflow attempt and its SBOM comparison to pass.
 Continue with [Verify and install](#verify-and-install). For a fresh evaluation,
 select a free `port` and generate the two repositories with
 `"$lab/installation/bin/factory" fixture --dir "$lab/fixture" --port "$port" --object-format sha256 --project-mode separate`.
-Start a dedicated Temporal server on that port with its new SQLite store
-under `"$lab/temporal"`. Wait for it to be ready and set the new namespace
-retention to 72 hours. Use `"$lab/installation/bin/factory"` for both
+For this fresh fixture, set `temporal_bin` to the absolute path to the verified
+Temporal copy, and choose a free `http_port` distinct from the gRPC `port`.
+Record the launch details as above. Start the new SQLite server in the same shell.
+
+```bash
+(
+  set -eu
+  umask 077
+  mkdir -m 700 "$lab/temporal"
+  exec "$temporal_bin" --disable-config-env --disable-config-file server start-dev \
+    --ip 127.0.0.1 --port "$port" --http-port "$http_port" --headless \
+    --db-filename "$lab/temporal/temporal.sqlite"
+) >"$lab/temporal.log" 2>&1 &
+temporal_pid=$!
+```
+
+Confirm that `temporal_pid` is serving the new database and wait for the server
+at `127.0.0.1:$port`. Use the checked Temporal CLI to set the default namespace
+retention to 72 hours at that address. Use `"$lab/installation/bin/factory"` for both
 enrollments and `"$lab/installation/bin/factoryd"` for their two pollers.
-The fixture guide gives the server and namespace commands, and the ownership
+The fixture guide gives the namespace command, and the ownership
 guide gives the per-enrollment arguments. Use the new archive installation
 and the directories above throughout. [Fixture setup](fixture.md#start-the-fixture) · [Installed enrollments](fixture.md#evaluate-installed-repository-ownership)
 
