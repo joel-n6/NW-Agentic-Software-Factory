@@ -12,6 +12,8 @@ The prior Keychain implementation enrolled the OpenAI provider key from a genera
 
 On macOS arm64, run a dedicated, hardened native broker in a separate standard login account. Give its Keychain item an explicit application-specific access list. Install the executable in a root-owned location. Only the broker constructs the outbound provider connection. A client supplies its launch bearer and a request over a Unix socket. Policy reconstructs the reviewed projection and atomically reserves its full worst-case cost before credential access. An operator can preapprove several exact launches in one operation; the serve interface cannot authorize new grants. [Broker runbook](../credential-broker.md)
 
+The broker checks the controller's journal using an inherited read-only ACL and the existing step lock. It pins the journal identity, controller UID, worker request and profile. It accepts a running observation and a matching managed launch. Cancellation and reservation compete for the same lock, so a canceled launch cannot start a new charge. The controller continues to own its journal. The broker remains the only writer of the spending ledger.
+
 ## Alternatives
 
 Per-use Keychain confirmation interrupts unattended runs. A helper that emits a key gives the caller continued access outside the approved request. Keeping the key in an operator-controlled VM also gives the VM administrator access to it. The broker reuses the existing spend ledger, worker and task projection while placing the final TLS request in the credential holder.

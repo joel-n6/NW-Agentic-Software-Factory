@@ -26,6 +26,7 @@ type journal struct {
 	dir   *os.Root
 	lock  *os.File
 	fresh bool
+	owner uint32
 }
 
 type stepIdentity struct {
@@ -64,12 +65,16 @@ func journalID(canonical string, info os.FileInfo) (string, error) {
 }
 
 func validateRoot(path string) (string, os.FileInfo, error) {
+	return validateRootForOwner(path, uint32(os.Geteuid()))
+}
+
+func validateRootForOwner(path string, owner uint32) (string, os.FileInfo, error) {
 	path = filepath.Clean(path)
 	if !filepath.IsAbs(path) || path == string(filepath.Separator) {
 		return "", nil, contracts.Reject(contracts.CodeInvalid, "worker journal requires an absolute private directory")
 	}
 	info, err := os.Lstat(path)
-	if err != nil || !privateDirectory(info) {
+	if err != nil || !privateDirectoryForOwner(info, owner) {
 		return "", nil, contracts.WithCause(contracts.CodeInvalid, "worker journal root must be an existing private directory owned by the operator", err)
 	}
 	canonical, err := filepath.EvalSymlinks(path)
@@ -107,7 +112,11 @@ func openJournal(ctx context.Context, path string, ref contracts.LaunchRef, acce
 }
 
 func openJournalRoot(path string) (*os.Root, error) {
-	path, info, err := validateRoot(path)
+	return openJournalRootForOwner(path, uint32(os.Geteuid()))
+}
+
+func openJournalRootForOwner(path string, owner uint32) (*os.Root, error) {
+	path, info, err := validateRootForOwner(path, owner)
 	if err != nil {
 		return nil, err
 	}
@@ -134,6 +143,10 @@ func stepKey(ref contracts.LaunchRef) (string, error) {
 }
 
 func openStep(ctx context.Context, root *os.Root, ref contracts.LaunchRef, access journalAccess) (*journal, error) {
+	return openStepForOwner(ctx, root, ref, access, uint32(os.Geteuid()))
+}
+
+func openStepForOwner(ctx context.Context, root *os.Root, ref contracts.LaunchRef, access journalAccess, owner uint32) (*journal, error) {
 	key, err := stepKey(ref)
 	if err != nil {
 		return nil, err
@@ -154,14 +167,14 @@ func openStep(ctx context.Context, root *os.Root, ref contracts.LaunchRef, acces
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, contracts.Reject(contracts.CodeMissingLineage, "worker step has no journal reservation")
 	}
-	if err != nil || !privateDirectory(info) {
+	if err != nil || !privateDirectoryForOwner(info, owner) {
 		return nil, journalError("worker step directory is inaccessible or unsafe", err)
 	}
 	dir, err := root.OpenRoot(key)
 	if err != nil {
 		return nil, journalError("cannot open worker step directory", err)
 	}
-	j := &journal{dir: dir, fresh: fresh}
+	j := &journal{dir: dir, fresh: fresh, owner: owner}
 	if err := j.acquire(ctx, info, access != journalRead); err != nil {
 		j.close()
 		return nil, err
@@ -179,15 +192,15 @@ func (j *journal) acquire(ctx context.Context, expected os.FileInfo, allowCreate
 	if err != nil || !os.SameFile(expected, actual) {
 		return journalError("worker step directory changed while opening", err)
 	}
-	j.lock, err = openJournalLock(ctx, j.dir, "lock", allowCreate)
+	j.lock, err = openJournalLock(ctx, j.dir, "lock", allowCreate, j.owner)
 	return err
 }
 
 func lockJournal(ctx context.Context, dir *os.Root, name string) (*os.File, error) {
-	return openJournalLock(ctx, dir, name, true)
+	return openJournalLock(ctx, dir, name, true, uint32(os.Geteuid()))
 }
 
-func openJournalLock(ctx context.Context, dir *os.Root, name string, allowCreate bool) (*os.File, error) {
+func openJournalLock(ctx context.Context, dir *os.Root, name string, allowCreate bool, owner uint32) (*os.File, error) {
 	if !filepath.IsLocal(name) || filepath.Base(name) != name || name == "." {
 		return nil, journalError("invalid worker journal lock name", nil)
 	}
@@ -225,16 +238,22 @@ func openJournalLock(ctx context.Context, dir *os.Root, name string, allowCreate
 		return nil, journalError("cannot open worker journal lock", err)
 	}
 	f := os.NewFile(uintptr(fd), name)
-	if err := acquireJournalLock(ctx, f); err != nil {
+	if err := acquireJournalLock(ctx, f, owner); err != nil {
 		f.Close()
 		return nil, err
+	}
+	held, statErr := f.Stat()
+	current, pathErr := dir.Lstat(name)
+	if statErr != nil || pathErr != nil || !os.SameFile(held, current) {
+		f.Close()
+		return nil, journalError("worker journal lock changed while acquiring", errors.Join(statErr, pathErr))
 	}
 	return f, nil
 }
 
-func acquireJournalLock(ctx context.Context, f *os.File) error {
+func acquireJournalLock(ctx context.Context, f *os.File, owner uint32) error {
 	info, err := f.Stat()
-	if err != nil || !privateFile(info) {
+	if err != nil || !privateFileForOwner(info, owner) {
 		return journalError("worker journal lock must be a private regular file", err)
 	}
 	ticker := time.NewTicker(20 * time.Millisecond)
@@ -277,7 +296,7 @@ func (j *journal) initialize(in contracts.LaunchInvocation, receipt contracts.La
 
 func (j *journal) read(ref contracts.LaunchRef) (contracts.LaunchInvocation, contracts.LaunchReceipt, error) {
 	var receipt contracts.LaunchReceipt
-	in, err := readIntent(j.dir)
+	in, err := readIntentForOwner(j.dir, j.owner)
 	if err != nil {
 		return in, receipt, err
 	}
@@ -294,7 +313,7 @@ func (j *journal) read(ref contracts.LaunchRef) (contracts.LaunchInvocation, con
 	if in.Request.Ref != ref {
 		return in, receipt, contracts.Reject(contracts.CodeConflict, "worker step already has a different launch identity")
 	}
-	if err := readFile(j.dir, receiptFile, &receipt); err != nil {
+	if err := readFileForOwner(j.dir, receiptFile, &receipt, j.owner); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return in, receipt, contracts.WithCause(contracts.CodeMissingLineage, "existing launch receipt is absent; reconcile before retry", err)
 		}
@@ -307,8 +326,12 @@ func (j *journal) read(ref contracts.LaunchRef) (contracts.LaunchInvocation, con
 }
 
 func readIntent(dir *os.Root) (contracts.LaunchInvocation, error) {
+	return readIntentForOwner(dir, uint32(os.Geteuid()))
+}
+
+func readIntentForOwner(dir *os.Root, owner uint32) (contracts.LaunchInvocation, error) {
 	var in contracts.LaunchInvocation
-	if err := readFile(dir, intentFile, &in); err != nil {
+	if err := readFileForOwner(dir, intentFile, &in, owner); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return in, contracts.WithCause(contracts.CodeMissingLineage, "existing reservation has no launch intent; reconcile before retry", err)
 		}
@@ -383,6 +406,10 @@ func (j *journal) save(r contracts.LaunchReceipt) error {
 }
 
 func readFile(dir *os.Root, name string, out any) error {
+	return readFileForOwner(dir, name, out, uint32(os.Geteuid()))
+}
+
+func readFileForOwner(dir *os.Root, name string, out any, owner uint32) error {
 	f, err := dir.OpenFile(name, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return err
@@ -392,7 +419,7 @@ func readFile(dir *os.Root, name string, out any) error {
 	if err != nil {
 		return err
 	}
-	if !privateFile(info) {
+	if !privateFileForOwner(info, owner) {
 		return errors.New("worker journal file must be private and regular")
 	}
 	limit := jsoninput.MaxBytes
@@ -437,16 +464,24 @@ func syncDir(root *os.Root) error {
 }
 
 func privateDirectory(info os.FileInfo) bool {
-	return info != nil && info.IsDir() && info.Mode().Perm() == 0o700 && privateOwner(info)
+	return privateDirectoryForOwner(info, uint32(os.Geteuid()))
+}
+
+func privateDirectoryForOwner(info os.FileInfo, owner uint32) bool {
+	return info != nil && info.IsDir() && info.Mode().Perm() == 0o700 && privateOwner(info, owner)
 }
 
 func privateFile(info os.FileInfo) bool {
-	return info != nil && info.Mode().IsRegular() && privateOwner(info)
+	return privateFileForOwner(info, uint32(os.Geteuid()))
 }
 
-func privateOwner(info os.FileInfo) bool {
+func privateFileForOwner(info os.FileInfo, owner uint32) bool {
+	return info != nil && info.Mode().IsRegular() && privateOwner(info, owner)
+}
+
+func privateOwner(info os.FileInfo, owner uint32) bool {
 	stat, ok := info.Sys().(*syscall.Stat_t)
-	return ok && stat.Uid == uint32(os.Geteuid()) && info.Mode().Perm()&0o077 == 0
+	return ok && stat.Uid == owner && info.Mode().Perm()&0o077 == 0
 }
 
 func journalError(message string, err error) error {

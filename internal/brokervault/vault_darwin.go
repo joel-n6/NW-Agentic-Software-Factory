@@ -7,18 +7,32 @@ package brokervault
 #cgo CFLAGS: -Wno-deprecated-declarations
 #cgo LDFLAGS: -framework Security -framework CoreFoundation
 #include "vault_darwin.h"
+#include <termios.h>
+#include <stdlib.h>
 */
 import "C"
 
 import (
+	"context"
 	"crypto/subtle"
 	"errors"
 	"fmt"
-	"io"
 	"os"
+	"unsafe"
 
 	"golang.org/x/sys/unix"
 )
+
+// CheckFilesystemACL rejects extended filesystem permissions on broker state.
+// Root-owned install ancestors may carry deny-only macOS ACLs.
+func CheckFilesystemACL(path string, allowDeny bool) error {
+	native := C.CString(path)
+	defer C.free(unsafe.Pointer(native))
+	if !C.broker_filesystem_acl_safe(native, C.bool(allowDeny)) {
+		return errors.New("unsafe macOS access list on broker path")
+	}
+	return nil
+}
 
 func vaultStatus(status C.int) error {
 	switch status {
@@ -53,14 +67,17 @@ func Read() ([]byte, error) {
 
 // Enroll reads the key once at a hidden host terminal, then verifies Keychain
 // readback under exactly the access policy used for unattended broker runs.
-func Enroll() error {
-	key, err := terminalKey()
+func Enroll(ctx context.Context) error {
+	key, err := terminalKey(ctx)
 	if err != nil {
 		return err
 	}
 	defer clear(key)
 	if !validKey(key) {
 		return errors.New("enter an OpenAI-issued API key")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	status := C.broker_vault_enroll(0, (*C.uchar)(&key[0]), C.UInt32(len(key)))
 	if status != C.BROKER_VAULT_DUPLICATE {
@@ -79,12 +96,19 @@ func Enroll() error {
 	return nil
 }
 
-func terminalKey() (key []byte, result error) {
+func terminalKey(ctx context.Context) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
 	if err != nil {
 		return nil, errors.New("credential enrollment requires a private terminal")
 	}
 	defer tty.Close()
+	return readTerminalKey(ctx, tty)
+}
+
+func readTerminalKey(ctx context.Context, tty *os.File) (key []byte, result error) {
 	fd := int(tty.Fd())
 	previous, err := unix.IoctlGetTermios(fd, unix.TIOCGETA)
 	if err != nil {
@@ -92,17 +116,20 @@ func terminalKey() (key []byte, result error) {
 	}
 	hidden := *previous
 	hidden.Lflag &^= unix.ECHO | unix.ECHONL | unix.ICANON | unix.ISIG | unix.IEXTEN
-	hidden.Cc[unix.VMIN], hidden.Cc[unix.VTIME] = 1, 0
+	// A noncanonical read wakes after 100 ms even when no input arrives.
+	hidden.Cc[unix.VMIN], hidden.Cc[unix.VTIME] = 0, 1
 	if err := unix.IoctlSetTermios(fd, unix.TIOCSETAF, &hidden); err != nil {
 		return nil, errors.New("could not disable terminal echo")
 	}
 	defer func() {
-		if err := unix.IoctlSetTermios(fd, unix.TIOCSETAF, previous); err != nil {
+		// Flush unread input before echo returns, without waiting for terminal output.
+		flushed := C.tcflush(C.int(fd), C.TCIFLUSH)
+		if err := unix.IoctlSetTermios(fd, unix.TIOCSETA, previous); err != nil || flushed != 0 {
 			clear(key)
 			key = nil
 			result = errors.New("could not restore terminal settings")
 		}
-		_, _ = fmt.Fprintln(tty)
+		_, _ = unix.Write(fd, []byte("\n"))
 	}()
 	if _, err := fmt.Fprint(tty, "OpenAI gateway key (hidden): "); err != nil {
 		return nil, errors.New("credential terminal unavailable")
@@ -116,8 +143,18 @@ func terminalKey() (key []byte, result error) {
 	var input [1]byte
 	defer clear(input[:])
 	for {
-		if _, err := io.ReadFull(tty, input[:]); err != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		n, err := unix.Read(fd, input[:])
+		if errors.Is(err, unix.EINTR) || err == nil && n == 0 {
+			continue
+		}
+		if err != nil || n != 1 {
 			return nil, errors.New("credential terminal unavailable")
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
 		switch input[0] {
 		case '\r', '\n':

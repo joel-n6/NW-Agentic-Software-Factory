@@ -26,24 +26,37 @@ import (
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/brokervault"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/jsoninput"
+	"golang.org/x/net/netutil"
 	"golang.org/x/sys/unix"
+	"golang.org/x/time/rate"
 )
 
 const (
 	account      = "nwfactorybroker"
 	base         = "/Library/Application Support/NW Agentic Software Factory/Broker"
+	guardPath    = "/private/var/db/nw-agentic-factory-broker"
 	socketName   = "gateway.sock"
 	maxPlanBytes = 1 << 20
 	usage        = "usage: factory-credential-broker enroll | init LIMIT_MICRO_USD | unit < request.json | route PEER_IPV4 | approve PLAN_SHA256 < plan.json | serve"
 )
 
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	if err := run(ctx, os.Args[1:]); err != nil {
+	if err := runCommand(os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+}
+
+func runCommand(args []string) error {
+	ctx := context.Background()
+	// Only these commands need to restore state during shutdown. In particular,
+	// unit and approve may block on stdin and must keep the OS signal defaults.
+	if len(args) == 1 && (args[0] == "serve" || args[0] == "enroll") {
+		ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return run(ctx, args)
+	}
+	return run(ctx, args)
 }
 
 func run(ctx context.Context, args []string) error {
@@ -76,11 +89,11 @@ func run(ctx context.Context, args []string) error {
 		if err != nil || cap <= 0 {
 			return errors.New("a positive budget in integer micro-USD is required")
 		}
-		return brokerpolicy.Initialize(state, cap)
+		return brokerpolicy.Initialize(state, guardPath, cap)
 	case args[0] == "enroll" && len(args) == 1:
-		return brokervault.Enroll()
+		return brokervault.Enroll(ctx)
 	case args[0] == "serve" && len(args) == 1:
-		policy, err := brokerpolicy.Open(ctx, state)
+		policy, err := brokerpolicy.OpenDedicated(ctx, state, guardPath)
 		if err != nil {
 			return err
 		}
@@ -90,7 +103,7 @@ func run(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		policy, err := brokerpolicy.Open(ctx, state)
+		policy, err := brokerpolicy.OpenDedicated(ctx, state, guardPath)
 		if err != nil {
 			return err
 		}
@@ -154,23 +167,31 @@ func installedAccount() error {
 	if err != nil || exe != binary {
 		return errors.New("use the administrator-installed credential broker")
 	}
-	for path := base; ; path = filepath.Dir(path) {
-		info, err := os.Lstat(path)
-		if err != nil || !info.IsDir() || info.Mode().Perm()&0022 != 0 || !owned(info, 0) {
-			return errors.New("the broker installation needs a root-owned protected directory")
-		}
-		if path == "/" {
-			break
-		}
+	if err := checkProtectedBrokerPaths(base, uid); err != nil {
+		return err
 	}
-	info, err := os.Lstat(binary)
-	if err != nil || !info.Mode().IsRegular() || !owned(info, 0) || info.Mode().Perm()&0022 != 0 || info.Mode()&(os.ModeSetuid|os.ModeSetgid) != 0 {
-		return errors.New("the broker executable must be a protected regular file")
+	if err := protectedInstallDirectory(filepath.Dir(guardPath)); err != nil {
+		return err
 	}
-	for name, mode := range map[string]os.FileMode{"state": 0700, "run": 0711} {
+	info, err := os.Lstat(guardPath)
+	if err != nil || !info.IsDir() || !owned(info, uid) || info.Mode().Perm() != 0700 ||
+		brokervault.CheckFilesystemACL(guardPath, false) != nil {
+		return errors.New("the independent broker spend checkpoint directory has unsafe ownership or access")
+	}
+	if err := checkPrivateBrokerEntries(guardPath, uid); err != nil {
+		return err
+	}
+	clients, err := user.LookupGroup("nwfactoryclients")
+	if err != nil {
+		return errors.New("configure the dedicated nwfactoryclients group")
+	}
+	for name, mode := range map[string]os.FileMode{"state": 0700, "run": 0710} {
 		info, err := os.Lstat(filepath.Join(base, name))
 		if err != nil || !info.IsDir() || !owned(info, uid) || info.Mode().Perm() != mode {
 			return errors.New("the broker state or socket directory has unsafe ownership or permissions")
+		}
+		if name == "run" && strconv.FormatUint(uint64(info.Sys().(*syscall.Stat_t).Gid), 10) != clients.Gid {
+			return errors.New("the broker runtime directory must belong to nwfactoryclients")
 		}
 	}
 	// Go may log HTTP/2 headers when diagnostic tracing is enabled.
@@ -215,11 +236,19 @@ func serve(ctx context.Context, dir string, handler http.Handler) error {
 		return err
 	}
 	defer listener.Close()
-	// The runtime user can connect; each request still needs an approved, single-use bearer.
-	if err := os.Chmod(path, 0666); err != nil {
+	runtimeDir, err := os.Stat(dir)
+	if err != nil {
 		return err
 	}
-	server := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 12 * time.Second,
+	if err := os.Chown(path, -1, int(runtimeDir.Sys().(*syscall.Stat_t).Gid)); err != nil {
+		return err
+	}
+	if err := os.Chmod(path, 0660); err != nil {
+		return err
+	}
+	// Reject excess work before decoding a request or opening the private spending ledger.
+	limited := limitRequests(handler, rate.NewLimiter(8, 16))
+	server := &http.Server{Handler: limited, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 12 * time.Second,
 		WriteTimeout: contracts.MaxLaunchWindow + 10*time.Second, IdleTimeout: 5 * time.Second, MaxHeaderBytes: 8192}
 	server.SetKeepAlivesEnabled(false)
 	done := make(chan struct{})
@@ -230,10 +259,20 @@ func serve(ctx context.Context, dir string, handler http.Handler) error {
 		case <-done:
 		}
 	}()
-	err = server.Serve(listener)
+	err = server.Serve(netutil.LimitListener(listener, 16))
 	close(done)
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}
 	return err
+}
+
+func limitRequests(next http.Handler, budget *rate.Limiter) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !budget.Allow() {
+			http.Error(w, "broker busy", http.StatusTooManyRequests)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }

@@ -8,16 +8,19 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/brokerpolicy"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+	"golang.org/x/time/rate"
 )
 
 func TestBrokerCLICommands(t *testing.T) {
@@ -94,13 +97,52 @@ func TestBrokerCLIProcess(t *testing.T) {
 		if arg != "--" {
 			continue
 		}
-		if err := run(context.Background(), os.Args[i+1:]); err != nil {
+		if os.Getenv("NW_FACTORY_BROKER_CLI_BLOCKING_STDIN_TEST") == "1" {
+			_, _ = io.WriteString(os.Stdout, "reading\n")
+		}
+		if err := runCommand(os.Args[i+1:]); err != nil {
 			_, _ = io.WriteString(os.Stderr, err.Error()+"\n")
 			os.Exit(1)
 		}
 		os.Exit(0)
 	}
 	os.Exit(2)
+}
+
+func TestWorkerUnitKeepsDefaultSignalsWhileStdinIsOpen(t *testing.T) {
+	for _, signal := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM} {
+		t.Run(signal.String(), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			command := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestBrokerCLIProcess$", "--", "unit")
+			command.Env = []string{"NW_FACTORY_BROKER_CLI_TEST=1", "NW_FACTORY_BROKER_CLI_BLOCKING_STDIN_TEST=1"}
+			input, err := command.StdinPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer input.Close()
+			output, err := command.StdoutPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := command.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer command.Wait()
+			var marker [8]byte
+			if _, err := io.ReadFull(output, marker[:]); err != nil || string(marker[:]) != "reading\n" {
+				t.Fatalf("unit did not begin reading its still-open stdin: %v", err)
+			}
+			if err := command.Process.Signal(signal); err != nil {
+				t.Fatal(err)
+			}
+			var exit *exec.ExitError
+			err = command.Wait()
+			if !errors.As(err, &exit) || exit.Sys().(syscall.WaitStatus).Signal() != signal {
+				t.Fatalf("unit did not stop on %s: %v", signal, err)
+			}
+		})
+	}
 }
 
 func TestReadPlanRequiresExactPinnedUnambiguousArray(t *testing.T) {
@@ -158,6 +200,10 @@ func TestUnixListenerRecoversStaleSocketAndFencesConcurrentStart(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	})
 	cancel, done := startBrokerListener(t, dir, handler)
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0660 {
+		t.Fatal("broker socket must exclude accounts outside its local client group", err)
+	}
 	timer, stop := context.WithTimeout(t.Context(), time.Second)
 	defer stop()
 	if err := serve(timer, dir, handler); err == nil || !strings.Contains(err.Error(), "another broker") {
@@ -181,6 +227,24 @@ func TestUnixListenerRecoversStaleSocketAndFencesConcurrentStart(t *testing.T) {
 	cancel, done = startBrokerListener(t, dir, handler)
 	cancel()
 	waitStopped(t, done)
+}
+
+func TestUnauthenticatedBurstIsBoundedBeforeAuthorization(t *testing.T) {
+	calls := 0
+	h := limitRequests(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls++
+		http.Error(w, "unauthorized", http.StatusForbidden)
+	}), rate.NewLimiter(0, 1))
+	for _, expected := range []int{http.StatusForbidden, http.StatusTooManyRequests} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/v1/responses", nil))
+		if w.Code != expected {
+			t.Fatalf("expected %d, got %d", expected, w.Code)
+		}
+	}
+	if calls != 1 {
+		t.Fatal("limited requests must never reach policy or the ledger")
+	}
 }
 
 func TestUnixListenerKeepsNonSocketAndCancelsHandlerOnShutdown(t *testing.T) {

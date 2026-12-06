@@ -11,26 +11,34 @@ import (
 	"strings"
 	"time"
 
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/lima"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/spend"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/worker"
 )
 
-const version = 1
+const (
+	version             = 1
+	workerReserveWindow = 4 * time.Second
+)
 
 var ErrDenied = errors.New("no current broker approval matches this credential and request")
 
 // Grant carries exact per-launch approval. The reusable provider key never
 // appears here. The only credential input is the digest of a one-use bearer.
 type Grant struct {
-	SchemaVersion    int                        `json:"schema_version"`
-	Launch           contracts.LaunchRef        `json:"launch"`
-	CredentialSHA256 string                     `json:"credential_sha256"`
-	ConnectionSHA256 string                     `json:"connection_sha256"`
-	PublicTask       *contracts.PublicTaskInput `json:"public_task,omitempty"`
-	Quote            spend.ReviewedQuote        `json:"reviewed_quote"`
-	NotBefore        time.Time                  `json:"not_before"`
-	ObservedModel    string                     `json:"observed_model"`
-	PeerIPv4         string                     `json:"peer_ipv4"`
+	SchemaVersion       int                        `json:"schema_version"`
+	Launch              contracts.LaunchRef        `json:"launch"`
+	Worker              worker.DispatchBinding     `json:"worker"`
+	WorkerUID           uint32                     `json:"worker_uid"`
+	WorkerProfileSHA256 string                     `json:"worker_profile_sha256"`
+	CredentialSHA256    string                     `json:"credential_sha256"`
+	ConnectionSHA256    string                     `json:"connection_sha256"`
+	PublicTask          *contracts.PublicTaskInput `json:"public_task,omitempty"`
+	Quote               spend.ReviewedQuote        `json:"reviewed_quote"`
+	NotBefore           time.Time                  `json:"not_before"`
+	ObservedModel       string                     `json:"observed_model"`
+	PeerIPv4            string                     `json:"peer_ipv4"`
 }
 
 // Permit carries the canonical provider body and the bounds of one already
@@ -62,13 +70,14 @@ func TLSPolicySHA256() string {
 func (g Grant) validate(limit int64) (spend.BrokerProjection, int64, error) {
 	ip, err := netip.ParseAddr(g.PeerIPv4)
 	if g.SchemaVersion != version || g.Launch.Validate() != nil || !contracts.IsDigest(g.CredentialSHA256) || !contracts.IsDigest(g.ConnectionSHA256) ||
+		g.Worker.Validate() != nil || g.WorkerUID == 0 ||
 		err != nil || !PublicIPv4(ip) || ip.String() != g.PeerIPv4 ||
 		g.Quote.HostRouteSHA256 != RouteSHA256(g.PeerIPv4) || g.Quote.TLSPeerPolicySHA256 != TLSPolicySHA256() ||
 		g.NotBefore.IsZero() || g.NotBefore.Location() != time.UTC || !g.NotBefore.Before(g.Quote.ExpiresAt) ||
 		g.Quote.ExpiresAt.Sub(g.NotBefore) > contracts.MaxLaunchWindow || !approvedModel(g.Quote.Model, g.ObservedModel) {
 		return spend.BrokerProjection{}, 0, ErrDenied
 	}
-	if g.PublicTask != nil && (g.Launch.StepID != "builder" || g.Launch.AttemptID != "one" || g.Launch.LaunchID != "public-file") {
+	if !g.reviewedProfile() {
 		return spend.BrokerProjection{}, 0, ErrDenied
 	}
 	projection, amount, err := spend.NewBrokerProjection(g.PublicTask, g.Quote)
@@ -76,6 +85,15 @@ func (g Grant) validate(limit int64) (spend.BrokerProjection, int64, error) {
 		return spend.BrokerProjection{}, 0, ErrDenied
 	}
 	return projection, amount, nil
+}
+
+func (g Grant) reviewedProfile() bool {
+	if g.PublicTask == nil {
+		return g.WorkerProfileSHA256 == lima.ReviewedNativeProfileSHA256()
+	}
+	return g.PublicTask.FundedPublicTask && g.PublicTask.Model == contracts.PublicTaskLunaModel &&
+		g.WorkerProfileSHA256 == lima.FundedPublicTaskNativeProfileSHA256() &&
+		g.Launch.StepID == "builder" && g.Launch.AttemptID == "one" && g.Launch.LaunchID == "public-file"
 }
 
 func approvedModel(model, observed string) bool {
@@ -104,7 +122,12 @@ func (p *Policy) Authorize(ctx context.Context, bearer string, body []byte) (Per
 		return Permit{}, err
 	}
 	defer root.Close()
-	lock, err := lockApprovals(ctx, root)
+	anchor, err := openGuard(ctx, p.guardPath, p.config)
+	if err != nil {
+		return Permit{}, err
+	}
+	defer anchor.close()
+	lock, err := lockFile(ctx, root, approvalLockName)
 	if err != nil {
 		return Permit{}, err
 	}
@@ -114,6 +137,9 @@ func (p *Policy) Authorize(ctx context.Context, bearer string, body []byte) (Per
 	if err := errors.Join(err, syncDirectory(root), lock.Close()); err != nil {
 		return Permit{}, spend.ErrUnavailable
 	}
+	if err := anchor.verifyApprovals(approvedGrants); err != nil {
+		return Permit{}, err
+	}
 	var approved Grant
 	for _, candidate := range approvedGrants {
 		if subtle.ConstantTimeCompare([]byte(candidate.CredentialSHA256), []byte(credentialSHA)) == 1 {
@@ -122,7 +148,7 @@ func (p *Policy) Authorize(ctx context.Context, bearer string, body []byte) (Per
 		}
 	}
 	now := time.Now().UTC()
-	if now.Before(approved.NotBefore) || !now.Before(approved.Quote.ExpiresAt) {
+	if !p.controllerAllowed(approved.WorkerUID) || now.Before(approved.NotBefore) || !now.Before(approved.Quote.ExpiresAt) {
 		return Permit{}, ErrDenied
 	}
 	projection, amount, err := approved.validate(p.config.Pool.LimitMicroUSD)
@@ -144,8 +170,27 @@ func (p *Policy) Authorize(ctx context.Context, bearer string, body []byte) (Per
 		PricingBasisSHA256: pin, WorstCaseMicroUSD: amount,
 		NotBefore: approved.NotBefore, ExpiresAt: approved.Quote.ExpiresAt,
 	}
-	dispatch, err := spend.ReserveBrokerDispatch(ctx, p.path, p.config.DirectorySHA256, grant)
+	var task *contracts.PublicTaskBinding
+	if approved.PublicTask != nil {
+		binding, err := approved.PublicTask.Binding()
+		if err != nil {
+			return Permit{}, ErrDenied
+		}
+		task = &binding
+	}
+	ctx, cancel := context.WithTimeout(ctx, workerReserveWindow)
+	defer cancel()
+	var dispatch string
+	err = approved.Worker.WithBrokerDispatch(ctx, approved.WorkerUID, grant.Launch, approved.WorkerProfileSHA256, grant.ExpiresAt, task, func() error {
+		var err error
+		dispatch, err = spend.ReserveBrokerDispatch(ctx, p.path, p.config.DirectorySHA256, grant, anchor.advanceLedger)
+		return err
+	})
 	if err != nil {
+		if !errors.Is(err, spend.ErrConsumed) && !errors.Is(err, spend.ErrExhausted) &&
+			!errors.Is(err, spend.ErrUnavailable) && !errors.Is(err, errCheckpoint) {
+			return Permit{}, ErrDenied
+		}
 		return Permit{}, err
 	}
 	return Permit{

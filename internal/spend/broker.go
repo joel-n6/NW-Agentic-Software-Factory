@@ -83,23 +83,30 @@ func BrokerLedgerIdentity(path string) (string, error) {
 	return fundingDirectory(root)
 }
 
-// VerifyBrokerLedger opens an existing aggregate pool without initializing or
-// resetting it.
-func VerifyBrokerLedger(ctx context.Context, path string, pool Pool, identity string) error {
+// BrokerLedgerDigest verifies an existing pool and fingerprints its exact
+// reservations. The external broker guard compares this pin before provisioning
+// or starting an installation.
+func BrokerLedgerDigest(ctx context.Context, path string, pool Pool, identity string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, reservationTimeout)
 	defer cancel()
-	return withLedger(ctx, path, pool, func(root *os.Root, _ ledger, _ int64) error {
+	var digest string
+	err := withLedger(ctx, path, pool, func(root *os.Root, current ledger, _ int64) error {
 		actual, err := fundingDirectory(root)
 		if err != nil || actual != identity {
 			return ErrUnavailable
 		}
-		return nil
+		digest, err = contracts.Digest(current)
+		return err
 	})
+	return digest, err
 }
 
 // ReserveBrokerDispatch atomically consumes both the launch and its bearer
-// against the pinned broker pool, using the same ledger as other spend gates.
-func ReserveBrokerDispatch(ctx context.Context, path, identity string, grant Grant) (string, error) {
+// against the pinned broker pool. The caller verifies the current ledger
+// against the external checkpoint and durably advances it to the next digest
+// while this function still holds the ledger lock. No failed checkpoint can
+// authorize a dispatch or publish the new local ledger.
+func ReserveBrokerDispatch(ctx context.Context, path, identity string, grant Grant, checkpoint func(current, next string) error) (string, error) {
 	if err := grant.validate(); err != nil {
 		return "", err
 	}
@@ -120,6 +127,10 @@ func ReserveBrokerDispatch(ctx context.Context, path, identity string, grant Gra
 		if err != nil || actual != identity || now.Before(grant.NotBefore) || !now.Before(grant.ExpiresAt) {
 			return ErrUnavailable
 		}
+		before, err := contracts.Digest(current)
+		if err != nil || checkpoint == nil {
+			return ErrUnavailable
+		}
 		for _, old := range current.Reservations {
 			if old.LaunchSHA256 == launch || old.CredentialSHA256 == grant.CredentialSHA256 {
 				return ErrConsumed
@@ -130,11 +141,22 @@ func ReserveBrokerDispatch(ctx context.Context, path, identity string, grant Gra
 				return ErrConsumed
 			}
 		}
-		if err := appendReservation(root, current, left, reservation{
+		if grant.WorstCaseMicroUSD > left || len(current.Reservations) == maxReservations {
+			return ErrExhausted
+		}
+		current.Reservations = append(current.Reservations, reservation{
 			LaunchSHA256: launch, CredentialSHA256: grant.CredentialSHA256, GrantSHA256: approved,
 			AmountMicroUSD: grant.WorstCaseMicroUSD, ReservedAt: now,
-		}); err != nil {
+		})
+		after, err := contracts.Digest(current)
+		if err != nil || ctx.Err() != nil {
+			return ErrUnavailable
+		}
+		if err := checkpoint(before, after); err != nil {
 			return err
+		}
+		if err := publish(root, current, false); err != nil {
+			return ErrUnavailable
 		}
 		if observed := time.Now().UTC(); ctx.Err() != nil || observed.Before(grant.NotBefore) || !observed.Before(grant.ExpiresAt) {
 			return ErrUnavailable

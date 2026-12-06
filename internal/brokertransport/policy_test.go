@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/brokerpolicy"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/brokerpolicy/testfixture"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/spend"
 )
@@ -40,28 +41,21 @@ func TestApprovedLaunchesReuseOneCredentialWithDurableBudget(t *testing.T) {
 	}
 	// The synthetic tariff charges one micro-USD per million tokens. The
 	// broker rounds up each full-context request to two micro-USD.
-	if err := brokerpolicy.Initialize(state, 5*2); err != nil {
-		t.Fatal(err)
-	}
-	policy, err := brokerpolicy.Open(ctx, state)
+	anchor, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	var canonical bytes.Buffer
-	encoder := json.NewEncoder(&canonical)
-	encoder.SetEscapeHTML(false)
-	err = encoder.Encode(map[string]any{
-		"model": contracts.CodexSmokeModel, "stream": true, "store": false,
-		"service_tier": "default", "max_output_tokens": contracts.ReviewedOutputTokenLimit,
-		"tools": []string{}, "tool_choice": "none", "parallel_tool_calls": false,
-		"input": []any{map[string]any{"type": "message", "role": "user", "content": []any{
-			map[string]string{"type": "input_text", "text": contracts.ReviewedClampPrompt},
-		}}},
-	})
+	if err := os.Chmod(anchor, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := brokerpolicy.Initialize(state, anchor, 5*2); err != nil {
+		t.Fatal(err)
+	}
+	policy, err := brokerpolicy.Open(ctx, state, anchor)
 	if err != nil {
 		t.Fatal(err)
 	}
-	body := bytes.TrimSuffix(canonical.Bytes(), []byte{'\n'})
+	body := testfixture.ClampBody(t)
 	native, err := json.Marshal(map[string]any{
 		"model": contracts.CodexSmokeModel, "stream": true, "store": false, "reasoning": map[string]string{"effort": "none"},
 		"tool_choice": "auto", "parallel_tool_calls": false, "include": []string{}, "prompt_cache_key": "synthetic",
@@ -89,7 +83,7 @@ func TestApprovedLaunchesReuseOneCredentialWithDurableBudget(t *testing.T) {
 		if i >= 4 {
 			connection = rotatedDummyKey
 		}
-		grants = append(grants, brokerpolicy.Grant{
+		grant := brokerpolicy.Grant{
 			SchemaVersion: 1, CredentialSHA256: contracts.SHA256([]byte(bearer)),
 			ConnectionSHA256: contracts.SHA256([]byte(connection)),
 			NotBefore:        now, ObservedModel: contracts.CodexSmokeModel, PeerIPv4: peer.String(),
@@ -106,7 +100,13 @@ func TestApprovedLaunchesReuseOneCredentialWithDurableBudget(t *testing.T) {
 				Dispatches: 1, InputMicroUSDPerMillion: 1, CacheWriteMicroUSDPerMillion: 1,
 				OutputMicroUSDPerMillion: 1, ExpiresAt: now.Add(time.Minute),
 			},
-		})
+		}
+		worker := testfixture.Prepare(t, grant.Launch, nil, grant.NotBefore, grant.Quote.ExpiresAt)
+		grant.Worker = worker.Binding
+		grant.WorkerUID = uint32(os.Geteuid())
+		grant.WorkerProfileSHA256 = worker.Request.ProfileSHA256
+		worker.Start(t)
+		grants = append(grants, grant)
 	}
 	if err := policy.ApprovePlan(ctx, grants); err != nil {
 		t.Fatal(err)
@@ -161,7 +161,7 @@ func TestApprovedLaunchesReuseOneCredentialWithDurableBudget(t *testing.T) {
 		// Each operation starts with newly opened policy, including denials
 		// after a restart. The injected vault simulates one-time enrollment
 		// and a subsequent rotation. Older grants cannot use the new key.
-		reopened, err := brokerpolicy.Open(ctx, state)
+		reopened, err := brokerpolicy.Open(ctx, state, anchor)
 		if err != nil {
 			t.Fatal(err)
 		}

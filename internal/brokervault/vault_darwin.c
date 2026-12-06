@@ -1,7 +1,36 @@
 //go:build darwin && cgo
 
 #include "vault_darwin.h"
+#include <errno.h>
 #include <string.h>
+#include <sys/acl.h>
+#include <sys/stat.h>
+
+bool broker_filesystem_acl_safe(const char *path, bool allowDeny) {
+    struct stat info;
+    if (lstat(path, &info) || S_ISLNK(info.st_mode)) return false;
+    acl_t acl = acl_get_link_np(path, ACL_TYPE_EXTENDED);
+    // On macOS ENOENT also means the verified object has no extended ACL.
+    if (!acl) {
+        if (errno != ENOENT) return false;
+        struct stat verified;
+        return !lstat(path, &verified) && info.st_dev == verified.st_dev &&
+               info.st_ino == verified.st_ino && !S_ISLNK(verified.st_mode);
+    }
+    bool safe = false;
+    int index = ACL_FIRST_ENTRY;
+    acl_entry_t entry;
+    while (acl_get_entry(acl, index, &entry) == 0) {
+        acl_tag_t tag;
+        if (!allowDeny || acl_get_tag_type(entry, &tag) || tag != ACL_EXTENDED_DENY) goto done;
+        index = ACL_NEXT_ENTRY;
+    }
+    // Darwin reports EINVAL at the end of its bounded ACL entry sequence.
+    safe = errno == EINVAL;
+done:
+    acl_free(acl);
+    return safe;
+}
 
 // The installed broker has one hardened executable. Keychain binds the ACL
 // to its designated requirement, including the code hash for a local build.

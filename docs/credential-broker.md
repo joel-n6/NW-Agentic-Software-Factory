@@ -4,25 +4,49 @@ Connect a provider once in a dedicated macOS login. Approve a batch of exact lau
 
 ## Install and connect once
 
-1. Create a standard macOS login named `nwfactorybroker` with its own login Keychain. Use a different account for the factory checkout, controller, workers and Lima. Give only trusted operators access to the broker login. This boundary protects the credential and the spending ledger from code running under the ordinary factory account. Root and the broker administrator are trusted.
-2. From a reviewed source revision, build with the pinned Go toolchain and Apple command-line tools. The build signs a hardened executable and prints its SHA-256. By default the Keychain trusts this exact local build. For a managed signing identity set `FACTORY_BROKER_SIGN_IDENTITY` to its codesigning identity before building. Use a fresh output path.
+1. Create a standard macOS login named `nwfactorybroker` with its own login Keychain. Use a separate account for the factory checkout, controller, workers and Lima. Give only trusted operators access to the broker login. As administrator create the dedicated local group `nwfactoryclients` and add the broker login and each approved controller. Skip group creation when reusing an existing group and verify that all current members are approved. Have the new members sign out and back in before testing access.
+
+   ```sh
+   sudo /usr/sbin/dseditgroup -o create nwfactoryclients
+   sudo /usr/sbin/dseditgroup -o edit -a nwfactorybroker -t user nwfactoryclients
+   sudo /usr/sbin/dseditgroup -o edit -a "$controller_login" -t user nwfactoryclients
+   ```
+
+2. Build the reviewed source **as the build user** with the pinned Go toolchain and Apple command-line tools. A hardened local ad hoc signature binds Keychain access to the exact executable. For a managed signing identity set `FACTORY_BROKER_SIGN_IDENTITY` before building. Use a new absolute output path.
 
    ```sh
    bash scripts/build-credential-broker.sh "$PWD/factory-credential-broker"
    ```
 
-3. As administrator, verify the build digest and install the executable. Use a fresh broker installation for initial setup. Preserve the existing state directory when upgrading. The service directory grants clients access to the Unix socket and reserves directory writes for the broker.
+3. Have the administrator independently verify the SHA-256 of the [installer](../scripts/install-credential-broker.py), the hardened executable, and the [LaunchAgent](../deploy/local/org.nwagentic.software-factory.credential-broker.plist). Supply those approved digests in order. The shell streams the three files without privileges. System Python verifies the exact installer bytes before executing them. The installer verifies the executable and LaunchAgent in root-only staging, including the native signature and exact LaunchAgent properties. It publishes the guard and installation with no-replace renames.
 
    ```sh
-   base='/Library/Application Support/NW Agentic Software Factory/Broker'
-   sudo install -d -o root -g wheel -m 0755 "$(dirname "$base")" "$base"
-   sudo install -o root -g wheel -m 0755 ./factory-credential-broker "$base/factory-credential-broker"
-   sudo install -d -o nwfactorybroker -g staff -m 0700 "$base/state"
-   sudo install -d -o nwfactorybroker -g staff -m 0711 "$base/run"
-   sudo install -o root -g wheel -m 0644 deploy/local/org.nwagentic.software-factory.credential-broker.plist "$base/"
+   set -o pipefail
+   installer="$PWD/scripts/install-credential-broker.py"
+   artifact="$PWD/factory-credential-broker"
+   agent="$PWD/deploy/local/org.nwagentic.software-factory.credential-broker.plist"
+   {
+     for source in "$installer" "$artifact" "$agent"; do
+       /usr/bin/stat -f '%z' "$source" && /bin/cat "$source" || exit 1
+     done
+   } | sudo /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C \
+      /usr/bin/python3 -I -S -c '
+   import hashlib, re, sys
+   stream = sys.stdin.buffer
+   header = stream.readline(16)
+   if not re.fullmatch(rb"[1-9][0-9]{0,5}\n", header):
+       sys.exit("invalid installer length")
+   source = stream.read(int(header))
+   if len(source) != int(header) or hashlib.sha256(source).hexdigest() != sys.argv[1]:
+       sys.exit("installer differs from the independently approved digest")
+   del sys.argv[1]
+   exec(compile(source, "<verified broker installer>", "exec"), {"__name__": "__main__"})
+   ' "$approved_installer_sha" "$approved_binary_sha" "$approved_plist_sha"
    ```
 
-4. Sign in to the **broker account** and unlock its login Keychain. Initialize a positive lifetime cap in integer micro-USD, then enter the project-scoped OpenAI key at the hidden prompt. Use the amount available after existing commitments. When migrating an active budget, drain and disable the previous writer, reconcile retained and uncertain reservations, and assign only the independently verified remainder. Never treat the original budget total as fresh money. Initialization is exclusive and fails on an occupied or interrupted state directory.
+   Treat an interrupted install as occupied until the administrator has confirmed which directories were published. Leave the original guard and ledger in place on upgrades. The initial installer never replaces them. Stop the agent and reconcile held reservations before separately reviewing any change to the installed binary or signing identity.
+
+4. Sign in to the **broker account** and unlock its login Keychain. Initialize a positive lifetime cap in integer micro-USD, then enter the project-scoped OpenAI key at the hidden prompt. Use the amount available after existing commitments. When migrating an active budget, drain and disable the previous writer, reconcile retained and uncertain reservations, and assign only the independently verified remainder. Initialization is exclusive and fails on an occupied or interrupted state directory.
 
    ```sh
    base='/Library/Application Support/NW Agentic Software Factory/Broker'
@@ -34,27 +58,47 @@ Connect a provider once in a dedicated macOS login. Approve a batch of exact lau
    launchctl bootstrap "gui/$(id -u)" "$base/org.nwagentic.software-factory.credential-broker.plist"
    ```
 
-   For a foreground session use `"$broker" serve` in place of the LaunchAgent. The broker checks its installed path, account and directory ownership. It listens on `$base/run/gateway.sock`. Credential reads disable Keychain interaction and validate the item's application-specific ACL. Operator sign-in after a reboot, a locked Keychain, and a new binary identity require attention. Repeated runs under the enrolled identity use the stored key without prompting.
+   For a foreground session use `"$broker" serve` in place of the LaunchAgent. The broker checks its installed path, account and access controls. It listens on `$base/run/gateway.sock` and accepts connections from its dedicated client group. Credential reads disable Keychain interaction and validate the item's application-specific ACL. Operator sign-in after a reboot, a locked Keychain, and a new binary identity require attention. Repeated runs under the enrolled identity use the stored key without prompting.
+
+## Connect the worker journal
+
+Use a dedicated worker journal for each enrolled worker configuration. The controller account owns the journal. The broker needs read and directory-traversal access so it can take the worker step's existing lock. Under that lock it verifies the active launch and records the spending reservation. A cancellation that has already been recorded blocks a new reservation even if the worker is still running. A reservation that won the lock before cancellation stays held.
+
+As the controller, create a fresh, empty journal at a canonical path outside Git. Its ancestors must permit the broker to traverse the path. A private subdirectory under `/Users/Shared` is one option. Give the broker read-only inherited access **before** enrolling the worker with this `state_root`. These ACLs apply to new steps, locks and atomically replaced receipts. Keep each worker's private configuration, unrelated journals and the broker spending ledger outside this directory. Preserve an existing journal and its evidence when retiring a previous worker configuration.
+
+```sh
+mkdir -m 0700 "$worker_journal" || exit 1
+chmod +a 'user:nwfactorybroker allow list,search,readattr,directory_inherit' "$worker_journal" || exit 1
+chmod +a 'user:nwfactorybroker allow read,readattr,file_inherit,directory_inherit,only_inherit' "$worker_journal" || exit 1
+```
+
+Record the controller's numeric UID, the worker's journal ID from `factory-worker doctor` and the pinned profile from the trusted preparation. Keep ordinary POSIX permissions at 0700 for directories and 0600 for records. A missing, mismatched, canceled or unconfirmed worker launch stops before a spending reservation.
 
 ## Approve and run a batch
 
 Prepare the pinned reviewed Codex worker as in [the worker profile guide](native-profiles.md). For an admitted public-file task, save the original output of `factory delivery prepare-attempt` before supplying its managed launch grant. Confirm that the measured effect authorizes the reviewed provider route. The broker grant and the worker launch grant are separate. [Prepare the builder attempt](delivery-fixture.md#deliver-an-enrolled-public-python-file-through-the-synthetic-route) · [Inspect the prepared attempt](managed-launch.md#inspect-the-next-delivery-before-authorizing-it)
 
-Stage a fresh bearer for each launch inside its own builder's verified, swap-disabled tmpfs. Supply the canonical builder Lima home, canonical Lima 2.2.1 executable and its independently verified SHA-256. The read-only `unit` command derives the systemd unit with the worker's own validation and serialization.
+Stage a fresh bearer for each launch inside its own builder's verified, swap-disabled tmpfs. Use a trusted controller login in the broker's client group. Provision a private SSH agent with the approved control identity. Independently record the builder's runner ID, boot ID, SSH port and login, Ed25519 host public key and client public key from trusted provisioning. The enrollment JSON uses `schema_version: 1`, `runner_id`, `boot_id`, `ssh_port`, `ssh_user`, `ssh_host_key`, and `ssh_client_key`. Each key is an `ssh-ed25519` public key followed by its base64 payload. Keep the enrollment's reviewed SHA-256 with the operator's records. Use a separate enrollment when a builder or its identity changes.
 
 ```bash
 umask 077
 jq -e '.facts.effect.model_route == "reviewed-provider-responses"' "$prepared" >/dev/null || exit 1
 jq -e '.request' "$prepared" > "$worker_request" || exit 1
 unit=$("$broker" unit < "$worker_request") || exit 1
-relay=(python3 -I scripts/broker-worker-relay.py --lima "$limactl_path" --lima-sha256 "$limactl_sha" --builder-home "$builder_home")
-worker_key_sha=$("${relay[@]}" stage "${unit}.token")
+relay=(python3 -I scripts/broker-worker-relay.py --enrollment "$builder_enrollment"
+  --enrollment-sha256 "$reviewed_builder_sha" --ssh-agent-socket "$control_agent_socket")
+request_args=(--request "$worker_request" --request-sha256 "$reviewed_request_file_sha")
+"${relay[@]}" stage "${request_args[@]}" > "$stage_receipt" || exit 1
+worker_key_sha=$(jq -er --arg enrollment "$reviewed_builder_sha" --arg request "$reviewed_request_file_sha" \
+  --arg unit "$unit" --slurpfile w "$worker_request" 'select(.builder_enrollment_sha256 == $enrollment
+    and .prepared_request_sha256 == $request and .unit_name == $unit and .boot_id == $w[0].boot_id
+    and .runner_id == $w[0].runner_id) | .credential_sha256' "$stage_receipt") || exit 1
 "${relay[@]}" relay
 ```
 
-Run the relay in its own process. It forwards the builder socket to the installed broker. Only the single-use bearer and its digest participate in worker provisioning. Keep the reusable provider credential in the broker account.
+Use the independently reviewed digest of the exact launch **file bytes** for `reviewed_request_file_sha`. The separately recorded worker journal digest identifies the parsed request. Run the relay in its own process. It forwards the builder socket to the broker. The reusable provider credential stays in the broker account. The shared Unix socket admits the local client group, with at most 16 simultaneous connections and a burst of 16 requests, replenished at eight per second. An overloaded listener rejects requests before authorization or spending.
 
-For each initial public-file launch, use the reviewed worker request, the bearer digest for **that unit**, the approved public IPv4 address of `api.openai.com`, the expected response model and current tariff evidence. Pin the independent evidence document and supply conservative integer micro-USD rates per million tokens covering the actual provider project, context band, cache write and output charges. The broker fixes the projection and service tier, reserves **1,050,000 input tokens** and **512 output tokens**, and rounds up to a whole micro-USD. A small task can therefore require a substantial reservation. The operator verifies the tariff, its scope and its validity through the end of the grant window. [Provider pricing](https://developers.openai.com/api/docs/pricing)
+The fixed Sol clamp profile and the initial funded Luna public-file profile can use the paid route. Synthetic worker profiles have separate permissions. For each funded public-file launch, use the reviewed worker request, the bearer digest for **that unit**, the approved public IPv4 address of `api.openai.com`, the expected response model and current tariff evidence. Pin the independent evidence document and supply conservative integer micro-USD rates per million tokens covering the actual provider project, context band, cache write and output charges. The broker fixes the projection and service tier, reserves **1,050,000 input tokens** and **512 output tokens**, and rounds up to a whole micro-USD. A small task can therefore require a substantial reservation. The operator verifies the tariff, its scope and its validity through the end of the grant window. [Provider pricing](https://developers.openai.com/api/docs/pricing)
 
 The following creates one plan entry. `rates.json` supplies `pricing_evidence_sha256`, `input_micro_usd_per_million`, `cache_write_micro_usd_per_million` and `output_micro_usd_per_million`. Review those values with the source evidence. Use the launch's UTC timestamps. Each window is at most ten minutes. Distinct launches can have different windows.
 
@@ -64,11 +108,14 @@ factory-spend-authz public-task-projection --input task.json --format proof > pr
 "$broker" route "$peer_ipv4" > route.json
 jq -n --slurpfile w "$worker_request" --slurpfile p projection.json --slurpfile r route.json \
   --slurpfile rates rates.json --arg bearer "$worker_key_sha" --arg ip "$peer_ipv4" \
-  --arg observed "$expected_response_model" \
+  --slurpfile prepared "$prepared" --arg state "$worker_journal" --arg journal "$worker_journal_id" \
+  --argjson uid "$controller_uid" --arg observed "$expected_response_model" \
   '$w[0] as $w | {schema_version:1, launch:$w.ref, public_task:$w.public_task,
     credential_sha256:$bearer, peer_ipv4:$ip, observed_model:$observed,
+    worker:{state_root:$state, journal_sha256:$journal, request_sha256:$prepared[0].facts.binding.request_sha256},
+    worker_uid:$uid, worker_profile_sha256:$w.profile_sha256,
     not_before:$w.issued_at, reviewed_quote:($rates[0] + $r[0] + {
-      schema_version:1, model:($p[0].binding.model // "gpt-6.2-sol"),
+      schema_version:1, model:$p[0].binding.model,
       projected_request_sha256:$p[0].request_sha256, max_input_tokens:1050000,
       max_output_tokens:512, dispatches:1, expires_at:$w.deadline})}' > grant-one.json
 jq -s '.' grant-one.json grant-two.json > plan.json
@@ -81,16 +128,16 @@ Run the following as the broker operator with the **independently reviewed** dig
 "$broker" approve "$reviewed_plan_sha" < plan.json
 ```
 
-Start the prepared workers through their usual isolated launch path. Each authorized bearer can send one matching projection. The broker holds the entire worst-case amount durably before accessing the key. It sends the reconstructed, reviewed body in one TLS request to the pinned IP, with hostname verification for `api.openai.com`. It returns validated response fields to the worker. A replay, conflicting project/launch credential, unsupported task, exhausted budget or expired grant cannot authorize another paid dispatch. A key mismatch or locked Keychain stops before network dispatch. A provider-side revocation may first be observed as an upstream rejection. The reservation stays held on every uncertain outcome. After the worker stops, release the corresponding guest credential with `"${relay[@]}" retire "${unit}.token"`.
+Start the prepared workers through their usual isolated launch path. Each authorized bearer can send one matching projection. The broker holds the entire worst-case amount durably before accessing the key. It sends the reconstructed, reviewed body in one TLS request to the pinned IP, with hostname verification for `api.openai.com`. It returns validated response fields to the worker. A replay, conflicting project/launch credential, unsupported task, exhausted budget or expired grant cannot authorize another paid dispatch. A key mismatch or locked Keychain stops before network dispatch. A provider-side revocation may first be observed as an upstream rejection. The reservation stays held on every uncertain outcome. After the worker stops, release the corresponding guest credential with `"${relay[@]}" retire "${request_args[@]}"`.
 
 The broker sends empty interim HTTP responses while it validates a slow provider response. The worker receives the final output only after validation. The earlier of the grant expiry and a three-minute exchange limit ends the request. A timeout retains the reservation.
 
 ## Stop, reconcile and recover
 
 - Stop the LaunchAgent with `launchctl bootout "gui/$(id -u)/org.nwagentic.software-factory.credential-broker"` in the broker account. Stop the worker relay and retire its launch tokens. Stop the broker before moving its state or replacing its binary.
-- Preserve the complete fixed state directory and its file metadata, including lock files, approvals, configuration and reservations. The ledger is bound to the original directory identity. The broker refuses to start against missing or inconsistent state. Never restore a stale snapshot to resume spending: it can omit a dispatch made after that snapshot. Reconcile held amounts against the independent provider record before explicitly funding a successor installation. The alpha retains at most 96 grants and 96 reservations and has no automatic refund or pool-reset command.
+- Preserve the complete fixed state directory and its file metadata, including lock files, approvals, configuration and reservations. Preserve the separate guard at `/private/var/db/nw-agentic-factory-broker` independently of ordinary worker and state backups. It pins the installation, approvals and ledger. Restoring older state in the original directory, losing the guard, or interrupting an update can leave the two records inconsistent. Dispatch then stops. Keep both records for reconciliation. Restoring the entire Mac, including that guard, to an older time also requires reconciliation with the provider before starting the service. Reconcile held amounts against the independent provider record before explicitly funding a successor installation. The alpha retains at most 96 grants and 96 reservations and has no automatic refund or pool-reset command.
 - To rotate, revoke the old key at the provider. In the broker account's Keychain Access remove the generic password with service `org.nwagentic.software-factory.credential-broker` and account `openai-api-key`, then enroll the replacement. Existing grants remain pinned to the previous connection. Review new launches against the remaining cap. A changed local ad hoc binary identity may require reenrollment; keep the ledger and reconcile uncertainty before upgrading.
-- To uninstall, stop the agent, remove its LaunchAgent link and the administrator-installed executable. Keep the ledger for audit. Remove the Keychain item and revoke its provider credential when retiring the connection. Older Python enrollment or file-backed release approvals cannot activate the broker. Retire any old provider key and remove its legacy item or plaintext file after reconciliation.
+- To uninstall, stop the agent, remove its LaunchAgent link and the administrator-installed executable. Keep the entire state directory and its separate guard for audit. Remove the Keychain item and revoke its provider credential when retiring the connection. Older Python enrollment or file-backed release approvals cannot activate the broker. Retire any old provider key and remove its legacy item or plaintext file after reconciliation.
 
 ## Verify without provider spend
 

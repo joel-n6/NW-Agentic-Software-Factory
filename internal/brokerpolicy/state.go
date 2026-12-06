@@ -26,20 +26,29 @@ const (
 )
 
 type configuration struct {
-	SchemaVersion   int        `json:"schema_version"`
-	DirectorySHA256 string     `json:"directory_sha256"`
-	Pool            spend.Pool `json:"pool"`
+	SchemaVersion        int        `json:"schema_version"`
+	DirectorySHA256      string     `json:"directory_sha256"`
+	GuardDirectorySHA256 string     `json:"guard_directory_sha256"`
+	Pool                 spend.Pool `json:"pool"`
 }
 
 type Policy struct {
-	path   string
-	state  os.FileInfo
-	config configuration
+	path      string
+	guardPath string
+	state     os.FileInfo
+	config    configuration
+	dedicated bool
 }
 
-// Initialize fixes the spending cap in a new state directory owned by the
-// broker account. Opening the service always requires pre-existing state.
-func Initialize(path string, limitMicroUSD int64) error {
+// Initialize fixes the cap once for a new state and independent guard
+// directory. Neither path can be initialized again after an interrupted setup.
+func Initialize(path, guardPath string, limitMicroUSD int64) error {
+	if limitMicroUSD <= 0 {
+		return errors.New("broker requires a positive spending limit")
+	}
+	if !independentDirectories(path, guardPath) {
+		return errCheckpoint
+	}
 	root, _, err := openPrivateRoot(path)
 	if err != nil {
 		return err
@@ -49,45 +58,112 @@ func Initialize(path string, limitMicroUSD int64) error {
 	if err != nil {
 		return err
 	}
-	if limitMicroUSD <= 0 {
-		return errors.New("broker requires a positive spending limit")
-	}
-	// Fences both competing initialization and a failed or interrupted setup.
-	f, err := root.OpenFile(approvalLockName, os.O_WRONLY|os.O_CREATE|os.O_EXCL|unix.O_NOFOLLOW, 0o600)
+	anchor, _, err := openPrivateRoot(guardPath)
 	if err != nil {
+		return errCheckpoint
+	}
+	defer anchor.Close()
+	guardID, err := spend.BrokerLedgerIdentity(guardPath)
+	if err != nil {
+		return errCheckpoint
+	}
+	if _, err := root.Lstat(approvalLockName); !errors.Is(err, os.ErrNotExist) {
 		return spend.ErrUnavailable
 	}
-	if err := errors.Join(f.Sync(), f.Close(), syncDirectory(root)); err != nil {
+	if _, err := anchor.Lstat(guardName); !errors.Is(err, os.ErrNotExist) {
+		return errCheckpoint
+	}
+	// Reserve the independent directory before creating any new local budget.
+	// Returning with the marker present fences resets even if state is erased.
+	if err := createLock(anchor, guardLockName); err != nil {
+		return errCheckpoint
+	}
+	// Fences both competing initialization and a failed or interrupted setup.
+	if err := createLock(root, approvalLockName); err != nil {
 		return spend.ErrUnavailable
 	}
 	pool, err := spend.Init(path, limitMicroUSD)
 	if err != nil {
 		return err
 	}
-	if err := publish(root, approvalsName, []Grant{}, true); err != nil {
+	approved := []Grant{}
+	if err := publish(root, approvalsName, approved, true); err != nil {
 		return err
 	}
-	return publish(root, configName, configuration{SchemaVersion: version, DirectorySHA256: id, Pool: pool}, true)
+	cfg := configuration{SchemaVersion: version, DirectorySHA256: id, GuardDirectorySHA256: guardID, Pool: pool}
+	configSHA, e1 := contracts.Digest(cfg)
+	approvalsSHA, e2 := contracts.Digest(approved)
+	ledgerSHA, e3 := spend.BrokerLedgerDigest(context.Background(), path, pool, id)
+	if errors.Join(e1, e2, e3) != nil {
+		return errCheckpoint
+	}
+	if err := publish(anchor, guardName, checkpoint{
+		SchemaVersion: version, ConfigSHA256: configSHA, ApprovalsSHA256: approvalsSHA, LedgerSHA256: ledgerSHA,
+	}, true); err != nil {
+		return err
+	}
+	return publish(root, configName, cfg, true)
+}
+
+func createLock(root *os.Root, name string) error {
+	f, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL|unix.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return err
+	}
+	return errors.Join(f.Sync(), f.Close(), syncDirectory(root))
 }
 
 // Open pins the operator's existing budget and state directory before serving.
-func Open(ctx context.Context, path string) (*Policy, error) {
+func Open(ctx context.Context, path, guardPath string) (*Policy, error) {
+	return open(ctx, path, guardPath, false)
+}
+
+// OpenDedicated requires distinct identities for the credential broker and all
+// pinned controller journals, including approvals loaded after a restart.
+func OpenDedicated(ctx context.Context, path, guardPath string) (*Policy, error) {
+	return open(ctx, path, guardPath, true)
+}
+
+func open(ctx context.Context, path, guardPath string, dedicated bool) (*Policy, error) {
+	if !independentDirectories(path, guardPath) {
+		return nil, errCheckpoint
+	}
 	root, info, err := openPrivateRoot(path)
 	if err != nil {
 		return nil, err
 	}
 	defer root.Close()
 	var cfg configuration
-	if readJSON(root, configName, &cfg) != nil || cfg.SchemaVersion != version || !contracts.IsDigest(cfg.DirectorySHA256) {
+	if readJSON(root, configName, &cfg) != nil || cfg.SchemaVersion != version || !contracts.IsDigest(cfg.DirectorySHA256) ||
+		!contracts.IsDigest(cfg.GuardDirectorySHA256) {
 		return nil, spend.ErrUnavailable
 	}
-	if err := spend.VerifyBrokerLedger(ctx, path, cfg.Pool, cfg.DirectorySHA256); err != nil {
+	anchor, err := openGuard(ctx, guardPath, cfg)
+	if err != nil {
 		return nil, err
 	}
-	if _, err := loadApprovals(root); err != nil {
+	defer anchor.close()
+	if err := anchor.verifyLedger(ctx, path, cfg); err != nil {
 		return nil, err
 	}
-	return &Policy{path: path, state: info, config: cfg}, nil
+	approvals, err := loadApprovals(root)
+	if err != nil {
+		return nil, err
+	}
+	if err := anchor.verifyApprovals(approvals); err != nil {
+		return nil, err
+	}
+	policy := &Policy{path: path, guardPath: guardPath, state: info, config: cfg, dedicated: dedicated}
+	for _, grant := range approvals {
+		if !policy.controllerAllowed(grant.WorkerUID) {
+			return nil, spend.ErrUnavailable
+		}
+	}
+	return policy, nil
+}
+
+func (p *Policy) controllerAllowed(uid uint32) bool {
+	return uid != 0 && (!p.dedicated || uid != uint32(os.Geteuid()))
 }
 
 // ApprovePlan publishes a group of exact grants together. This is an operator
@@ -103,13 +179,24 @@ func (p *Policy) ApprovePlan(ctx context.Context, grants []Grant) error {
 		return err
 	}
 	defer root.Close()
-	lock, err := lockApprovals(ctx, root)
+	anchor, err := openGuard(ctx, p.guardPath, p.config)
+	if err != nil {
+		return err
+	}
+	defer anchor.close()
+	lock, err := lockFile(ctx, root, approvalLockName)
 	if err != nil {
 		return err
 	}
 	defer lock.Close()
 	current, err := loadApprovals(root)
 	if err != nil {
+		return err
+	}
+	if err := anchor.verifyApprovals(current); err != nil {
+		return err
+	}
+	if err := anchor.verifyLedger(ctx, p.path, p.config); err != nil {
 		return err
 	}
 	byLaunch := make(map[contracts.LaunchRef]Grant, len(current)+len(grants))
@@ -120,6 +207,9 @@ func (p *Policy) ApprovePlan(ctx context.Context, grants []Grant) error {
 	now := time.Now().UTC()
 	original := len(current)
 	for _, grant := range grants {
+		if !p.controllerAllowed(grant.WorkerUID) {
+			return ErrDenied
+		}
 		if existing, ok := byLaunch[grant.Launch]; ok {
 			want, e1 := contracts.Digest(existing)
 			got, e2 := contracts.Digest(grant)
@@ -145,6 +235,9 @@ func (p *Policy) ApprovePlan(ctx context.Context, grants []Grant) error {
 	}
 	if len(current) == original {
 		return nil
+	}
+	if err := anchor.advanceApprovals(current); err != nil {
+		return err
 	}
 	return publish(root, approvalsName, current, false)
 }
@@ -220,8 +313,8 @@ func owned(info os.FileInfo, perm os.FileMode) bool {
 	return ok && stat.Uid == uint32(os.Geteuid()) && info.Mode().Perm() == perm
 }
 
-func lockApprovals(ctx context.Context, root *os.Root) (*os.File, error) {
-	f, err := root.OpenFile(approvalLockName, os.O_RDWR|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+func lockFile(ctx context.Context, root *os.Root, name string) (*os.File, error) {
+	f, err := root.OpenFile(name, os.O_RDWR|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, spend.ErrUnavailable
 	}
@@ -237,7 +330,7 @@ func lockApprovals(ctx context.Context, root *os.Root) (*os.File, error) {
 	for ctx.Err() == nil {
 		err = unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
 		if err == nil {
-			actual, err := root.Lstat(approvalLockName)
+			actual, err := root.Lstat(name)
 			if err == nil && os.SameFile(actual, info) {
 				return f, nil
 			}

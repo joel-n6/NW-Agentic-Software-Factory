@@ -2,10 +2,13 @@ package worker
 
 import (
 	"context"
+	"errors"
+	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+	"golang.org/x/sys/unix"
 )
 
 // DispatchBinding is supplied by the trusted local operator to the model
@@ -34,13 +37,28 @@ func (b DispatchBinding) WithDispatch(ctx context.Context, ref contracts.LaunchR
 // WithProjectedDispatch independently checks an explicitly enrolled synthetic
 // public-task projection against the persisted worker intent.
 func (b DispatchBinding) WithProjectedDispatch(ctx context.Context, ref contracts.LaunchRef, profileSHA256 string, expires time.Time, task *contracts.PublicTaskBinding, admit func() error) error {
+	return b.withDispatch(ctx, ref, profileSHA256, expires, task, uint32(os.Geteuid()), false, admit)
+}
+
+// WithBrokerDispatch lets the designated broker verify a controller's private
+// journal via a read-only ACL. The broker opens the existing step lock without
+// write access and requires an observed running launch. The reservation runs
+// under the same lock that serializes durable cancellation.
+func (b DispatchBinding) WithBrokerDispatch(ctx context.Context, ownerUID uint32, ref contracts.LaunchRef, profileSHA256 string, expires time.Time, task *contracts.PublicTaskBinding, admit func() error) error {
+	if ownerUID == 0 || filepath.Clean(b.StateRoot) != b.StateRoot {
+		return contracts.Reject(contracts.CodeInvalid, "broker dispatch requires a canonical journal under a non-root controller")
+	}
+	return b.withDispatch(ctx, ref, profileSHA256, expires, task, ownerUID, true, admit)
+}
+
+func (b DispatchBinding) withDispatch(ctx context.Context, ref contracts.LaunchRef, profileSHA256 string, expires time.Time, task *contracts.PublicTaskBinding, ownerUID uint32, broker bool, admit func() error) error {
 	if err := b.Validate(); err != nil {
 		return err
 	}
 	if err := ref.Validate(); err != nil {
 		return err
 	}
-	root, err := openJournalRoot(b.StateRoot)
+	root, err := openJournalRootForOwner(b.StateRoot, ownerUID)
 	if err != nil {
 		return err
 	}
@@ -50,10 +68,18 @@ func (b DispatchBinding) WithProjectedDispatch(ctx context.Context, ref contract
 		return journalError("cannot verify dispatch journal identity", err)
 	}
 	id, err := journalID(root.Name(), info)
-	if err != nil || id != b.JournalSHA256 {
+	if err != nil || id != b.JournalSHA256 || broker && root.Name() != b.StateRoot {
 		return contracts.WithCause(contracts.CodeConflict, "model dispatch journal differs from the approved journal", err)
 	}
-	j, err := openStep(ctx, root, ref, journalWrite)
+	crossAccount := broker && ownerUID != uint32(os.Geteuid())
+	if crossAccount && !brokerReadOnly(root, ".") {
+		return contracts.Reject(contracts.CodeConflict, "broker requires read-only access to the controller journal")
+	}
+	access := journalWrite
+	if broker {
+		access = journalRead
+	}
+	j, err := openStepForOwner(ctx, root, ref, access, ownerUID)
 	if err != nil {
 		return err
 	}
@@ -68,6 +94,19 @@ func (b DispatchBinding) WithProjectedDispatch(ctx context.Context, ref contract
 		expires.After(in.Request.Deadline) || !time.Now().Before(expires) {
 		return contracts.Reject(contracts.CodeConflict, "worker launch no longer permits a model dispatch")
 	}
+	if broker {
+		if crossAccount && !brokerReadOnly(j.dir, ".", "lock", intentFile, receiptFile) {
+			return contracts.Reject(contracts.CodeConflict, "broker requires read-only access to the worker step")
+		}
+		kind := contracts.KindReviewedCodex
+		if task != nil {
+			kind = contracts.KindPublicTaskCodex
+		}
+		if in.Request.Kind != kind || receipt.State != contracts.LaunchRunning || receipt.Observation == nil ||
+			receipt.Observation.State != contracts.LaunchRunning {
+			return contracts.Reject(contracts.CodeConflict, "broker dispatch requires a running reviewed provider launch")
+		}
+	}
 	if (in.Request.PublicTask == nil) != (task == nil) {
 		return contracts.Reject(contracts.CodeConflict, "model dispatch requires its enrolled public task")
 	}
@@ -81,4 +120,19 @@ func (b DispatchBinding) WithProjectedDispatch(ctx context.Context, ref contract
 		return err
 	}
 	return admit()
+}
+
+func brokerReadOnly(root *os.Root, names ...string) bool {
+	dir, err := root.Open(".")
+	if err != nil {
+		return false
+	}
+	defer dir.Close()
+	for _, name := range names {
+		err := unix.Faccessat(int(dir.Fd()), name, unix.W_OK, unix.AT_EACCESS)
+		if !errors.Is(err, unix.EACCES) && !errors.Is(err, unix.EPERM) {
+			return false
+		}
+	}
+	return true
 }

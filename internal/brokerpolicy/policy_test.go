@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/lima"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/brokerpolicy/testfixture"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/spend"
 )
@@ -24,63 +26,88 @@ func testPolicy(t *testing.T, limit int64) (*Policy, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(root, 0o700); err != nil {
+	state, anchor := filepath.Join(root, "state"), filepath.Join(root, "anchor")
+	for _, path := range []string{state, anchor} {
+		if err := os.Mkdir(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := Initialize(state, anchor, limit); err != nil {
 		t.Fatal(err)
 	}
-	if err := Initialize(root, limit); err != nil {
-		t.Fatal(err)
-	}
-	p, err := Open(t.Context(), root)
+	p, err := Open(t.Context(), state, anchor)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return p, root
+	return p, state
 }
 
-func testGrant(t *testing.T, n byte, run string) (Grant, string, []byte) {
-	t.Helper()
-	raw := bytes.Repeat([]byte{n}, 32)
-	bearer := base64.RawURLEncoding.EncodeToString(raw)
+func fundedTask() *contracts.PublicTaskInput {
 	const preimage = "print(42)\n"
-	task := contracts.PublicTaskInput{
+	return &contracts.PublicTaskInput{
 		Task: contracts.PublicFileTask{
 			SchemaVersion: contracts.Version, File: "example.py", Instructions: "Add a test case for zero.",
 			PreimageSHA256: contracts.SHA256([]byte(preimage)), CheckSHA256: contracts.SHA256([]byte("verifier plan")),
 		},
-		Preimage: preimage,
+		Preimage: preimage, Model: contracts.PublicTaskLunaModel, FundedPublicTask: true,
 	}
-	projected, body, _, err := spend.ReviewPublicTaskBodies(task)
-	if err != nil {
-		t.Fatal(err)
+}
+
+func testGrant(t *testing.T, n byte, run string) (Grant, string, []byte) {
+	t.Helper()
+	grant, bearer, body, worker := prepareGrant(t, n, run, nil)
+	worker.Start(t)
+	return grant, bearer, body
+}
+
+func prepareGrant(t *testing.T, n byte, run string, task *contracts.PublicTaskInput) (Grant, string, []byte, testfixture.Worker) {
+	t.Helper()
+	raw := bytes.Repeat([]byte{n}, 32)
+	bearer := base64.RawURLEncoding.EncodeToString(raw)
+	body := testfixture.ClampBody(t)
+	model := contracts.CodexSmokeModel
+	launchID := "clamp"
+	if task != nil {
+		projection, canonical, _, err := spend.ReviewPublicTaskBodies(*task)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, model, launchID = canonical, projection.Binding.EffectiveModel(), "public-file"
 	}
 	now := time.Now().UTC().Truncate(time.Second)
+	expiry := now.Add(5 * time.Minute)
+	ref := contracts.LaunchRef{
+		Scope: contracts.Scope{ProjectID: "project", RepositoryID: "repo", SourceID: "local"},
+		Run:   contracts.RunRef{WorkflowID: "test-workflow", RunID: run}, StepID: "builder", AttemptID: "one", LaunchID: launchID,
+	}
+	worker := testfixture.Prepare(t, ref, task, now, expiry)
 	grant := Grant{
-		SchemaVersion: 1,
-		Launch: contracts.LaunchRef{
-			Scope: contracts.Scope{ProjectID: "project", RepositoryID: "repo", SourceID: "local"},
-			Run:   contracts.RunRef{WorkflowID: "test-workflow", RunID: run}, StepID: "builder", AttemptID: "one", LaunchID: "public-file",
-		},
+		SchemaVersion: 1, Launch: ref, Worker: worker.Binding, WorkerUID: uint32(os.Geteuid()), WorkerProfileSHA256: worker.Request.ProfileSHA256,
 		CredentialSHA256: contracts.SHA256([]byte(bearer)), ConnectionSHA256: contracts.SHA256([]byte("synthetic connection")),
-		PublicTask: &task, NotBefore: now,
-		ObservedModel: contracts.CodexSmokeModel, PeerIPv4: peer,
+		PublicTask: task, NotBefore: now,
+		ObservedModel: model, PeerIPv4: peer,
 		Quote: spend.ReviewedQuote{
 			SchemaVersion: 1, HostRouteSHA256: RouteSHA256(peer), TLSPeerPolicySHA256: TLSPolicySHA256(),
-			ProjectedRequestSHA256: projected.RequestSHA256, PricingEvidenceSHA256: contracts.SHA256([]byte("reviewed prices")),
-			Model: contracts.CodexSmokeModel, MaxInputTokens: spend.BrokerInputTokenLimit, MaxOutputTokens: contracts.ReviewedOutputTokenLimit,
+			ProjectedRequestSHA256: contracts.SHA256(body), PricingEvidenceSHA256: contracts.SHA256([]byte("reviewed prices")),
+			Model: model, MaxInputTokens: spend.BrokerInputTokenLimit, MaxOutputTokens: contracts.ReviewedOutputTokenLimit,
 			Dispatches: 1, InputMicroUSDPerMillion: 1, CacheWriteMicroUSDPerMillion: 1,
-			OutputMicroUSDPerMillion: 1, ExpiresAt: now.Add(5 * time.Minute),
+			OutputMicroUSDPerMillion: 1, ExpiresAt: expiry,
 		},
 	}
-	return grant, bearer, body
+	return grant, bearer, body, worker
 }
 
 func nativeBody(t *testing.T, grant Grant) []byte {
 	t.Helper()
+	prompt := contracts.ReviewedClampPrompt
+	if grant.PublicTask != nil {
+		prompt = grant.PublicTask.Prompt()
+	}
 	raw, err := json.Marshal(map[string]any{
 		"model": grant.Quote.Model, "stream": true, "input": []map[string]any{
 			{"id": "runtime-tool", "type": "additional_tools", "role": "developer", "tools": []any{map[string]string{"type": "namespace"}}},
 			{"id": "runtime-user", "type": "message", "role": "user",
-				"content": []any{map[string]string{"type": "input_text", "text": grant.PublicTask.Prompt()}}},
+				"content": []any{map[string]string{"type": "input_text", "text": prompt}}},
 		},
 		"tool_choice": "none", "parallel_tool_calls": false, "reasoning": nil, "store": false,
 		"include": []string{}, "prompt_cache_key": "fixture", "text": nil, "client_metadata": nil,
@@ -102,7 +129,7 @@ func TestPreapprovedRunsRemainWithinAggregateCapAcrossReopen(t *testing.T) {
 	}
 
 	for _, mismatched := range [][]byte{
-		bytes.Replace(body, []byte("zero"), []byte("one"), 1),
+		bytes.Replace(body, []byte("100"), []byte("123"), 1),
 		bytes.Replace(nativeBody(t, first), []byte(`"stream":true`), []byte(`"stream":true,"stream":true`), 1),
 	} {
 		if _, err := p.Authorize(t.Context(), one, mismatched); !errors.Is(err, ErrDenied) {
@@ -116,7 +143,7 @@ func TestPreapprovedRunsRemainWithinAggregateCapAcrossReopen(t *testing.T) {
 		t.Fatalf("native request was not projected and reserved: %v", err)
 	}
 
-	reopened, err := Open(t.Context(), root)
+	reopened, err := Open(t.Context(), root, p.guardPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +160,7 @@ func TestPreapprovedRunsRemainWithinAggregateCapAcrossReopen(t *testing.T) {
 	if _, err := reopened.Authorize(t.Context(), three, body); !errors.Is(err, spend.ErrExhausted) {
 		t.Fatalf("aggregate cap allowed third dispatch: %v", err)
 	}
-	if err := Initialize(root, 10*charge); !errors.Is(err, spend.ErrUnavailable) {
+	if err := Initialize(root, p.guardPath, 10*charge); !errors.Is(err, spend.ErrUnavailable) {
 		t.Fatalf("initialized over held spend: %v", err)
 	}
 }
@@ -147,9 +174,10 @@ func TestPlanConflictDoesNotPublishAnyNewGrant(t *testing.T) {
 	}
 	changed := first
 	changed.ObservedModel = changed.Quote.Model + "-2026-12-03"
-	for _, blocked := range []Grant{changed, {
-		SchemaVersion: first.SchemaVersion, Launch: second.Launch, CredentialSHA256: first.CredentialSHA256,
-	}} {
+	reused := second
+	reused.Launch.Run.RunID = "other-run"
+	reused.CredentialSHA256 = first.CredentialSHA256
+	for _, blocked := range []Grant{changed, reused} {
 		if err := p.ApprovePlan(t.Context(), []Grant{second, blocked}); !errors.Is(err, spend.ErrConsumed) {
 			t.Fatalf("conflicting plan unexpectedly accepted: %v", err)
 		}
@@ -165,6 +193,8 @@ func TestPlanConflictDoesNotPublishAnyNewGrant(t *testing.T) {
 		func(g *Grant) { g.Quote.MaxInputTokens-- },
 		func(g *Grant) { g.ObservedModel = "other-model" },
 		func(g *Grant) { g.ConnectionSHA256 = "" },
+		func(g *Grant) { g.WorkerProfileSHA256 = lima.NativeProfileFor(true) },
+		func(g *Grant) { g.Worker = testfixture.Worker{}.Binding },
 	} {
 		invalid := second
 		mutate(&invalid)
@@ -190,19 +220,14 @@ func TestBrokerApprovalUsesWorkerModelLabels(t *testing.T) {
 	} {
 		t.Run(test.label, func(t *testing.T) {
 			p, _ := testPolicy(t, 10_000)
-			grant, bearer, body := testGrant(t, 1, "one")
-			grant.ObservedModel = test.observed
+
+			var task *contracts.PublicTaskInput
 			if test.model == contracts.PublicTaskLunaModel {
-				grant.PublicTask.Model = test.model
-				grant.PublicTask.FundedPublicTask = true
-				projection, canonical, _, err := spend.ReviewPublicTaskBodies(*grant.PublicTask)
-				if err != nil {
-					t.Fatal(err)
-				}
-				grant.Quote.Model = test.model
-				grant.Quote.ProjectedRequestSHA256 = projection.RequestSHA256
-				body = canonical
+				task = fundedTask()
 			}
+			grant, bearer, body, worker := prepareGrant(t, 1, "one", task)
+			grant.ObservedModel = test.observed
+			worker.Start(t)
 			err := p.ApprovePlan(t.Context(), []Grant{grant})
 			if !test.allowed {
 				if !errors.Is(err, ErrDenied) {
@@ -221,6 +246,95 @@ func TestBrokerApprovalUsesWorkerModelLabels(t *testing.T) {
 				t.Fatalf("approval did not pin the accepted label: %v", err)
 			}
 		})
+	}
+}
+
+func TestCancellationAndMissingObservationCannotSpend(t *testing.T) {
+	const charge = 2
+	p, _ := testPolicy(t, charge)
+	missing, missingBearer, body, _ := prepareGrant(t, 1, "pending", nil)
+	cancelled, cancelledBearer, _, stoppedWorker := prepareGrant(t, 2, "cancelled", nil)
+	allowed, allowedBearer, _, runningWorker := prepareGrant(t, 3, "running", nil)
+	if err := p.ApprovePlan(t.Context(), []Grant{missing, cancelled, allowed}); err != nil {
+		t.Fatal(err)
+	}
+	stoppedWorker.Start(t)
+	receipt, err := stoppedWorker.Service.Stop(t.Context(), cancelled.Launch)
+	if err != nil || receipt.CancelRequestedAt == nil || receipt.State != contracts.LaunchCancelPending || !receipt.LeaseOccupied {
+		t.Fatalf("expected a durable cancel fence despite missing remote proof: %+v, %v", receipt, err)
+	}
+	for _, bearer := range []string{missingBearer, cancelledBearer} {
+		if _, err := p.Authorize(t.Context(), bearer, body); !errors.Is(err, ErrDenied) {
+			t.Fatalf("broker admitted a launch without live authority: %v", err)
+		}
+	}
+	runningWorker.Start(t)
+	if _, err := p.Authorize(t.Context(), allowedBearer, body); err != nil {
+		t.Fatalf("a denied launch consumed the remaining budget: %v", err)
+	}
+}
+
+func TestDispatchRequiresExactJournalEvidenceAndNeverCreatesMissingLock(t *testing.T) {
+	for _, name := range []string{"owner", "journal", "request", "receipt", "lock"} {
+		t.Run(name, func(t *testing.T) {
+			p, _ := testPolicy(t, 10_000)
+			grant, bearer, body, worker := prepareGrant(t, 1, "one", nil)
+			worker.Start(t)
+			var removed string
+			switch name {
+			case "owner":
+				grant.WorkerUID++
+			case "journal":
+				grant.Worker.JournalSHA256 = contracts.SHA256([]byte("different journal directory"))
+			case "request":
+				grant.Worker.RequestSHA256 = contracts.SHA256([]byte("different reviewed request"))
+			default:
+				pattern := "receipt.json"
+				if name == "lock" {
+					pattern = "lock"
+				}
+				matches, err := filepath.Glob(filepath.Join(grant.Worker.StateRoot, "*", pattern))
+				if err != nil || len(matches) != 1 {
+					t.Fatalf("missing disposable journal fixture: %v", err)
+				}
+				removed = matches[0]
+				if err := os.Remove(removed); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := p.ApprovePlan(t.Context(), []Grant{grant}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := p.Authorize(t.Context(), bearer, body); !errors.Is(err, ErrDenied) {
+				t.Fatalf("broker admitted incorrect or missing evidence: %v", err)
+			}
+			if removed != "" {
+				if _, err := os.Lstat(removed); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("broker changed the controller journal: %v", err)
+				}
+			}
+		})
+	}
+}
+
+func TestDedicatedBrokerRejectsControllerWithSameUID(t *testing.T) {
+	p, path := testPolicy(t, 10_000)
+	grant, bearer, body := testGrant(t, 1, "one")
+	dedicated, err := OpenDedicated(t.Context(), path, p.guardPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dedicated.ApprovePlan(t.Context(), []Grant{grant}); !errors.Is(err, ErrDenied) {
+		t.Fatalf("dedicated policy accepted its own UID: %v", err)
+	}
+	if err := p.ApprovePlan(t.Context(), []Grant{grant}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dedicated.Authorize(t.Context(), bearer, body); !errors.Is(err, ErrDenied) {
+		t.Fatalf("serving broker accepted a preexisting same-UID grant: %v", err)
+	}
+	if _, err := OpenDedicated(t.Context(), path, p.guardPath); !errors.Is(err, spend.ErrUnavailable) {
+		t.Fatalf("dedicated broker reopened a same-UID approval: %v", err)
 	}
 }
 
@@ -256,7 +370,7 @@ func TestConcurrentDispatchesConsumeOneGrant(t *testing.T) {
 
 func TestCopiedConfigurationCannotOpenFreshLedger(t *testing.T) {
 	_, source := testPolicy(t, 10_000)
-	_, target := testPolicy(t, 10_000)
+	targetPolicy, target := testPolicy(t, 10_000)
 	for _, name := range []string{configName, approvalsName, "reservations.json"} {
 		raw, err := os.ReadFile(filepath.Join(source, name))
 		if err != nil {
@@ -274,7 +388,7 @@ func TestCopiedConfigurationCannotOpenFreshLedger(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := Open(context.Background(), target); !errors.Is(err, spend.ErrUnavailable) {
+	if _, err := Open(context.Background(), target, targetPolicy.guardPath); !errors.Is(err, errCheckpoint) {
 		t.Fatalf("copied budget identity accepted: %v", err)
 	}
 }
