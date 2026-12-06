@@ -16,7 +16,11 @@ cmd/factoryd/             Temporal poller and optional local operator socket
 cmd/factory-beads/        Operator CLI for qualified read-only Beads intake
 cmd/factory-worker/       Offline worker lifecycle and guarded fixture result import
 cmd/factory-spend-authz/  Loopback admission controller for the optional model gateway pilot
+cmd/factory-credential-broker/   Native macOS service and operator commands for approved OpenAI runs
 internal/
+  brokerpolicy/           Exact preapproved grants and retained spending authority
+  brokertransport/        Fixed provider HTTPS route and bounded worker responses
+  brokervault/            Application-specific macOS Keychain custody
   spend/                  One-use request grants and durable local spend reservations
   worker/                 Private launch journal and identity-bound supervision
   candidate/              Trusted local checkout preparation, fixture import, and revision readback

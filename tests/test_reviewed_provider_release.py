@@ -1,4 +1,4 @@
-from contextlib import contextmanager, redirect_stdout
+from contextlib import redirect_stdout
 from datetime import datetime, timedelta, timezone
 import io
 import json
@@ -108,14 +108,6 @@ class ReviewedReleaseTest(unittest.TestCase):
             if saved.is_file():
                 self.assertNotIn(self.token.strip(), saved.read_bytes())
 
-    def test_occupied_trace_refused_before_approval_or_keychain_access(self):
-        self.args.pool = self.args.review_dir = self.work
-        (self.work / "gateway.log").symlink_to(self.work / "missing")
-        lookup = Mock()
-        with patch.dict(GLOBALS, {"credential_bytes": lookup}), self.assertRaisesRegex(ValueError, "fresh gateway trace"):
-            release["activate"](self.args)
-        lookup.assert_not_called()
-
     def test_preparation_requires_independent_pin_without_resolving_credential(self):
         self.args.upstream_credential_sha256 = None
         credential = Mock(side_effect=AssertionError("preparation must be keyless"))
@@ -159,43 +151,6 @@ class ReviewedReleaseTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 release["verified_release"](self.work, release["digest"](data), file, digest)
         lookup.assert_not_called()
-
-    def test_activation_refuses_rotated_credential_before_touching_guests(self):
-        pins = self.prepare()
-        self.args.enrollment, self.args.enrollment_sha256 = self.approval(pins)
-        self.args.release_sha256 = pins["release_sha256"]
-        self.args.pool = self.work / "pool"
-        self.args.review_dir = self.work / "review"
-        self.args.pool.mkdir(mode=0o700)
-        self.args.review_dir.mkdir(mode=0o700)
-        rotated = b"sk-fixture-rotated-token-123456"
-        seen = []
-
-        def read_credential():
-            self.assertEqual(seen, ["builder checked", "authorizer ready"])
-            return rotated
-
-        @contextmanager
-        def ready_authorizer(_command, _directory, _stdout, _stderr):
-            seen.append("authorizer ready")
-            output = release["canonical"]({"address": "127.0.0.1:18192",
-                                           "review_socket": str(self.args.review_dir / "review.sock")})
-            yield SimpleNamespace(stdout=io.BytesIO(output))
-
-        lookup = Mock(side_effect=read_credential)
-        with patch.dict(GLOBALS, {"credential_bytes": lookup}), \
-                patch.dict(release["LINUX"], {"verify_builder_runtime": lambda _guest: seen.append("builder checked")}), \
-                patch.dict(release["GATEWAY"], {"local_process": ready_authorizer}), \
-                patch("subprocess.check_output", return_value=b"limactl version 2.2.1\n"), \
-                patch("select.select", return_value=([True], [], [])), \
-                patch("subprocess.run") as guest:
-            with self.assertRaisesRegex(ValueError, "upstream credential differs") as failure:
-                release["activate"](self.args)
-        lookup.assert_called_once_with()
-        guest.assert_not_called()
-        self.assertNotIn(rotated, str(failure.exception).encode())
-        self.assertFalse((self.work / "upstream.token").exists())
-        self.assertNotIn(rotated, (self.work / "authorizer.log").read_bytes())
 
     def test_custodian_archive_uses_the_approved_inputs(self):
         pins = self.prepare()

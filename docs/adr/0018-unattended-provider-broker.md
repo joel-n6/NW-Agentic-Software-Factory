@@ -1,0 +1,25 @@
+# ADR-0018: Unattended credential use for preapproved provider requests
+
+Status: Proposed
+Date: 2026-12-05
+Decision authority: The maintainer requested an unattended credential broker in PR #101. Acceptance follows protected review.
+
+## Context
+
+The prior Keychain implementation enrolled the OpenAI provider key from a general-purpose interpreter. The Keychain could trust unrelated programs using that same interpreter. The factory needs one enrollment and unattended use across multiple explicitly funded launches.
+
+## Decision
+
+On macOS arm64, run a dedicated, hardened native broker in a separate standard login account. Give its Keychain item an explicit application-specific access list. Install the executable in a root-owned location. Only the broker constructs the outbound provider connection. A client supplies its launch bearer and a request over a Unix socket. Policy reconstructs the reviewed projection and atomically reserves its full worst-case cost before credential access. An operator can preapprove several exact launches in one operation; the serve interface cannot authorize new grants. [Broker runbook](../credential-broker.md)
+
+## Alternatives
+
+Per-use Keychain confirmation interrupts unattended runs. A helper that emits a key gives the caller continued access outside the approved request. Keeping the key in an operator-controlled VM also gives the VM administrator access to it. The broker reuses the existing spend ledger, worker and task projection while placing the final TLS request in the credential holder.
+
+## Consequences
+
+Operators maintain a separate account and an unlocked user Keychain. The local build's signature can change on upgrade. Expired grants and rejected or unresolved operations keep the ledger conservative. Worker, provider, network and pricing expansions require independent qualification.
+
+## Evidence and revisit conditions
+
+Recheck application-specific Keychain access, duplicate/equivalent grants, concurrent reservations, approved peer identity and worker response compatibility on each supported build. The previous live result used the historical gateway. Revisit the host design when qualifying logged-out operation, distributed workers, another credential store or another provider.

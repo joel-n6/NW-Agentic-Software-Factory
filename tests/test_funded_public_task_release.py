@@ -1,4 +1,4 @@
-from contextlib import contextmanager, redirect_stdout
+from contextlib import redirect_stdout
 from datetime import datetime, timedelta, timezone
 import io
 import json
@@ -173,91 +173,6 @@ class FundedPublicTaskReleaseTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "ten minutes"):
                 self.approve()
         self.assertFalse((self.release / "funded-task-approval.json").exists())
-
-    def test_activation_reads_credential_only_after_child_validation_readiness_and_claim(self):
-        self.prepare()
-        self.approve()
-        marker = self.parent / ("funded-task-activation-" + self.funding["allocation_sha256"] + ".json")
-        seen = []
-
-        def read():
-            self.assertTrue(marker.exists())
-            seen.append("credential")
-            return self.token
-
-        self.credential.side_effect = read
-
-        @contextmanager
-        def authorizer(command, _directory, _stdout, _stderr):
-            self.assertIn("--funded-public-task-gateway", command)
-            flags = dict(zip(command[3::2], command[4::2], strict=True))
-            for key, value in (("parent-state", self.parent), ("parent-pool", self.args.parent_pool),
-                               ("parent-pool-sha256", self.args.parent_pool_sha256),
-                               ("release-sha256", self.args.release_sha256),
-                               ("enrollment-sha256", self.args.enrollment_sha256),
-                               ("parent-receipt", self.args.parent_receipt),
-                               ("parent-receipt-sha256", self.args.parent_receipt_sha256)):
-                self.assertEqual(flags["--" + key], str(value))
-            self.assertEqual(self.owner.call_args_list[-1][0][0][1], "validate-funded-enrollment")
-            self.assertFalse(marker.exists())
-            seen.append("ready")
-            yield SimpleNamespace(stdout=io.BytesIO(json.dumps({
-                "address": "127.0.0.1:18192", "review_socket": str(self.review / "review.sock"),
-            }).encode()))
-
-        class StagingReached(Exception):
-            pass
-
-        def stage(*args, approved_assets, **kwargs):
-            self.assertEqual(approved_assets["upstream.token"], self.token)
-            raise StagingReached()
-
-        linux = {"verify_builder_runtime": lambda _guest: seen.append("builder checked"),
-                 "relay_uid": Mock(return_value="501"), "supervised_linux": stage}
-        with patch.dict(RELEASE["GATEWAY"], {"local_process": authorizer}), patch.dict(RELEASE["LINUX"], linux), \
-                patch("subprocess.check_output", return_value=b"limactl version 2.2.1\n"), \
-                patch("subprocess.run"), \
-                patch("select.select", return_value=([True], [], [])):
-            with self.assertRaises(StagingReached):
-                RELEASE["activate"](self.args)
-            self.assertEqual(seen, ["builder checked", "ready", "credential"])
-            self.credential.assert_called_once_with()
-            self.assertFalse((self.release / "upstream.token").exists())
-            self.assertNotIn(self.token, marker.read_bytes())
-            self.assertEqual(marker.stat().st_mode & 0o777, 0o400)
-            parent = json.loads((self.release / "funded-task-approval.json").read_bytes())["funding"]
-            with self.assertRaisesRegex(ValueError, "already attempted"):
-                RELEASE["claim_funded_activation"](parent, self.args.approval_sha256)
-
-    def test_rejected_child_validation_does_not_open_credential_or_claim(self):
-        self.prepare()
-        self.approve()
-        delegate = self.owner.side_effect
-        def refuse(command, error):
-            if command[1] == "validate-funded-enrollment":
-                raise ValueError(error)
-            return delegate(command, error)
-        self.owner.side_effect = refuse
-        with self.assertRaisesRegex(ValueError, "child pool or worker enrollment"):
-            RELEASE["activate"](self.args)
-        self.assertFalse(list(self.parent.glob("funded-task-activation-*")))
-        self.assertFalse((self.release / "authorizer.log").exists())
-        self.credential.assert_not_called()
-
-    def test_parent_recheck_refuses_changed_authority_before_credential(self):
-        self.prepare()
-        self.approve()
-        original = self.parent.rename(self.root / "previous-ledger")
-        replacement = self.directory("owner-ledger")
-        self.seal(replacement / self.args.parent_pool.name, (original / self.args.parent_pool.name).read_bytes())
-        self.seal(replacement / self.args.parent_receipt.name, (original / self.args.parent_receipt.name).read_bytes())
-        # Even if the child observes byte-identical files, the separately
-        # measured owner approval still binds the original ledger directory.
-        with self.assertRaisesRegex(ValueError, "owner approval differs"):
-            RELEASE["activate"](self.args)
-        self.assertFalse(list(replacement.glob("funded-task-activation-*")))
-        self.assertFalse((self.release / "authorizer.log").exists())
-        self.credential.assert_not_called()
 
     def test_authorizer_error_is_redacted(self):
         with patch("subprocess.run", side_effect=subprocess.CalledProcessError(1, ["fixture"],

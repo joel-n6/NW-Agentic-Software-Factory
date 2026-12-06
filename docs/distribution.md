@@ -74,7 +74,7 @@ journal and binaries. Keep the matching Temporal data, checkouts, enrollment
 receipts, manifests, evidence and review records for recovery.
 [Complete recovery set](postgres-recovery.md#keep-a-complete-recovery-set)
 
-If you enrolled an OpenAI gateway key, it lives in the Mac user’s default Keychain, outside the installation and its recovery files. Keep the item to use it after reinstalling on the same Mac. To retire the connection, revoke the key with the provider and delete the generic password for service `org.nwagentic.software-factory.provider`, account `openai-api-key`, in Keychain Access. Review records can be kept independently. [Gateway credential enrollment](model-gateway-fixture.md#enroll-the-provider-key-on-macos)
+The optional source-built OpenAI credential broker runs under a separate macOS login. Its Keychain item, launch agent and spending ledger have a separate lifecycle. [Broker installation and recovery](credential-broker.md)
 
 The commands below apply to a **retained, self-contained macOS evaluation**.
 It has one generation-based installation, two successful deterministic fixture

@@ -2,6 +2,8 @@
 
 Open source research into an AI software factory that can pick up a task, build a change, and show the evidence needed to review or ship it. The design lets projects choose from multiple model providers while keeping task ownership, permissions, and publication under separate controls.
 
+The optional [macOS credential broker](docs/credential-broker.md) connects an OpenAI provider once and serves preapproved worker requests under an aggregate spending cap.
+
 Open the reviewer report for the exact delivery attempt to see which checks need attention and inspect the verified Git diff. [Reviewer report](docs/operator.md#read-the-reviewer-report)
 
 We follow recommendations from DORA (DevOps Research and Assessment) in developing the factory. We ask people and coding agents to work in small batches, integrate changes frequently on protected `main`, and use automated tests for fast feedback. Our engineering guide explains how we apply these practices and which delivery outcomes we can measure. [DORA practices in the factory](docs/engineering.md#dora-practices-in-the-factory)
