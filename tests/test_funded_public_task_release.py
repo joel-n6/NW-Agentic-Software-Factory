@@ -29,7 +29,7 @@ class FundedPublicTaskReleaseTest(unittest.TestCase):
         for home, instance in ((builder, "factory-f03"), (gateway, "gateway")):
             (home / instance).mkdir(mode=0o700)
             (home / instance / "lima.yaml").write_text("mounts: []\n")
-        self.token = b"fixture-key-not-a-real-credential"
+        self.token = b"sk-fixture-only-funded-token-123456"
         binary = Path(sys.executable).resolve()
         self.enterContext(patch.dict(RELEASE["LINUX"], {"LINUX_SHA256": RELEASE["measured_binary"](binary)}))
         now = datetime.now(timezone.utc)
@@ -55,6 +55,9 @@ class FundedPublicTaskReleaseTest(unittest.TestCase):
             upstream_credential_sha256=RELEASE["digest"](self.token), pool=self.child, review_dir=self.review,
         )
         self.owner = self.enterContext(patch.dict(GLOBALS, {"owner_check": Mock(side_effect=self.authorizer)}))["owner_check"]
+        self.credential = self.enterContext(patch.dict(GLOBALS, {
+            "credential_bytes": Mock(side_effect=AssertionError("unexpected credential lookup")),
+        }))["credential_bytes"]
 
     def directory(self, name):
         path = self.root / name
@@ -123,6 +126,7 @@ class FundedPublicTaskReleaseTest(unittest.TestCase):
             RELEASE["reserve_funded_task"](self.args)
         self.assertEqual(json.loads(output.getvalue()), self.funding)
         self.assertFalse((self.release / "upstream.token").exists())
+        self.credential.assert_not_called()
         self.owner.reset_mock()
         self.args.release_sha256 = "0" * 64
         with self.assertRaisesRegex(ValueError, "release approval digest mismatch"):
@@ -134,6 +138,7 @@ class FundedPublicTaskReleaseTest(unittest.TestCase):
         self.approve()
         self.assertFalse((self.release / "upstream.token").exists())
         self.assertFalse(list(self.parent.glob("funded-task-activation-*")))
+        self.credential.assert_not_called()
         self.assertIn(b'$record'.replace(b"$", rb"\u0024"), (self.release / "route.yaml").read_bytes())
         self.assertIn(b"and bindAddress: 127.0.0.1.", (self.release / "route.yaml").read_bytes())
         self.assertIn(b"bindAddress: 198.18.101.2\n", (self.release / "route.yaml").read_bytes())
@@ -172,20 +177,15 @@ class FundedPublicTaskReleaseTest(unittest.TestCase):
     def test_activation_reads_credential_only_after_child_validation_readiness_and_claim(self):
         self.prepare()
         self.approve()
-        self.seal(self.release / "upstream.token", self.token)
-        during = RELEASE["sealed_bytes"]
         marker = self.parent / ("funded-task-activation-" + self.funding["allocation_sha256"] + ".json")
         seen = []
 
-        def read(path, *args):
-            data = during(path, *args)
-            if Path(path).name == "upstream.token":
-                self.assertTrue(marker.exists())
-                seen.append("credential")
-            return data
+        def read():
+            self.assertTrue(marker.exists())
+            seen.append("credential")
+            return self.token
 
-        class ReadyReached(Exception):
-            pass
+        self.credential.side_effect = read
 
         @contextmanager
         def authorizer(command, _directory, _stdout, _stderr):
@@ -205,13 +205,24 @@ class FundedPublicTaskReleaseTest(unittest.TestCase):
                 "address": "127.0.0.1:18192", "review_socket": str(self.review / "review.sock"),
             }).encode()))
 
-        with patch.dict(GLOBALS, {"sealed_bytes": read}), patch.dict(RELEASE["GATEWAY"], {"local_process": authorizer}), \
-                patch.dict(RELEASE["LINUX"], {"relay_uid": Mock(side_effect=ReadyReached)}), \
+        class StagingReached(Exception):
+            pass
+
+        def stage(*args, approved_assets, **kwargs):
+            self.assertEqual(approved_assets["upstream.token"], self.token)
+            raise StagingReached()
+
+        linux = {"verify_builder_runtime": lambda _guest: seen.append("builder checked"),
+                 "relay_uid": Mock(return_value="501"), "supervised_linux": stage}
+        with patch.dict(RELEASE["GATEWAY"], {"local_process": authorizer}), patch.dict(RELEASE["LINUX"], linux), \
                 patch("subprocess.check_output", return_value=b"limactl version 2.2.1\n"), \
+                patch("subprocess.run"), \
                 patch("select.select", return_value=([True], [], [])):
-            with self.assertRaises(ReadyReached):
+            with self.assertRaises(StagingReached):
                 RELEASE["activate"](self.args)
-            self.assertEqual(seen, ["ready", "credential"])
+            self.assertEqual(seen, ["builder checked", "ready", "credential"])
+            self.credential.assert_called_once_with()
+            self.assertFalse((self.release / "upstream.token").exists())
             self.assertNotIn(self.token, marker.read_bytes())
             self.assertEqual(marker.stat().st_mode & 0o777, 0o400)
             parent = json.loads((self.release / "funded-task-approval.json").read_bytes())["funding"]
@@ -231,6 +242,7 @@ class FundedPublicTaskReleaseTest(unittest.TestCase):
             RELEASE["activate"](self.args)
         self.assertFalse(list(self.parent.glob("funded-task-activation-*")))
         self.assertFalse((self.release / "authorizer.log").exists())
+        self.credential.assert_not_called()
 
     def test_parent_recheck_refuses_changed_authority_before_credential(self):
         self.prepare()
@@ -245,6 +257,7 @@ class FundedPublicTaskReleaseTest(unittest.TestCase):
             RELEASE["activate"](self.args)
         self.assertFalse(list(replacement.glob("funded-task-activation-*")))
         self.assertFalse((self.release / "authorizer.log").exists())
+        self.credential.assert_not_called()
 
     def test_authorizer_error_is_redacted(self):
         with patch("subprocess.run", side_effect=subprocess.CalledProcessError(1, ["fixture"],

@@ -18,7 +18,9 @@ HERE = Path(__file__).resolve().parent
 GATEWAY = runpy.run_path(str(HERE / "check-model-gateway.py"))
 NATIVE = runpy.run_path(str(HERE.parent / "internal/adapters/lima/native.py"))
 LINUX = runpy.run_path(str(HERE / "check-supervised-linux-gateway.py"))
+KEYCHAIN = runpy.run_path(str(HERE / "provider_keychain.py"))
 HOST = "api.openai.com"
+CREDENTIAL_SOURCE = "macos-keychain-v1"
 FUNDED_MODEL = "gpt-6-luna"
 FUNDED_MODE = "funded-public-task-v1"
 RELAY = "/run/factory-gateway-fixture/gateway.sock"
@@ -146,19 +148,25 @@ def task_price_basis(directory, expected):
     return NATIVE["decode"](raw)
 
 
-def credential_bytes(directory):
-    credential = sealed_bytes(directory / "upstream.token", 512)
-    require(bool(re.fullmatch(rb"[A-Za-z0-9_-]{16,500}\n?", credential)), "unsupported upstream credential format")
-    return credential
+def require_keychain_storage(directory):
+    require(not os.path.lexists(directory / "upstream.token"),
+            "legacy upstream credential file must be removed after migration to macOS Keychain")
+
+
+def credential_bytes():
+    return KEYCHAIN["read_openai_key"]()
 
 
 def prepare(args):
     directory = private_directory(args.directory)
+    require_keychain_storage(directory)
     funded = getattr(args, "funded_public_task", False)
     price_sha = getattr(args, "task_price_basis_sha256", None)
     credential_sha = getattr(args, "upstream_credential_sha256", None)
-    require((bool(price_sha) and bool(credential_sha)) if funded else (price_sha is None and credential_sha is None),
-            "funded task preparation requires the independent price and credential digests")
+    require(isinstance(credential_sha, str) and DIGEST.fullmatch(credential_sha),
+            "invalid independently attested credential digest")
+    require(bool(price_sha) if funded else price_sha is None,
+            "only funded task preparation requires an independent price digest")
     require(args.observed_model == FUNDED_MODEL if funded else OBSERVED_MODEL.fullmatch(args.observed_model),
             "observed model must match the reviewed release")
     gateway_hash = measured_binary(args.gateway)
@@ -166,15 +174,13 @@ def prepare(args):
     authorizer_hash = measured_binary(args.authorizer)
     request, projection = None, None
     if funded:
-        require(DIGEST.fullmatch(credential_sha), "invalid independently attested credential digest")
         task_price_basis(directory, price_sha)
         request, projection = task_request(directory, args.authorizer)
-    else:
-        credential_sha = digest(credential_bytes(directory))
     root_hash = digest(sealed_bytes(directory / "roots.pem"))
     route, egress = transport(directory, args.peer, args.listen, args.callback, projection)
     pinned = profiles(args.builder_home, args.gateway_home)
-    release = {"schema_version": 1, "provider": HOST, "route": GATEWAY["ROUTE"], "model": FUNDED_MODEL if funded else NATIVE["MODEL"],
+    release = {"schema_version": 2, "credential_source": CREDENTIAL_SOURCE, "provider": HOST,
+               "route": GATEWAY["ROUTE"], "model": FUNDED_MODEL if funded else NATIVE["MODEL"],
                "peer": args.peer, "listen": args.listen, "callback": args.callback, "observed_model": args.observed_model,
                "gateway": str(args.gateway), "gateway_sha256": gateway_hash,
                "authorizer": str(args.authorizer), "authorizer_sha256": authorizer_hash,
@@ -192,11 +198,14 @@ def prepare(args):
 
 
 def verified_release(directory, release_sha, enrollment_path, enrollment_sha, *, funded=False):
+    require_keychain_storage(directory)
     release_raw = sealed_bytes(directory / "release.json")
     require(DIGEST.fullmatch(release_sha) and digest(release_raw) == release_sha, "release approval digest mismatch")
     raw = sealed_bytes(enrollment_path)
     require(DIGEST.fullmatch(enrollment_sha) and digest(raw) == enrollment_sha, "spend terms approval digest mismatch")
     release, enrollment = NATIVE["decode"](release_raw), NATIVE["decode"](raw)
+    require(release.get("schema_version") == 2 and release.get("credential_source") == CREDENTIAL_SOURCE,
+            "prepare and approve a new release for macOS Keychain credentials")
     require((release.get("mode") == FUNDED_MODE and "funded_public_task" in enrollment) if funded else
             ("mode" not in release and "funded_public_task" not in enrollment),
             "release and enrollment must select the same explicit funding mode")
@@ -209,7 +218,7 @@ def verified_release(directory, release_sha, enrollment_path, enrollment_sha, *,
     assets = {"route.yaml": sealed_bytes(directory / "route.yaml"),
               "issuer.pem": sealed_bytes(directory / "roots.pem")}
     pinned = profiles(release["builder_home"], release["gateway_home"])
-    require(release["schema_version"] == 1 and release["provider"] == HOST and release["route"] == GATEWAY["ROUTE"]
+    require(release["provider"] == HOST and release["route"] == GATEWAY["ROUTE"]
             and (release["model"] == release["observed_model"] == FUNDED_MODEL if funded else
                  release["model"] == NATIVE["MODEL"] and OBSERVED_MODEL.fullmatch(release["observed_model"]))
             and release["projection_sha256"] == digest(canonical(projection if funded else public_projection()))
@@ -221,10 +230,6 @@ def verified_release(directory, release_sha, enrollment_path, enrollment_sha, *,
             and digest(assets["issuer.pem"]) == release["tls_peer_policy_sha256"]
             and DIGEST.fullmatch(release["upstream_credential_sha256"]),
             "release files, executable pins or fixed transport differ from approval")
-    if not funded:
-        assets["upstream.token"] = sealed_bytes(directory / "upstream.token", 512)
-        require(digest(assets["upstream.token"]) == release["upstream_credential_sha256"],
-                "release files, executable pins or fixed transport differ from approval")
     q, terms = enrollment["reviewed_quote"], enrollment["terms"]
     require(not enrollment.get("preview_only") and enrollment["reviewed_files"] == {
         "route": str(directory / "route.yaml"), "tls_peer_policy": str(directory / "roots.pem")}
@@ -425,6 +430,7 @@ def activate(args):
 
     builder = connector(builder_home, "factory-f03")
     gateway = connector(gateway_home, "gateway")
+    LINUX["verify_builder_runtime"](builder)
     address = f"127.0.0.1:{release['callback']}"
     gateway_flag = "--funded-public-task-gateway" if funded else "--reviewed-gateway"
     command = [release["authorizer"], "serve-pending", gateway_flag, "--state", str(pool),
@@ -436,12 +442,15 @@ def activate(args):
         ready, _, _ = select.select([auth.stdout], [], [], 5)
         require(ready and json.loads(auth.stdout.readline()) == {"address": address, "review_socket": str(review / "review.sock")},
                 "authorizer did not accept the approved quote and journal")
+        require(time.time() < guest_expiry, "reviewed release expired before credential access")
         if funded:
-            require(time.time() < guest_expiry, "funded release expired before credential access")
             claim_funded_activation(parent, args.approval_sha256)
-            credential = credential_bytes(directory)
-            require(digest(credential) == release["upstream_credential_sha256"], "upstream credential differs from its independent pin")
-            assets["upstream.token"] = credential
+        credential = credential_bytes()
+        require(digest(credential) == release["upstream_credential_sha256"],
+                "upstream credential differs from its independent pin")
+        require(time.time() < guest_expiry, "reviewed release expired during credential access")
+        assets["upstream.token"] = credential
+        del credential
         bridge = str(Path(RELAY).parent)
         uid = LINUX["relay_uid"](builder)
         builder("mkdir", "-m", "0700", bridge)
@@ -451,6 +460,7 @@ def activate(args):
                     release["callback"], GATEWAY, NATIVE, None, None,
                     custodian=(gateway, gateway_home, None), approved=release,
                     lease_expiry=guest_expiry, approved_assets=assets) as (port, compartment):
+                del assets["upstream.token"]
                 print(json.dumps({"address": f"127.0.0.1:{port}", "review_socket": str(review / "review.sock"),
                                   "expires_at": expiry.isoformat(), "release_sha256": args.release_sha256}), flush=True)
                 while time.time() < guest_expiry:
@@ -493,7 +503,8 @@ def main():
     setup.add_argument("--gateway-home", type=Path, required=True)
     setup.add_argument("--funded-public-task", action="store_true")
     setup.add_argument("--task-price-basis-sha256")
-    setup.add_argument("--upstream-credential-sha256")
+    setup.add_argument("--upstream-credential-sha256", required=True,
+                       help="independent SHA-256 of the canonical macOS Keychain credential")
     reserve = route.add_parser("reserve-funded-task", help="check the sealed release before debiting its aggregate pool")
     reserve.add_argument("directory", type=Path)
     reserve.add_argument("--release-sha256", required=True)
@@ -528,6 +539,8 @@ def main():
 
     signal.signal(signal.SIGTERM, stop)
     try:
+        if args.command == "activate":
+            KEYCHAIN["disable_core_dumps"]()
         {"prepare": prepare, "reserve-funded-task": reserve_funded_task, "seal-funded-approval": seal_funded_approval, "activate": activate}[args.command](args)
     except KeyboardInterrupt:
         raise SystemExit("transport stopped; retain unresolved reservations") from None

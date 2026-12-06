@@ -33,6 +33,57 @@ def relay_uid(guest):
     return uid
 
 
+def verify_builder_runtime(guest):
+    script = """
+set -euo pipefail
+[[ $(findmnt -rn -T /run -o TARGET,FSTYPE) = '/run tmpfs' ]]
+[[ $(wc -l < /proc/swaps) = 1 ]]
+for directory in /run/factory-gateway-fixture /run/credentials; do
+    [[ ! -L $directory ]]
+    if [[ -e $directory ]]; then
+        [[ -d $directory && $(findmnt -rn -T "$directory" -o FSTYPE) = tmpfs ]]
+    fi
+done
+printf 'builder-credential-storage=tmpfs\n'
+"""
+    try:
+        result = guest("/bin/bash", "-c", script, "factory-worker-credential")
+    except subprocess.CalledProcessError:
+        raise ValueError("builder credential storage requires tmpfs and inactive guest swap") from None
+    require(result == b"builder-credential-storage=tmpfs\n", "builder credential storage was not verified")
+
+
+def approved_trace(raw, release, credential):
+    """Keep the few typed fields that terminal correlation uses."""
+    sanitized = []
+    secret = credential.strip()
+    for line in raw.splitlines():
+        try:
+            row = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(row, dict):
+            continue
+        dispatch = row.get("factory.dispatch_id")
+        request = row.get("factory.provider_request_id")
+        if (not isinstance(dispatch, str) or not re.fullmatch(r"[0-9a-f]{64}", dispatch)
+                or not isinstance(request, str) or not re.fullmatch(r"req_[A-Za-z0-9_-]{1,120}", request)
+                or row.get("gen_ai.request.model") != release["model"]
+                or row.get("gen_ai.response.model") != release["observed_model"]):
+            continue
+        record = {"factory.dispatch_id": dispatch, "factory.provider_request_id": request,
+                  "gen_ai.request.model": release["model"], "gen_ai.response.model": release["observed_model"]}
+        for field in ("gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens"):
+            value = row.get(field)
+            if type(value) is int and 0 <= value < 2**31:
+                record[field] = value
+        serialized = json.dumps(record, separators=(",", ":")).encode() + b"\n"
+        if secret and secret in serialized:
+            continue
+        sanitized.append(serialized)
+    return b"".join(sanitized)
+
+
 class Compartment:
     def __init__(self, guest, command, seals, routed, lease_expiry):
         self.guest = guest
@@ -93,6 +144,7 @@ def supervised_linux(work, builder_guest, lima_home, binary, relay, auth_port, h
     require(type(lease_expiry) is int and 0 < lease_expiry - int(time.time()) <= 600,
             "guest lease must end within the next ten minutes")
     if approved is not None:
+        verify_builder_runtime(builder_guest)
         expected = {"route.yaml": approved["host_route_sha256"], "issuer.pem": approved["tls_peer_policy_sha256"],
                     "upstream.token": approved["upstream_credential_sha256"]}
         require(isinstance(approved_assets, dict) and approved_assets.keys() == expected.keys(),
@@ -213,7 +265,13 @@ def supervised_linux(work, builder_guest, lima_home, binary, relay, auth_port, h
             try:
                 yield gateway_port, compartment
             finally:
-                (work / "gateway.log").write_bytes(compartment.logs())
+                logs = compartment.logs()
+                if approved is not None:
+                    trace = approved_trace(logs, approved, assets["upstream.token"])
+                    with (work / "gateway.log").open("xb") as output:
+                        output.write(trace)
+                else:
+                    (work / "gateway.log").write_bytes(logs)
     finally:
         data.close()
         # The guest checks this activation's receipt before any mutation.
