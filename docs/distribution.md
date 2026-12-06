@@ -208,7 +208,11 @@ namespace. Use `"$install_root/bin/factory" restore-check` for each of the two
 successful deterministic runs with its original `--enrollment`, `--receipt`,
 `--manifest` and `--checkpoint`. These runs omit `--candidate-root`. The check
 requires the original histories from Temporal. Offline exports support
-inspection only. Resume the two fixture pollers after both checks pass.
+inspection only. Resume the two fixture pollers only when the full release
+status matches the independent checkpoint (installation ID, selected and previous
+generations, and CLI and daemon hashes), both Git common directory paths, devices and inodes match their
+saved identities, and both original runs pass `restore-check`. Keep the
+pollers stopped if any comparison fails or a required record is missing.
 
 ## Exercise the installed archive
 
