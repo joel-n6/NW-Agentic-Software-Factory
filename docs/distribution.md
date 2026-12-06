@@ -142,7 +142,11 @@ Git identities. [Installation recovery](fixture.md#evaluate-installed-repository
    If the database or another required input resolves outside the evaluation,
    leave the tree in place. The move below covers only a self-contained SQLite
    evaluation.
-   Stop both installed pollers and the dedicated Temporal server cleanly.
+   Stop both installed pollers. While the original Temporal service is still
+   available, use `"$install_root/bin/factory" restore-check` on each original
+   enrollment, receipt, manifest and saved successful status checkpoint.
+   Require both checks to verify the retained evidence before parking the
+   tree. Then shut down the dedicated Temporal server cleanly.
    Confirm no process still uses the SQLite database or writes inside the tree.
    Keep other writers out of its parent directories during both moves.
 
@@ -194,7 +198,18 @@ if not any(parent.samefile(root) for parent in database.parents):
   mapping=$(mktemp "$recovery_parent/uninstall-paths.XXXXXXXX")
   printf 'Original directory: %s\nRecovery directory: %s\n' "$evaluation" "$saved" > "$mapping"
   printf 'Path checkpoint: %s\n' "$mapping" >&2
-  python3 -I -S -c 'import os, sys; os.rename(*sys.argv[1:])' "$evaluation" "$saved/evaluation"
+  python3 -I -S -c '
+import os, sys
+source, destination, record = sys.argv[1:]
+with open(record, "rb") as stream:
+    os.fsync(stream.fileno())
+directory = os.open(os.path.dirname(record), os.O_RDONLY)
+try:
+    os.fsync(directory)
+finally:
+    os.close(directory)
+os.rename(source, destination)
+' "$evaluation" "$saved/evaluation" "$mapping"
   test ! -e "$evaluation"
   test ! -x "$install_root/bin/factory"
   test ! -x "$install_root/bin/factoryd"
@@ -252,6 +267,11 @@ Confirm that `temporal_pid` is serving the new database and wait for the server
 at `127.0.0.1:$port`. Use the checked Temporal CLI to set the default namespace
 retention to 72 hours at that address. Use `"$lab/installation/bin/factory"` for both
 enrollments and `"$lab/installation/bin/factoryd"` for their two pollers.
+For each new project, use the installed CLI to `submit` its task, poll
+`status` until `SUCCEEDED`, then run `evidence` with the same enrollment,
+receipt and manifest. Confirm each project's scope and admitted run ID match
+the returned status and verified evidence. [Fixture task commands](fixture.md#admit-work-and-restart-the-controller)
+
 The fixture guide gives the namespace command, and the ownership
 guide gives the per-enrollment arguments. Use the new archive installation
 and the directories above throughout. [Fixture setup](fixture.md#start-the-fixture) · [Installed enrollments](fixture.md#evaluate-installed-repository-ownership)
