@@ -102,8 +102,12 @@ temporary installation when it exits.
    for pending work, repaired drafts or persistent deployments before uninstalling.
    A repaired draft needs separate original and corrective child checkpoints
    from the live owner socket (`factory operator status` with each child's
-   `--run-id`). For an outstanding owner decision, retain the deadline and
-   confirm the remaining window through the restored socket before resuming.
+   `--run-id`). An outstanding owner decision has its own [pending-review recovery procedure](postgres-recovery.md#rehearse-an-installed-delivery-waiting-for-owner-review).
+   Record the child's decision window using `factory operator list` while
+   its owner socket is available. After restoring matching state, compare the
+   exact parent and child histories with pollers stopped. Restart the original
+   installed poller to reopen the owner socket, then use `factory operator list`
+   to confirm the exact child and remaining window before issuing a decision.
    If the installation ever attempted a branch push or draft PR, independently
    checkpoint its publication journal and witness, reviewed intents, separate
    branch and draft approvals with their reviewed SHA-256 digests, and all
@@ -126,9 +130,18 @@ temporary installation when it exits.
    service, including a shared database. Leave shared services in place.
    The whole-tree example requires both original repositories, their Git common
    directories, the database, enrollment records, manifests and evidence to be
-   under a directory dedicated to this evaluation. Otherwise move only the
-   stopped install root and retain its external recovery set at the recorded
-   paths. [Complete recovery set](postgres-recovery.md#keep-a-complete-recovery-set)
+   under a directory dedicated to this evaluation.
+
+For an install with separate storage, inventory and preserve its **complete**
+external recovery set before moving either tree. Include the stopped SQLite
+database or consistent service backup, repositories and original Git common
+directories, enrollments, manifests, evidence, journals, candidate bundles
+and review records. Record the physical paths and ownership identities.
+Move temporary originals to durable private storage on the same filesystem
+and retain the mapping back to their original paths. Test independent backups
+of the records you intend to retain. Once the external set is accounted for,
+move only the stopped install root. Recover that root and its matching
+external set together. [Complete recovery set](postgres-recovery.md#keep-a-complete-recovery-set)
 
 For example, use the following commands in one shell for a stopped,
 self-contained evaluation in an operator-controlled parent directory. Keep other
