@@ -108,12 +108,17 @@ Git identities. [Installation recovery](fixture.md#evaluate-installed-repository
    (`objects/info/alternates`) or another external dependency, use the
    complete recovery procedure above. A copied checkout cannot restore the
    original directory's inode.
-3. Stop both installed pollers and the dedicated Temporal server cleanly.
+3. Before stopping Temporal, record the actual absolute `--db-filename` from
+   its invocation. Resolve that file and the enrolled manifest, receipt, evidence
+   and repository paths to confirm they are physically inside the evaluation.
+   Use the external recovery procedure above if any resolve outside it.
+   Stop both installed pollers and the dedicated Temporal server cleanly.
    Confirm no process still uses the SQLite database or writes inside the tree.
    Keep other writers out of its parent directories during both moves.
 
 Set `evaluation` to the original absolute path ending in its directory name.
 Set `install_root` to the actual installed child (`installed` or `installation`).
+Set `sqlite_db` to the database filename you recorded.
 Choose an existing owner-only directory (mode 0700) for `recovery_parent`,
 outside the evaluation on durable storage on the same filesystem. A private
 folder under `~/Library/Application Support` is a typical choice. A recovery
@@ -123,6 +128,7 @@ refuses a cross-filesystem move.
 ```sh
 evaluation="/absolute/path/to/your/evaluation"
 install_root="$evaluation/installed"
+sqlite_db="/absolute/path/from/temporal/db-filename"
 recovery_parent="/absolute/path/to/private/durable/storage"
 (
   set -eu
@@ -132,6 +138,10 @@ recovery_parent="/absolute/path/to/private/durable/storage"
   physical_evaluation=$(cd "$evaluation" && pwd -P)
   physical_root=$(cd "$install_root" && pwd -P)
   case "$physical_root" in "$physical_evaluation"/*) ;; *) exit 1 ;; esac
+  test -f "$sqlite_db"
+  test ! -L "$sqlite_db"
+  db_parent=$(cd "$(dirname "$sqlite_db")" && pwd -P)
+  case "$db_parent" in "$physical_evaluation"|"$physical_evaluation"/*) ;; *) exit 1 ;; esac
   evaluation=$physical_evaluation
   install_root=$physical_root
   test -x "$install_root/bin/factory"
