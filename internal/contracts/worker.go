@@ -555,5 +555,6 @@ type LaunchReceipt struct {
 	Observation       *RunnerObservation   `json:"observation,omitempty"`
 	Authorization     *LaunchAuthorization `json:"authorization,omitempty"`
 
-	BrokerRevocationPending bool `json:"broker_revocation_pending,omitempty"`
+	BrokerRevocationPending   bool `json:"broker_revocation_pending,omitempty"`
+	BrokerRevocationConfirmed bool `json:"broker_revocation_confirmed,omitempty"`
 }
