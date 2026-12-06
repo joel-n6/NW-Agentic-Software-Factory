@@ -66,15 +66,17 @@ The broker trusts OpenAI, the issuer of the key, to protect the Authorization he
 
 Use a dedicated worker journal for each enrolled worker configuration. The controller account owns the journal. The broker needs read and directory-traversal access so it can take the worker step's existing lock. Under that lock it verifies the active launch and records the spending reservation. A cancellation that has already been recorded blocks a new reservation even if the worker is still running. A reservation that won the lock before cancellation stays held.
 
+The broker releases the installation spending lock while waiting for an individual worker. Other ready workers can reserve during that wait. The broker checks the current approval and spend checkpoint again under the worker lock before reserving.
+
 As the controller, create a fresh, empty journal at a canonical path outside Git. Its ancestors must permit the broker to traverse the path. A private subdirectory under `/Users/Shared` is one option. Give the broker read-only inherited access **before** enrolling the worker with this `state_root`. These ACLs apply to new steps, locks and atomically replaced receipts. Keep each worker's private configuration, unrelated journals and the broker spending ledger outside this directory. Preserve an existing journal and its evidence when retiring a previous worker configuration.
 
 ```sh
 mkdir -m 0700 "$worker_journal" || exit 1
-chmod +a 'user:nwfactorybroker allow list,search,readattr,directory_inherit' "$worker_journal" || exit 1
-chmod +a 'user:nwfactorybroker allow read,readattr,file_inherit,directory_inherit,only_inherit' "$worker_journal" || exit 1
+chmod +a 'user:nwfactorybroker allow list,search,readattr,readsecurity,directory_inherit' "$worker_journal" || exit 1
+chmod +a 'user:nwfactorybroker allow read,readattr,readsecurity,file_inherit,directory_inherit,only_inherit' "$worker_journal" || exit 1
 ```
 
-Record the controller's numeric UID, the worker's journal ID from `factory-worker doctor` and the pinned profile from the trusted preparation. Keep ordinary POSIX permissions at 0700 for directories and 0600 for records. A missing, mismatched, canceled or unconfirmed worker launch stops before a spending reservation.
+Record the controller's numeric UID, the worker's journal ID from `factory-worker doctor` and the pinned profile from the trusted preparation. Keep ordinary POSIX permissions at 0700 for directories and 0600 for records. The controller normally observes a running worker every two seconds. At admission the broker requires a verified running heartbeat from the last 30 seconds. A missing, stale, mismatched, canceled or unconfirmed worker launch stops before a spending reservation. Resume normal observation to refresh a still-running worker.
 
 ## Approve and run a batch
 
@@ -98,7 +100,7 @@ worker_key_sha=$(jq -er --arg enrollment "$reviewed_builder_sha" --arg request "
 "${relay[@]}" relay
 ```
 
-Use the independently reviewed digest of the exact launch **file bytes** for `reviewed_request_file_sha`. The separately recorded worker journal digest identifies the parsed request. Run the relay in its own process. It forwards the builder socket to the broker. The reusable provider credential stays in the broker account. The shared Unix socket admits the local client group and identifies each connection by its kernel-reported UID. Each account gets up to four concurrent connections and a burst of four requests, replenished at two per second. The whole broker allows 16 connections and a burst of 16 requests, replenished at eight per second. Multiple workers using the same controller account share its quota. An overloaded listener rejects requests before authorization or spending.
+Use the independently reviewed digest of the exact launch **file bytes** for `reviewed_request_file_sha`. The separately recorded worker journal digest identifies the parsed request. Run the relay in its own process. It forwards the builder socket to the broker. The reusable provider credential stays in the broker account. The shared Unix socket admits the local client group and identifies each connection by its kernel-reported UID. Run the relay as the controller account whose UID is in the grant. The broker requires both that UID and the matching launch bearer before consulting the worker journal or reserving spend. Each account gets up to four concurrent connections and a burst of four requests, replenished at two per second. The whole broker allows 16 connections and a burst of 16 requests, replenished at eight per second. Multiple workers using the same controller account share its quota. An overloaded listener rejects requests before authorization or spending.
 
 The fixed Sol clamp profile and the initial funded Luna public-file profile can use the paid route. Synthetic worker profiles have separate permissions. For each funded public-file launch, use the reviewed worker request, the bearer digest for **that unit**, the approved public IPv4 address of `api.openai.com`, the expected response model and current tariff evidence. Pin the independent evidence document and supply conservative integer micro-USD rates per million tokens covering the actual provider project, context band, cache write and output charges. The broker fixes the projection and service tier, reserves **1,050,000 input tokens** and **512 output tokens**, and rounds up to a whole micro-USD. A small task can therefore require a substantial reservation. The operator verifies the tariff, its scope and its validity through the end of the grant window. [Provider pricing](https://developers.openai.com/api/docs/pricing)
 

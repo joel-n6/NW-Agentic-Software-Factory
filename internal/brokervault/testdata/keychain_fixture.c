@@ -6,6 +6,31 @@
 static const char fixturePassword[] = "disposable-factory-keychain-fixture";
 static const unsigned char fixtureKey[] = "sk-synthetic-broker-key-abcdefghijklmnopqrstuvwxyz";
 
+static bool fixture_checks_owner_policy(void) {
+    SecTrustedApplicationRef trusted = NULL;
+    SecAccessRef proposed = NULL;
+    CFArrayRef onlyBroker = NULL;
+    CFArrayRef ownerEntries = NULL;
+    bool success = false;
+    // Inspect synthetic policy objects only. No Keychain item is modified.
+    if (SecTrustedApplicationCreateFromPath(NULL, &trusted)) goto done;
+    const void *apps[] = {trusted};
+    onlyBroker = CFArrayCreate(kCFAllocatorDefault, apps, 1, &kCFTypeArrayCallBacks);
+    if (!onlyBroker || SecAccessCreate(CFSTR("Synthetic broker policy"), onlyBroker, &proposed) ||
+        !broker_keychain_access_matches(proposed, trusted)) goto done;
+    ownerEntries = SecAccessCopyMatchingACLList(proposed, kSecACLAuthorizationChangeACL);
+    if (!ownerEntries || CFArrayGetCount(ownerEntries) != 1) goto done;
+    SecACLRef owner = (SecACLRef)CFArrayGetValueAtIndex(ownerEntries, 0);
+    if (SecACLSetContents(owner, onlyBroker, CFSTR("Synthetic owner override"), 0)) goto done;
+    success = !broker_keychain_access_matches(proposed, trusted);
+done:
+    if (ownerEntries) CFRelease(ownerEntries);
+    if (proposed) CFRelease(proposed);
+    if (onlyBroker) CFRelease(onlyBroker);
+    if (trusted) CFRelease(trusted);
+    return success;
+}
+
 int main(int argc, char **argv) {
     if (argc != 3) return 1;
     SecKeychainRef keychain = NULL;
@@ -33,6 +58,8 @@ int main(int argc, char **argv) {
         if (SecKeychainLock(keychain)) exitCode = 9;
     } else if (!strcmp(action, "unlock")) {
         if (SecKeychainUnlock(keychain, sizeof(fixturePassword) - 1, fixturePassword, true)) exitCode = 10;
+    } else if (!strcmp(action, "owner-policy")) {
+        if (!fixture_checks_owner_policy()) exitCode = 15;
     } else if (strcmp(action, "create")) {
         unsigned char key[BROKER_KEY_MAX_BYTES] = {0};
         UInt32 length = 0;

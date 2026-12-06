@@ -21,13 +21,13 @@ func TestSameDirectorySpendSnapshotCannotReopenDispatches(t *testing.T) {
 	// A normal filesystem backup can replace the files while leaving the
 	// installation directory (and its original device/inode) intact.
 	beforeSpend := saveState(t, state)
-	if _, err := p.Authorize(t.Context(), firstBearer, body); err != nil {
+	if _, err := p.Authorize(t.Context(), uint32(os.Geteuid()), firstBearer, body); err != nil {
 		t.Fatal(err)
 	}
 	afterSpend := saveState(t, state)
 	beforeSpend.restore(t, state)
 	for _, bearer := range []string{firstBearer, secondBearer} {
-		if _, err := p.Authorize(t.Context(), bearer, body); !errors.Is(err, errCheckpoint) {
+		if _, err := p.Authorize(t.Context(), uint32(os.Geteuid()), bearer, body); !errors.Is(err, errCheckpoint) {
 			t.Fatalf("open broker admitted a restore or reused its budget: %v", err)
 		}
 	}
@@ -39,10 +39,10 @@ func TestSameDirectorySpendSnapshotCannotReopenDispatches(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := reopened.Authorize(t.Context(), firstBearer, body); !errors.Is(err, spend.ErrConsumed) {
+	if _, err := reopened.Authorize(t.Context(), uint32(os.Geteuid()), firstBearer, body); !errors.Is(err, spend.ErrConsumed) {
 		t.Fatalf("matching state no longer retained its original spend: %v", err)
 	}
-	if _, err := reopened.Authorize(t.Context(), secondBearer, body); err != nil {
+	if _, err := reopened.Authorize(t.Context(), uint32(os.Geteuid()), secondBearer, body); err != nil {
 		t.Fatalf("matching latest state could not resume within its remaining budget: %v", err)
 	}
 }
@@ -59,7 +59,7 @@ func TestSameDirectoryApprovalSnapshotCannotReopenApprovedWork(t *testing.T) {
 		t.Fatal(err)
 	}
 	previous.restore(t, state)
-	if _, err := p.Authorize(t.Context(), bearer, body); !errors.Is(err, errCheckpoint) {
+	if _, err := p.Authorize(t.Context(), uint32(os.Geteuid()), bearer, body); !errors.Is(err, errCheckpoint) {
 		t.Fatalf("broker admitted an older approval snapshot: %v", err)
 	}
 	if err := p.ApprovePlan(t.Context(), []Grant{second}); !errors.Is(err, errCheckpoint) {
@@ -97,7 +97,7 @@ func TestUnacknowledgedMirrorWriteLeavesSpendFenced(t *testing.T) {
 	if _, err := Open(t.Context(), state, p.guardPath); !errors.Is(err, errCheckpoint) {
 		t.Fatalf("interrupted state incorrectly resumed: %v", err)
 	}
-	if _, err := p.Authorize(t.Context(), bearer, body); !errors.Is(err, errCheckpoint) {
+	if _, err := p.Authorize(t.Context(), uint32(os.Geteuid()), bearer, body); !errors.Is(err, errCheckpoint) {
 		t.Fatalf("running broker reused uncertain spending: %v", err)
 	}
 }

@@ -95,7 +95,8 @@ func TestNativeWorkerKeepsWaitingForVerifiedCompletion(t *testing.T) {
 		return (&net.Dialer{}).DialContext(ctx, network, provider.Listener.Addr().String())
 	}
 	h := &handler{
-		reserve: func(_ context.Context, bearer string, envelope []byte) (brokerpolicy.Permit, error) {
+		peerUID: fixturePeerUID,
+		reserve: func(_ context.Context, _ uint32, bearer string, envelope []byte) (brokerpolicy.Permit, error) {
 			if bearer != dummyBearer || string(envelope) != `{"offline":"heartbeat"}` {
 				return brokerpolicy.Permit{}, brokerpolicy.ErrDenied
 			}

@@ -107,8 +107,10 @@ func approvedModel(model, observed string) bool {
 	return err == nil
 }
 
-func (p *Policy) Authorize(ctx context.Context, bearer string, body []byte) (Permit, error) {
-	if len(bearer) != 43 || len(body) == 0 || len(body) > contracts.MaxReviewedGatewayRequestBytes {
+// Authorize binds the kernel-verified controller UID to the launch bearer
+// before consulting that controller's journal or spending its authorization.
+func (p *Policy) Authorize(ctx context.Context, peerUID uint32, bearer string, body []byte) (Permit, error) {
+	if !p.controllerAllowed(peerUID) || len(bearer) != 43 || len(body) == 0 || len(body) > contracts.MaxReviewedGatewayRequestBytes {
 		return Permit{}, ErrDenied
 	}
 	digest, err := base64.RawURLEncoding.Strict().DecodeString(bearer)
@@ -117,38 +119,17 @@ func (p *Policy) Authorize(ctx context.Context, bearer string, body []byte) (Per
 	}
 	clear(digest)
 	credentialSHA := contracts.SHA256([]byte(bearer))
-	root, err := p.open()
-	if err != nil {
-		return Permit{}, err
-	}
-	defer root.Close()
-	anchor, err := openGuard(ctx, p.guardPath, p.config)
-	if err != nil {
-		return Permit{}, err
-	}
-	defer anchor.close()
-	lock, err := lockFile(ctx, root, approvalLockName)
-	if err != nil {
-		return Permit{}, err
-	}
-	approvedGrants, err := loadApprovals(root)
-	// Complete directory durability before recognizing a grant, even if its
-	// administrator lost the reply from the operation that published it.
-	if err := errors.Join(err, syncDirectory(root), lock.Close()); err != nil {
-		return Permit{}, spend.ErrUnavailable
-	}
-	if err := anchor.verifyApprovals(approvedGrants); err != nil {
-		return Permit{}, err
-	}
 	var approved Grant
-	for _, candidate := range approvedGrants {
-		if subtle.ConstantTimeCompare([]byte(candidate.CredentialSHA256), []byte(credentialSHA)) == 1 {
-			approved = candidate
-			break
-		}
+	// Verify the approval before consulting its journal. Release installation
+	// locks before waiting for that individual worker.
+	if err := p.withApprovedGrant(ctx, peerUID, credentialSHA, func(_ *guard, selected Grant) error {
+		approved = selected
+		return nil
+	}); err != nil {
+		return Permit{}, err
 	}
 	now := time.Now().UTC()
-	if !p.controllerAllowed(approved.WorkerUID) || now.Before(approved.NotBefore) || !now.Before(approved.Quote.ExpiresAt) {
+	if now.Before(approved.NotBefore) || !now.Before(approved.Quote.ExpiresAt) {
 		return Permit{}, ErrDenied
 	}
 	projection, amount, err := approved.validate(p.config.Pool.LimitMicroUSD)
@@ -181,10 +162,17 @@ func (p *Policy) Authorize(ctx context.Context, bearer string, body []byte) (Per
 	ctx, cancel := context.WithTimeout(ctx, workerReserveWindow)
 	defer cancel()
 	var dispatch string
-	err = approved.Worker.WithBrokerDispatch(ctx, approved.WorkerUID, grant.Launch, approved.WorkerProfileSHA256, grant.ExpiresAt, task, func() error {
-		var err error
-		dispatch, err = spend.ReserveBrokerDispatch(ctx, p.path, p.config.DirectorySHA256, grant, anchor.advanceLedger)
-		return err
+	err = approved.Worker.WithBrokerDispatch(ctx, approved.WorkerUID, grant.Launch, approved.WorkerProfileSHA256, grant.ExpiresAt, task, p.inspectWorkerACL, func() error {
+		// All paths acquire the installation guard before its local state locks.
+		// Only dispatch also holds the exact worker step lock.
+		return p.withApprovedGrant(ctx, peerUID, credentialSHA, func(anchor *guard, current Grant) error {
+			currentPin, err := contracts.Digest(current)
+			if err != nil || currentPin != pin {
+				return ErrDenied
+			}
+			dispatch, err = spend.ReserveBrokerDispatch(ctx, p.path, p.config.DirectorySHA256, grant, anchor.advanceLedger)
+			return err
+		})
 	})
 	if err != nil {
 		if !errors.Is(err, spend.ErrConsumed) && !errors.Is(err, spend.ErrExhausted) &&
@@ -199,4 +187,35 @@ func (p *Policy) Authorize(ctx context.Context, bearer string, body []byte) (Per
 		ConnectionSHA256: approved.ConnectionSHA256,
 		MaxInputTokens:   approved.Quote.MaxInputTokens, MaxOutputTokens: approved.Quote.MaxOutputTokens,
 	}, nil
+}
+
+func (p *Policy) withApprovedGrant(ctx context.Context, peerUID uint32, credentialSHA string, use func(*guard, Grant) error) error {
+	root, err := p.open()
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	anchor, err := openGuard(ctx, p.guardPath, p.config)
+	if err != nil {
+		return err
+	}
+	defer anchor.close()
+	lock, err := lockFile(ctx, root, approvalLockName)
+	if err != nil {
+		return err
+	}
+	approved, err := loadApprovals(root)
+	// Confirm local directory durability after a publisher may have lost its reply.
+	if err := errors.Join(err, syncDirectory(root), lock.Close()); err != nil {
+		return spend.ErrUnavailable
+	}
+	if err := anchor.verifyApprovals(approved); err != nil {
+		return err
+	}
+	for _, candidate := range approved {
+		if candidate.WorkerUID == peerUID && subtle.ConstantTimeCompare([]byte(candidate.CredentialSHA256), []byte(credentialSHA)) == 1 {
+			return use(anchor, candidate)
+		}
+	}
+	return ErrDenied
 }

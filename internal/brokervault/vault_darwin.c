@@ -86,40 +86,53 @@ static bool acl_matches(SecACLRef acl, CFDataRef expected) {
     return matches;
 }
 
-static bool broker_owns_decrypt_acl(SecKeychainItemRef item, SecTrustedApplicationRef trusted) {
-    SecAccessRef access = NULL;
+static bool acl_requires_confirmation(SecACLRef acl) {
+    CFArrayRef applications = NULL;
+    CFStringRef description = NULL;
+    SecKeychainPromptSelector prompt;
+    // An absent list trusts every application. An empty list requires
+    // interactive owner confirmation, even with the Keychain unlocked.
+    bool protected = !SecACLCopyContents(acl, &applications, &description, &prompt) &&
+        applications && CFArrayGetCount(applications) == 0;
+    if (description) CFRelease(description);
+    if (applications) CFRelease(applications);
+    return protected;
+}
+
+bool broker_keychain_access_matches(SecAccessRef access, SecTrustedApplicationRef trusted) {
     CFArrayRef entries = NULL;
     CFDataRef expected = NULL;
-    bool matches = false;
-    if (SecKeychainItemCopyAccess(item, &access) ||
-        SecAccessCopyACLList(access, &entries) ||
-        SecTrustedApplicationCopyData(trusted, &expected)) {
+    bool matches = false, read = false, owner = false;
+    if (SecAccessCopyACLList(access, &entries) || SecTrustedApplicationCopyData(trusted, &expected)) {
         goto done;
     }
     for (CFIndex index = 0; index < CFArrayGetCount(entries); index++) {
         SecACLRef entry = (SecACLRef)CFArrayGetValueAtIndex(entries, index);
         CFArrayRef tags = SecACLCopyAuthorizations(entry);
-        if (!tags) {
-            matches = false;
-            break;
-        }
+        if (!tags) goto done;
         CFRange all = CFRangeMake(0, CFArrayGetCount(tags));
         bool canRead = CFArrayContainsValue(tags, all, kSecACLAuthorizationDecrypt) ||
                        CFArrayContainsValue(tags, all, kSecACLAuthorizationExportClear) ||
-                       CFArrayContainsValue(tags, all, kSecACLAuthorizationAny);
+                       CFArrayContainsValue(tags, all, kSecACLAuthorizationExportWrapped) ||
+                       CFArrayContainsValue(tags, all, kSecACLAuthorizationKeychainItemRead);
+        bool changeACL = CFArrayContainsValue(tags, all, kSecACLAuthorizationChangeACL);
+        bool changeOwner = CFArrayContainsValue(tags, all, kSecACLAuthorizationChangeOwner);
+        bool wildcard = CFArrayContainsValue(tags, all, kSecACLAuthorizationAny);
+        bool decrypt = CFArrayContainsValue(tags, all, kSecACLAuthorizationDecrypt);
+        CFIndex count = CFArrayGetCount(tags);
         CFRelease(tags);
-        if (canRead) {
-            if (!acl_matches(entry, expected)) {
-                matches = false;
-                break;
-            }
-            matches = true;
+        if (wildcard || changeOwner) goto done;
+        if (changeACL) {
+            if (owner || count != 1 || !acl_requires_confirmation(entry)) goto done;
+            owner = true;
         }
+        if (canRead && !acl_matches(entry, expected)) goto done;
+        read |= decrypt;
     }
+    matches = read && owner;
 done:
     if (expected) CFRelease(expected);
     if (entries) CFRelease(entries);
-    if (access) CFRelease(access);
     return matches;
 }
 
@@ -144,6 +157,7 @@ int broker_vault_read(SecKeychainRef keychain, unsigned char *key, UInt32 *lengt
     SecKeychainRef selected = keychain;
     SecTrustedApplicationRef trusted = NULL;
     SecKeychainItemRef item = NULL;
+    SecAccessRef access = NULL;
     void *data = NULL;
     UInt32 size = 0;
     int result = open_vault(&selected, &trusted);
@@ -154,7 +168,7 @@ int broker_vault_read(SecKeychainRef keychain, unsigned char *key, UInt32 *lengt
         result = BROKER_VAULT_UNAVAILABLE;
         goto done;
     }
-    if (!broker_owns_decrypt_acl(item, trusted)) {
+    if (SecKeychainItemCopyAccess(item, &access) || !broker_keychain_access_matches(access, trusted)) {
         result = BROKER_VAULT_POLICY;
         goto done;
     }
@@ -171,6 +185,7 @@ done:
         SecKeychainItemFreeContent(NULL, data);
     }
     if (item) CFRelease(item);
+    if (access) CFRelease(access);
     if (trusted) CFRelease(trusted);
     if (selected) CFRelease(selected);
     return result;

@@ -128,10 +128,15 @@ func brokerConnContext(ctx context.Context, conn net.Conn) context.Context {
 	return ctx
 }
 
+func brokerPeerUID(ctx context.Context) (uint32, bool) {
+	uid, ok := ctx.Value(brokerPeerKey{}).(uint32)
+	return uid, ok
+}
+
 // Account quotas apply before request decoding or opening the spend state.
 func (q *peerQuotas) limitRequests(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		uid, ok := r.Context().Value(brokerPeerKey{}).(uint32)
+		uid, ok := brokerPeerUID(r.Context())
 		if !ok {
 			http.Error(w, "missing broker peer identity", http.StatusForbidden)
 			return

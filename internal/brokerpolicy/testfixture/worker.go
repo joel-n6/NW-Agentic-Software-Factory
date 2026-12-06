@@ -78,10 +78,11 @@ type running struct{}
 
 func (running) Start(_ context.Context, in contracts.LaunchInvocation) (contracts.RunnerObservation, error) {
 	request := in.Request
+	now := time.Now().UTC()
 	return contracts.RunnerObservation{
 		Ref: request.Ref, RequestDigest: in.RequestDigest, RunnerID: request.RunnerID,
 		BootID: request.BootID, UnitName: in.UnitName, State: contracts.LaunchRunning, InvocationID: "test-invocation",
-		ObservedAt: time.Now().UTC(),
+		ObservedAt: now, HeartbeatAt: &now,
 		Native: &contracts.NativeObservation{
 			ProfileSHA256: request.ProfileSHA256, CompanionUnit: in.CompanionUnit(), CompanionInvocationID: "test-companion",
 			Prepared: request.Prepared, FilesVerified: true,

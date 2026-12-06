@@ -91,17 +91,17 @@ func run(ctx context.Context, args []string) error {
 	case args[0] == "enroll" && len(args) == 1:
 		return brokervault.Enroll(ctx)
 	case args[0] == "serve" && len(args) == 1:
-		policy, err := brokerpolicy.OpenDedicated(ctx, state, guardPath)
+		policy, err := brokerpolicy.OpenDedicated(ctx, state, guardPath, brokervault.CheckWorkerJournalACL)
 		if err != nil {
 			return err
 		}
-		return serve(ctx, filepath.Join(base, "run"), brokertransport.New(policy.Authorize, brokervault.Read))
+		return serve(ctx, filepath.Join(base, "run"), brokertransport.New(policy.Authorize, brokerPeerUID, brokervault.Read))
 	case args[0] == "approve" && len(args) == 2:
 		grants, err := readPlan(os.Stdin, args[1])
 		if err != nil {
 			return err
 		}
-		policy, err := brokerpolicy.OpenDedicated(ctx, state, guardPath)
+		policy, err := brokerpolicy.OpenDedicated(ctx, state, guardPath, brokervault.CheckWorkerJournalACL)
 		if err != nil {
 			return err
 		}

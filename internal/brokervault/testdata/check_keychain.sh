@@ -35,6 +35,7 @@ done
 "$temp/trusted" duplicate "$keychain"
 "$temp/trusted" use "$keychain"
 "$temp/trusted" use "$keychain"
+"$temp/trusted" owner-policy "$keychain"
 "$temp/other" blocked "$keychain"
 "$temp/trusted" lock "$keychain"
 "$temp/trusted" locked "$keychain"
@@ -42,4 +43,4 @@ done
 "$temp/trusted" unlock "$unsafe"
 "$temp/other" wrong-policy-item "$unsafe"
 "$temp/trusted" blocked "$unsafe"
-printf '%s\n' 'Disposable Keychain allowed two separate unattended uses by the designated executable and denied a different executable, a locked store and an unrelated ACL.'
+printf '%s\n' 'Disposable Keychain allowed two separate unattended uses and denied a different executable, a locked store and unsafe read or owner policies.'

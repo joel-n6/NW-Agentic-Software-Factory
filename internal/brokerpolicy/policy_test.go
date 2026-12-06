@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/lima"
@@ -132,11 +133,11 @@ func TestPreapprovedRunsRemainWithinAggregateCapAcrossReopen(t *testing.T) {
 		bytes.Replace(body, []byte("100"), []byte("123"), 1),
 		bytes.Replace(nativeBody(t, first), []byte(`"stream":true`), []byte(`"stream":true,"stream":true`), 1),
 	} {
-		if _, err := p.Authorize(t.Context(), one, mismatched); !errors.Is(err, ErrDenied) {
+		if _, err := p.Authorize(t.Context(), uint32(os.Geteuid()), one, mismatched); !errors.Is(err, ErrDenied) {
 			t.Fatalf("altered body should be denied, got %v", err)
 		}
 	}
-	firstPermit, err := p.Authorize(t.Context(), one, nativeBody(t, first))
+	firstPermit, err := p.Authorize(t.Context(), uint32(os.Geteuid()), one, nativeBody(t, first))
 	if err != nil || !bytes.Equal(firstPermit.Body, body) || !contracts.IsDigest(firstPermit.DispatchID) ||
 		firstPermit.MaxInputTokens != spend.BrokerInputTokenLimit || firstPermit.PeerIPv4 != peer ||
 		firstPermit.ObservedModel != first.ObservedModel || firstPermit.ConnectionSHA256 != first.ConnectionSHA256 {
@@ -150,14 +151,14 @@ func TestPreapprovedRunsRemainWithinAggregateCapAcrossReopen(t *testing.T) {
 	if err := reopened.ApprovePlan(t.Context(), []Grant{first, second, third}); err != nil {
 		t.Fatalf("exact plan recovery: %v", err)
 	}
-	if _, err := reopened.Authorize(t.Context(), one, body); !errors.Is(err, spend.ErrConsumed) {
+	if _, err := reopened.Authorize(t.Context(), uint32(os.Geteuid()), one, body); !errors.Is(err, spend.ErrConsumed) {
 		t.Fatalf("abandoned first dispatch can be replayed: %v", err)
 	}
-	secondPermit, err := reopened.Authorize(t.Context(), two, body)
+	secondPermit, err := reopened.Authorize(t.Context(), uint32(os.Geteuid()), two, body)
 	if err != nil || secondPermit.DispatchID == firstPermit.DispatchID {
 		t.Fatalf("second preapproved dispatch: %v", err)
 	}
-	if _, err := reopened.Authorize(t.Context(), three, body); !errors.Is(err, spend.ErrExhausted) {
+	if _, err := reopened.Authorize(t.Context(), uint32(os.Geteuid()), three, body); !errors.Is(err, spend.ErrExhausted) {
 		t.Fatalf("aggregate cap allowed third dispatch: %v", err)
 	}
 	if err := Initialize(root, p.guardPath, 10*charge); !errors.Is(err, spend.ErrUnavailable) {
@@ -181,7 +182,7 @@ func TestPlanConflictDoesNotPublishAnyNewGrant(t *testing.T) {
 		if err := p.ApprovePlan(t.Context(), []Grant{second, blocked}); !errors.Is(err, spend.ErrConsumed) {
 			t.Fatalf("conflicting plan unexpectedly accepted: %v", err)
 		}
-		if _, err := p.Authorize(t.Context(), token, body); !errors.Is(err, ErrDenied) {
+		if _, err := p.Authorize(t.Context(), uint32(os.Geteuid()), token, body); !errors.Is(err, ErrDenied) {
 			t.Fatalf("plan conflict partially approved a new grant: %v", err)
 		}
 	}
@@ -233,7 +234,7 @@ func TestBrokerApprovalUsesWorkerModelLabels(t *testing.T) {
 				if !errors.Is(err, ErrDenied) {
 					t.Fatalf("unsupported label must be denied before publication: %v", err)
 				}
-				if _, err := p.Authorize(t.Context(), bearer, body); !errors.Is(err, ErrDenied) {
+				if _, err := p.Authorize(t.Context(), uint32(os.Geteuid()), bearer, body); !errors.Is(err, ErrDenied) {
 					t.Fatalf("denied label still produced an approved grant: %v", err)
 				}
 				return
@@ -241,7 +242,7 @@ func TestBrokerApprovalUsesWorkerModelLabels(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			permit, err := p.Authorize(t.Context(), bearer, body)
+			permit, err := p.Authorize(t.Context(), uint32(os.Geteuid()), bearer, body)
 			if err != nil || permit.ObservedModel != test.observed {
 				t.Fatalf("approval did not pin the accepted label: %v", err)
 			}
@@ -264,12 +265,12 @@ func TestCancellationAndMissingObservationCannotSpend(t *testing.T) {
 		t.Fatalf("expected a durable cancel fence despite missing remote proof: %+v, %v", receipt, err)
 	}
 	for _, bearer := range []string{missingBearer, cancelledBearer} {
-		if _, err := p.Authorize(t.Context(), bearer, body); !errors.Is(err, ErrDenied) {
+		if _, err := p.Authorize(t.Context(), uint32(os.Geteuid()), bearer, body); !errors.Is(err, ErrDenied) {
 			t.Fatalf("broker admitted a launch without live authority: %v", err)
 		}
 	}
 	runningWorker.Start(t)
-	if _, err := p.Authorize(t.Context(), allowedBearer, body); err != nil {
+	if _, err := p.Authorize(t.Context(), uint32(os.Geteuid()), allowedBearer, body); err != nil {
 		t.Fatalf("a denied launch consumed the remaining budget: %v", err)
 	}
 }
@@ -305,7 +306,7 @@ func TestDispatchRequiresExactJournalEvidenceAndNeverCreatesMissingLock(t *testi
 			if err := p.ApprovePlan(t.Context(), []Grant{grant}); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := p.Authorize(t.Context(), bearer, body); !errors.Is(err, ErrDenied) {
+			if _, err := p.Authorize(t.Context(), grant.WorkerUID, bearer, body); !errors.Is(err, ErrDenied) {
 				t.Fatalf("broker admitted incorrect or missing evidence: %v", err)
 			}
 			if removed != "" {
@@ -320,7 +321,8 @@ func TestDispatchRequiresExactJournalEvidenceAndNeverCreatesMissingLock(t *testi
 func TestDedicatedBrokerRejectsControllerWithSameUID(t *testing.T) {
 	p, path := testPolicy(t, 10_000)
 	grant, bearer, body := testGrant(t, 1, "one")
-	dedicated, err := OpenDedicated(t.Context(), path, p.guardPath)
+	inspectACL := func(*os.File) bool { return false }
+	dedicated, err := OpenDedicated(t.Context(), path, p.guardPath, inspectACL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -330,10 +332,10 @@ func TestDedicatedBrokerRejectsControllerWithSameUID(t *testing.T) {
 	if err := p.ApprovePlan(t.Context(), []Grant{grant}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := dedicated.Authorize(t.Context(), bearer, body); !errors.Is(err, ErrDenied) {
+	if _, err := dedicated.Authorize(t.Context(), uint32(os.Geteuid()), bearer, body); !errors.Is(err, ErrDenied) {
 		t.Fatalf("serving broker accepted a preexisting same-UID grant: %v", err)
 	}
-	if _, err := OpenDedicated(t.Context(), path, p.guardPath); !errors.Is(err, spend.ErrUnavailable) {
+	if _, err := OpenDedicated(t.Context(), path, p.guardPath, inspectACL); !errors.Is(err, spend.ErrUnavailable) {
 		t.Fatalf("dedicated broker reopened a same-UID approval: %v", err)
 	}
 }
@@ -349,7 +351,7 @@ func TestConcurrentDispatchesConsumeOneGrant(t *testing.T) {
 	var all sync.WaitGroup
 	for range requests {
 		all.Go(func() {
-			_, err := p.Authorize(t.Context(), bearer, body)
+			_, err := p.Authorize(t.Context(), uint32(os.Geteuid()), bearer, body)
 			results <- err
 		})
 	}
@@ -365,6 +367,174 @@ func TestConcurrentDispatchesConsumeOneGrant(t *testing.T) {
 	}
 	if passes != 1 {
 		t.Fatalf("one durable permit, got %d", passes)
+	}
+}
+
+func TestWaitingWorkerDoesNotBlockIndependentDispatch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p, _ := testPolicy(t, 4)
+		first, firstBearer, body := testGrant(t, 1, "one")
+		second, secondBearer, _ := testGrant(t, 2, "two")
+		if err := p.ApprovePlan(t.Context(), []Grant{first}); err != nil {
+			t.Fatal(err)
+		}
+		release := holdWorkerLock(t, first)
+		defer release()
+		awaiting := waitForAuthorization(t, p, firstBearer, body)
+		if err := p.ApprovePlan(t.Context(), []Grant{second}); err != nil {
+			t.Fatalf("waiting worker blocked a separate approval: %v", err)
+		}
+		if _, err := p.Authorize(t.Context(), uint32(os.Geteuid()), secondBearer, body); err != nil {
+			t.Fatalf("independent running worker could not reserve: %v", err)
+		}
+		release()
+		if err := <-awaiting; err != nil {
+			t.Fatalf("first worker did not resume after its step lock was released: %v", err)
+		}
+	})
+}
+
+func TestLaunchBearerCannotMoveBetweenApprovedControllers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p, _ := testPolicy(t, 2)
+		owner, bearer, body := testGrant(t, 1, "one")
+		other, _, _ := testGrant(t, 2, "two")
+		other.WorkerUID = owner.WorkerUID + 1
+		if err := p.ApprovePlan(t.Context(), []Grant{owner, other}); err != nil {
+			t.Fatal(err)
+		}
+		release := holdWorkerLock(t, owner)
+		defer release()
+		refused := make(chan error, 1)
+		go func() {
+			_, err := p.Authorize(t.Context(), other.WorkerUID, bearer, body)
+			refused <- err
+		}()
+		synctest.Wait()
+		select {
+		case err := <-refused:
+			if !errors.Is(err, ErrDenied) {
+				t.Fatalf("different controller received authority: %v", err)
+			}
+		default:
+			t.Fatal("different controller entered the owner's worker journal")
+		}
+		if _, err := p.Authorize(t.Context(), 0, bearer, body); !errors.Is(err, ErrDenied) {
+			t.Fatalf("authorization accepted an absent or root peer UID: %v", err)
+		}
+		release()
+		if _, err := p.Authorize(t.Context(), owner.WorkerUID, bearer, body); err != nil {
+			t.Fatalf("the denial consumed the matching controller's reservation: %v", err)
+		}
+	})
+}
+
+func TestGrantIsRecheckedAfterWaitingForWorker(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		want error
+	}{
+		{"restored approval snapshot", errCheckpoint},
+		{"changed grant under current checkpoint", ErrDenied},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p, state := testPolicy(t, 4)
+				first, bearer, body := testGrant(t, 1, "one")
+				second, _, _ := testGrant(t, 2, "two")
+				if err := p.ApprovePlan(t.Context(), []Grant{first}); err != nil {
+					t.Fatal(err)
+				}
+				older := saveState(t, state)
+				if err := p.ApprovePlan(t.Context(), []Grant{second}); err != nil {
+					t.Fatal(err)
+				}
+				before, err := spend.BrokerLedgerDigest(t.Context(), state, p.config.Pool, p.config.DirectorySHA256)
+				if err != nil {
+					t.Fatal(err)
+				}
+				release := holdWorkerLock(t, first)
+				defer release()
+				awaiting := waitForAuthorization(t, p, bearer, body)
+				if errors.Is(test.want, errCheckpoint) {
+					older.restore(t, state)
+				} else {
+					// Test an exact selected-grant change even when the
+					// new approval snapshot and checkpoint agree.
+					first.ObservedModel = first.Quote.Model + "-2026-11-20"
+					replaceApprovalSnapshot(t, p, []Grant{first, second})
+				}
+				release()
+				if err := <-awaiting; !errors.Is(err, test.want) {
+					t.Fatalf("dispatch accepted stale authority: %v", err)
+				}
+				after, err := spend.BrokerLedgerDigest(t.Context(), state, p.config.Pool, p.config.DirectorySHA256)
+				if err != nil || before != after {
+					t.Fatalf("rejected dispatch consumed budget: %v", err)
+				}
+			})
+		})
+	}
+}
+
+func holdWorkerLock(t *testing.T, grant Grant) func() {
+	t.Helper()
+	locked, unlock := make(chan struct{}), make(chan struct{})
+	finished := make(chan error, 1)
+	go func() {
+		finished <- grant.Worker.WithBrokerDispatch(t.Context(), grant.WorkerUID, grant.Launch, grant.WorkerProfileSHA256,
+			grant.Quote.ExpiresAt, nil, nil, func() error {
+				close(locked)
+				<-unlock
+				return nil
+			})
+	}()
+	select {
+	case <-locked:
+	case err := <-finished:
+		t.Fatalf("could not hold the disposable worker journal lock: %v", err)
+	}
+	return sync.OnceFunc(func() {
+		close(unlock)
+		if err := <-finished; err != nil {
+			t.Error(err)
+		}
+	})
+}
+
+func waitForAuthorization(t *testing.T, p *Policy, bearer string, body []byte) <-chan error {
+	t.Helper()
+	result := make(chan error, 1)
+	go func() {
+		_, err := p.Authorize(t.Context(), uint32(os.Geteuid()), bearer, body)
+		result <- err
+	}()
+	synctest.Wait()
+	select {
+	case err := <-result:
+		t.Fatalf("authorization did not wait for its worker's journal lock: %v", err)
+	default:
+	}
+	return result
+}
+
+func replaceApprovalSnapshot(t *testing.T, p *Policy, approved []Grant) {
+	t.Helper()
+	root, err := p.open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	anchor, err := openGuard(t.Context(), p.guardPath, p.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer anchor.close()
+	if err := anchor.advanceApprovals(approved); err != nil {
+		t.Fatal(err)
+	}
+	if err := publish(root, approvalsName, approved, false); err != nil {
+		t.Fatal(err)
 	}
 }
 

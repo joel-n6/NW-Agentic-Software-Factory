@@ -41,13 +41,15 @@ var (
 )
 
 // New creates the OpenAI Responses endpoint for the broker's private listener.
+// The listener resolves peerUID using kernel credentials for the Unix socket.
 // The reservation supplies the exact forwarded body and its approved deadline.
-func New(reserve func(context.Context, string, []byte) (brokerpolicy.Permit, error), readKey func() ([]byte, error)) http.Handler {
-	return &handler{reserve: reserve, readKey: readKey, upstream: providerTransport}
+func New(reserve func(context.Context, uint32, string, []byte) (brokerpolicy.Permit, error), peerUID func(context.Context) (uint32, bool), readKey func() ([]byte, error)) http.Handler {
+	return &handler{reserve: reserve, peerUID: peerUID, readKey: readKey, upstream: providerTransport}
 }
 
 type handler struct {
-	reserve  func(context.Context, string, []byte) (brokerpolicy.Permit, error)
+	reserve  func(context.Context, uint32, string, []byte) (brokerpolicy.Permit, error)
+	peerUID  func(context.Context) (uint32, bool)
 	readKey  func() ([]byte, error)
 	upstream func(netip.Addr) http.RoundTripper
 }
@@ -55,6 +57,15 @@ type handler struct {
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost || r.RequestURI != providerPath {
 		http.Error(w, "unknown broker operation", http.StatusNotFound)
+		return
+	}
+	var uid uint32
+	var identified bool
+	if h.peerUID != nil {
+		uid, identified = h.peerUID(r.Context())
+	}
+	if !identified || uid == 0 {
+		http.Error(w, "missing broker peer identity", http.StatusForbidden)
 		return
 	}
 	mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
@@ -71,7 +82,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	permit, err := h.reserve(r.Context(), authorization[0][len("Bearer "):], body)
+	permit, err := h.reserve(r.Context(), uid, authorization[0][len("Bearer "):], body)
 	if err != nil {
 		http.Error(w, "provider dispatch was not authorized", http.StatusForbidden)
 		return

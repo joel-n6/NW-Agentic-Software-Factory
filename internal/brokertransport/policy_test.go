@@ -146,17 +146,19 @@ func TestApprovedLaunchesReuseOneCredentialWithDurableBudget(t *testing.T) {
 	}
 
 	for index, test := range []struct {
-		launch int
-		status int
-		key    string
+		launch   int
+		status   int
+		key      string
+		wrongUID bool
 	}{
-		{0, http.StatusOK, dummyKey}, {0, http.StatusForbidden, dummyKey},
-		{1, http.StatusOK, dummyKey}, {2, http.StatusBadGateway, dummyKey},
-		{2, http.StatusForbidden, dummyKey},
-		{3, http.StatusServiceUnavailable, rotatedDummyKey},
-		{3, http.StatusForbidden, dummyKey},
-		{4, http.StatusOK, rotatedDummyKey},
-		{5, http.StatusForbidden, rotatedDummyKey},
+		{0, http.StatusForbidden, dummyKey, true},
+		{0, http.StatusOK, dummyKey, false}, {0, http.StatusForbidden, dummyKey, false},
+		{1, http.StatusOK, dummyKey, false}, {2, http.StatusBadGateway, dummyKey, false},
+		{2, http.StatusForbidden, dummyKey, false},
+		{3, http.StatusServiceUnavailable, rotatedDummyKey, false},
+		{3, http.StatusForbidden, dummyKey, false},
+		{4, http.StatusOK, rotatedDummyKey, false},
+		{5, http.StatusForbidden, rotatedDummyKey, false},
 	} {
 		// Each operation starts with newly opened policy, including denials
 		// after a restart. The injected vault simulates one-time enrollment
@@ -165,15 +167,24 @@ func TestApprovedLaunchesReuseOneCredentialWithDurableBudget(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		h := &handler{reserve: reopened.Authorize, readKey: func() ([]byte, error) {
-			keyReads.Add(1)
-			return []byte(test.key), nil
-		}, upstream: func(pinned netip.Addr) http.RoundTripper {
-			if pinned != peer {
-				t.Fatal("approval returned a different provider peer")
-			}
-			return testTransport
-		}}
+		uid := uint32(os.Geteuid())
+		if test.wrongUID {
+			uid++
+		}
+		h := &handler{
+			reserve: reopened.Authorize,
+			peerUID: func(context.Context) (uint32, bool) { return uid, true },
+			readKey: func() ([]byte, error) {
+				keyReads.Add(1)
+				return []byte(test.key), nil
+			},
+			upstream: func(pinned netip.Addr) http.RoundTripper {
+				if pinned != peer {
+					t.Fatal("approval returned a different provider peer")
+				}
+				return testTransport
+			},
+		}
 		req := httptest.NewRequest(http.MethodPost, providerPath, bytes.NewReader(native))
 		req.Header.Set("Authorization", "Bearer "+bearers[test.launch])
 		req.Header.Set("Content-Type", "application/json")

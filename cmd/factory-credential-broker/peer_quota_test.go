@@ -1,16 +1,20 @@
 package main
 
 import (
+	"context"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/brokerpolicy"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/brokertransport"
 	"golang.org/x/time/rate"
 )
 
@@ -161,4 +165,50 @@ func TestBrokerRequiresKernelUIDAndIgnoresClaimedUID(t *testing.T) {
 	if calls.Load() != 1 {
 		t.Fatal("requests from beyond the real peer quota reached policy")
 	}
+}
+
+func TestBrokerTransportReceivesUnixPeerUID(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("broker authorization requires a non-root controller")
+	}
+	const bearer = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	const body = `{"offline":true}`
+	seen := make(chan uint32, 1)
+	var keyReads atomic.Int32
+	handler := brokertransport.New(func(_ context.Context, uid uint32, _ string, _ []byte) (brokerpolicy.Permit, error) {
+		seen <- uid
+		return brokerpolicy.Permit{}, brokerpolicy.ErrDenied
+	}, brokerPeerUID, func() ([]byte, error) {
+		keyReads.Add(1)
+		return nil, brokerpolicy.ErrDenied
+	})
+	dir := unixRuntime(t)
+	cancel, done := startBrokerListener(t, dir, handler)
+	client := unixClient(filepath.Join(dir, socketName))
+	defer client.CloseIdleConnections()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://broker.invalid/v1/responses", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+bearer)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Forwarded-UID", strconv.Itoa(os.Geteuid()+1))
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden || keyReads.Load() != 0 {
+		t.Fatal("refused test reservation accessed provider credentials")
+	}
+	select {
+	case uid := <-seen:
+		if uid != uint32(os.Geteuid()) {
+			t.Fatalf("reservation received UID %d, expected actual socket peer %d", uid, os.Geteuid())
+		}
+	default:
+		t.Fatal("actual socket identity did not reach reservation")
+	}
+	cancel()
+	waitStopped(t, done)
 }

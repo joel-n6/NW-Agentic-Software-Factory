@@ -37,21 +37,21 @@ func (b DispatchBinding) WithDispatch(ctx context.Context, ref contracts.LaunchR
 // WithProjectedDispatch independently checks an explicitly enrolled synthetic
 // public-task projection against the persisted worker intent.
 func (b DispatchBinding) WithProjectedDispatch(ctx context.Context, ref contracts.LaunchRef, profileSHA256 string, expires time.Time, task *contracts.PublicTaskBinding, admit func() error) error {
-	return b.withDispatch(ctx, ref, profileSHA256, expires, task, uint32(os.Geteuid()), false, admit)
+	return b.withDispatch(ctx, ref, profileSHA256, expires, task, uint32(os.Geteuid()), false, nil, admit)
 }
 
 // WithBrokerDispatch lets the designated broker verify a controller's private
 // journal via a read-only ACL. The broker opens the existing step lock without
 // write access and requires an observed running launch. The reservation runs
 // under the same lock that serializes durable cancellation.
-func (b DispatchBinding) WithBrokerDispatch(ctx context.Context, ownerUID uint32, ref contracts.LaunchRef, profileSHA256 string, expires time.Time, task *contracts.PublicTaskBinding, admit func() error) error {
+func (b DispatchBinding) WithBrokerDispatch(ctx context.Context, ownerUID uint32, ref contracts.LaunchRef, profileSHA256 string, expires time.Time, task *contracts.PublicTaskBinding, inspectACL func(*os.File) bool, admit func() error) error {
 	if ownerUID == 0 || filepath.Clean(b.StateRoot) != b.StateRoot {
 		return contracts.Reject(contracts.CodeInvalid, "broker dispatch requires a canonical journal under a non-root controller")
 	}
-	return b.withDispatch(ctx, ref, profileSHA256, expires, task, ownerUID, true, admit)
+	return b.withDispatch(ctx, ref, profileSHA256, expires, task, ownerUID, true, inspectACL, admit)
 }
 
-func (b DispatchBinding) withDispatch(ctx context.Context, ref contracts.LaunchRef, profileSHA256 string, expires time.Time, task *contracts.PublicTaskBinding, ownerUID uint32, broker bool, admit func() error) error {
+func (b DispatchBinding) withDispatch(ctx context.Context, ref contracts.LaunchRef, profileSHA256 string, expires time.Time, task *contracts.PublicTaskBinding, ownerUID uint32, broker bool, inspectACL func(*os.File) bool, admit func() error) error {
 	if err := b.Validate(); err != nil {
 		return err
 	}
@@ -72,7 +72,7 @@ func (b DispatchBinding) withDispatch(ctx context.Context, ref contracts.LaunchR
 		return contracts.WithCause(contracts.CodeConflict, "model dispatch journal differs from the approved journal", err)
 	}
 	crossAccount := broker && ownerUID != uint32(os.Geteuid())
-	if crossAccount && !brokerReadOnly(root, ".") {
+	if crossAccount && (inspectACL == nil || !brokerReadOnly(root, inspectACL, ".")) {
 		return contracts.Reject(contracts.CodeConflict, "broker requires read-only access to the controller journal")
 	}
 	access := journalWrite
@@ -84,6 +84,9 @@ func (b DispatchBinding) withDispatch(ctx context.Context, ref contracts.LaunchR
 		return err
 	}
 	defer j.close()
+	if crossAccount && !brokerStepReadOnly(j, inspectACL) {
+		return contracts.Reject(contracts.CodeConflict, "broker requires a private worker step with a read-only broker ACL")
+	}
 	in, receipt, err := j.read(ref)
 	if err != nil {
 		return err
@@ -95,16 +98,13 @@ func (b DispatchBinding) withDispatch(ctx context.Context, ref contracts.LaunchR
 		return contracts.Reject(contracts.CodeConflict, "worker launch no longer permits a model dispatch")
 	}
 	if broker {
-		if crossAccount && !brokerReadOnly(j.dir, ".", "lock", intentFile, receiptFile) {
-			return contracts.Reject(contracts.CodeConflict, "broker requires read-only access to the worker step")
-		}
 		kind := contracts.KindReviewedCodex
 		if task != nil {
 			kind = contracts.KindPublicTaskCodex
 		}
 		if in.Request.Kind != kind || receipt.State != contracts.LaunchRunning || receipt.Observation == nil ||
-			receipt.Observation.State != contracts.LaunchRunning {
-			return contracts.Reject(contracts.CodeConflict, "broker dispatch requires a running reviewed provider launch")
+			receipt.Observation.State != contracts.LaunchRunning || !recentBrokerHeartbeat(receipt, time.Now()) {
+			return contracts.Reject(contracts.CodeConflict, "broker dispatch requires a recently observed running provider launch")
 		}
 	}
 	if (in.Request.PublicTask == nil) != (task == nil) {
@@ -122,7 +122,15 @@ func (b DispatchBinding) withDispatch(ctx context.Context, ref contracts.LaunchR
 	return admit()
 }
 
-func brokerReadOnly(root *os.Root, names ...string) bool {
+// Lima timestamps each confirmed running observation. The managed controller
+// normally polls every two seconds; allow a slow observation and scheduling jitter.
+func recentBrokerHeartbeat(receipt contracts.LaunchReceipt, now time.Time) bool {
+	const maxAge = 30 * time.Second
+	beat := receipt.Observation.HeartbeatAt
+	return beat != nil && !receipt.CheckedAt.After(now) && !beat.Before(now.Add(-maxAge))
+}
+
+func brokerReadOnly(root *os.Root, inspectACL func(*os.File) bool, names ...string) bool {
 	dir, err := root.Open(".")
 	if err != nil {
 		return false
@@ -133,6 +141,27 @@ func brokerReadOnly(root *os.Root, names ...string) bool {
 		if !errors.Is(err, unix.EACCES) && !errors.Is(err, unix.EPERM) {
 			return false
 		}
+		file, err := root.OpenFile(name, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+		if err != nil {
+			return false
+		}
+		safe := inspectACL(file)
+		file.Close()
+		if !safe {
+			return false
+		}
 	}
 	return true
+}
+
+func brokerStepReadOnly(j *journal, inspectACL func(*os.File) bool) bool {
+	if !brokerReadOnly(j.dir, inspectACL, ".", "lock", intentFile, receiptFile) || !inspectACL(j.lock) {
+		return false
+	}
+	locked, err := j.lock.Stat()
+	if err != nil {
+		return false
+	}
+	path, err := j.dir.Lstat("lock")
+	return err == nil && os.SameFile(path, locked)
 }

@@ -21,7 +21,10 @@ const (
 	dummyKey        = "sk-synthetic-fixture-only-abcdef012345"
 	rotatedDummyKey = "sk-synthetic-fixture-rotated-abcdef012345"
 	dummyBearer     = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	dummyController = 501
 )
+
+func fixturePeerUID(context.Context) (uint32, bool) { return dummyController, true }
 
 const fixtureSSE = `event: response.created
 data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_fixture","model":"gpt-6.2-sol"}}
@@ -67,10 +70,11 @@ func TestOnlyApprovedOperationUsesCredentialAndReturnsSafeStream(t *testing.T) {
 	permit := permitForTest()
 	var reserved, read, sent bool
 	h := &handler{
-		reserve: func(_ context.Context, bearer string, original []byte) (brokerpolicy.Permit, error) {
+		peerUID: fixturePeerUID,
+		reserve: func(_ context.Context, uid uint32, bearer string, original []byte) (brokerpolicy.Permit, error) {
 			reserved = true
-			if bearer != dummyBearer || string(original) != `{"native_worker_envelope":true}` {
-				t.Fatal("policy did not receive the native envelope and launch credential")
+			if uid != dummyController || bearer != dummyBearer || string(original) != `{"native_worker_envelope":true}` {
+				t.Fatal("policy did not receive the authenticated UID, native envelope and launch credential")
 			}
 			return permit, nil
 		},
@@ -125,10 +129,11 @@ func TestOnlyApprovedOperationUsesCredentialAndReturnsSafeStream(t *testing.T) {
 }
 
 func TestRefusedRequestsDoNotReadKey(t *testing.T) {
-	for _, name := range []string{"path", "query", "method", "encoding", "duplicate bearer", "missing length", "policy"} {
+	for _, name := range []string{"path", "query", "method", "encoding", "duplicate bearer", "missing length", "missing identity", "zero UID", "policy"} {
 		t.Run(name, func(t *testing.T) {
 			h := &handler{
-				reserve: func(context.Context, string, []byte) (brokerpolicy.Permit, error) {
+				peerUID: fixturePeerUID,
+				reserve: func(context.Context, uint32, string, []byte) (brokerpolicy.Permit, error) {
 					if name != "policy" {
 						t.Fatal("malformed request reached reservation")
 					}
@@ -153,6 +158,11 @@ func TestRefusedRequestsDoNotReadKey(t *testing.T) {
 				input.Header.Add("Authorization", "Bearer "+dummyBearer)
 			case "missing length":
 				input.ContentLength = -1
+			case "missing identity":
+				h.peerUID = func(context.Context) (uint32, bool) { return 0, false }
+				input.Header.Set("X-Forwarded-UID", "501")
+			case "zero UID":
+				h.peerUID = func(context.Context) (uint32, bool) { return 0, true }
 			}
 			out := httptest.NewRecorder()
 			h.ServeHTTP(out, input)
@@ -168,7 +178,8 @@ func TestProviderFailuresRetainReservationAndNeverEchoSecrets(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			reservations, attempts := 0, 0
 			h := &handler{
-				reserve: func(context.Context, string, []byte) (brokerpolicy.Permit, error) {
+				peerUID: fixturePeerUID,
+				reserve: func(context.Context, uint32, string, []byte) (brokerpolicy.Permit, error) {
 					reservations++
 					return permitForTest(), nil
 				},
@@ -222,7 +233,10 @@ func TestProviderFailuresRetainReservationAndNeverEchoSecrets(t *testing.T) {
 
 func TestUnavailableKeychainStopsBeforeNetwork(t *testing.T) {
 	h := &handler{
-		reserve: func(context.Context, string, []byte) (brokerpolicy.Permit, error) { return permitForTest(), nil },
+		peerUID: fixturePeerUID,
+		reserve: func(context.Context, uint32, string, []byte) (brokerpolicy.Permit, error) {
+			return permitForTest(), nil
+		},
 		readKey: func() ([]byte, error) { return nil, errors.New(dummyKey) },
 		upstream: func(netip.Addr) http.RoundTripper {
 			t.Fatal("unavailable Keychain reached the network")
@@ -242,7 +256,8 @@ func TestPinnedPeerAndExpiryBeforeDispatch(t *testing.T) {
 		"192.0.2.5", "198.18.0.1", "224.0.0.1", "240.0.0.1", "::ffff:8.8.8.8", ""} {
 		t.Run("peer "+ip, func(t *testing.T) {
 			h := &handler{
-				reserve: func(context.Context, string, []byte) (brokerpolicy.Permit, error) {
+				peerUID: fixturePeerUID,
+				reserve: func(context.Context, uint32, string, []byte) (brokerpolicy.Permit, error) {
 					permit := permitForTest()
 					permit.PeerIPv4 = ip
 					return permit, nil
@@ -264,7 +279,10 @@ func TestPinnedPeerAndExpiryBeforeDispatch(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		h := &handler{
-			reserve: func(context.Context, string, []byte) (brokerpolicy.Permit, error) { return permitForTest(), nil },
+			peerUID: fixturePeerUID,
+			reserve: func(context.Context, uint32, string, []byte) (brokerpolicy.Permit, error) {
+				return permitForTest(), nil
+			},
 			readKey: func() ([]byte, error) { cancel(); return []byte(dummyKey), nil },
 			upstream: func(netip.Addr) http.RoundTripper {
 				t.Fatal("canceled permit dispatched a request")

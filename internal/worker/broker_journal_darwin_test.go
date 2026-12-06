@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/brokervault"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 )
 
@@ -30,7 +31,7 @@ func TestCrossAccountBrokerJournal(t *testing.T) {
 			t.Fatal("expected a separate unprivileged broker identity", err)
 		}
 		attempted := false
-		err := p.Binding.WithBrokerDispatch(t.Context(), p.Owner, p.Request.Ref, p.Request.ProfileSHA256, p.Request.Deadline, nil, func() error {
+		err := p.Binding.WithBrokerDispatch(t.Context(), p.Owner, p.Request.Ref, p.Request.ProfileSHA256, p.Request.Deadline, nil, brokervault.CheckWorkerJournalACL, func() error {
 			attempted = true
 			return nil
 		})
@@ -79,7 +80,7 @@ func TestCrossAccountBrokerJournal(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Install on the empty root so future steps, receipt replacements and locks inherit it.
-	for _, acl := range []string{"user:_www allow list,search,readattr,directory_inherit", "user:_www allow read,readattr,file_inherit,directory_inherit,only_inherit"} {
+	for _, acl := range []string{"user:_www allow list,search,readattr,readsecurity,directory_inherit", "user:_www allow read,readattr,readsecurity,file_inherit,directory_inherit,only_inherit"} {
 		if output, err := exec.CommandContext(t.Context(), "/bin/chmod", "+a", acl, journal).CombinedOutput(); err != nil {
 			t.Fatalf("install read ACL: %v: %s", err, output)
 		}
@@ -94,6 +95,7 @@ func TestCrossAccountBrokerJournal(t *testing.T) {
 	allow.RequestSHA256 = in.RequestDigest
 	runner := testRunner{start: func(_ context.Context, in contracts.LaunchInvocation) (contracts.RunnerObservation, error) {
 		o := observed(in, contracts.LaunchRunning)
+		o.HeartbeatAt = &o.ObservedAt
 		o.Native = &contracts.NativeObservation{ProfileSHA256: request.ProfileSHA256, CompanionUnit: in.CompanionUnit(), CompanionInvocationID: "gate-1", Prepared: request.Prepared, FilesVerified: true}
 		return o, nil
 	}, stop: func(context.Context, contracts.LaunchInvocation) (contracts.RunnerObservation, error) {
@@ -120,6 +122,29 @@ func TestCrossAccountBrokerJournal(t *testing.T) {
 			t.Fatalf("cross-account dispatch fence: %v: %s", err, output)
 		}
 	}
+	probe()
+	key, err := stepKey(request.Ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	step := filepath.Join(journal, key)
+	for _, fixture := range []struct{ path, ace string }{
+		{journal, "user:nobody allow add_file,directory_inherit,only_inherit"},
+		{step, "user:nobody allow delete_child"},
+		{filepath.Join(step, "lock"), "user:nobody allow writesecurity"},
+		{filepath.Join(step, intentFile), "user:nobody allow write"},
+		{filepath.Join(step, receiptFile), "user:nobody allow write"},
+	} {
+		if output, err := exec.CommandContext(t.Context(), "/bin/chmod", "+a", fixture.ace, fixture.path).CombinedOutput(); err != nil {
+			t.Fatalf("install disposable foreign ACL fixture: %v: %s", err, output)
+		}
+		p.Permit = false
+		probe()
+		if output, err := exec.CommandContext(t.Context(), "/bin/chmod", "-a", fixture.ace, fixture.path).CombinedOutput(); err != nil {
+			t.Fatalf("retire disposable ACL fixture: %v: %s", err, output)
+		}
+	}
+	p.Permit = true
 	probe()
 	stopped, err := svc.Stop(t.Context(), request.Ref)
 	if err != nil || stopped.CancelRequestedAt == nil {
