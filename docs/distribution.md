@@ -103,13 +103,17 @@ Git identities. [Installation recovery](fixture.md#evaluate-installed-repository
    Export those histories before shutdown for longer offline review.
 2. Confirm each enrolled checkout's Git common directory using
    `/usr/bin/env -i /usr/bin/git -C "$checkout" rev-parse --path-format=absolute --git-common-dir`.
-   Compare its physical path, device and inode with the ownership registry.
+   For each result, resolve its physical path and measure its device and inode
+   with `stat -f '%d:%i' "$common_dir"`. Check all three against the ownership
+   registry and save the two measured identities with the independent checkpoints
+   outside the evaluation. Resolve any mismatch before proceeding.
    If either repository uses a linked checkout, an alternate object store
    (`objects/info/alternates`) or another external dependency, use the
    complete recovery procedure above. A copied checkout cannot restore the
    original directory's inode.
 3. Before stopping Temporal, record the actual absolute `--db-filename` from
-   its invocation. Resolve that file and the enrolled manifest, receipt, evidence
+   its invocation, together with its address and namespace. Keep that information
+   with the independent checkpoints. Resolve that file and the enrolled manifest, receipt, evidence
    and repository paths to confirm they are physically inside the evaluation.
    Use the external recovery procedure above if any resolve outside it.
    Stop both installed pollers and the dedicated Temporal server cleanly.
@@ -135,18 +139,18 @@ recovery_parent="/absolute/path/to/private/durable/storage"
   case "$evaluation" in */|*/.|*/..) exit 1 ;; /*) ;; *) exit 1 ;; esac
   test ! -L "$evaluation"
   test ! -L "$install_root"
-  physical_evaluation=$(cd "$evaluation" && pwd -P)
-  physical_root=$(cd "$install_root" && pwd -P)
+  physical_evaluation=$(CDPATH= cd -P -- "$evaluation" && pwd -P)
+  physical_root=$(CDPATH= cd -P -- "$install_root" && pwd -P)
   case "$physical_root" in "$physical_evaluation"/*) ;; *) exit 1 ;; esac
   test -f "$sqlite_db"
   test ! -L "$sqlite_db"
-  db_parent=$(cd "$(dirname "$sqlite_db")" && pwd -P)
+  db_parent=$(CDPATH= cd -P -- "$(dirname "$sqlite_db")" && pwd -P)
   case "$db_parent" in "$physical_evaluation"|"$physical_evaluation"/*) ;; *) exit 1 ;; esac
   evaluation=$physical_evaluation
   install_root=$physical_root
   test -x "$install_root/bin/factory"
   test -x "$install_root/bin/factoryd"
-  recovery_parent=$(cd "$recovery_parent" && pwd -P)
+  recovery_parent=$(CDPATH= cd -P -- "$recovery_parent" && pwd -P)
   case "$recovery_parent" in "$evaluation"|"$evaluation"/*) exit 1 ;; esac
   test "$(stat -f '%u:%Lp' "$recovery_parent")" = "$(id -u):700"
   saved=$(mktemp -d "$recovery_parent/.factory-uninstall.XXXXXXXX")
@@ -181,13 +185,13 @@ evaluation="/absolute/path/to/the/printed/original/directory"
 saved="/absolute/path/to/the/printed/recovery/directory"
 (
   set -eu
-  physical_saved=$(cd "$saved" && pwd -P)
+  physical_saved=$(CDPATH= cd -P -- "$saved" && pwd -P)
   test "$physical_saved" = "$saved"
   test "$(stat -f '%u:%Lp' "$saved")" = "$(id -u):700"
   test -d "$saved/evaluation"
   test ! -L "$saved/evaluation"
   parent=$(dirname "$evaluation")
-  physical_parent=$(cd "$parent" && pwd -P)
+  physical_parent=$(CDPATH= cd -P -- "$parent" && pwd -P)
   test "$physical_parent" = "$parent"
   test ! -e "$evaluation"
   test ! -L "$evaluation"
