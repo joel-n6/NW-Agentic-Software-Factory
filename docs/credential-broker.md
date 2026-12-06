@@ -8,7 +8,7 @@ The broker trusts OpenAI, the issuer of the key, to protect the Authorization he
 
 1. Create a standard macOS login named `nwfactorybroker` with its own login Keychain. Select one separate, non-root Mac account to run the factory controller and Lima. Set `controller_login` to that account's short login name. It can supervise multiple isolated workers across multiple repositories. Give only trusted operators access to the broker login.
 
-2. Build the reviewed source **as the build user** with the pinned Go toolchain and Apple command-line tools. Use a new absolute output path. The alpha's Keychain tests use the default hardened ad hoc signature, which binds access to the exact executable. An organization evaluating `FACTORY_BROKER_SIGN_IDENTITY` must also verify which other builds its signing identity would allow to read the item before enrolling a real key.
+2. Build the reviewed source **as the build user** with the pinned Go toolchain and Apple command-line tools. Use a new absolute output path inside a directory that only you or the administrator can modify. The build refuses directories with extended allow ACLs and directories writable by other accounts. The alpha's Keychain tests use the default hardened ad hoc signature, which binds access to the exact executable. An organization evaluating `FACTORY_BROKER_SIGN_IDENTITY` must also verify which other builds its signing identity would allow to read the item before enrolling a real key.
 
    ```sh
    bash scripts/build-credential-broker.sh "$PWD/factory-credential-broker"

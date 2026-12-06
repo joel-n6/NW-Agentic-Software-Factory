@@ -2,6 +2,7 @@
 import hashlib
 from io import BytesIO
 from pathlib import Path
+import platform
 import plistlib
 import runpy
 import subprocess
@@ -109,3 +110,23 @@ class MacBrokerInstaller(unittest.TestCase):
                 stage.mkdir()
                 with self.assertRaises(error):
                     INSTALL["stage_inputs"](frame(binary, agent), stage, pin(binary), pin(agent))
+
+    @unittest.skipUnless(platform.machine() == "arm64", "native broker build targets Apple Silicon")
+    def test_build_requires_output_ancestry_protected_from_other_accounts(self):
+        script = REPO / "scripts/build-credential-broker.sh"
+        shared = self.root / "shared"
+        shared.mkdir()
+        private = shared / "private"
+        private.mkdir(mode=0o700)
+        shared.chmod(0o777)
+        for parent in (shared, private):
+            destination = parent / "broker"
+            result = subprocess.run(["/bin/bash", str(script), str(destination)], capture_output=True, timeout=10)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(b"protected from other accounts", result.stderr)
+            self.assertFalse(destination.exists())
+        shared.chmod(0o700)
+        subprocess.run(["/bin/chmod", "+a", "everyone allow add_file", str(shared)], check=True)
+        result = subprocess.run(["/bin/bash", str(script), str(private / "broker")], capture_output=True, timeout=10)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"no extended allow permissions", result.stderr)
