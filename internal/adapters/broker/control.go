@@ -53,7 +53,8 @@ func requestControl(ctx context.Context, operation string, ref contracts.LaunchR
 		return brokerRevocationUnconfirmed
 	}
 	uid, err := strconv.ParseUint(broker.Uid, 10, 32)
-	if err != nil || uid == 0 || int(uid) == os.Geteuid() {
+	callerUID := os.Geteuid()
+	if err != nil || uid == 0 || callerUID < 0 || uid == uint64(callerUID) {
 		return brokerRevocationUnconfirmed
 	}
 	clients, err := user.LookupGroup("nwfactoryclients")
