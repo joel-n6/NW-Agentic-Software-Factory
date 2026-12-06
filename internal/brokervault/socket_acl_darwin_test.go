@@ -122,30 +122,47 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
         assert mode == 'allow', 'unrelated user connected to listener'
         client.sendall(b'1')
 `
-	for _, peer := range []struct{ name, mode string }{{"daemon", "deny"}, {"_www", "allow"}} {
-		uid := strconv.FormatUint(uint64(testSocketUID(t, peer.name)), 10)
-		cmd := exec.CommandContext(t.Context(), "/usr/bin/sudo", "-n", "-u", peer.name,
-			"/usr/bin/python3", "-I", "-S", "-c", probe, uid, peer.mode, path, sock)
+	verifyPeer := func(name, mode string) {
+		t.Helper()
+		uid := strconv.FormatUint(uint64(testSocketUID(t, name)), 10)
+		cmd := exec.CommandContext(t.Context(), "/usr/bin/sudo", "-n", "-u", name,
+			"/usr/bin/python3", "-I", "-S", "-c", probe, uid, mode, path, sock)
 		cmd.Dir = root
 		if output, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("cross-account socket probe (%s): %v: %s", peer.mode, err, output)
+			t.Fatalf("cross-account socket probe (%s, %s): %v: %s", name, mode, err, output)
 		}
 	}
-	if err := listener.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+	verifyReceived := func() {
+		t.Helper()
+		if err := listener.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		conn, err := listener.AcceptUnix()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		if err := conn.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		var message [1]byte
+		if _, err := conn.Read(message[:]); err != nil || message[0] != '1' {
+			t.Fatalf("allowed UID did not reach the listener: %v", err)
+		}
+	}
+	// Verify the other UID can reach the identical socket when the
+	// disposable directory permits all users to traverse it.
+	if err := os.Chmod(path, 0711); err != nil {
 		t.Fatal(err)
 	}
-	conn, err := listener.AcceptUnix()
-	if err != nil {
-		t.Fatal(err)
+	verifyPeer("daemon", "allow")
+	verifyReceived()
+	if err := os.Chmod(path, 0700); err != nil || !CheckBrokerSocketTraversal(dir, testSocketUID(t, "_www")) {
+		t.Fatal("failed to restore the exact controller directory policy", err)
 	}
-	defer conn.Close()
-	if err := conn.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	var message [1]byte
-	if _, err := conn.Read(message[:]); err != nil || message[0] != '1' {
-		t.Fatalf("allowed controller did not reach the listener: %v", err)
-	}
+	verifyPeer("daemon", "deny")
+	verifyPeer("_www", "allow")
+	verifyReceived()
 }
 
 func openSocketTestDirectory(t *testing.T, path string) *os.File {
