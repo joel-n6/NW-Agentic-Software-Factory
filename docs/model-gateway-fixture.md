@@ -276,7 +276,7 @@ The default checks use only synthetic peers. External activation requires a sepa
 
 #### Enroll the provider key on macOS
 
-Use a provider key limited to the approved project and Responses permission. Run the following command in a private terminal from the checkout supplying the gateway scripts. Enter the key at the hidden prompt. The command stores it in the current user’s default encrypted Keychain under service `org.nwagentic.software-factory.provider` and account `openai-api-key`. It reads the item back and returns only the SHA-256 of the exact token bytes. Keep that pin with the private release approval. Entering the same key again returns its pin. A conflicting existing item stops enrollment.
+Use an OpenAI-issued API key (`sk-…`) limited to the approved project and Responses permission. Run the following command in a private terminal from the checkout supplying the gateway scripts. Enter the key at the hidden prompt. The command stores it in the current user’s default encrypted Keychain under service `org.nwagentic.software-factory.provider` and account `openai-api-key`. After verifying the Keychain readback, it returns the SHA-256 of those stored bytes. Activation uses this checksum to verify the credential sent to the guest. Keep that pin with the private release approval. Entering the same key again returns its pin. A conflicting existing item stops enrollment.
 
 ```sh
 upstream_key_sha=$(python3 -I scripts/provider_keychain.py enroll)

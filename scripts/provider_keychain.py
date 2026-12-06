@@ -14,7 +14,7 @@ DUPLICATE_ITEM = -25299
 
 
 def validate_key(value):
-    if not re.fullmatch(rb"[A-Za-z0-9_-]{16,500}", value):
+    if not re.fullmatch(rb"sk-[A-Za-z0-9_-]{13,497}", value):
         raise ValueError("Unsupported provider key format")
     return value
 
@@ -81,9 +81,11 @@ class Keychain:
             keychain, len(SERVICE), SERVICE, len(ACCOUNT), ACCOUNT, len(value), value, None)
         if status not in (0, DUPLICATE_ITEM):
             raise ValueError("Could not store the provider key in macOS Keychain")
-        if not hmac.compare_digest(self.read(keychain), value):
+        stored = self.read(keychain)
+        if not hmac.compare_digest(stored, value):
             raise ValueError("The existing Keychain item contains a different key")
-        return hashlib.sha256(value).hexdigest()
+        # The release uses this checksum to verify the issued API key across the host and guest.
+        return hashlib.sha256(stored).hexdigest()
 
 
 def disable_core_dumps():

@@ -21,9 +21,13 @@ GLOBALS = MAIN.__globals__
 
 class Enrollment(unittest.TestCase):
     def test_input_format(self):
-        for invalid in (b"short", b"A" * 501, b"A" * 20 + b"\n", b"\0" * 32):
+        for invalid in (b"A" * 32, b"sk-short", b"sk-" + b"A" * 498,
+                        b"sk-" + b"A" * 20 + b"\n", b"sk-" + b"\0" * 32):
             with self.subTest(length=len(invalid)), self.assertRaisesRegex(ValueError, "Unsupported"):
                 MODULE["validate_key"](invalid)
+        for length in (16, 500):
+            canary = b"sk-" + b"A" * (length - 3)
+            self.assertEqual(MODULE["validate_key"](canary), canary)
 
     def test_echo_fallback_stops_before_enrollment(self):
         def failed_tty(_prompt):
@@ -42,7 +46,7 @@ class Enrollment(unittest.TestCase):
         self.assertFalse(output.getvalue())
 
     def test_only_pin_printed(self):
-        canary = secrets.token_hex(32)
+        canary = "sk-" + secrets.token_hex(32)
         output = io.StringIO()
         with patch.dict(GLOBALS, {"Keychain": FakeStore, "disable_core_dumps": lambda: None}), \
                 patch("getpass.getpass", return_value=canary), contextlib.redirect_stdout(output):
@@ -74,14 +78,14 @@ class MacKeychain(unittest.TestCase):
             keychain = ptr()
             self.assertEqual(api.SecKeychainCreate(name, len(unlock), unlock, False, None, C.byref(keychain)), 0)
             try:
-                canary = secrets.token_hex(32).encode()
+                canary = b"sk-" + secrets.token_hex(32).encode()
                 pin = hashlib.sha256(canary).hexdigest()
                 with self.assertRaisesRegex(ValueError, "missing, locked or inaccessible"):
                     store.read(keychain)
                 for _ in range(2):
                     self.assertTrue(store.enroll(keychain, canary) == pin)
                 with self.assertRaisesRegex(ValueError, "different key"):
-                    store.enroll(keychain, secrets.token_hex(32).encode())
+                    store.enroll(keychain, b"sk-" + secrets.token_hex(32).encode())
                 with patch.object(store, "default", return_value=contextlib.nullcontext(keychain)), \
                         patch.dict(GLOBALS, {"Keychain": lambda: store}):
                     self.assertTrue(MODULE["read_openai_key"]() == canary)
