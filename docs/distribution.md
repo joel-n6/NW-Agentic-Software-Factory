@@ -109,7 +109,11 @@ Git identities. [Installation recovery](fixture.md#evaluate-installed-repository
    Allow time to verify both runs before their parent or child histories expire.
    Export those histories before shutdown for longer offline review.
 2. Confirm each enrolled checkout's Git common directory using
-   `/usr/bin/env -i /usr/bin/git -C "$checkout" rev-parse --path-format=absolute --git-common-dir`.
+   `/usr/bin/env -i GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 /usr/bin/git -C "$checkout" rev-parse --path-format=absolute --git-common-dir`.
+   If enrollment used `DEVELOPER_DIR` to select Xcode, add
+   `DEVELOPER_DIR="$DEVELOPER_DIR"` immediately after `-i`, with the
+   original toolchain path. This keeps the Apple Git selection while clearing
+   repository overrides such as `GIT_DIR`.
    For each result, resolve its physical path and measure its device and inode
    with `stat -f '%d:%i' "$common_dir"`. Check all three against the ownership
    registry and save the two measured identities with the independent checkpoints
@@ -141,7 +145,9 @@ Set `evaluation` to the original absolute path ending in its directory name.
 Set `install_root` to the actual installed child (`installed` or `installation`).
 Set `sqlite_db` to the database filename you recorded.
 Choose an existing owner-only directory (mode 0700) for `recovery_parent`,
-outside the evaluation on durable storage on the same filesystem. A private
+outside the evaluation on durable storage on the same filesystem. Check its
+effective permissions, including inherited macOS ACLs, and run the examples
+in a trusted shell with the expected Python and system tools. A private
 folder under `~/Library/Application Support` is a typical choice. A recovery
 copy left in macOS temporary storage can be cleaned up. The rename below
 refuses a cross-filesystem move.
@@ -194,7 +200,8 @@ definitions you added for this installation. [Evidence retention](postgres-recov
 
 **Reinstall or recover**
 
-To start fresh, set `lab` to a new, empty private directory's absolute path.
+To start fresh, create an empty private directory **outside every Git
+checkout** and set `lab` to its absolute path.
 Canonicalize it with `lab=$(CDPATH= cd -P -- "$lab" && /bin/pwd -P)` before
 staging the archive or installing. This preserves the physical root expected
 by the installer even when a macOS parent such as `/var` is an alias.
