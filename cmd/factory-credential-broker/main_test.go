@@ -49,6 +49,28 @@ func TestBrokerCLICommands(t *testing.T) {
 	}
 }
 
+func TestWorkerUnitUsesTheWorkerIdentity(t *testing.T) {
+	const request = `{"schema_version":1,"kind":"deterministic-fixture","runner_id":"runner","boot_id":"boot","issued_at":"2026-12-01T00:00:00Z","deadline":"2026-12-01T00:01:00Z","output_limit":1024,"fixture_seconds":4,"ref":{"run":{"run_id":"run","workflow_id":"workflow&name"},"scope":{"source_id":"fixture","project_id":"project","repository_id":"repo"},"launch_id":"launch","attempt_id":"attempt","step_id":"step"}}`
+	var launch contracts.LaunchRequest
+	if err := json.Unmarshal([]byte(request), &launch); err != nil {
+		t.Fatal(err)
+	}
+	invocation, err := launch.Invocation()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	if err := printWorkerUnit(strings.NewReader(request), &output); err != nil || output.String() != invocation.UnitName+"\n" {
+		t.Fatalf("unexpected worker unit: %q, %v", output.String(), err)
+	}
+	for _, invalid := range []string{"{}", request + request, strings.Repeat(" ", maxPlanBytes+1)} {
+		output.Reset()
+		if err := printWorkerUnit(strings.NewReader(invalid), &output); err == nil || output.Len() != 0 {
+			t.Fatal("invalid request produced a worker unit")
+		}
+	}
+}
+
 type brokerCLIResult struct {
 	stdout, stderr string
 	err            error

@@ -34,7 +34,7 @@ const (
 	base         = "/Library/Application Support/NW Agentic Software Factory/Broker"
 	socketName   = "gateway.sock"
 	maxPlanBytes = 1 << 20
-	usage        = "usage: factory-credential-broker enroll | init LIMIT_MICRO_USD | route PEER_IPV4 | approve PLAN_SHA256 < plan.json | serve"
+	usage        = "usage: factory-credential-broker enroll | init LIMIT_MICRO_USD | unit < request.json | route PEER_IPV4 | approve PLAN_SHA256 < plan.json | serve"
 )
 
 func main() {
@@ -49,6 +49,9 @@ func main() {
 func run(ctx context.Context, args []string) error {
 	if len(args) == 0 {
 		return errors.New(usage)
+	}
+	if args[0] == "unit" && len(args) == 1 {
+		return printWorkerUnit(os.Stdin, os.Stdout)
 	}
 	if args[0] == "route" && len(args) == 2 {
 		ip, err := netip.ParseAddr(args[1])
@@ -107,6 +110,21 @@ func run(ctx context.Context, args []string) error {
 	default:
 		return errors.New(usage)
 	}
+}
+
+// Print the same unit that the sandboxed worker will use, before staging its bearer.
+func printWorkerUnit(r io.Reader, w io.Writer) error {
+	data, err := io.ReadAll(io.LimitReader(r, maxPlanBytes+1))
+	var request contracts.LaunchRequest
+	if err != nil || jsoninput.DecodeBounded(data, &request, maxPlanBytes) != nil {
+		return errors.New("expected a bounded worker launch request")
+	}
+	invocation, err := request.Invocation()
+	if err != nil {
+		return errors.New("invalid worker launch request")
+	}
+	_, err = fmt.Fprintln(w, invocation.UnitName)
+	return err
 }
 
 func readPlan(r io.Reader, pin string) ([]brokerpolicy.Grant, error) {

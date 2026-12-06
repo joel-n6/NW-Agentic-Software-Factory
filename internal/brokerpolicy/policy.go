@@ -79,15 +79,14 @@ func (g Grant) validate(limit int64) (spend.BrokerProjection, int64, error) {
 }
 
 func approvedModel(model, observed string) bool {
-	if model != contracts.CodexSmokeModel && model != contracts.PublicTaskLunaModel {
+	if !contracts.MatchesProviderModel(model, observed) {
 		return false
 	}
 	if observed == model {
 		return true
 	}
-	date, ok := strings.CutPrefix(observed, model+"-")
-	_, err := time.Parse("2006-01-02", date)
-	return ok && len(date) == len("2006-01-02") && err == nil
+	_, err := time.Parse(time.DateOnly, strings.TrimPrefix(observed, model+"-"))
+	return err == nil
 }
 
 func (p *Policy) Authorize(ctx context.Context, bearer string, body []byte) (Permit, error) {

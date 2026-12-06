@@ -38,9 +38,15 @@ Connect a provider once in a dedicated macOS login. Approve a batch of exact lau
 
 ## Approve and run a batch
 
-Prepare the pinned reviewed Codex worker as in [the worker profile guide](native-profiles.md). Stage a fresh bearer for each launch inside its own builder's verified, swap-disabled tmpfs. Supply the canonical builder Lima home, canonical Lima 2.2.1 executable and its independently verified SHA-256. The unit name is the one the worker derives from its exact launch reference. Use the worker's systemd unit name with the `.token` suffix.
+Prepare the pinned reviewed Codex worker as in [the worker profile guide](native-profiles.md). For an admitted public-file task, save the original output of `factory delivery prepare-attempt` before supplying its managed launch grant. Confirm that the measured effect authorizes the reviewed provider route. The broker grant and the worker launch grant are separate. [Prepare the builder attempt](delivery-fixture.md#deliver-an-enrolled-public-python-file-through-the-synthetic-route) · [Inspect the prepared attempt](managed-launch.md#inspect-the-next-delivery-before-authorizing-it)
+
+Stage a fresh bearer for each launch inside its own builder's verified, swap-disabled tmpfs. Supply the canonical builder Lima home, canonical Lima 2.2.1 executable and its independently verified SHA-256. The read-only `unit` command derives the systemd unit with the worker's own validation and serialization.
 
 ```bash
+umask 077
+jq -e '.facts.effect.model_route == "reviewed-provider-responses"' "$prepared" >/dev/null || exit 1
+jq -e '.request' "$prepared" > "$worker_request" || exit 1
+unit=$("$broker" unit < "$worker_request") || exit 1
 relay=(python3 -I scripts/broker-worker-relay.py --lima "$limactl_path" --lima-sha256 "$limactl_sha" --builder-home "$builder_home")
 worker_key_sha=$("${relay[@]}" stage "${unit}.token")
 "${relay[@]}" relay

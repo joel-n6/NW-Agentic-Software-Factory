@@ -174,6 +174,56 @@ func TestPlanConflictDoesNotPublishAnyNewGrant(t *testing.T) {
 	}
 }
 
+func TestBrokerApprovalUsesWorkerModelLabels(t *testing.T) {
+	for _, test := range []struct {
+		label    string
+		model    string
+		observed string
+		allowed  bool
+	}{
+		{"Sol alias", contracts.CodexSmokeModel, contracts.CodexSmokeModel, true},
+		{"Sol dated", contracts.CodexSmokeModel, contracts.CodexSmokeModel + "-2026-11-20", true},
+		{"Sol invalid date", contracts.CodexSmokeModel, contracts.CodexSmokeModel + "-2026-02-30", false},
+		{"Luna alias", contracts.PublicTaskLunaModel, contracts.PublicTaskLunaModel, true},
+		{"Luna dated", contracts.PublicTaskLunaModel, contracts.PublicTaskLunaModel + "-2026-11-20", false},
+		{"different model", contracts.PublicTaskLunaModel, contracts.CodexSmokeModel, false},
+	} {
+		t.Run(test.label, func(t *testing.T) {
+			p, _ := testPolicy(t, 10_000)
+			grant, bearer, body := testGrant(t, 1, "one")
+			grant.ObservedModel = test.observed
+			if test.model == contracts.PublicTaskLunaModel {
+				grant.PublicTask.Model = test.model
+				grant.PublicTask.FundedPublicTask = true
+				projection, canonical, _, err := spend.ReviewPublicTaskBodies(*grant.PublicTask)
+				if err != nil {
+					t.Fatal(err)
+				}
+				grant.Quote.Model = test.model
+				grant.Quote.ProjectedRequestSHA256 = projection.RequestSHA256
+				body = canonical
+			}
+			err := p.ApprovePlan(t.Context(), []Grant{grant})
+			if !test.allowed {
+				if !errors.Is(err, ErrDenied) {
+					t.Fatalf("unsupported label must be denied before publication: %v", err)
+				}
+				if _, err := p.Authorize(t.Context(), bearer, body); !errors.Is(err, ErrDenied) {
+					t.Fatalf("denied label still produced an approved grant: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			permit, err := p.Authorize(t.Context(), bearer, body)
+			if err != nil || permit.ObservedModel != test.observed {
+				t.Fatalf("approval did not pin the accepted label: %v", err)
+			}
+		})
+	}
+}
+
 func TestConcurrentDispatchesConsumeOneGrant(t *testing.T) {
 	p, _ := testPolicy(t, 10_000)
 	grant, bearer, body := testGrant(t, 1, "one")
