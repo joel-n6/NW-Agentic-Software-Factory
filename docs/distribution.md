@@ -68,93 +68,57 @@ same archive digest. [Release practices](engineering.md#dependencies-compatibili
 
 ## Uninstall and keep your data
 
-Uninstalling the macOS package removes its launchers from their installed
-paths. Moving the stopped install root intact also preserves the installation
-ID, ownership registry, publication journal and binary generations. The worked
-example takes a whole two-project SQLite evaluation offline after both
-deterministic fixture runs have succeeded. Those runs use no live provider,
-candidate delivery or GitHub publication. Recovery uses the original Mac.
-Use a [manually installed fixture](fixture.md#evaluate-installed-repository-ownership)
-in a directory you retain, with separate project checkouts and one installed
-poller per enrollment. The automated archive smoke test below removes its
-temporary installation when it exits.
+Uninstalling removes the two launchers from their installed paths. Keep the
+installation directory intact to preserve its identity, ownership registry,
+journal and binaries. Keep the matching Temporal data, checkouts, enrollment
+receipts, manifests, evidence and review records for recovery.
+[Complete recovery set](postgres-recovery.md#keep-a-complete-recovery-set)
 
-1. Locate the directory passed to `factory install --root`. For each enrolled
-   checkout, run `/usr/bin/env -i /usr/bin/git -C "$checkout" rev-parse --path-format=absolute --git-common-dir`
-   and resolve the physical directory. Use the absolute enrolled checkout path
-   and compare the result with the installation's recorded ownership claim.
-   Resolve any mismatch before moving files. A linked worktree can point outside the
-   checkout. Record its physical path and macOS device and inode numbers
-   (`stat -f '%d:%i' "$common_dir"`). Preserve each **original** Git common directory. If an external
-   one lives in temporary storage, arrange a durable same-filesystem move and
-   return to its original path before recovery. Coordinate that move with every
-   worktree that uses it. A file backup cannot preserve its inode.
-2. Pause submissions, drain admitted work and finish all writes, including
-   releases and publication. While the pollers still answer, save each run's
-   status JSON. For a generation-based layout, save the output of
-   `"$install_root/bin/factory" release status --root "$install_root"`.
-   For an older flat layout, record the installation ID from the installed
-   receipt and hash both launcher targets with
-   `shasum -a 256 "$install_root/bin/factory" "$install_root/bin/factoryd"`.
-   Keep checkpoints and the verified archive, checksum and any matching SBOM
-   and attestations in durable private storage outside the move.
-   Use the [recovery runbook](postgres-recovery.md#keep-a-complete-recovery-set)
-   for pending work, repaired drafts or persistent deployments before uninstalling.
-   A repaired draft needs separate original and corrective child checkpoints
-   from the live owner socket (`factory operator status` with each child's
-   `--run-id`). An outstanding owner decision has its own [pending-review recovery procedure](postgres-recovery.md#rehearse-an-installed-delivery-waiting-for-owner-review).
-   Record the child's decision window using `factory operator list` while
-   its owner socket is available. After restoring matching state, compare the
-   exact parent and child histories with pollers stopped. Restart the original
-   installed poller to reopen the owner socket, then use `factory operator list`
-   to confirm the exact child and remaining window before issuing a decision.
-   If the installation ever attempted a branch push or draft PR, independently
-   checkpoint its publication journal and witness, reviewed intents, separate
-   branch and draft approvals with their reviewed SHA-256 digests, and all
-   creation or readback receipts. Retain these through reconciliation even
-   when the enrollment expires. Before
-   enabling any writers, compare the restored journal and witness with the
-   checkpoint and reconcile remote attempts using the [publication readback procedure](github-draft-observation.md#read-back-a-previously-requested-draft).
-   Workflow verification alone cannot confirm a GitHub write.
-   Check the retention deadline of each closed history before parking the
-   fixture. The namespace retention clock runs from workflow close, even while
-   Temporal is stopped. An intact restored database can lose expired histories
-   when Temporal restarts. Schedule live verification while both original
-   parent and child histories will still be served. For longer offline review,
-   export them before shutdown or expiry and keep the exports with the
-   checkpoints. `restore-check` cannot use offline exports.
-3. Stop this installation's pollers, workers and remaining writers. For the
-   example, shut down its dedicated Temporal server with its SQLite database.
-   Check the actual storage paths of all databases and services before moving
-   either root. Stop if the move would include files used by any running
-   service, including a shared database. Leave shared services in place.
-   The whole-tree example requires both original repositories, their Git common
-   directories, the database, enrollment records, manifests and evidence to be
-   under a directory dedicated to this evaluation.
+The commands below apply to a **retained, self-contained macOS evaluation**.
+It has one generation-based installation, two successful deterministic fixture
+runs, and a dedicated SQLite Temporal server. The two ordinary Git repositories
+use their own objects. Their checkouts, common directories, database and evidence
+all live under the evaluation directory. The automated archive smoke test cleans
+up its temporary installation. For a retained fixture, use a private directory
+and one installed poller per enrollment. [Manual installation](fixture.md#evaluate-installed-repository-ownership)
 
-For an install with separate storage, inventory and preserve its **complete**
-external recovery set before moving either tree. Include the stopped SQLite
-database or consistent service backup, repositories and original Git common
-directories, enrollments, manifests, evidence, journals, candidate bundles
-and review records. Record the physical paths and ownership identities.
-Move temporary originals to durable private storage on the same filesystem
-and retain the mapping back to their original paths. Test independent backups
-of the records you intend to retain. Once the external set is accounted for,
-move only the stopped install root. Recover that root and its matching
-external set together. [Complete recovery set](postgres-recovery.md#keep-a-complete-recovery-set)
+If your setup differs, use the recovery procedure for your installation before
+moving anything. This includes flat installs, external files or Git object
+stores, shared databases, workers, candidate deliveries, pending decisions
+and attempted publication. Park only the stopped installation root once its
+entire external recovery set is durably preserved with the original paths and
+Git identities. [Installation recovery](fixture.md#evaluate-installed-repository-ownership)
+· [Pending decisions and persistent storage](postgres-recovery.md#keep-a-complete-recovery-set)
+· [Publication recovery](github-draft-observation.md#read-back-a-previously-requested-draft)
 
-For example, use the following commands in one shell for a stopped,
-self-contained evaluation in an operator-controlled parent directory. Keep other
-writers out of the source and destination during the move and restore. Set `evaluation` to the
-evaluation directory's absolute path, ending in its directory name. The
-example uses its `installed` child. Use `installation` if that is the child
-you created. Set `recovery_parent` to an existing private directory you own
-(mode 0700) on
-durable storage outside the evaluation, such as a private directory under
-`~/Library/Application Support`. A fixture created under `$TMPDIR` can be
-cleaned up by macOS. Use a durable destination on the same filesystem even
-for that fixture. Save both printed paths outside temporary storage. If the
-volumes differ, Python's `os.rename` fails and leaves the original in place.
+**Before the move**
+
+1. Identify the root passed to `factory install --root`. Pause submissions and
+   drain all writes. While the pollers can answer, save each successful run's
+   status JSON and `"$install_root/bin/factory" release status --root "$install_root"`.
+   Keep these independent checkpoints, verified archive and checksum, and any
+   matching SBOM and attestations in durable private storage outside the move. Temporal's
+   retention clock starts at workflow close and continues during downtime.
+   Allow time to verify both runs before their parent or child histories expire.
+   Export those histories before shutdown for longer offline review.
+2. Confirm each enrolled checkout's Git common directory using
+   `/usr/bin/env -i /usr/bin/git -C "$checkout" rev-parse --path-format=absolute --git-common-dir`.
+   Compare its physical path, device and inode with the ownership registry.
+   If either repository uses a linked checkout, an alternate object store
+   (`objects/info/alternates`) or another external dependency, use the
+   complete recovery procedure above. A copied checkout cannot restore the
+   original directory's inode.
+3. Stop both installed pollers and the dedicated Temporal server cleanly.
+   Confirm no process still uses the SQLite database or writes inside the tree.
+   Keep other writers out of its parent directories during both moves.
+
+Set `evaluation` to the original absolute path ending in its directory name.
+Set `install_root` to the actual installed child (`installed` or `installation`).
+Choose an existing owner-only directory (mode 0700) for `recovery_parent`,
+outside the evaluation on durable storage on the same filesystem. A private
+folder under `~/Library/Application Support` is a typical choice. A recovery
+copy left in macOS temporary storage can be cleaned up. The rename below
+refuses a cross-filesystem move.
 
 ```sh
 evaluation="/absolute/path/to/your/evaluation"
@@ -185,29 +149,22 @@ recovery_parent="/absolute/path/to/private/durable/storage"
 )
 ```
 
-The uninstall is complete when the launchers are gone from their original
-paths. Remove any PATH entries, shell aliases or service definitions you
-added for this install. Keep the recovery directory private and intact.
-Reviews stored inside the evaluation move with it. A separate `reviews/`
-archive stays where you put it. Back it up along with any external data.
-Remote repositories and trackers are independent of this local uninstall.
+Save both printed paths in your independent checkpoint. The launchers are
+gone from the original install root. The saved tree contains the binaries,
+local history, fixture repositories and any reviews inside it. A separate
+`reviews/` archive stays in its original location. Back it up separately
+and retain the evidence root. Remove any PATH entries, aliases or service
+definitions you added for this installation. [Evidence retention](postgres-recovery.md#decide-when-evidence-may-be-deleted)
 
-Keep the evidence root and enrollment intents. Retire only an individual
-terminal run's evidence and snapshot after the owner checks shared references,
-retention and outstanding obligations. Deleting those files prevents later
-verification of that run. Test an independent backup before relying on it to
-preserve records. [Evidence retention](postgres-recovery.md#decide-when-evidence-may-be-deleted)
+**Reinstall or recover**
 
-To start fresh, repeat [Verify and install](#verify-and-install) from the
-separately saved archive into an empty private directory and enroll fresh fixtures.
-This creates a new installation ID. To recover the old runs, return the saved
-directory to its original path and restore the matching data together. Check
-that the original path is vacant first. If you tested a clean install there,
-stop and move that install aside as a whole before returning the saved
-directory. Use the two physical paths printed during the uninstall. If macOS
-removed a temporary parent in the meantime, recreate only its missing parent
-directories at their original physical path with their original ownership and
-permissions. Stop if you cannot reestablish that path.
+To start fresh, use the separately saved archive and follow [Verify and install](#verify-and-install)
+in an empty private directory. Enroll fresh fixtures under the new installation
+ID. To recover the original runs, use the printed paths on the original Mac.
+If you tested a fresh install at the old location, stop it and move that whole
+evaluation aside first. If macOS removed a temporary parent, recreate only
+its missing directories with their original ownership and permissions at the
+recorded physical path. Leave the destination itself vacant.
 
 ```sh
 evaluation="/absolute/path/to/the/printed/original/directory"
@@ -228,23 +185,16 @@ saved="/absolute/path/to/the/printed/recovery/directory"
 )
 ```
 
-Set `install_root` to the restored installation. For a generation-based
-layout, compare its release status with the saved ID, generation and
-executable hashes. For a flat layout, compare the ID in the restored
-ownership registry and both launcher target hashes with the checkpoint.
-For the SQLite example,
-restart its dedicated Temporal server with the restored database at its
-enrolled address and namespace, leaving pollers stopped.
-
-Compare every enrolled Git common directory's physical path, device number
-and inode to its saved identity, including after a remount on the same Mac.
-Keep writers stopped and reconcile any mismatch.
-
-Verify each successful fixture run with `"$install_root/bin/factory" restore-check`
-and its original `--enrollment`, `--receipt`, `--manifest` and `--checkpoint`.
-The deterministic fixture omits `--candidate-root`. After both verifications
-succeed, its pollers can resume. For a candidate delivery, use the absolute
-`--candidate-root` and the [delivery verification procedure](postgres-recovery.md#inspect-a-completed-delivery-after-restart).
+Set `install_root` to the restored install root. With pollers stopped,
+compare the restored release status with the saved
+installation ID, generation and hashes. Check both Git common directories
+against their original physical paths, devices and inodes. Restart the
+dedicated Temporal server with the original SQLite database, address and
+namespace. Use `"$install_root/bin/factory" restore-check` for each of the two
+successful deterministic runs with its original `--enrollment`, `--receipt`,
+`--manifest` and `--checkpoint`. These runs omit `--candidate-root`. The check
+requires the original histories from Temporal. Offline exports support
+inspection only. Resume the two fixture pollers after both checks pass.
 
 ## Exercise the installed archive
 
