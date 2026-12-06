@@ -272,115 +272,11 @@ This compartment reaches an independently held host loopback TLS fixture through
 
 ### Prepare a future external transport release
 
-The default checks use only synthetic peers. External activation requires a separately authorized pilot, current tariff evidence and an independent input-count bound for the exact public projection. macOS Seatbelt rejected exact public-IP rules in the release drill. The approved route therefore uses the separate Linux custodian and its namespace and nftables policy. First pass the routed two-guest check on the same pinned setup. Build `factory`, `factory-worker` and `factory-spend-authz` from the reviewed release. Use Python 3.11 or later and the exact Linux gateway binary. Obtain a key limited to the approved provider project and Responses permission. Put the key at `upstream.token` and the reviewed CA bundle at `roots.pem` in one canonical owner-only directory (`0700`). Both files must be regular owner-read-only files (`0400`). Do not store these files in a checkout, shell history or worker mount. Independently confirm one eligible global IPv4 address for the reviewed provider. The released gateway has no DNS, redirects or alternate destinations.
-
-```sh
-python3 -I scripts/reviewed-provider-release.py prepare "$release_dir" \
-  --gateway "$linux_gateway_bin" --authorizer "$lab/bin/factory-spend-authz" \
-  --lima "$canonical_limactl" --builder-home "$lab/lima" --gateway-home "$gateway_lima" \
-  --peer "$reviewed_ipv4" --listen "$gateway_port" --callback "$callback_port" \
-  --observed-model "$reviewed_response_model"
-```
-
-`prepare` writes the sealed route, egress plan and release manifest and opens no listeners. Review their digests, the two measured Lima profiles and the exact response model before approving the release. The gateway connects to only the approved IP on port 443. Its request URL rewrite sets `api.openai.com` as the HTTP authority. SNI and certificate verification use the same hostname and the sealed CA bundle. The stock gateway supports TLS 1.2 and 1.3. The local peer drill measured TLS 1.3 with a peer that required it. The file-backed provider credential supplies the only upstream authorization header. Workers receive an unrelated one-launch bearer through the private relay; provider credentials never enter their filesystem or environment.
-
-Prepare the managed worker using the same [Lima and profile setup](native-profiles.md). Select `reviewed_gateway: true` with `synthetic_gateway` absent, run `doctor` to obtain the exact available profile and policy SHA-256, and create a temporary worker Unix relay aimed at a known closed host loopback port. That permits `doctor` to verify the pinned native identity without giving the worker a provider route. The relay exposes only the approved host loopback data port. Generate one scoped random bearer and install it in the guest companion directory as the full systemd unit name followed by `.token` with mode `0400`. Use `check-native-profile-fixture.py --managed PROFILE FACTORY DOCTOR` to compile the public fixture, then `--worker-request BUNDLE DOCTOR REQUEST_DIR 0` to write the `codex-reviewed-responses` request. Use `factory-worker inspect` with that request and its prepared profile arguments to measure the exact launch and expected effect. Enroll an independent managed grant over those facts. Prepare the owner-only pending enrollment with the same launch, request and journal digests and the reviewed hostname/CA/route and pricing constraints. Hash the complete enrollment file and keep it sealed. The inspected request, grant and price quote must still be within their deadlines. Shut down the temporary relay and remove its socket and directory before activation. Keep the builder guest on the same boot and use the exact worker request and grant.
-
-```sh
-python3 -I scripts/reviewed-provider-release.py activate "$release_dir" \
-  --release-sha256 "$approved_release_sha" --enrollment "$sealed_enrollment" \
-  --enrollment-sha256 "$approved_enrollment_sha" --pool "$private_pool" --review-dir "$review_dir"
-```
-
-`activate` rechecks the release, binaries, credential file, route and egress policy, both guest profiles and the exact approved enrollment. The custodian receives the same route, CA and credential bytes measured against release approval. Guest readback checks the staged hashes against those bytes. The command creates the scoped relay, starts the Go authorizer on macOS, and stages the provider key in the verified separate Linux custodian's `/run` tmpfs. The builder receives no upstream key. Before the custodian reads the key, it arms an owner-bound systemd timer at the approved expiry. The timer removes the key and retires that activation even if the host and relay disconnect. The gateway also has a systemd runtime limit. Cleanup from an earlier activation cannot affect a newer one. A suspended guest processes its timer on resume, and a reboot clears the tmpfs. After an interrupted activation, stop the dedicated guest and retire the key. Keep the independently stored authorization ledger for reconciliation. The authorizer verifies the quote and active worker journal. Start the one prepared worker with its reviewed grant. The trusted local reviewer inspects the one pending callback and only approves its exact identity. Once the worker returns complete stop proof, publish the matching terminal status as `terminal-receipt.json` in the release directory using a private temp file, mode `0400` and an atomic rename. The gateway and authorizer then exit and compare the gateway's dispatch ID, provider request ID, returned model and observed usage with the terminal result. They also exit on the approved deadline or operator interrupt. Stop the private relay, remove the guest launch credential and revoke the external key independently. Preserve the private ledger and reconcile the provider account record; missing trace or billing information keeps the reservation held. The [first live result](#first-live-gateway-result) records the exact scope exercised with this procedure.
+For an unattended live run, follow the [native credential broker runbook](credential-broker.md). The broker owns the provider connection and reserves the full reviewed cost of each exact launch. The earlier two-guest transport supplied the historical qualification evidence below. Its Python activation and new funding commands are retired.
 
 ### Fund one operator-selected Luna task
 
-This opt-in profile takes the initial build of an enrolled public Python file
-through the isolated Responses gateway. A failed check ends that funded run.
-The keyless verifier, local candidate approval and Git bundle handoff still
-operate on the exact candidate. The public reproducible exercise uses a local
-TLS upstream and a synthetic tariff. The live result below applies to Sol.
-
-1. In the ordinary public-file delivery setup, select
-   `funded_public_task_gateway: true` and `public_task_model: "gpt-6-luna"`
-   on the builder. Measure the new native profile with `factory-worker doctor`
-   and the effective grant with `inspect`. The grant must allow the reviewed
-   provider effect. Use a separate keyless verifier. After native admission,
-   save the initial request from `factory delivery prepare-attempt` as
-   `task-launch.json` under the operator's release directory.
-2. Supply the independently reviewed `task-price-basis.json`. Its version is
-   1, its model is `gpt-6-luna`, its service tier is `default`, its region is
-   `global-or-regional-upper`, and its context band is `full-context`.
-   Set `max_input_tokens` to 1,050,000. Record positive integer
-   `input_micro_usd_per_million`, `cache_write_micro_usd_per_million`
-   and `output_micro_usd_per_million`, a UTC `expires_at` covering the
-   launch, and the `source_evidence_sha256` of the tariff used. Include
-   applicable long-context, regional and cache-write prices. The ceiling is
-   the sum of 1,050,000 times the larger input rate and 512 times the output
-   rate, divided by one million and rounded up to a whole microdollar.
-   [Provider model limits](https://developers.openai.com/api/docs/models/gpt-6-luna)
-   and [current tariff](https://developers.openai.com/api/docs/pricing).
-3. Reuse an independently controlled aggregate spending pool for all these
-   launches. To establish a new aggregate budget, an operator initializes it
-   once with `factory-spend-authz init --state "$parent" --limit-micro-usd "$total"`
-   and saves its returned pool JSON. For each task, initialize a separate
-   child pool with the single-launch ceiling and save its pool JSON. Set
-   both pool JSON files to mode 0400 and use existing mode-0700 directories. Keep both pools outside the release,
-   worker and review directories. Preserve the authoritative parent ledger
-   and activation records across child restarts.
-4. Prepare the gateway release using the existing two-guest `prepare`
-   command above. Add `--funded-public-task`, the reviewed
-   `--task-price-basis-sha256`, and the independently obtained
-   `--upstream-credential-sha256`. Use Luna as the observed model. Keep
-   `task-launch.json`, `task-price-basis.json` and the TLS roots as canonical
-   owner-only mode-0400 files. Preparing this release reads the credential
-   digest supplied by its custodian.
-
-Assemble the spend enrollment using the local worker journal and the digest
-of the per-attempt bearer presented by the worker. Review its task, request,
-quote, child pool and deadline. In the commands below, each SHA variable
-is the SHA-256 of the **exact file bytes**, including a final newline when
-present. Save the parent pool JSON and funding receipt in canonical
-owner-controlled paths under a directory separate from child state.
-
-```bash
-umask 077
-factory-spend-authz prepare-funded-enrollment --release-dir "$release_dir" \
-  --worker-state "$worker_state" --child-pool "$child_pool_json" \
-  --credential-sha256 "$worker_bearer_sha" > "$enrollment"
-chmod 400 "$enrollment"
-factory-spend-authz validate-funded-enrollment --state "$child" --enrollment "$enrollment"
-
-enrollment_sha=$(shasum -a 256 "$enrollment" | cut -d " " -f 1)
-pins=(--release-sha256 "$release_sha" --enrollment "$enrollment" --enrollment-sha256 "$enrollment_sha")
-python3 -I scripts/reviewed-provider-release.py reserve-funded-task "$release_dir" \
-  --pool "$child" --parent-state "$parent" --parent-pool "$parent_pool_json" \
-  --parent-pool-sha256 "$parent_pool_sha" "${pins[@]}" > "$parent_receipt"
-chmod 400 "$parent_receipt"
-parent_receipt_sha=$(shasum -a 256 "$parent_receipt" | cut -d " " -f 1)
-parent_pins=(--parent-state "$parent" --parent-pool "$parent_pool_json"
-  --parent-pool-sha256 "$parent_pool_sha" --parent-receipt "$parent_receipt"
-  --parent-receipt-sha256 "$parent_receipt_sha")
-
-python3 -I scripts/reviewed-provider-release.py seal-funded-approval "$release_dir" \
-  --pool "$child" "${pins[@]}" "${parent_pins[@]}" > "$release_dir/approval-summary.json"
-approval_sha=$(jq -er .approval_sha256 "$release_dir/approval-summary.json")
-python3 -I scripts/reviewed-provider-release.py activate "$release_dir" \
-  --funded-public-task --pool "$child" --review-dir "$review_dir" \
-  --approval-sha256 "$approval_sha" "${pins[@]}" "${parent_pins[@]}"
-```
-
-`reserve-funded-task` verifies the release and exact spend terms before
-debiting the aggregate pool. The underlying `fund-task` command can recover
-the original receipt for that allocation. `seal-funded-approval` rechecks
-the release and debit, then prints the approval digest used by `activate`.
-The credential custodian records one activation in parent state before
-opening the credential. The existing owner Unix review still approves the
-exact callback. At dispatch the authorizer records that callback in the parent
-and reserves the child amount before returning a permit. A timeout or lost
-reply retains the allocation. Restore the original authority and reconcile
-the callback and candidate before making any new funding decision.
+Prepare an initial funded Luna worker request with the existing [managed launch](managed-launch.md) procedure. Stage its unique token and add its reviewed projection and tariff to a [broker approval plan](credential-broker.md#approve-and-run-a-batch). The legacy two-guest fixture remains reproducible with synthetic credentials.
 
 The disposable two-guest exercise runs the installed CLI and daemon, an
 independent verifier, a local TLS upstream and both spending pools. Use the

@@ -1,0 +1,235 @@
+//go:build darwin && cgo
+
+#include "vault_darwin.h"
+#include <errno.h>
+#include <string.h>
+#include <sys/acl.h>
+#include <sys/stat.h>
+
+bool broker_filesystem_acl_safe(const char *path, bool allowDeny) {
+    struct stat info;
+    if (lstat(path, &info) || S_ISLNK(info.st_mode)) return false;
+    acl_t acl = acl_get_link_np(path, ACL_TYPE_EXTENDED);
+    // On macOS ENOENT also means the verified object has no extended ACL.
+    if (!acl) {
+        if (errno != ENOENT) return false;
+        struct stat verified;
+        return !lstat(path, &verified) && info.st_dev == verified.st_dev &&
+               info.st_ino == verified.st_ino && !S_ISLNK(verified.st_mode);
+    }
+    bool safe = false;
+    int index = ACL_FIRST_ENTRY;
+    acl_entry_t entry;
+    while (acl_get_entry(acl, index, &entry) == 0) {
+        acl_tag_t tag;
+        if (!allowDeny || acl_get_tag_type(entry, &tag) || tag != ACL_EXTENDED_DENY) goto done;
+        index = ACL_NEXT_ENTRY;
+    }
+    // Darwin reports EINVAL at the end of its bounded ACL entry sequence.
+    safe = errno == EINVAL;
+done:
+    acl_free(acl);
+    return safe;
+}
+
+bool broker_private_file_acl_safe(int fd) {
+    struct stat info;
+    if (fstat(fd, &info) || !S_ISREG(info.st_mode)) return false;
+    acl_t acl = acl_get_fd_np(fd, ACL_TYPE_EXTENDED);
+    // ENOENT denotes an absent extended ACL on an open macOS inode.
+    if (!acl) return errno == ENOENT;
+    acl_free(acl);
+    return false;
+}
+
+// The installed broker has one hardened executable. Keychain binds the ACL
+// to its designated requirement, including the code hash for a local build.
+static int trusted_broker(SecTrustedApplicationRef *trusted) {
+    SecCodeRef running = NULL;
+    SecStaticCodeRef executable = NULL;
+    CFDictionaryRef signing = NULL;
+    CFURLRef executableURL = NULL;
+    int result = BROKER_VAULT_SIGNATURE;
+    if (SecCodeCopySelf(kSecCSDefaultFlags, &running) ||
+        SecCodeCheckValidity(running, kSecCSDefaultFlags, NULL) ||
+        SecCodeCopyStaticCode(running, kSecCSDefaultFlags, &executable) ||
+        SecCodeCopySigningInformation(executable, kSecCSSigningInformation, &signing)) {
+        goto done;
+    }
+    CFTypeRef identifier = CFDictionaryGetValue(signing, kSecCodeInfoIdentifier);
+    CFNumberRef flags = CFDictionaryGetValue(signing, kSecCodeInfoFlags);
+    CFDictionaryRef entitlements = CFDictionaryGetValue(signing, kSecCodeInfoEntitlementsDict);
+    int options = 0;
+    if (!identifier || !CFEqual(identifier, CFSTR(BROKER_KEYCHAIN_SERVICE)) ||
+        !flags || !CFNumberGetValue(flags, kCFNumberIntType, &options) ||
+        !(options & kSecCodeSignatureRuntime) ||
+        (entitlements && CFDictionaryGetCount(entitlements) != 0)) {
+        goto done;
+    }
+    UInt8 path[4096];
+    if (SecCodeCopyPath(executable, kSecCSDefaultFlags, &executableURL) ||
+        !CFURLGetFileSystemRepresentation(executableURL, true, path, sizeof(path)) ||
+        SecTrustedApplicationCreateFromPath((const char *)path, trusted)) {
+        goto done;
+    }
+    result = BROKER_VAULT_OK;
+done:
+    if (executableURL) CFRelease(executableURL);
+    if (signing) CFRelease(signing);
+    if (executable) CFRelease(executable);
+    if (running) CFRelease(running);
+    return result;
+}
+
+static bool acl_matches(SecACLRef acl, CFDataRef expected) {
+    CFArrayRef applications = NULL;
+    CFStringRef description = NULL;
+    CFDataRef identity = NULL;
+    SecKeychainPromptSelector prompt;
+    bool matches = !SecACLCopyContents(acl, &applications, &description, &prompt) &&
+        applications && CFArrayGetCount(applications) == 1 &&
+        !SecTrustedApplicationCopyData((SecTrustedApplicationRef)CFArrayGetValueAtIndex(applications, 0), &identity) &&
+        identity && CFEqual(identity, expected);
+    if (identity) CFRelease(identity);
+    if (description) CFRelease(description);
+    if (applications) CFRelease(applications);
+    return matches;
+}
+
+static bool acl_requires_confirmation(SecACLRef acl) {
+    CFArrayRef applications = NULL;
+    CFStringRef description = NULL;
+    SecKeychainPromptSelector prompt;
+    // An absent list trusts every application. An empty list requires
+    // interactive owner confirmation, even with the Keychain unlocked.
+    bool protected = !SecACLCopyContents(acl, &applications, &description, &prompt) &&
+        applications && CFArrayGetCount(applications) == 0;
+    if (description) CFRelease(description);
+    if (applications) CFRelease(applications);
+    return protected;
+}
+
+bool broker_keychain_access_matches(SecAccessRef access, SecTrustedApplicationRef trusted) {
+    CFArrayRef entries = NULL;
+    CFDataRef expected = NULL;
+    bool matches = false, read = false, owner = false;
+    if (SecAccessCopyACLList(access, &entries) || SecTrustedApplicationCopyData(trusted, &expected)) {
+        goto done;
+    }
+    for (CFIndex index = 0; index < CFArrayGetCount(entries); index++) {
+        SecACLRef entry = (SecACLRef)CFArrayGetValueAtIndex(entries, index);
+        CFArrayRef tags = SecACLCopyAuthorizations(entry);
+        if (!tags) goto done;
+        CFRange all = CFRangeMake(0, CFArrayGetCount(tags));
+        bool canRead = CFArrayContainsValue(tags, all, kSecACLAuthorizationDecrypt) ||
+                       CFArrayContainsValue(tags, all, kSecACLAuthorizationExportClear) ||
+                       CFArrayContainsValue(tags, all, kSecACLAuthorizationExportWrapped) ||
+                       CFArrayContainsValue(tags, all, kSecACLAuthorizationKeychainItemRead);
+        bool changeACL = CFArrayContainsValue(tags, all, kSecACLAuthorizationChangeACL);
+        bool changeOwner = CFArrayContainsValue(tags, all, kSecACLAuthorizationChangeOwner);
+        bool wildcard = CFArrayContainsValue(tags, all, kSecACLAuthorizationAny);
+        bool decrypt = CFArrayContainsValue(tags, all, kSecACLAuthorizationDecrypt);
+        CFIndex count = CFArrayGetCount(tags);
+        CFRelease(tags);
+        if (wildcard || changeOwner) goto done;
+        if (changeACL) {
+            if (owner || count != 1 || !acl_requires_confirmation(entry)) goto done;
+            owner = true;
+        }
+        if (canRead && !acl_matches(entry, expected)) goto done;
+        read |= decrypt;
+    }
+    matches = read && owner;
+done:
+    if (expected) CFRelease(expected);
+    if (entries) CFRelease(entries);
+    return matches;
+}
+
+// Both production calls pass NULL to use the broker account's default
+// Keychain. Restrict lookup to that one Keychain, never its search list.
+static int open_vault(SecKeychainRef *keychain, SecTrustedApplicationRef *trusted) {
+    if (*keychain) CFRetain(*keychain);
+    if (SecKeychainSetUserInteractionAllowed(false)) return BROKER_VAULT_UNAVAILABLE;
+    int result = trusted_broker(trusted);
+    if (result != BROKER_VAULT_OK) return result;
+    if (!*keychain && SecKeychainCopyDefault(keychain)) {
+        return BROKER_VAULT_UNAVAILABLE;
+    }
+    SecKeychainStatus status = 0;
+    if (SecKeychainGetStatus(*keychain, &status) || !(status & kSecUnlockStateStatus)) {
+        return BROKER_VAULT_UNAVAILABLE;
+    }
+    return BROKER_VAULT_OK;
+}
+
+int broker_vault_read(SecKeychainRef keychain, unsigned char *key, UInt32 *length) {
+    SecKeychainRef selected = keychain;
+    SecTrustedApplicationRef trusted = NULL;
+    SecKeychainItemRef item = NULL;
+    SecAccessRef access = NULL;
+    void *data = NULL;
+    UInt32 size = 0;
+    int result = open_vault(&selected, &trusted);
+    if (result != BROKER_VAULT_OK) goto done;
+    if (SecKeychainFindGenericPassword(selected,
+            sizeof(BROKER_KEYCHAIN_SERVICE) - 1, BROKER_KEYCHAIN_SERVICE,
+            sizeof(BROKER_KEYCHAIN_ACCOUNT) - 1, BROKER_KEYCHAIN_ACCOUNT, NULL, NULL, &item)) {
+        result = BROKER_VAULT_UNAVAILABLE;
+        goto done;
+    }
+    if (SecKeychainItemCopyAccess(item, &access) || !broker_keychain_access_matches(access, trusted)) {
+        result = BROKER_VAULT_POLICY;
+        goto done;
+    }
+    if (SecKeychainItemCopyContent(item, NULL, NULL, &size, &data) ||
+        !data || size == 0 || size > BROKER_KEY_MAX_BYTES) {
+        result = BROKER_VAULT_UNAVAILABLE;
+        goto done;
+    }
+    memcpy(key, data, size);
+    *length = size;
+done:
+    if (data) {
+        memset_s(data, size, 0, size);
+        SecKeychainItemFreeContent(NULL, data);
+    }
+    if (item) CFRelease(item);
+    if (access) CFRelease(access);
+    if (trusted) CFRelease(trusted);
+    if (selected) CFRelease(selected);
+    return result;
+}
+
+int broker_vault_enroll(SecKeychainRef keychain, const unsigned char *key, UInt32 length) {
+    SecKeychainRef selected = keychain;
+    SecTrustedApplicationRef trusted = NULL;
+    CFArrayRef applications = NULL;
+    SecAccessRef access = NULL;
+    int result = open_vault(&selected, &trusted);
+    if (result != BROKER_VAULT_OK) goto done;
+    const void *onlyBroker[] = {trusted};
+    applications = CFArrayCreate(kCFAllocatorDefault, onlyBroker, 1, &kCFTypeArrayCallBacks);
+    if (!applications || SecAccessCreate(CFSTR("Factory OpenAI connection"), applications, &access)) {
+        result = BROKER_VAULT_POLICY;
+        goto done;
+    }
+    SecKeychainAttribute fields[] = {
+        {kSecServiceItemAttr, sizeof(BROKER_KEYCHAIN_SERVICE) - 1, (void *)BROKER_KEYCHAIN_SERVICE},
+        {kSecAccountItemAttr, sizeof(BROKER_KEYCHAIN_ACCOUNT) - 1, (void *)BROKER_KEYCHAIN_ACCOUNT},
+    };
+    SecKeychainAttributeList attributes = {2, fields};
+    OSStatus status = SecKeychainItemCreateFromContent(kSecGenericPasswordItemClass, &attributes,
+        length, key, selected, access, NULL);
+    if (status == errSecDuplicateItem) {
+        result = BROKER_VAULT_DUPLICATE;
+    } else if (status != errSecSuccess) {
+        result = BROKER_VAULT_UNAVAILABLE;
+    }
+done:
+    if (access) CFRelease(access);
+    if (applications) CFRelease(applications);
+    if (trusted) CFRelease(trusted);
+    if (selected) CFRelease(selected);
+    return result;
+}

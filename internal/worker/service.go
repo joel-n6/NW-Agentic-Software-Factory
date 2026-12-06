@@ -21,6 +21,10 @@ type Runner interface {
 	Stop(context.Context, contracts.LaunchInvocation) (contracts.RunnerObservation, error)
 }
 
+type credentialBrokerRevoker interface {
+	RevokeCredentialBroker(context.Context, contracts.LaunchRef) error
+}
+
 type Service struct {
 	Root   string
 	Runner Runner
@@ -164,10 +168,22 @@ func (s Service) Observe(ctx context.Context, ref contracts.LaunchRef) (contract
 	if err != nil {
 		return contracts.LaunchReceipt{}, err
 	}
-	defer j.close()
+	defer func() {
+		if j != nil {
+			j.close()
+		}
+	}()
 	in, r, err := j.read(ref)
 	if err != nil {
 		return contracts.LaunchReceipt{}, err
+	}
+	if needsBrokerRevocation(in, r) {
+		if err := s.requestStop(j, &r, true); err != nil {
+			return contracts.LaunchReceipt{}, err
+		}
+		j.close()
+		j = nil
+		return s.stopBrokerLaunch(ctx, in)
 	}
 	return s.observe(ctx, j, in, r)
 }
@@ -236,6 +252,9 @@ func (s Service) storedReceipt(ctx context.Context, request contracts.LaunchRequ
 	if in.RequestDigest != wanted.RequestDigest {
 		return contracts.LaunchReceipt{}, contracts.Reject(contracts.CodeConflict, "stored receipt belongs to a different request")
 	}
+	if needsBrokerRevocation(in, r) && !r.LeaseOccupied {
+		return contracts.LaunchReceipt{}, brokerRevocationUnavailable()
+	}
 	return r, nil
 }
 
@@ -246,24 +265,124 @@ func (s Service) Stop(ctx context.Context, ref contracts.LaunchRef) (contracts.L
 	if err != nil {
 		return contracts.LaunchReceipt{}, err
 	}
+	defer func() {
+		if j != nil {
+			j.close()
+		}
+	}()
+	in, r, err := j.read(ref)
+	if err != nil {
+		return contracts.LaunchReceipt{}, err
+	}
+	if r.State == contracts.LaunchStopped && !r.LeaseOccupied && (!in.Request.CredentialBroker || r.BrokerRevocationConfirmed) {
+		return r, nil
+	}
+	if err := s.requestStop(j, &r, in.Request.CredentialBroker); err != nil {
+		return contracts.LaunchReceipt{}, err
+	}
+	if r.BrokerRevocationPending {
+		// Fence the launch locally first, then release the step lock before
+		// calling the independent authority. Broker reservation takes that
+		// step lock before its own state locks.
+		j.close()
+		j = nil
+		return s.stopBrokerLaunch(ctx, in)
+	}
+	if !r.LeaseOccupied {
+		return r, nil
+	}
+	observation, err := s.Runner.Stop(ctx, in)
+	return s.record(j, in, r, observation, err != nil)
+}
+
+func (s Service) requestStop(j *journal, r *contracts.LaunchReceipt, broker bool) error {
+	changed := broker && !r.BrokerRevocationPending && !r.BrokerRevocationConfirmed
+	if changed {
+		r.BrokerRevocationPending = true
+	}
+	if r.LeaseOccupied && r.CancelRequestedAt == nil {
+		now := s.advanceClock(r)
+		r.CancelRequestedAt = &now
+		r.State = contracts.LaunchCancelPending
+		r.Reason = "stop requested; waiting for runner proof"
+		changed = true
+	}
+	if changed {
+		return j.save(*r)
+	}
+	return nil
+}
+
+func brokerRevocationUnavailable() error {
+	return contracts.Reject(contracts.CodeUnknown, "provider grant revocation is unconfirmed")
+}
+
+func needsBrokerRevocation(in contracts.LaunchInvocation, r contracts.LaunchReceipt) bool {
+	return in.Request.CredentialBroker && !r.BrokerRevocationConfirmed &&
+		(r.BrokerRevocationPending || r.CancelRequestedAt != nil)
+}
+
+func (s Service) stopBrokerLaunch(ctx context.Context, expected contracts.LaunchInvocation) (contracts.LaunchReceipt, error) {
+	ref := expected.Request.Ref
+	revokeErr := errors.New("credential broker cancellation is unavailable")
+	if revoker, ok := s.Runner.(credentialBrokerRevoker); ok {
+		revokeErr = revoker.RevokeCredentialBroker(ctx, ref)
+	}
+	j, err := s.existing(ctx, ref)
+	if err != nil {
+		return contracts.LaunchReceipt{}, err
+	}
 	defer j.close()
 	in, r, err := j.read(ref)
 	if err != nil {
 		return contracts.LaunchReceipt{}, err
 	}
-	if !r.LeaseOccupied {
+	if in.RequestDigest != expected.RequestDigest {
+		return contracts.LaunchReceipt{}, contracts.Reject(contracts.CodeConflict, "worker invocation changed during broker revocation")
+	}
+	if r.State == contracts.LaunchStopped && !r.LeaseOccupied && r.BrokerRevocationConfirmed {
 		return r, nil
 	}
-	if r.CancelRequestedAt == nil {
-		now := s.advanceClock(&r)
-		r.CancelRequestedAt = &now
-		r.State = contracts.LaunchCancelPending
-		r.Reason = "stop requested; waiting for runner proof"
+	if !r.LeaseOccupied {
+		if !r.BrokerRevocationConfirmed && revokeErr != nil {
+			return contracts.LaunchReceipt{}, brokerRevocationUnavailable()
+		}
+		if r.CancelRequestedAt == nil {
+			now := s.advanceClock(&r)
+			r.CancelRequestedAt = &now
+		}
+		r.BrokerRevocationPending = false
+		r.BrokerRevocationConfirmed = true
+		r.State = contracts.LaunchStopped
+		r.Reason = "provider grant revoked; complete runner stop proof verified"
+		if err := j.save(r); err != nil {
+			return contracts.LaunchReceipt{}, err
+		}
+		return r, nil
+	}
+	if err := s.requestStop(j, &r, true); err != nil {
+		return contracts.LaunchReceipt{}, err
+	}
+	if !r.BrokerRevocationConfirmed && revokeErr == nil {
+		// Record the independent acknowledgment before attempting guest
+		// cleanup. A later stop must not depend on broker availability.
+		r.BrokerRevocationPending = false
+		r.BrokerRevocationConfirmed = true
+		r.Reason = "provider grant revoked; waiting for runner proof"
 		if err := j.save(r); err != nil {
 			return contracts.LaunchReceipt{}, err
 		}
 	}
 	observation, err := s.Runner.Stop(ctx, in)
+	if !r.BrokerRevocationConfirmed {
+		// Guest proof cannot close an independently approved spending
+		// effect. Retain the lease until a later stop confirms revocation.
+		r.Reason = "worker stop requested; provider grant revocation is unconfirmed"
+		if err := j.save(r); err != nil {
+			return contracts.LaunchReceipt{}, err
+		}
+		return r, nil
+	}
 	return s.record(j, in, r, observation, err != nil)
 }
 
@@ -278,7 +397,11 @@ func (s Service) existing(ctx context.Context, ref contracts.LaunchRef) (*journa
 }
 
 func (s Service) observe(ctx context.Context, j *journal, in contracts.LaunchInvocation, r contracts.LaunchReceipt) (contracts.LaunchReceipt, error) {
-	if !r.LeaseOccupied {
+	pending := needsBrokerRevocation(in, r)
+	if pending && !r.LeaseOccupied {
+		return contracts.LaunchReceipt{}, brokerRevocationUnavailable()
+	}
+	if !r.LeaseOccupied || pending {
 		return r, nil
 	}
 	observation, err := s.Runner.Observe(ctx, in)

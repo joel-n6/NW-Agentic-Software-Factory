@@ -209,11 +209,23 @@ func appendReservation(root *os.Root, current ledger, left int64, row reservatio
 	return nil
 }
 
-func publish(root *os.Root, current ledger, initialize bool) error {
+func encodeLedger(current ledger) ([]byte, error) {
 	raw, err := json.Marshal(current)
 	if err != nil || len(raw) > jsoninput.MaxBytes {
-		return ErrUnavailable
+		return nil, ErrUnavailable
 	}
+	return raw, nil
+}
+
+func publish(root *os.Root, current ledger, initialize bool) error {
+	raw, err := encodeLedger(current)
+	if err != nil {
+		return err
+	}
+	return publishLedgerBytes(root, raw, initialize)
+}
+
+func publishLedgerBytes(root *os.Root, raw []byte, initialize bool) error {
 	name := ".pending-" + rand.Text()
 	f, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL|unix.O_NOFOLLOW, 0o600)
 	if err != nil {

@@ -61,23 +61,24 @@ func (r LaunchRef) Validate() error {
 // LaunchRequest contains only typed fixture parameters. Credential, command,
 // environment, path, and network selection are runner-owned configuration.
 type LaunchRequest struct {
-	SchemaVersion  int              `json:"schema_version"`
-	Ref            LaunchRef        `json:"ref"`
-	Kind           string           `json:"kind"`
-	RunnerID       string           `json:"runner_id"`
-	BootID         string           `json:"boot_id"`
-	IssuedAt       time.Time        `json:"issued_at"`
-	Deadline       time.Time        `json:"deadline"`
-	OutputLimit    int              `json:"output_limit"`
-	FixtureSeconds int              `json:"fixture_seconds"`
-	ProfileSHA256  string           `json:"profile_sha256,omitempty"`
-	Prepared       *PreparedProfile `json:"prepared_profile,omitempty"`
-	PolicySHA256   string           `json:"policy_sha256,omitempty"`
-	PublicTask     *PublicTaskInput `json:"public_task,omitempty"`
+	SchemaVersion  int                  `json:"schema_version"`
+	Ref            LaunchRef            `json:"ref"`
+	Kind           string               `json:"kind"`
+	RunnerID       string               `json:"runner_id"`
+	BootID         string               `json:"boot_id"`
+	IssuedAt       time.Time            `json:"issued_at"`
+	Deadline       time.Time            `json:"deadline"`
+	OutputLimit    int                  `json:"output_limit"`
+	FixtureSeconds int                  `json:"fixture_seconds"`
+	ProfileSHA256  string               `json:"profile_sha256,omitempty"`
+	Prepared       *PreparedProfile     `json:"prepared_profile,omitempty"`
+	PolicySHA256   string               `json:"policy_sha256,omitempty"`
+	PublicTask     *PublicTaskInput     `json:"public_task,omitempty"`
+	Candidate      *CandidateBinding    `json:"candidate,omitempty"`
+	Verification   *CandidateCheck      `json:"verification,omitempty"`
+	ClaudeReview   *ClaudeReviewBinding `json:"claude_review,omitempty"`
 
-	Candidate    *CandidateBinding    `json:"candidate,omitempty"`
-	Verification *CandidateCheck      `json:"verification,omitempty"`
-	ClaudeReview *ClaudeReviewBinding `json:"claude_review,omitempty"`
+	CredentialBroker bool `json:"credential_broker,omitempty"`
 }
 
 // CandidateBinding selects one prepared attempt at its exact enrolled base.
@@ -153,6 +154,10 @@ func (r LaunchRequest) Validate() error {
 	}
 	if (r.Kind == KindPublicTaskCodex) != (r.PublicTask != nil) {
 		return Reject(CodeConflict, "only an explicitly selected public task launch may carry task input")
+	}
+	if r.CredentialBroker && r.Kind != KindReviewedCodex &&
+		(r.PublicTask == nil || !r.PublicTask.FundedPublicTask) {
+		return Reject(CodeConflict, "credential broker requires an exact reviewed Responses launch")
 	}
 	if r.PublicTask != nil {
 		repair := r.Ref.StepID == "builder-repair" && r.Ref.AttemptID == "two" && r.Ref.LaunchID == "public-file"
@@ -380,7 +385,9 @@ type ProviderUsage struct {
 
 var providerModel = regexp.MustCompile(`^` + regexp.QuoteMeta(CodexSmokeModel) + `(-[0-9]{4}-[0-9]{2}-[0-9]{2})?$`)
 
-func matchesProviderModel(expected, observed string) bool {
+// MatchesProviderModel reports whether the pinned worker accepts the provider's
+// observed model label for the requested model.
+func MatchesProviderModel(expected, observed string) bool {
 	if expected == PublicTaskLunaModel {
 		return observed == expected
 	}
@@ -475,7 +482,7 @@ func (o RunnerObservation) validateNative(in LaunchInvocation) error {
 	if p := n.ProviderResult; p != nil {
 		if !IsProposalKind(in.Request.Kind) || n.Result != nil || n.EffectiveProfile == nil || n.EffectiveProfile.Route.Authority != "host-gateway" ||
 			o.State != LaunchExited || o.ExitCode == nil || *o.ExitCode != 0 || !n.CompanionAbsent || n.CompanionInvocationID == "" ||
-			len(p.Artifact) < 1 || len(p.Artifact) > ReviewedArtifactLimit || !utf8.Valid(p.Artifact) || p.ArtifactSHA256 != SHA256(p.Artifact) || !matchesProviderModel(model, p.Model) ||
+			len(p.Artifact) < 1 || len(p.Artifact) > ReviewedArtifactLimit || !utf8.Valid(p.Artifact) || p.ArtifactSHA256 != SHA256(p.Artifact) || !MatchesProviderModel(model, p.Model) ||
 			!strings.HasPrefix(p.RequestID, "req_") || !providerCorrelation.MatchString(p.RequestID) ||
 			!strings.HasPrefix(p.ResponseID, "resp_") || !providerCorrelation.MatchString(p.ResponseID) ||
 			(p.Usage != nil && (p.Usage.InputTokens < 0 || p.Usage.InputTokens > 2_000_000 || p.Usage.OutputTokens < 0 || p.Usage.OutputTokens > ReviewedOutputTokenLimit ||
@@ -547,4 +554,7 @@ type LaunchReceipt struct {
 	Reason            string               `json:"reason,omitempty"`
 	Observation       *RunnerObservation   `json:"observation,omitempty"`
 	Authorization     *LaunchAuthorization `json:"authorization,omitempty"`
+
+	BrokerRevocationPending   bool `json:"broker_revocation_pending,omitempty"`
+	BrokerRevocationConfirmed bool `json:"broker_revocation_confirmed,omitempty"`
 }

@@ -74,6 +74,8 @@ journal and binaries. Keep the matching Temporal data, checkouts, enrollment
 receipts, manifests, evidence and review records for recovery.
 [Complete recovery set](postgres-recovery.md#keep-a-complete-recovery-set)
 
+The optional source-built OpenAI credential broker runs under a separate macOS login. Its Keychain item, launch agent and spending ledger have a separate lifecycle. [Broker installation and recovery](credential-broker.md)
+
 The commands below apply to a **retained, self-contained macOS evaluation**.
 It has one generation-based installation, two successful deterministic fixture
 runs, and a dedicated SQLite Temporal server. The two ordinary Git repositories

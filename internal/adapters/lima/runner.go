@@ -110,6 +110,7 @@ type Runner struct {
 	SyntheticGateway        bool
 	ReviewedGateway         bool
 	FundedPublicTaskGateway bool
+	CredentialBroker        bool
 	PublicTaskGateway       bool
 	PublicTaskModel         string
 	ClaudeFixture           bool
@@ -139,6 +140,7 @@ type Identity struct {
 	ReviewedGateway         bool   `json:"reviewed_gateway,omitempty"`
 	PublicTaskGateway       bool   `json:"public_task_gateway,omitempty"`
 	FundedPublicTaskGateway bool   `json:"funded_public_task_gateway,omitempty"`
+	CredentialBroker        bool   `json:"credential_broker,omitempty"`
 	PublicTaskModel         string `json:"public_task_model,omitempty"`
 }
 
@@ -307,7 +309,9 @@ func (r Runner) Identity(ctx context.Context) (Identity, error) {
 	if err != nil {
 		return Identity{}, err
 	}
-	return t.identity(ctx)
+	identity, err := t.identity(ctx)
+	identity.CredentialBroker = r.CredentialBroker
+	return identity, err
 }
 
 func (t transport) identity(ctx context.Context) (Identity, error) {
@@ -419,6 +423,9 @@ func (r Runner) ValidateLaunchTransport(request contracts.LaunchRequest) error {
 	if (request.Kind == contracts.KindReviewedCodex) != r.ReviewedGateway ||
 		(request.Kind == contracts.KindPublicTaskCodex) != (r.PublicTaskGateway || r.FundedPublicTaskGateway) {
 		return contracts.Reject(contracts.CodeConflict, "reviewed Responses launch requires the corresponding measured transport")
+	}
+	if request.CredentialBroker != r.CredentialBroker {
+		return contracts.Reject(contracts.CodeConflict, "launch and enrolled worker must agree on broker cancellation")
 	}
 	if r.FundedPublicTaskGateway {
 		if err := request.Validate(); err != nil {

@@ -46,7 +46,11 @@ func (n clampNative) Proposal(ctx context.Context, call contracts.DeliveryCall, 
 	if call.Stage == contracts.DeliveryBuild && (action == contracts.DeliveryCancel ||
 		action == contracts.DeliveryObserve && !time.Now().Before(call.Deadline)) {
 		digest, _ := contracts.Digest(call)
-		proof, err := service.FenceNoDispatch(ctx, worker.NoDispatch{Ref: ref, CallSHA256: digest, JournalID: n.target.JournalID})
+		var closeBroker func(context.Context, contracts.LaunchRef) error
+		if n.config.CredentialBroker {
+			closeBroker = runner.CloseUndispatchedBrokerGrant
+		}
+		proof, err := fenceNativeBuild(ctx, service, worker.NoDispatch{Ref: ref, CallSHA256: digest, JournalID: n.target.JournalID}, closeBroker)
 		if err != nil || proof != nil {
 			return ClampProposal{NoDispatch: proof}, err
 		}
@@ -127,6 +131,17 @@ func (n clampNative) Proposal(ctx context.Context, call contracts.DeliveryCall, 
 	return out, nil
 }
 
+func fenceNativeBuild(ctx context.Context, service worker.Service, identity worker.NoDispatch, closeBroker func(context.Context, contracts.LaunchRef) error) (*worker.NoDispatch, error) {
+	proof, err := service.FenceNoDispatch(ctx, identity)
+	if err != nil || proof == nil || closeBroker == nil {
+		return proof, err
+	}
+	if err := closeBroker(ctx, proof.Ref); err != nil {
+		return nil, contracts.WithCause(contracts.CodeUnknown, "provider grant closure is unconfirmed", err)
+	}
+	return proof, nil
+}
+
 // CheckPlan reads the exact owner file without preparing a worktree, opening
 // the launch journal, or contacting the runner.
 func (n clampNative) CheckPlan(ctx context.Context, call contracts.DeliveryCall, ref contracts.LaunchRef) (string, error) {
@@ -189,6 +204,7 @@ func (n clampNative) validatePlan(call contracts.DeliveryCall, ref contracts.Lau
 	}
 	r := plan.Request
 	if r.Ref != ref || r.RunnerID != n.target.RunnerID || r.BootID != n.target.BootID ||
+		r.CredentialBroker != n.config.CredentialBroker ||
 		r.ProfileSHA256 != n.config.NativeProfileSHA256 || r.PolicySHA256 != policy.Digest() || r.Prepared == nil ||
 		!r.IssuedAt.Equal(stage.IssuedAt) || !r.Deadline.Equal(stage.Deadline) || r.Validate() != nil {
 		return contracts.Reject(contracts.CodeConflict, "native request differs from the scheduled stage and reviewed worker")

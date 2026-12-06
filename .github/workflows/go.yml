@@ -74,6 +74,14 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      - name: Verify native broker custody and bounded dispatch
+        shell: bash
+        run: |
+          bash scripts/build-credential-broker.sh "$RUNNER_TEMP/factory-credential-broker"
+          bash internal/brokervault/testdata/check_keychain.sh
+          go test -race ./cmd/factory-credential-broker ./internal/brokerpolicy ./internal/brokertransport ./internal/brokervault
+          FACTORY_TEST_MACOS_JOURNAL_ACL=1 go test -count=1 -run '^TestCrossAccountBrokerJournal$' ./internal/worker
+          FACTORY_TEST_MACOS_SOCKET_ACL=1 go test -count=1 -run '^TestCrossAccountBrokerSocketTraversal$' ./internal/brokervault
       - name: Exercise the pinned gateway on synthetic loopback services
         shell: bash
         run: |

@@ -65,11 +65,11 @@ func TestDeterministicLaunchRetainsOriginalCanonicalIdentity(t *testing.T) {
 }
 
 func TestProviderCompletionMatchesPinnedModel(t *testing.T) {
-	if !matchesProviderModel(CodexSmokeModel, CodexSmokeModel+"-2026-11-20") ||
-		!matchesProviderModel(PublicTaskLunaModel, PublicTaskLunaModel) ||
-		matchesProviderModel(PublicTaskLunaModel, CodexSmokeModel) ||
-		matchesProviderModel(CodexSmokeModel, PublicTaskLunaModel) ||
-		matchesProviderModel(PublicTaskLunaModel, PublicTaskLunaModel+"-2026-11-20") {
+	if !MatchesProviderModel(CodexSmokeModel, CodexSmokeModel+"-2026-11-20") ||
+		!MatchesProviderModel(PublicTaskLunaModel, PublicTaskLunaModel) ||
+		MatchesProviderModel(PublicTaskLunaModel, CodexSmokeModel) ||
+		MatchesProviderModel(CodexSmokeModel, PublicTaskLunaModel) ||
+		MatchesProviderModel(PublicTaskLunaModel, PublicTaskLunaModel+"-2026-11-20") {
 		t.Fatal("provider completion model does not match its measured request")
 	}
 }

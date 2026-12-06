@@ -1,5 +1,7 @@
 """Fail-closed checks shared by synthetic and approved gateway setup."""
 
+import hashlib
+import json
 from pathlib import Path
 import runpy
 import subprocess
@@ -50,6 +52,55 @@ class GatewayCustodyTest(unittest.TestCase):
         for bad in (b"", b"0", b"65534", b"4294967295"):
             with self.subTest(uid=bad), self.assertRaisesRegex(ValueError, "unprivileged"):
                 custody["relay_uid"](lambda *args, **kwargs: bad)
+
+    def test_approved_release_refuses_unverified_builder_before_transfer(self):
+        calls = []
+
+        def builder(*args, **kwargs):
+            calls.append(args)
+            self.assertFalse(kwargs.get("data"))
+            raise subprocess.CalledProcessError(1, args[:2])
+
+        def untouched(*args, **kwargs):
+            self.fail("custodian contacted before builder storage was verified")
+
+        assets = {"route.yaml": b"fixture route", "issuer.pem": b"fixture CA",
+                  "upstream.token": b"fixture-key-not-a-real-secret\n"}
+        release = dict(zip(("host_route_sha256", "tls_peer_policy_sha256", "upstream_credential_sha256"),
+                           (hashlib.sha256(value).hexdigest() for value in assets.values()), strict=True))
+        with self.assertRaisesRegex(ValueError, "tmpfs and inactive guest swap"):
+            with custody["supervised_linux"](
+                Path("/unused"), builder, None, None, "relay", None, {}, {}, None, None,
+                custodian=(untouched, None, None), approved=release, lease_expiry=int(time.time()) + 30,
+                approved_assets=assets,
+            ):
+                self.fail("an unsafe builder activated")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][:2], ("/bin/bash", "-c"))
+        self.assertIn("/run/credentials", calls[0][2])
+        self.assertIn("/proc/swaps", calls[0][2])
+
+    def test_approved_trace_retains_only_typed_correlation_and_usage(self):
+        synthetic_secret = b"fixture-key-not-a-real-secret"
+        approved = {"model": "reviewed-model", "observed_model": "actually-served-model"}
+        good = {"factory.dispatch_id": "a" * 64, "factory.provider_request_id": "req_test",
+                "gen_ai.request.model": "reviewed-model", "gen_ai.response.model": "actually-served-model",
+                "gen_ai.usage.input_tokens": 12, "gen_ai.usage.output_tokens": 0}
+        unsafe = [
+            {**good, "headers": {"Authorization": synthetic_secret.decode()}},
+            {**good, "factory.provider_request_id": "req_" + synthetic_secret.decode()},
+            {**good, "factory.provider_request_id": "req_wrong_model", "gen_ai.response.model": "wrong"},
+            {**good, "factory.dispatch_id": "not-a-digest"},
+            {**good, "factory.provider_request_id": "req_wrong_usage_type", "gen_ai.usage.input_tokens": True},
+        ]
+        raw = synthetic_secret + b"\n" + b"\n".join(json.dumps(row).encode() for row in unsafe)
+        result = custody["approved_trace"](raw, approved, synthetic_secret + b"\n")
+        self.assertNotIn(synthetic_secret, result)
+        rows = [json.loads(line) for line in result.splitlines()]
+        self.assertEqual(rows[0], good)
+        self.assertEqual(rows[1]["factory.provider_request_id"], "req_wrong_usage_type")
+        self.assertNotIn("gen_ai.usage.input_tokens", rows[1])
+        self.assertEqual(len(rows), 2)
 
     def test_approved_route_requires_an_absolute_bounded_lease_before_guest_contact(self):
         def untouched(*args, **kwargs):
