@@ -80,6 +80,7 @@ func Inspect(request contracts.LaunchRequest, manifest profiles.Manifest, identi
 	}
 	if !contracts.IsNativeKind(request.Kind) || (request.Kind == contracts.KindReviewedCodex) != identity.ReviewedGateway ||
 		(request.Kind == contracts.KindPublicTaskCodex) != (identity.PublicTaskGateway || identity.FundedPublicTaskGateway) ||
+		request.CredentialBroker != identity.CredentialBroker ||
 		(identity.FundedPublicTaskGateway && (identity.SyntheticGateway || identity.ReviewedGateway || identity.PublicTaskGateway)) ||
 		request.Prepared == nil || (request.PublicTask != nil &&
 		(request.PublicTask.Model != identity.PublicTaskModel || request.PublicTask.FundedPublicTask != identity.FundedPublicTaskGateway)) ||

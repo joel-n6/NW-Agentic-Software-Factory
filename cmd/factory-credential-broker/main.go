@@ -9,8 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
-	"net/http"
 	"net/netip"
 	"os"
 	"os/signal"
@@ -19,7 +17,6 @@ import (
 	"runtime"
 	"strconv"
 	"syscall"
-	"time"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/brokerpolicy"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/brokertransport"
@@ -34,8 +31,9 @@ const (
 	base         = "/Library/Application Support/NW Agentic Software Factory/Broker"
 	guardPath    = "/private/var/db/nw-agentic-factory-broker"
 	socketName   = "gateway.sock"
+	controlName  = "control.sock"
 	maxPlanBytes = 1 << 20
-	usage        = "usage: factory-credential-broker enroll | init LIMIT_MICRO_USD | unit < request.json | route PEER_IPV4 | approve PLAN_SHA256 < plan.json | serve"
+	usage        = "usage: factory-credential-broker enroll | init LIMIT_MICRO_USD | unit < request.json | route PEER_IPV4 | approve PLAN_SHA256 < plan.json | revoke REF_SHA256 < ref.json | serve"
 )
 
 func main() {
@@ -48,7 +46,7 @@ func main() {
 func runCommand(args []string) error {
 	ctx := context.Background()
 	// Only these commands need to restore state during shutdown. In particular,
-	// unit and approve may block on stdin and must keep the OS signal defaults.
+	// unit, approve and revoke may block on stdin and keep the OS signal defaults.
 	if len(args) == 1 && (args[0] == "serve" || args[0] == "enroll") {
 		ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 		defer stop()
@@ -95,7 +93,8 @@ func run(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		return serve(ctx, filepath.Join(base, "run"), brokertransport.New(policy.Authorize, brokerPeerUID, brokervault.Read))
+		return serve(ctx, filepath.Join(base, "run"), brokertransport.New(policy.Authorize, brokerPeerUID, brokervault.Read),
+			revocations(policy.RevokeForController, policy.CloseUndispatchedForController))
 	case args[0] == "approve" && len(args) == 2:
 		grants, err := readPlan(os.Stdin, args[1])
 		if err != nil {
@@ -118,6 +117,16 @@ func run(ctx context.Context, args []string) error {
 			grants[i].ConnectionSHA256 = pin
 		}
 		return policy.ApprovePlan(ctx, grants)
+	case args[0] == "revoke" && len(args) == 2:
+		ref, err := readRevocation(os.Stdin, args[1])
+		if err != nil {
+			return err
+		}
+		policy, err := brokerpolicy.OpenDedicated(ctx, state, guardPath, brokervault.CheckWorkerJournalACL)
+		if err != nil {
+			return err
+		}
+		return policy.Revoke(ctx, ref)
 	default:
 		return errors.New(usage)
 	}
@@ -204,63 +213,4 @@ func installedAccount() error {
 func owned(info os.FileInfo, uid int) bool {
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	return ok && uint64(stat.Uid) == uint64(uid)
-}
-
-// A process-lifetime lock makes socket recovery safe after interruption.
-func serve(ctx context.Context, dir string, handler http.Handler) error {
-	lock, err := os.OpenFile(filepath.Join(dir, "serve.lock"), os.O_CREATE|os.O_RDWR|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0600)
-	if err != nil {
-		return errors.New("cannot open the broker listener lock")
-	}
-	defer lock.Close()
-	info, err := lock.Stat()
-	if err != nil || !info.Mode().IsRegular() || !owned(info, os.Geteuid()) || info.Mode().Perm() != 0600 ||
-		unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB) != nil {
-		return errors.New("another broker is serving or the listener lock is unsafe")
-	}
-	path := filepath.Join(dir, socketName)
-	if previous, err := os.Lstat(path); err == nil {
-		if previous.Mode()&os.ModeSocket == 0 || !owned(previous, os.Geteuid()) {
-			return errors.New("refusing occupied broker endpoint")
-		}
-		if err := os.Remove(path); err != nil {
-			return err
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
-	if err != nil {
-		return err
-	}
-	defer listener.Close()
-	runtimeDir, err := os.Stat(dir)
-	if err != nil {
-		return err
-	}
-	if err := os.Chown(path, -1, int(runtimeDir.Sys().(*syscall.Stat_t).Gid)); err != nil {
-		return err
-	}
-	if err := os.Chmod(path, 0660); err != nil {
-		return err
-	}
-	quotas := newPeerQuotas()
-	server := &http.Server{Handler: quotas.limitRequests(handler), ConnContext: brokerConnContext,
-		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 12 * time.Second,
-		WriteTimeout: contracts.MaxLaunchWindow + 10*time.Second, IdleTimeout: 5 * time.Second, MaxHeaderBytes: 8192}
-	server.SetKeepAlivesEnabled(false)
-	done := make(chan struct{})
-	go func() {
-		select {
-		case <-ctx.Done():
-			_ = server.Close()
-		case <-done:
-		}
-	}()
-	err = server.Serve(&quotaListener{UnixListener: listener, quotas: quotas})
-	close(done)
-	if errors.Is(err, http.ErrServerClosed) {
-		return nil
-	}
-	return err
 }

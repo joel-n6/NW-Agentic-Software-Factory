@@ -129,6 +129,7 @@ func PrepareDeliveryPlan(ctx context.Context, enrollment contracts.Enrollment, c
 		RunnerID: cfg.NativeTarget.RunnerID, BootID: cfg.NativeTarget.BootID,
 		IssuedAt: call.IssuedAt, Deadline: call.Deadline, OutputLimit: publicTaskOutputLimit,
 		ProfileSHA256: cfg.Native.NativeProfileSHA256, PolicySHA256: policy.Digest(), PublicTask: &task,
+		CredentialBroker: cfg.Native.CredentialBroker,
 		Prepared: &contracts.PreparedProfile{ManifestSHA256: manifest.Digest, SubjectRevision: manifest.SubjectRevision,
 			ConfigSHA256: contracts.SHA256([]byte(files["config.toml"]))},
 	}

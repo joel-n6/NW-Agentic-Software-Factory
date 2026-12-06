@@ -234,8 +234,9 @@ class Builder:
         if value.get("boot_id") != self.identity["boot_id"] or value.get("runner_id") != self.identity["runner_id"]:
             raise ValueError("prepared request differs from the reviewed builder identity")
         kind = value.get("kind")
-        check(kind in {"codex-reviewed-responses", "codex-public-task-responses"},
-              "the broker accepts only prepared Responses launches")
+        check(kind in {"codex-reviewed-responses", "codex-public-task-responses"}
+              and value.get("credential_broker") is True,
+              "the broker accepts only prepared Responses launches with independent cancellation enabled")
         unit = subprocess.run([BROKER, "unit"], env=self.env, input=data, capture_output=True,
                               timeout=8, check=True).stdout.decode("ascii").strip()
         check(UNIT.fullmatch(unit), "expected the exact sandboxed worker's systemd unit")

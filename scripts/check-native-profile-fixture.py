@@ -338,6 +338,8 @@ def write_worker_request(bundle, doctor_path, output_path, delay):
     os.umask(0o077)
     if managed:
         request["policy_sha256"] = manifest["policy_sha256"]
+    if identity.get("credential_broker") is True:
+        request["credential_broker"] = True
     write(output_path, "launch.json", json.dumps(request))
     write(output_path, "ref.json", json.dumps(manifest["launch"]))
 

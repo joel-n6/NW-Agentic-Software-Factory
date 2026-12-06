@@ -87,6 +87,7 @@ func TestCrossAccountBrokerJournal(t *testing.T) {
 	}
 	request, allow := managedRequest(t)
 	request.Kind = contracts.KindReviewedCodex
+	request.CredentialBroker = true
 	request.FixtureSeconds = 0
 	in, err := request.Invocation()
 	if err != nil {

@@ -176,7 +176,7 @@ func (p *Policy) Authorize(ctx context.Context, peerUID uint32, bearer string, b
 	})
 	if err != nil {
 		if !errors.Is(err, spend.ErrConsumed) && !errors.Is(err, spend.ErrExhausted) &&
-			!errors.Is(err, spend.ErrUnavailable) && !errors.Is(err, errCheckpoint) {
+			!errors.Is(err, spend.ErrUnavailable) && !errors.Is(err, errCheckpoint) && !errors.Is(err, ErrRevoked) {
 			return Permit{}, ErrDenied
 		}
 		return Permit{}, err
@@ -190,6 +190,20 @@ func (p *Policy) Authorize(ctx context.Context, peerUID uint32, bearer string, b
 }
 
 func (p *Policy) withApprovedGrant(ctx context.Context, peerUID uint32, credentialSHA string, use func(*guard, Grant) error) error {
+	return p.withApprovals(ctx, func(anchor *guard, approved []Grant) error {
+		for _, candidate := range approved {
+			if candidate.WorkerUID == peerUID && subtle.ConstantTimeCompare([]byte(candidate.CredentialSHA256), []byte(credentialSHA)) == 1 {
+				if err := anchor.rejectRevoked(candidate.Launch); err != nil {
+					return err
+				}
+				return use(anchor, candidate)
+			}
+		}
+		return ErrDenied
+	})
+}
+
+func (p *Policy) withApprovals(ctx context.Context, use func(*guard, []Grant) error) error {
 	root, err := p.open()
 	if err != nil {
 		return err
@@ -212,10 +226,5 @@ func (p *Policy) withApprovedGrant(ctx context.Context, peerUID uint32, credenti
 	if err := anchor.verifyApprovals(approved); err != nil {
 		return err
 	}
-	for _, candidate := range approved {
-		if candidate.WorkerUID == peerUID && subtle.ConstantTimeCompare([]byte(candidate.CredentialSHA256), []byte(credentialSHA)) == 1 {
-			return use(anchor, candidate)
-		}
-	}
-	return ErrDenied
+	return use(anchor, approved)
 }

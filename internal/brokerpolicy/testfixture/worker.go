@@ -43,7 +43,7 @@ func Prepare(t testing.TB, launch contracts.LaunchRef, task *contracts.PublicTas
 	pin := contracts.SHA256([]byte("disposable worker policy and prepared fixture"))
 	request := contracts.LaunchRequest{
 		SchemaVersion: contracts.Version, Ref: launch, Kind: contracts.KindReviewedCodex, RunnerID: "fixture-runner", BootID: "fixture-boot",
-		IssuedAt: issued, Deadline: expires, OutputLimit: 2048, PolicySHA256: pin,
+		IssuedAt: issued, Deadline: expires, OutputLimit: 2048, PolicySHA256: pin, CredentialBroker: true,
 		ProfileSHA256: lima.ReviewedNativeProfileSHA256(),
 		Prepared:      &contracts.PreparedProfile{ManifestSHA256: pin, SubjectRevision: "fixture-base", ConfigSHA256: pin},
 		PublicTask:    task,

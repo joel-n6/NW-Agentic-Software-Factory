@@ -14,6 +14,8 @@ On macOS arm64, run a dedicated, hardened native broker in a separate standard l
 
 The broker checks the controller's journal using an inherited read-only ACL and the existing step lock. It pins the journal identity, controller UID, worker request and profile. It accepts a running observation and a matching managed launch. Cancellation and reservation compete for the same lock, so a canceled launch cannot start a new charge. The controller continues to own its journal. The broker remains the only writer of the spending ledger.
 
+Canceling an approved launch records permanent revocation in the broker's independent checkpoint. Restoring the worker journal cannot reopen that grant. The authenticated controller can revoke its own approvals through a separate control socket on the host. The broker operator can recover a lost acknowledgement. Cancellation before worker start requires a local no-dispatch record and broker confirmation that any existing grant for this controller has been revoked or none was issued. A reservation already committed retains its original spending and recovery rules.
+
 ## Alternatives
 
 Per-use Keychain confirmation interrupts unattended runs. A helper that emits a key gives the caller continued access outside the approved request. Keeping the key in an operator-controlled VM also gives the VM administrator access to it. The broker reuses the existing spend ledger, worker and task projection while placing the final TLS request in the credential holder.

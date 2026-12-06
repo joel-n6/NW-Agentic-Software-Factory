@@ -1,0 +1,78 @@
+package broker
+
+import (
+	"encoding/json"
+	"errors"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sync/atomic"
+	"testing"
+
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+)
+
+func TestRevocationAuthenticatesUnixPeerAndExactRequest(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "factory-broker-control-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	path := filepath.Join(dir, "control.sock")
+	listener, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := contracts.LaunchRef{
+		Scope:  contracts.Scope{ProjectID: "test", RepositoryID: "repo", SourceID: "fixture"},
+		Run:    contracts.RunRef{WorkflowID: "work", RunID: "run"},
+		StepID: "builder", AttemptID: "one", LaunchID: "fixture",
+	}
+	var requests atomic.Int32
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var got contracts.LaunchRef
+		if r.Method != http.MethodPost ||
+			r.Header.Get("Content-Type") != "application/json" ||
+			r.Header.Get("Authorization") != "" || json.NewDecoder(r.Body).Decode(&got) != nil || got != ref {
+			t.Error("control request carried unexpected metadata or scope")
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		switch number := requests.Add(1); {
+		case number == 1 && r.URL.Path == brokerRevokePath:
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		case number == 2 && r.URL.Path == brokerRevokePath:
+		case number == 3 && r.URL.Path == brokerClosePath:
+		default:
+			t.Error("control request used the wrong operation")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = srv.Serve(listener)
+	}()
+	t.Cleanup(func() { _ = srv.Close(); <-done })
+
+	own := uint32(os.Geteuid())
+	if err := sendControlRequest(t.Context(), path, own+1, brokerRevokePath, ref); !errors.Is(err, brokerRevocationUnconfirmed) {
+		t.Fatal("mismatched peer could confirm revocation")
+	}
+	if requests.Load() != 0 {
+		t.Fatal("launch identity reached the untrusted endpoint")
+	}
+	if err := sendControlRequest(t.Context(), path, own, brokerRevokePath, ref); !errors.Is(err, brokerRevocationUnconfirmed) {
+		t.Fatal("unavailable broker was accepted as confirmed")
+	}
+	if err := sendControlRequest(t.Context(), path, own, brokerRevokePath, ref); err != nil || requests.Load() != 2 {
+		t.Fatalf("exact revocation acknowledgment failed: %v", err)
+	}
+	if err := sendControlRequest(t.Context(), path, own, brokerClosePath, ref); err != nil || requests.Load() != 3 {
+		t.Fatalf("no-dispatch control acknowledgment failed: %v", err)
+	}
+}

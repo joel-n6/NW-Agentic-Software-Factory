@@ -14,6 +14,7 @@ LAUNCH_POLICY = f"{MODULE}/internal/control/launchpolicy"
 JSONINPUT = f"{MODULE}/internal/jsoninput"
 GITHUB = f"{MODULE}/internal/adapters/github"
 BEADS = f"{MODULE}/internal/adapters/beads"
+BROKER = f"{MODULE}/internal/adapters/broker"
 WORKER = f"{MODULE}/internal/worker"
 CANDIDATE = f"{MODULE}/internal/candidate"
 LIMA = f"{MODULE}/internal/adapters/lima"
@@ -58,8 +59,12 @@ CANDIDATE_IMPORTS = CONTRACT_IMPORTS | {
     "strconv", "syscall", "golang.org/x/sys/unix",
 }
 LIMA_IMPORTS = CONTRACT_IMPORTS | {
-    CONTRACTS, JSONINPUT, "context", "embed", "encoding/base64", "io", "os", "os/exec",
+    BROKER, CONTRACTS, JSONINPUT, "context", "embed", "encoding/base64", "io", "os", "os/exec",
     "path/filepath", "runtime", "strconv", "syscall",
+}
+BROKER_IMPORTS = CONTRACT_IMPORTS | {
+    CONTRACTS, OPERATOR, "context", "net", "net/http", "os", "os/user", "path/filepath", "runtime",
+    "strconv", "syscall",
 }
 SPEND_IMPORTS = CONTRACT_IMPORTS | {
     CONTRACTS, JSONINPUT, WORKER, "context", "crypto/rand", "crypto/subtle", "encoding/base64",
@@ -72,6 +77,8 @@ OPERATOR_IMPORTS = CONTRACT_IMPORTS | {
 
 
 def allowed_imports(package):
+    if package == BROKER:
+        return BROKER_IMPORTS
     if package == OPERATOR or package.startswith(f"{OPERATOR}/"):
         return OPERATOR_IMPORTS
     if package == LAUNCH_POLICY:
@@ -126,7 +133,7 @@ def main():
         if allowed is not None:
             checked.add(package)
             failures.extend(f"{package} imports {path}" for path in imports if path not in allowed)
-    failures.extend(f"Required package was not checked: {package}" for package in {CONTRACTS, WORKFLOWS, CONTEXT, JSONINPUT, BEADS, WORKER, LIMA, PROFILES, POLICY, LAUNCH_POLICY} - checked)
+    failures.extend(f"Required package was not checked: {package}" for package in {CONTRACTS, WORKFLOWS, CONTEXT, JSONINPUT, BEADS, BROKER, WORKER, LIMA, PROFILES, POLICY, LAUNCH_POLICY} - checked)
     if failures:
         print("Go import boundary errors:", *sorted(failures), sep="\n", file=sys.stderr)
         return 1

@@ -99,6 +99,7 @@ func Initialize(path, guardPath string, limitMicroUSD int64) error {
 	}
 	if err := publish(anchor, guardName, checkpoint{
 		SchemaVersion: version, ConfigSHA256: configSHA, ApprovalsSHA256: approvalsSHA, LedgerSHA256: ledgerSHA,
+		Revoked: []revocation{},
 	}, true); err != nil {
 		return err
 	}
@@ -213,6 +214,9 @@ func (p *Policy) ApprovePlan(ctx context.Context, grants []Grant) error {
 	for _, grant := range grants {
 		if !p.controllerAllowed(grant.WorkerUID) {
 			return ErrDenied
+		}
+		if err := anchor.rejectRevoked(grant.Launch); err != nil {
+			return err
 		}
 		if existing, ok := byLaunch[grant.Launch]; ok {
 			want, e1 := contracts.Digest(existing)

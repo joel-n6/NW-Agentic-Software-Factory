@@ -102,7 +102,7 @@ func (b DispatchBinding) withDispatch(ctx context.Context, ref contracts.LaunchR
 		if task != nil {
 			kind = contracts.KindPublicTaskCodex
 		}
-		if in.Request.Kind != kind || receipt.State != contracts.LaunchRunning || receipt.Observation == nil ||
+		if !in.Request.CredentialBroker || in.Request.Kind != kind || receipt.State != contracts.LaunchRunning || receipt.Observation == nil ||
 			receipt.Observation.State != contracts.LaunchRunning || !recentBrokerHeartbeat(receipt, time.Now()) {
 			return contracts.Reject(contracts.CodeConflict, "broker dispatch requires a recently observed running provider launch")
 		}

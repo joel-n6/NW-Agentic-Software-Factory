@@ -60,7 +60,9 @@ class BrokerWorkerRelayTest(unittest.TestCase):
         session.action.assert_not_called()
 
     def test_prepared_bytes_are_verified_before_computing_the_unit(self):
-        data = json.dumps({"runner_id": "test-builder", "boot_id": BOOT, "kind": "codex-public-task-responses"}).encode()
+        launch = {"runner_id": "test-builder", "boot_id": BOOT, "kind": "codex-public-task-responses"}
+        unmarked = json.dumps(launch).encode()
+        data = json.dumps({**launch, "credential_broker": True}).encode()
         with tempfile.TemporaryDirectory() as directory:
             request = Path(directory) / "request.json"
             request.write_bytes(data)
@@ -70,7 +72,11 @@ class BrokerWorkerRelayTest(unittest.TestCase):
             with patch("subprocess.run", return_value=SimpleNamespace(stdout=(UNIT + "\n").encode())) as unit:
                 with self.assertRaisesRegex(ValueError, "independently reviewed digest"):
                     builder.prepared(request, "0" * 64)
+                request.write_bytes(unmarked)
+                with self.assertRaisesRegex(ValueError, "independent cancellation"):
+                    builder.prepared(request, hashlib.sha256(unmarked).hexdigest())
                 unit.assert_not_called()
+                request.write_bytes(data)
                 self.assertEqual(builder.prepared(request, hashlib.sha256(data).hexdigest()), UNIT)
                 self.assertEqual(unit.call_args.kwargs["input"], data)
                 self.assertEqual(unit.call_args.args[0], [RELAY["BROKER"], "unit"])

@@ -66,6 +66,8 @@ The broker trusts OpenAI, the issuer of the key, to protect the Authorization he
 
 Use a dedicated worker journal for each enrolled worker configuration. The controller account owns the journal. The broker needs read and directory-traversal access so it can take the worker step's existing lock. Under that lock it verifies the active launch and records the spending reservation. A cancellation that has already been recorded blocks a new reservation even if the worker is still running. A reservation that won the lock before cancellation stays held.
 
+Build the controller and worker from the broker-capable revision. Set `"credential_broker": true` on the trusted native worker configuration for the reviewed Sol route or funded Luna route. The prepared launch must carry the same setting so its request digest commits to broker-controlled spending and cancellation. Keep the broker's `run/control.sock` on the controller host. The guest relay forwards only `run/gateway.sock`.
+
 The broker releases the installation spending lock while waiting for an individual worker. Other ready workers can reserve during that wait. The broker checks the current approval and spend checkpoint again under the worker lock before reserving.
 
 As the controller, create a fresh, empty journal at a canonical path outside Git. Its ancestors must permit the broker to traverse the path. A private subdirectory under `/Users/Shared` is one option. Give the broker read-only inherited access **before** enrolling the worker with this `state_root`. These ACLs apply to new steps, locks and atomically replaced receipts. Keep each worker's private configuration, unrelated journals and the broker spending ledger outside this directory. Preserve an existing journal and its evidence when retiring a previous worker configuration.
@@ -86,7 +88,7 @@ Stage a fresh bearer for each launch inside its own builder's verified, swap-dis
 
 ```bash
 umask 077
-jq -e '.facts.effect.model_route == "reviewed-provider-responses"' "$prepared" >/dev/null || exit 1
+jq -e '.facts.effect.model_route == "reviewed-provider-responses" and .request.credential_broker == true' "$prepared" >/dev/null || exit 1
 jq -e '.request' "$prepared" > "$worker_request" || exit 1
 unit=$("$broker" unit < "$worker_request") || exit 1
 relay=(python3 -I scripts/broker-worker-relay.py --enrollment "$builder_enrollment"
@@ -135,6 +137,22 @@ Run the following as the broker operator with the **independently reviewed** dig
 Start the prepared workers through their usual isolated launch path. Each authorized bearer can send one matching projection. The broker holds the entire worst-case amount durably before accessing the key. It sends the reconstructed, reviewed body in one TLS request to the pinned IP, with hostname verification for `api.openai.com`. It returns validated response fields to the worker. A replay, conflicting project/launch credential, unsupported task, exhausted budget or expired grant cannot authorize another paid dispatch. A key mismatch or locked Keychain stops before network dispatch. A provider-side revocation may first be observed as an upstream rejection. The reservation stays held on every uncertain outcome. After the worker stops, release the corresponding guest credential with `"${relay[@]}" retire "${request_args[@]}"`.
 
 The broker sends empty interim HTTP responses while it validates a slow provider response. The worker receives the final output only after validation. The earlier of the grant expiry and a three-minute exchange limit ends the request. A timeout retains the reservation.
+
+## Cancel a funded launch
+
+Approve the broker grant before submitting the corresponding managed worker launch. Cancel a broker-backed launch through the factory's normal cancellation path. The controller asks the broker to record permanent revocation of that exact launch in its independent checkpoint and requests worker cleanup. Revocation is scoped to the original controller UID. Replaying an older worker journal, restarting either process or resubmitting the approval cannot reopen revoked spending.
+
+The two outcomes are tracked separately. A successful revocation prevents new reservations. A reservation already committed can still complete, and its charge stays held. An unreachable broker or a lost reply leaves revocation unconfirmed. The controller retries on the next observation. The broker operator can also revoke the exact approved reference directly. Revoking a started launch requires an existing grant for that controller.
+
+If you cancel before a worker starts, the factory first closes local launch admission. The broker then revokes any existing approval for that controller and launch, or confirms that none exists. A cancellation before funding does not consume a grant slot. Use a fresh launch reference for any later work.
+
+If the workflow cannot read its managed plan, it cannot confirm cancellation. The broker operator can still close the grant using the separately retained reviewed request. Extract its reference, independently verify the SHA-256 of that reference file, and run the following as the broker operator. Repeating the exact revocation is safe. Restore the managed plan and resume worker cleanup if its stop was unconfirmed.
+
+```sh
+umask 077
+jq -e '.ref' "$worker_request" > "$launch_ref"
+"$broker" revoke "$reviewed_ref_sha" < "$launch_ref"
+```
 
 ## Stop, reconcile and recover
 

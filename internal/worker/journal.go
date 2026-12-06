@@ -360,6 +360,10 @@ func verifyReceipt(in contracts.LaunchInvocation, r contracts.LaunchReceipt) err
 		r.CancelRequestedAt != nil && r.State != contracts.LaunchCancelPending && r.State != contracts.LaunchStopped {
 		return journalError("persisted cancellation state is inconsistent", nil)
 	}
+	if r.BrokerRevocationPending && (!in.Request.CredentialBroker ||
+		r.LeaseOccupied && r.CancelRequestedAt == nil || r.State == contracts.LaunchStopped) {
+		return journalError("persisted broker revocation state is inconsistent", nil)
+	}
 	proof := false
 	if r.Observation != nil {
 		if err := r.Observation.Validate(in); err != nil || r.Observation.ObservedAt.After(r.CheckedAt) {

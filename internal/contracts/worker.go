@@ -61,23 +61,24 @@ func (r LaunchRef) Validate() error {
 // LaunchRequest contains only typed fixture parameters. Credential, command,
 // environment, path, and network selection are runner-owned configuration.
 type LaunchRequest struct {
-	SchemaVersion  int              `json:"schema_version"`
-	Ref            LaunchRef        `json:"ref"`
-	Kind           string           `json:"kind"`
-	RunnerID       string           `json:"runner_id"`
-	BootID         string           `json:"boot_id"`
-	IssuedAt       time.Time        `json:"issued_at"`
-	Deadline       time.Time        `json:"deadline"`
-	OutputLimit    int              `json:"output_limit"`
-	FixtureSeconds int              `json:"fixture_seconds"`
-	ProfileSHA256  string           `json:"profile_sha256,omitempty"`
-	Prepared       *PreparedProfile `json:"prepared_profile,omitempty"`
-	PolicySHA256   string           `json:"policy_sha256,omitempty"`
-	PublicTask     *PublicTaskInput `json:"public_task,omitempty"`
+	SchemaVersion  int                  `json:"schema_version"`
+	Ref            LaunchRef            `json:"ref"`
+	Kind           string               `json:"kind"`
+	RunnerID       string               `json:"runner_id"`
+	BootID         string               `json:"boot_id"`
+	IssuedAt       time.Time            `json:"issued_at"`
+	Deadline       time.Time            `json:"deadline"`
+	OutputLimit    int                  `json:"output_limit"`
+	FixtureSeconds int                  `json:"fixture_seconds"`
+	ProfileSHA256  string               `json:"profile_sha256,omitempty"`
+	Prepared       *PreparedProfile     `json:"prepared_profile,omitempty"`
+	PolicySHA256   string               `json:"policy_sha256,omitempty"`
+	PublicTask     *PublicTaskInput     `json:"public_task,omitempty"`
+	Candidate      *CandidateBinding    `json:"candidate,omitempty"`
+	Verification   *CandidateCheck      `json:"verification,omitempty"`
+	ClaudeReview   *ClaudeReviewBinding `json:"claude_review,omitempty"`
 
-	Candidate    *CandidateBinding    `json:"candidate,omitempty"`
-	Verification *CandidateCheck      `json:"verification,omitempty"`
-	ClaudeReview *ClaudeReviewBinding `json:"claude_review,omitempty"`
+	CredentialBroker bool `json:"credential_broker,omitempty"`
 }
 
 // CandidateBinding selects one prepared attempt at its exact enrolled base.
@@ -153,6 +154,10 @@ func (r LaunchRequest) Validate() error {
 	}
 	if (r.Kind == KindPublicTaskCodex) != (r.PublicTask != nil) {
 		return Reject(CodeConflict, "only an explicitly selected public task launch may carry task input")
+	}
+	if r.CredentialBroker && r.Kind != KindReviewedCodex &&
+		(r.PublicTask == nil || !r.PublicTask.FundedPublicTask) {
+		return Reject(CodeConflict, "credential broker requires an exact reviewed Responses launch")
 	}
 	if r.PublicTask != nil {
 		repair := r.Ref.StepID == "builder-repair" && r.Ref.AttemptID == "two" && r.Ref.LaunchID == "public-file"
@@ -549,4 +554,6 @@ type LaunchReceipt struct {
 	Reason            string               `json:"reason,omitempty"`
 	Observation       *RunnerObservation   `json:"observation,omitempty"`
 	Authorization     *LaunchAuthorization `json:"authorization,omitempty"`
+
+	BrokerRevocationPending bool `json:"broker_revocation_pending,omitempty"`
 }
