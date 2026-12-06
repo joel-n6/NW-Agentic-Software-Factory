@@ -240,10 +240,17 @@ func (p *Policy) ApprovePlan(ctx context.Context, grants []Grant) error {
 	if len(current) == original {
 		return nil
 	}
-	if err := anchor.advanceApprovals(current); err != nil {
+	raw, err := encodeState(current)
+	if err != nil {
 		return err
 	}
-	return publish(root, approvalsName, current, false)
+	if ctx.Err() != nil {
+		return spend.ErrUnavailable
+	}
+	if err := anchor.advanceApprovals(contracts.SHA256(raw)); err != nil {
+		return err
+	}
+	return publishStateBytes(root, approvalsName, raw, false)
 }
 
 func (p *Policy) open() (*os.Root, error) {
@@ -352,11 +359,28 @@ func lockFile(ctx context.Context, root *os.Root, name string) (*os.File, error)
 	return nil, spend.ErrUnavailable
 }
 
-func publish(root *os.Root, target string, value any, initialize bool) error {
+func encodeState(value any) ([]byte, error) {
 	raw, err := json.Marshal(value)
-	if err != nil || len(raw) > maxStateBytes {
-		return spend.ErrUnavailable
+	if err != nil {
+		return nil, spend.ErrUnavailable
 	}
+	if len(raw) > maxStateBytes {
+		return nil, spend.ErrExhausted
+	}
+	return raw, nil
+}
+
+func publish(root *os.Root, target string, value any, initialize bool) error {
+	raw, err := encodeState(value)
+	if err != nil {
+		return err
+	}
+	return publishStateBytes(root, target, raw, initialize)
+}
+
+// publishStateBytes accepts a prevalidated encoding. After the checkpoint
+// advances, only filesystem errors can prevent publication.
+func publishStateBytes(root *os.Root, target string, raw []byte, initialize bool) error {
 	name := ".broker-" + rand.Text()
 	f, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL|unix.O_NOFOLLOW, 0o400)
 	if err != nil {

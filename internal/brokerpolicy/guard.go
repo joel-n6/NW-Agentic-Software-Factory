@@ -103,11 +103,7 @@ func (g *guard) advanceLedger(current, next string) error {
 	return publish(g.root, guardName, state, false)
 }
 
-func (g *guard) advanceApprovals(approved []Grant) error {
-	pin, err := contracts.Digest(approved)
-	if err != nil {
-		return errCheckpoint
-	}
+func (g *guard) advanceApprovals(pin string) error {
 	state := g.state
 	state.ApprovalsSHA256 = pin
 	return publish(g.root, guardName, state, false)

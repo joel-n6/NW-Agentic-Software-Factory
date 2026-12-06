@@ -1,14 +1,74 @@
 package brokerpolicy
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/spend"
 )
+
+func TestOversizeApprovalAggregateLeavesExistingAuthorityUsable(t *testing.T) {
+	p, state := testPolicy(t, 2)
+	existing, bearer, body := testGrant(t, 1, "approved")
+	if err := p.ApprovePlan(t.Context(), []Grant{existing}); err != nil {
+		t.Fatal(err)
+	}
+	// HTML escaping expands these valid source fields. Each batch fits the
+	// command's plan limit, but together they exceed the approvals file limit.
+	task := fundedTask()
+	task.Preimage = "# " + strings.Repeat("<", 8192-3) + "\n"
+	task.Task.PreimageSHA256 = contracts.SHA256([]byte(task.Preimage))
+	task.Task.Instructions = "Keep the original source.\n" + strings.Repeat("<", 4000)
+	template, _, _, _ := prepareGrant(t, 2, "template", task)
+	const batchSize = 12
+	var grants []Grant
+	for i := range 3 * batchSize {
+		g := template
+		g.Launch.Run.RunID = strconv.Itoa(i)
+		g.CredentialSHA256 = contracts.SHA256([]byte("synthetic-bearer-" + g.Launch.Run.RunID))
+		grants = append(grants, g)
+	}
+	for _, start := range []int{0, batchSize, 2 * batchSize} {
+		raw, err := json.Marshal(grants[start : start+batchSize])
+		if err != nil || len(raw) > 1<<20 {
+			t.Fatalf("expected a batch that fits the command limit: %d bytes, %v", len(raw), err)
+		}
+	}
+	for _, start := range []int{0, batchSize} {
+		if err := p.ApprovePlan(t.Context(), grants[start:start+batchSize]); err != nil {
+			t.Fatalf("approval batch %d should fit: %v", start, err)
+		}
+	}
+	paths := []string{filepath.Join(p.guardPath, guardName), filepath.Join(state, approvalsName), filepath.Join(state, "reservations.json")}
+	previous := make(map[string][]byte, len(paths))
+	for _, path := range paths {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		previous[path] = raw
+	}
+	rejected := p.ApprovePlan(t.Context(), grants[2*batchSize:])
+	for _, path := range paths {
+		raw, err := os.ReadFile(path)
+		if err != nil || !bytes.Equal(raw, previous[path]) {
+			t.Fatalf("oversize validation changed %s: %v", filepath.Base(path), err)
+		}
+	}
+	if !errors.Is(rejected, spend.ErrExhausted) {
+		t.Fatalf("expected an oversize denial: %v", rejected)
+	}
+	if _, err := p.Authorize(t.Context(), existing.WorkerUID, bearer, body); err != nil {
+		t.Fatalf("oversize validation invalidated an existing approval: %v", err)
+	}
+}
 
 func TestSameDirectorySpendSnapshotCannotReopenDispatches(t *testing.T) {
 	const charge = 2

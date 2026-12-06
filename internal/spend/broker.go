@@ -148,14 +148,14 @@ func ReserveBrokerDispatch(ctx context.Context, path, identity string, grant Gra
 			LaunchSHA256: launch, CredentialSHA256: grant.CredentialSHA256, GrantSHA256: approved,
 			AmountMicroUSD: grant.WorstCaseMicroUSD, ReservedAt: now,
 		})
-		after, err := contracts.Digest(current)
+		next, err := encodeLedger(current)
 		if err != nil || ctx.Err() != nil {
 			return ErrUnavailable
 		}
-		if err := checkpoint(before, after); err != nil {
+		if err := checkpoint(before, contracts.SHA256(next)); err != nil {
 			return err
 		}
-		if err := publish(root, current, false); err != nil {
+		if err := publishLedgerBytes(root, next, false); err != nil {
 			return ErrUnavailable
 		}
 		if observed := time.Now().UTC(); ctx.Err() != nil || observed.Before(grant.NotBefore) || !observed.Before(grant.ExpiresAt) {

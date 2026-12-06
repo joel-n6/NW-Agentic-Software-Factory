@@ -530,10 +530,14 @@ func replaceApprovalSnapshot(t *testing.T, p *Policy, approved []Grant) {
 		t.Fatal(err)
 	}
 	defer anchor.close()
-	if err := anchor.advanceApprovals(approved); err != nil {
+	raw, err := encodeState(approved)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := publish(root, approvalsName, approved, false); err != nil {
+	if err := anchor.advanceApprovals(contracts.SHA256(raw)); err != nil {
+		t.Fatal(err)
+	}
+	if err := publishStateBytes(root, approvalsName, raw, false); err != nil {
 		t.Fatal(err)
 	}
 }
