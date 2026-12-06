@@ -108,6 +108,14 @@ class ReviewedReleaseTest(unittest.TestCase):
             if saved.is_file():
                 self.assertNotIn(self.token.strip(), saved.read_bytes())
 
+    def test_occupied_trace_refused_before_approval_or_keychain_access(self):
+        self.args.pool = self.args.review_dir = self.work
+        (self.work / "gateway.log").symlink_to(self.work / "missing")
+        lookup = Mock()
+        with patch.dict(GLOBALS, {"credential_bytes": lookup}), self.assertRaisesRegex(ValueError, "fresh gateway trace"):
+            release["activate"](self.args)
+        lookup.assert_not_called()
+
     def test_preparation_requires_independent_pin_without_resolving_credential(self):
         self.args.upstream_credential_sha256 = None
         credential = Mock(side_effect=AssertionError("preparation must be keyless"))

@@ -398,6 +398,7 @@ def activate(args):
     directory = private_directory(args.directory)
     pool, review = private_directory(args.pool), private_directory(args.review_dir)
     require(not os.path.lexists(directory / "terminal-receipt.json"), "remove the stale terminal receipt before approval")
+    require(not os.path.lexists(directory / "gateway.log"), "use a fresh gateway trace path before activation")
     funded = getattr(args, "funded_public_task", False)
     funding_flags = [getattr(args, name, None) for name in ("approval_sha256", "parent_state", "parent_pool",
                                                           "parent_pool_sha256", "parent_receipt", "parent_receipt_sha256")]
