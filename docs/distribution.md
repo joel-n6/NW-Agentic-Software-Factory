@@ -97,7 +97,9 @@ Git identities. [Installation recovery](fixture.md#evaluate-installed-repository
    drain all writes. While the pollers can answer, save each successful run's
    status JSON and `"$install_root/bin/factory" release status --root "$install_root"`.
    Keep these independent checkpoints, verified archive and checksum, and any
-   matching SBOM and attestations in durable private storage outside the move. Temporal's
+   matching SBOM and attestations in durable private storage outside the move.
+   Retain the independent archive digest and reviewed source revision. For a
+   signed build, also record the signing workflow run ID and attempt. Temporal's
    retention clock starts at workflow close and continues during downtime.
    Allow time to verify both runs before their parent or child histories expire.
    Export those histories before shutdown for longer offline review.
@@ -111,11 +113,14 @@ Git identities. [Installation recovery](fixture.md#evaluate-installed-repository
    (`objects/info/alternates`) or another external dependency, use the
    complete recovery procedure above. A copied checkout cannot restore the
    original directory's inode.
-3. Before stopping Temporal, record the original startup command, the CLI and
-   embedded server versions from `temporal --version`, the actual absolute
-   `--db-filename` from its invocation, and its address and namespace. Keep these
-   with the independent checkpoints. Resolve that file and the enrolled manifest, receipt, evidence
-   and repository paths to confirm they are physically inside the evaluation.
+3. Record the original Temporal startup command and set `temporal_bin` to
+   the absolute executable path it used. Save that path, its SHA-256, its CLI and embedded server versions from
+   `"$temporal_bin" --version`, and the database filename (`--db-filename`),
+   address and namespace. Keep these with the independent checkpoints.
+   Resolve the actual SQLite file and **both** projects' original enrollment
+   JSON files, manifests, receipts, evidence and repositories to confirm
+   they are physically inside the evaluation. Keep durable copies of any
+   external enrollment files with their original paths.
    Use the external recovery procedure above if any resolve outside it.
    Stop both installed pollers and the dedicated Temporal server cleanly.
    Confirm no process still uses the SQLite database or writes inside the tree.
@@ -180,9 +185,16 @@ definitions you added for this installation. [Evidence retention](postgres-recov
 
 To start fresh, set `lab` to a new, empty private directory's absolute path.
 Create `"$lab/distribution"` and copy the separately saved archive and its
-checksum into it with their original filenames. Stage the matching SBOM and
-attestations for a signed build. Follow [Verify and install](#verify-and-install)
-from that directory, then enroll fresh fixtures under the new installation ID.
+checksum into it with their original filenames. From `"$lab/distribution"`,
+verify the retained bytes against the independently saved digest.
+
+For a signed build, also stage its matching SBOM and follow the [hosted verification procedure](release-candidate-attestations.md)
+using the saved revision, run and attempt. Skip only `gh run download`
+when using files already staged there. Require the run check, checksum,
+both signatures from that workflow attempt and its SBOM comparison to pass.
+
+Continue with [Verify and install](#verify-and-install), then enroll fresh
+fixtures under the new installation ID.
 
 To recover the original runs, use the printed paths on the original Mac.
 If you tested a fresh install at the old location, stop it and move that whole
@@ -213,10 +225,11 @@ Set `install_root` to the restored install root. With pollers stopped,
 compare the restored release status with the saved
 installation ID, generation and hashes. Check both Git common directories
 against their original physical paths, devices and inodes. Before reopening
-SQLite, verify that `temporal --version` matches the saved CLI and embedded
-server versions. If they match, restart the dedicated server using the saved
-command, database, address and namespace. The [fixture launcher](../scripts/start-temporal.sh)
-checks both version pins before opening the store. Use
+SQLite, set `temporal_bin` to the recorded executable path and compare its
+SHA-256 and `"$temporal_bin" --version` with the saved values. On a match,
+use that same binary in the recorded startup command with the original database,
+address and namespace. If using the [fixture launcher](../scripts/start-temporal.sh),
+first verify its `temporal` on PATH resolves to the checked binary. Use
 `"$install_root/bin/factory" restore-check` for each of the two
 successful deterministic runs with its original `--enrollment`, `--receipt`,
 `--manifest` and `--checkpoint`. These runs omit `--candidate-root`. The check
