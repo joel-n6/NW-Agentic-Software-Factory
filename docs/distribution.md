@@ -111,8 +111,9 @@ Git identities. [Installation recovery](fixture.md#evaluate-installed-repository
    (`objects/info/alternates`) or another external dependency, use the
    complete recovery procedure above. A copied checkout cannot restore the
    original directory's inode.
-3. Before stopping Temporal, record the actual absolute `--db-filename` from
-   its invocation, together with its address and namespace. Keep that information
+3. Before stopping Temporal, record the original startup command, the CLI and
+   embedded server versions from `temporal --version`, the actual absolute
+   `--db-filename` from its invocation, and its address and namespace. Keep these
    with the independent checkpoints. Resolve that file and the enrolled manifest, receipt, evidence
    and repository paths to confirm they are physically inside the evaluation.
    Use the external recovery procedure above if any resolve outside it.
@@ -144,8 +145,13 @@ recovery_parent="/absolute/path/to/private/durable/storage"
   case "$physical_root" in "$physical_evaluation"/*) ;; *) exit 1 ;; esac
   test -f "$sqlite_db"
   test ! -L "$sqlite_db"
-  db_parent=$(CDPATH= cd -P -- "$(dirname "$sqlite_db")" && pwd -P)
-  case "$db_parent" in "$physical_evaluation"|"$physical_evaluation"/*) ;; *) exit 1 ;; esac
+  python3 -I -S -c '
+from pathlib import Path
+import sys
+root, database = (Path(arg).resolve(strict=True) for arg in sys.argv[1:])
+if not any(parent.samefile(root) for parent in database.parents):
+    sys.exit("The Temporal database is outside the evaluation.")
+' "$physical_evaluation" "$sqlite_db"
   evaluation=$physical_evaluation
   install_root=$physical_root
   test -x "$install_root/bin/factory"
@@ -172,9 +178,13 @@ definitions you added for this installation. [Evidence retention](postgres-recov
 
 **Reinstall or recover**
 
-To start fresh, use the separately saved archive and follow [Verify and install](#verify-and-install)
-in an empty private directory. Enroll fresh fixtures under the new installation
-ID. To recover the original runs, use the printed paths on the original Mac.
+To start fresh, set `lab` to a new, empty private directory's absolute path.
+Create `"$lab/distribution"` and copy the separately saved archive and its
+checksum into it with their original filenames. Stage the matching SBOM and
+attestations for a signed build. Follow [Verify and install](#verify-and-install)
+from that directory, then enroll fresh fixtures under the new installation ID.
+
+To recover the original runs, use the printed paths on the original Mac.
 If you tested a fresh install at the old location, stop it and move that whole
 evaluation aside first. If macOS removed a temporary parent, recreate only
 its missing directories with their original ownership and permissions at the
@@ -202,9 +212,12 @@ saved="/absolute/path/to/the/printed/recovery/directory"
 Set `install_root` to the restored install root. With pollers stopped,
 compare the restored release status with the saved
 installation ID, generation and hashes. Check both Git common directories
-against their original physical paths, devices and inodes. Restart the
-dedicated Temporal server with the original SQLite database, address and
-namespace. Use `"$install_root/bin/factory" restore-check` for each of the two
+against their original physical paths, devices and inodes. Before reopening
+SQLite, verify that `temporal --version` matches the saved CLI and embedded
+server versions. If they match, restart the dedicated server using the saved
+command, database, address and namespace. The [fixture launcher](../scripts/start-temporal.sh)
+checks both version pins before opening the store. Use
+`"$install_root/bin/factory" restore-check` for each of the two
 successful deterministic runs with its original `--enrollment`, `--receipt`,
 `--manifest` and `--checkpoint`. These runs omit `--candidate-root`. The check
 requires the original histories from Temporal. Offline exports support
