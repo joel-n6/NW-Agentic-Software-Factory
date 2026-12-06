@@ -118,7 +118,9 @@ Git identities. [Installation recovery](fixture.md#evaluate-installed-repository
    `"$temporal_bin" --version`, and the database filename (`--db-filename`),
    address and namespace. Resolve the database filename from the running
    server's working directory and record its physical absolute path. Keep
-   these values with the independent checkpoints.
+   these values with the independent checkpoints. Also retain a runnable copy
+   of that host executable or its verified original package in durable private
+   storage in case the package manager removes the installed version.
    Resolve the actual SQLite file and **both** projects' original enrollment
    JSON files, manifests, receipts, evidence and repositories to confirm
    they are physically inside the evaluation. Keep durable copies of any
@@ -230,8 +232,9 @@ Set `install_root` to the restored install root. With pollers stopped,
 compare the restored release status with the saved
 installation ID, generation and hashes. Check both Git common directories
 against their original physical paths, devices and inodes. Before reopening
-SQLite, set `temporal_bin` to the recorded executable path and compare its
-SHA-256 and `"$temporal_bin" --version` with the saved values. On a match,
+SQLite, set `temporal_bin` to the recorded executable, the retained copy,
+or the binary recovered from its verified package. Compare its SHA-256 and
+`"$temporal_bin" --version` with the independent checkpoint. On a match,
 use that same binary with the original address and namespace. Pass the saved
 physical absolute SQLite path as `--db-filename`, even if the original command
 used a relative path. Verify the file exists before starting the service. If using the [fixture launcher](../scripts/start-temporal.sh),
