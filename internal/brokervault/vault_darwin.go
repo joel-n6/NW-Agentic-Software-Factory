@@ -34,6 +34,23 @@ func CheckFilesystemACL(path string, allowDeny bool) error {
 	return nil
 }
 
+// CheckPrivateBrokerFileACL verifies that the open regular file has no
+// extended ACL. The caller verifies ownership and mode on the same file.
+func CheckPrivateBrokerFileACL(file *os.File) bool {
+	if file == nil {
+		return false
+	}
+	conn, err := file.SyscallConn()
+	if err != nil {
+		return false
+	}
+	safe := false
+	err = conn.Control(func(fd uintptr) {
+		safe = bool(C.broker_private_file_acl_safe(C.int(fd)))
+	})
+	return err == nil && safe
+}
+
 func vaultStatus(status C.int) error {
 	switch status {
 	case C.BROKER_VAULT_OK:

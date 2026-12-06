@@ -33,11 +33,12 @@ type configuration struct {
 }
 
 type Policy struct {
-	path             string
-	guardPath        string
-	state            os.FileInfo
-	config           configuration
-	inspectWorkerACL func(*os.File) bool
+	path                   string
+	guardPath              string
+	state                  os.FileInfo
+	config                 configuration
+	inspectWorkerACL       func(*os.File) bool
+	inspectClosedLaunchACL func(*os.File) bool
 }
 
 // Initialize fixes the cap once for a new state and independent guard
@@ -78,6 +79,13 @@ func Initialize(path, guardPath string, limitMicroUSD int64) error {
 	if err := createLock(anchor, guardLockName); err != nil {
 		return errCheckpoint
 	}
+	if anchor.Mkdir(ClosedLaunchDirectory, 0o700) != nil || syncDirectory(anchor) != nil {
+		return errCheckpoint
+	}
+	closureID, err := spend.BrokerLedgerIdentity(filepath.Join(guardPath, ClosedLaunchDirectory))
+	if err != nil {
+		return errCheckpoint
+	}
 	// Fences both competing initialization and a failed or interrupted setup.
 	if err := createLock(root, approvalLockName); err != nil {
 		return spend.ErrUnavailable
@@ -99,7 +107,9 @@ func Initialize(path, guardPath string, limitMicroUSD int64) error {
 	}
 	if err := publish(anchor, guardName, checkpoint{
 		SchemaVersion: version, ConfigSHA256: configSHA, ApprovalsSHA256: approvalsSHA, LedgerSHA256: ledgerSHA,
-		Revoked: []revocation{},
+		ClosureDirectorySHA256: closureID,
+		Revoked:                []revocation{},
+		ClosedLaunchesByUID:    map[string]string{},
 	}, true); err != nil {
 		return err
 	}
@@ -116,20 +126,20 @@ func createLock(root *os.Root, name string) error {
 
 // Open pins the operator's existing budget and state directory before serving.
 func Open(ctx context.Context, path, guardPath string) (*Policy, error) {
-	return open(ctx, path, guardPath, nil)
+	return open(ctx, path, guardPath, nil, nil)
 }
 
 // OpenDedicated requires distinct identities for the credential broker and all
-// pinned controller journals. The native access inspector is required for
-// cross-account reads under the worker journal lock.
-func OpenDedicated(ctx context.Context, path, guardPath string, inspectWorkerACL func(*os.File) bool) (*Policy, error) {
-	if inspectWorkerACL == nil {
+// pinned controller journals. Native access inspectors govern cross-account
+// journal reads and private closure records.
+func OpenDedicated(ctx context.Context, path, guardPath string, inspectWorkerACL, inspectClosedLaunchACL func(*os.File) bool) (*Policy, error) {
+	if inspectWorkerACL == nil || inspectClosedLaunchACL == nil {
 		return nil, spend.ErrUnavailable
 	}
-	return open(ctx, path, guardPath, inspectWorkerACL)
+	return open(ctx, path, guardPath, inspectWorkerACL, inspectClosedLaunchACL)
 }
 
-func open(ctx context.Context, path, guardPath string, inspectWorkerACL func(*os.File) bool) (*Policy, error) {
+func open(ctx context.Context, path, guardPath string, inspectWorkerACL, inspectClosedLaunchACL func(*os.File) bool) (*Policy, error) {
 	if !independentDirectories(path, guardPath) {
 		return nil, errCheckpoint
 	}
@@ -143,7 +153,7 @@ func open(ctx context.Context, path, guardPath string, inspectWorkerACL func(*os
 		!contracts.IsDigest(cfg.GuardDirectorySHA256) {
 		return nil, spend.ErrUnavailable
 	}
-	anchor, err := openGuard(ctx, guardPath, cfg)
+	anchor, err := openGuard(ctx, guardPath, cfg, inspectClosedLaunchACL)
 	if err != nil {
 		return nil, err
 	}
@@ -158,7 +168,10 @@ func open(ctx context.Context, path, guardPath string, inspectWorkerACL func(*os
 	if err := anchor.verifyApprovals(approvals); err != nil {
 		return nil, err
 	}
-	policy := &Policy{path: path, guardPath: guardPath, state: info, config: cfg, inspectWorkerACL: inspectWorkerACL}
+	policy := &Policy{
+		path: path, guardPath: guardPath, state: info, config: cfg,
+		inspectWorkerACL: inspectWorkerACL, inspectClosedLaunchACL: inspectClosedLaunchACL,
+	}
 	for _, grant := range approvals {
 		if !policy.controllerAllowed(grant.WorkerUID) {
 			return nil, spend.ErrUnavailable
@@ -184,7 +197,7 @@ func (p *Policy) ApprovePlan(ctx context.Context, grants []Grant) error {
 		return err
 	}
 	defer root.Close()
-	anchor, err := openGuard(ctx, p.guardPath, p.config)
+	anchor, err := openGuard(ctx, p.guardPath, p.config, p.inspectClosedLaunchACL)
 	if err != nil {
 		return err
 	}
@@ -231,6 +244,9 @@ func (p *Policy) ApprovePlan(ctx context.Context, grants []Grant) error {
 		}
 		if _, _, err := grant.validate(p.config.Pool.LimitMicroUSD); err != nil || !now.Before(grant.Quote.ExpiresAt) {
 			return ErrDenied
+		}
+		if err := anchor.rejectClosedBeforeApproval(grant.WorkerUID, grant.Launch); err != nil {
+			return err
 		}
 		if len(current) >= maxApprovals {
 			return spend.ErrExhausted
@@ -307,17 +323,22 @@ func loadApprovals(root *os.Root) ([]Grant, error) {
 }
 
 func readJSON(root *os.Root, name string, out any) error {
+	return readCheckedJSON(root, name, out, maxStateBytes, nil)
+}
+
+func readCheckedJSON(root *os.Root, name string, out any, maxBytes int, check func(*os.File, os.FileInfo) bool) error {
 	f, err := root.OpenFile(name, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return spend.ErrUnavailable
 	}
 	defer f.Close()
 	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || !owned(info, 0o400) || info.Size() > maxStateBytes {
+	if err != nil || !info.Mode().IsRegular() || !owned(info, 0o400) || info.Size() > int64(maxBytes) ||
+		check != nil && !check(f, info) {
 		return spend.ErrUnavailable
 	}
-	raw, err := io.ReadAll(io.LimitReader(f, maxStateBytes+1))
-	if err != nil || int64(len(raw)) != info.Size() || jsoninput.DecodeBounded(raw, out, maxStateBytes) != nil {
+	raw, err := io.ReadAll(io.LimitReader(f, int64(maxBytes)+1))
+	if err != nil || int64(len(raw)) != info.Size() || jsoninput.DecodeBounded(raw, out, maxBytes) != nil {
 		return spend.ErrUnavailable
 	}
 	return nil

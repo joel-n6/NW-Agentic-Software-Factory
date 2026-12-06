@@ -133,7 +133,7 @@ func TestUnacknowledgedMirrorWriteLeavesSpendFenced(t *testing.T) {
 	if err := p.ApprovePlan(t.Context(), []Grant{approved}); err != nil {
 		t.Fatal(err)
 	}
-	anchor, err := openGuard(t.Context(), p.guardPath, p.config)
+	anchor, err := openGuard(t.Context(), p.guardPath, p.config, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -196,6 +196,9 @@ func (p *Policy) withApprovedGrant(ctx context.Context, peerUID uint32, credenti
 				if err := anchor.rejectRevoked(candidate.Launch); err != nil {
 					return err
 				}
+				if err := anchor.rejectClosedBeforeApproval(peerUID, candidate.Launch); err != nil {
+					return err
+				}
 				return use(anchor, candidate)
 			}
 		}
@@ -209,7 +212,7 @@ func (p *Policy) withApprovals(ctx context.Context, use func(*guard, []Grant) er
 		return err
 	}
 	defer root.Close()
-	anchor, err := openGuard(ctx, p.guardPath, p.config)
+	anchor, err := openGuard(ctx, p.guardPath, p.config, p.inspectClosedLaunchACL)
 	if err != nil {
 		return err
 	}

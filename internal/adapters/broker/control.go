@@ -36,8 +36,9 @@ func Revoke(ctx context.Context, ref contracts.LaunchRef) error {
 	return requestControl(ctx, brokerRevokePath, ref)
 }
 
-// CloseUndispatched confirms provider closure for a locally fenced launch.
-// The caller must establish durable no-dispatch proof before using this path.
+// CloseUndispatched permanently closes the launch for the controller UID.
+// The broker acknowledges after fencing existing and future approvals for
+// that identity. The caller must first obtain durable local no-dispatch proof.
 func CloseUndispatched(ctx context.Context, ref contracts.LaunchRef) error {
 	return requestControl(ctx, brokerClosePath, ref)
 }

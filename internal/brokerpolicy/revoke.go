@@ -59,9 +59,8 @@ func (p *Policy) RevokeForController(ctx context.Context, peerUID uint32, ref co
 	return p.revokeForController(ctx, peerUID, ref, false)
 }
 
-// CloseUndispatchedForController fences an existing approval owned by the
-// authenticated controller. It also succeeds when that controller has no
-// matching approval at the instant of the check, leaving no revocation record.
+// CloseUndispatchedForController fences this controller's exact launch even
+// when it has no approval. Other controllers' authority is unaffected.
 func (p *Policy) CloseUndispatchedForController(ctx context.Context, peerUID uint32, ref contracts.LaunchRef) error {
 	return p.revokeForController(ctx, peerUID, ref, true)
 }
@@ -87,7 +86,7 @@ func (p *Policy) revoke(ctx context.Context, ref contracts.LaunchRef, peerUID ui
 			}
 		}
 		if allowMissing {
-			return nil
+			return anchor.recordUnfundedClosure(peerUID, ref)
 		}
 		return ErrDenied
 	})

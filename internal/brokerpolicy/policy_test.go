@@ -322,7 +322,7 @@ func TestDedicatedBrokerRejectsControllerWithSameUID(t *testing.T) {
 	p, path := testPolicy(t, 10_000)
 	grant, bearer, body := testGrant(t, 1, "one")
 	inspectACL := func(*os.File) bool { return false }
-	dedicated, err := OpenDedicated(t.Context(), path, p.guardPath, inspectACL)
+	dedicated, err := OpenDedicated(t.Context(), path, p.guardPath, inspectACL, inspectACL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -335,7 +335,7 @@ func TestDedicatedBrokerRejectsControllerWithSameUID(t *testing.T) {
 	if _, err := dedicated.Authorize(t.Context(), uint32(os.Geteuid()), bearer, body); !errors.Is(err, ErrDenied) {
 		t.Fatalf("serving broker accepted a preexisting same-UID grant: %v", err)
 	}
-	if _, err := OpenDedicated(t.Context(), path, p.guardPath, inspectACL); !errors.Is(err, spend.ErrUnavailable) {
+	if _, err := OpenDedicated(t.Context(), path, p.guardPath, inspectACL, inspectACL); !errors.Is(err, spend.ErrUnavailable) {
 		t.Fatalf("dedicated broker reopened a same-UID approval: %v", err)
 	}
 }
@@ -525,7 +525,7 @@ func replaceApprovalSnapshot(t *testing.T, p *Policy, approved []Grant) {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	anchor, err := openGuard(t.Context(), p.guardPath, p.config)
+	anchor, err := openGuard(t.Context(), p.guardPath, p.config, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

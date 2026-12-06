@@ -79,6 +79,9 @@ func run(ctx context.Context, args []string) error {
 		return errors.New("cannot disable core dumps")
 	}
 	state := filepath.Join(base, "state")
+	openPolicy := func() (*brokerpolicy.Policy, error) {
+		return brokerpolicy.OpenDedicated(ctx, state, guardPath, brokervault.CheckWorkerJournalACL, brokervault.CheckPrivateBrokerFileACL)
+	}
 	switch {
 	case args[0] == "init" && len(args) == 2:
 		cap, err := strconv.ParseInt(args[1], 10, 64)
@@ -89,7 +92,7 @@ func run(ctx context.Context, args []string) error {
 	case args[0] == "enroll" && len(args) == 1:
 		return brokervault.Enroll(ctx)
 	case args[0] == "serve" && len(args) == 1:
-		policy, err := brokerpolicy.OpenDedicated(ctx, state, guardPath, brokervault.CheckWorkerJournalACL)
+		policy, err := openPolicy()
 		if err != nil {
 			return err
 		}
@@ -100,7 +103,7 @@ func run(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		policy, err := brokerpolicy.OpenDedicated(ctx, state, guardPath, brokervault.CheckWorkerJournalACL)
+		policy, err := openPolicy()
 		if err != nil {
 			return err
 		}
@@ -122,7 +125,7 @@ func run(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		policy, err := brokerpolicy.OpenDedicated(ctx, state, guardPath, brokervault.CheckWorkerJournalACL)
+		policy, err := openPolicy()
 		if err != nil {
 			return err
 		}
@@ -185,7 +188,7 @@ func installedAccount() error {
 		brokervault.CheckFilesystemACL(guardPath, false) != nil {
 		return errors.New("the independent broker spend checkpoint directory has unsafe ownership or access")
 	}
-	if err := checkPrivateBrokerEntries(guardPath, uid); err != nil {
+	if err := checkPrivateBrokerEntries(guardPath, uid, brokerpolicy.ClosedLaunchDirectory); err != nil {
 		return err
 	}
 	clients, err := user.LookupGroup("nwfactoryclients")

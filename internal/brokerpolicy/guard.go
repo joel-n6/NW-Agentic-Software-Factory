@@ -21,17 +21,21 @@ const (
 var errCheckpoint = errors.New("broker spend checkpoint is missing or differs from local state; reconcile before serving")
 
 type checkpoint struct {
-	SchemaVersion   int          `json:"schema_version"`
-	ConfigSHA256    string       `json:"config_sha256"`
-	ApprovalsSHA256 string       `json:"approvals_sha256"`
-	LedgerSHA256    string       `json:"ledger_sha256"`
-	Revoked         []revocation `json:"revoked"`
+	SchemaVersion          int               `json:"schema_version"`
+	ConfigSHA256           string            `json:"config_sha256"`
+	ApprovalsSHA256        string            `json:"approvals_sha256"`
+	LedgerSHA256           string            `json:"ledger_sha256"`
+	ClosureDirectorySHA256 string            `json:"closure_directory_sha256"`
+	Revoked                []revocation      `json:"revoked"`
+	ClosedLaunchesByUID    map[string]string `json:"closed_launches_sha256_by_uid"`
 }
 
 type guard struct {
-	root  *os.Root
-	lock  *os.File
-	state checkpoint
+	root                   *os.Root
+	closures               *os.Root
+	inspectClosedLaunchACL func(*os.File) bool
+	lock                   *os.File
+	state                  checkpoint
 }
 
 func independentDirectories(state, anchor string) bool {
@@ -42,7 +46,7 @@ func independentDirectories(state, anchor string) bool {
 	return !nested(state, anchor) && !nested(anchor, state)
 }
 
-func openGuard(ctx context.Context, path string, cfg configuration) (*guard, error) {
+func openGuard(ctx context.Context, path string, cfg configuration, inspectClosedLaunchACL func(*os.File) bool) (*guard, error) {
 	root, _, err := openPrivateRoot(path)
 	if err != nil {
 		return nil, errCheckpoint
@@ -57,11 +61,24 @@ func openGuard(ctx context.Context, path string, cfg configuration) (*guard, err
 		root.Close()
 		return nil, err
 	}
-	current := &guard{root: root, lock: lock}
+	current := &guard{root: root, lock: lock, inspectClosedLaunchACL: inspectClosedLaunchACL}
 	pin, err := contracts.Digest(cfg)
 	if err != nil || readJSON(root, guardName, &current.state) != nil || current.state.SchemaVersion != version ||
 		current.state.ConfigSHA256 != pin || !contracts.IsDigest(current.state.ApprovalsSHA256) ||
-		!contracts.IsDigest(current.state.LedgerSHA256) || !validRevocations(current.state.Revoked) {
+		!contracts.IsDigest(current.state.LedgerSHA256) || !validRevocations(current.state.Revoked) ||
+		!validClosedLaunchPins(current.state.ClosedLaunchesByUID) {
+		current.close()
+		return nil, errCheckpoint
+	}
+	closurePath := filepath.Join(path, ClosedLaunchDirectory)
+	closures, _, err := openPrivateRoot(closurePath)
+	if err != nil {
+		current.close()
+		return nil, errCheckpoint
+	}
+	current.closures = closures
+	closureID, err := spend.BrokerLedgerIdentity(closurePath)
+	if err != nil || closureID != current.state.ClosureDirectorySHA256 {
 		current.close()
 		return nil, errCheckpoint
 	}
@@ -75,6 +92,9 @@ func openGuard(ctx context.Context, path string, cfg configuration) (*guard, err
 }
 
 func (g *guard) close() {
+	if g.closures != nil {
+		g.closures.Close()
+	}
 	g.lock.Close()
 	g.root.Close()
 }

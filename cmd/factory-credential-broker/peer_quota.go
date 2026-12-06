@@ -15,6 +15,8 @@ const (
 	maxBrokerConnections = 16
 	maxPeerConnections   = 4
 	maxTrackedPeers      = 64
+	acceptsPerSecond     = 32
+	acceptBurst          = 16
 	// Let a peer's request bucket refill before idle eviction can reset it.
 	peerIdle = 15 * time.Second
 )
@@ -89,11 +91,31 @@ func (q *peerQuotas) allow(uid uint32, now time.Time) bool {
 
 type quotaListener struct {
 	*net.UnixListener
-	quotas *peerQuotas
+	quotas      *peerQuotas
+	ctx         context.Context
+	cancel      context.CancelFunc
+	waitAttempt func(context.Context) error
+}
+
+func newQuotaListener(listener *net.UnixListener, quotas *peerQuotas) *quotaListener {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &quotaListener{UnixListener: listener, quotas: quotas, ctx: ctx, cancel: cancel,
+		waitAttempt: rate.NewLimiter(acceptsPerSecond, acceptBurst).Wait}
+}
+
+func (l *quotaListener) Close() error {
+	// Shutdown can find Accept blocked on either the budget or the socket.
+	l.cancel()
+	return l.UnixListener.Close()
 }
 
 func (l *quotaListener) Accept() (net.Conn, error) {
 	for {
+		// Accept, peer lookup, and rejected connections all cost work. Meter
+		// these attempts independently from admitted peers' HTTP quotas.
+		if err := l.waitAttempt(l.ctx); err != nil {
+			return nil, net.ErrClosed
+		}
 		conn, err := l.AcceptUnix()
 		if err != nil {
 			return nil, err

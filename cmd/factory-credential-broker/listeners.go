@@ -64,7 +64,7 @@ func serve(ctx context.Context, dir string, gateway, control http.Handler) error
 	results := make(chan error, len(endpoints))
 	for i, p := range endpoints {
 		// Guest activity on the data socket cannot use the control socket's
-		// connection slots or request-rate allowances.
+		// accept budget, connection slots, or request-rate allowances.
 		quotas := newPeerQuotas()
 		server := &http.Server{Handler: quotas.limitRequests(p.handler), ConnContext: brokerConnContext,
 			ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 12 * time.Second,
@@ -72,7 +72,7 @@ func serve(ctx context.Context, dir string, gateway, control http.Handler) error
 		server.SetKeepAlivesEnabled(false)
 		servers = append(servers, server)
 		go func(listener *net.UnixListener) {
-			results <- server.Serve(&quotaListener{UnixListener: listener, quotas: quotas})
+			results <- server.Serve(newQuotaListener(listener, quotas))
 		}(listeners[i])
 	}
 	left := len(servers)

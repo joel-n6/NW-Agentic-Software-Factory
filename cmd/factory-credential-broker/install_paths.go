@@ -31,7 +31,7 @@ func checkProtectedBrokerPaths(installRoot string, uid int) error {
 			return err
 		}
 	}
-	return checkPrivateBrokerEntries(filepath.Join(installRoot, "state"), uid)
+	return checkPrivateBrokerEntries(filepath.Join(installRoot, "state"), uid, "")
 }
 
 func protectedInstallDirectory(path string) error {
@@ -48,7 +48,7 @@ func protectedInstallDirectory(path string) error {
 	return nil
 }
 
-func checkPrivateBrokerEntries(path string, uid int) error {
+func checkPrivateBrokerEntries(path string, uid int, privateSubdirectory string) error {
 	directory, err := os.Open(path)
 	if err != nil {
 		return errors.New("broker private state is unavailable")
@@ -64,8 +64,16 @@ func checkPrivateBrokerEntries(path string, uid int) error {
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
-		if err != nil || !secureRegular(info, uid) || info.Mode().Perm()&0077 != 0 ||
-			brokervault.CheckFilesystemACL(filepath.Join(path, entry.Name()), false) != nil {
+		if err != nil || brokervault.CheckFilesystemACL(filepath.Join(path, entry.Name()), false) != nil {
+			return errors.New("broker private state contains an unsafe entry")
+		}
+		if entry.Name() == privateSubdirectory {
+			if info.Mode() != os.ModeDir|0700 || !owned(info, uid) {
+				return errors.New("broker closure directory has unsafe ownership or access")
+			}
+			continue
+		}
+		if !secureRegular(info, uid) || info.Mode().Perm()&0077 != 0 {
 			return errors.New("broker private state contains an unsafe entry")
 		}
 	}

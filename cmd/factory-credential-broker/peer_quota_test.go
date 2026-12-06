@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -104,6 +106,166 @@ func TestBrokerQuotaBoundsPeerTableAndNeverEvictsAnActivePeer(t *testing.T) {
 	}
 }
 
+func TestBrokerRejectsConnectionsWithinAttemptBudget(t *testing.T) {
+	for _, scope := range []string{"peer limit", "socket limit"} {
+		t.Run(scope, func(t *testing.T) {
+			quotas := newPeerQuotas()
+			uid := uint32(os.Geteuid())
+			first := uid
+			count := maxPeerConnections
+			if scope == "socket limit" {
+				first++
+				count = maxBrokerConnections
+			}
+			for i := range count {
+				if !quotas.admit(first+uint32(i/maxPeerConnections), time.Now()) {
+					t.Fatal("cannot populate fixture connection limits")
+				}
+			}
+			listener := testQuotaListener(t, socketName, quotas)
+			waiting := make(chan struct{}, 1)
+			permits := make(chan struct{})
+			listener.waitAttempt = func(ctx context.Context) error {
+				select {
+				case waiting <- struct{}{}:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+				select {
+				case <-permits:
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+			done := acceptTestPeer(listener)
+			wait := func() {
+				select {
+				case <-waiting:
+				case <-time.After(2 * time.Second):
+					t.Fatal("accept did not request another permit")
+				}
+			}
+			wait()
+			for range 3 {
+				conn := dialTestPeer(t, listener)
+				select {
+				case permits <- struct{}{}:
+				case <-time.After(2 * time.Second):
+					t.Fatal("accept did not take the permit")
+				}
+				var b [1]byte
+				if _, err := conn.Read(b[:]); !errors.Is(err, io.EOF) {
+					t.Fatalf("over-limit connection was not promptly closed: %v", err)
+				}
+				wait()
+			}
+
+			// A connection whose peer now has room still needs a permit before
+			// it is accepted. The independent control socket can make progress.
+			quotas.release(first)
+			dialTestPeer(t, listener)
+			control := testQuotaListener(t, controlName, newPeerQuotas())
+			controlDone := acceptTestPeer(control)
+			dialTestPeer(t, control)
+			if err := waitForTestAccept(t, controlDone); err != nil {
+				t.Fatalf("control socket shared the gateway attempt budget: %v", err)
+			}
+			select {
+			case err := <-done:
+				t.Fatalf("accept bypassed an exhausted attempt budget: %v", err)
+			default:
+			}
+			select {
+			case permits <- struct{}{}:
+			case <-time.After(2 * time.Second):
+				t.Fatal("accept did not take the refill permit")
+			}
+			if err := waitForTestAccept(t, done); err != nil {
+				t.Fatalf("accept did not resume on refill: %v", err)
+			}
+		})
+	}
+}
+
+func TestBrokerListenerCloseInterruptsAdmission(t *testing.T) {
+	for _, spent := range []bool{false, true} {
+		t.Run(strconv.FormatBool(spent), func(t *testing.T) {
+			listener := testQuotaListener(t, socketName, newPeerQuotas())
+			meter := rate.NewLimiter(rate.Every(time.Hour), 1)
+			if spent && !meter.Allow() {
+				t.Fatal("fixture could not use the initial permit")
+			}
+			waiting := make(chan struct{})
+			listener.waitAttempt = func(ctx context.Context) error {
+				close(waiting)
+				return meter.Wait(ctx)
+			}
+			server := &http.Server{Handler: http.NotFoundHandler()}
+			done := make(chan error, 1)
+			go func() { done <- server.Serve(listener) }()
+			select {
+			case <-waiting:
+			case <-time.After(2 * time.Second):
+				t.Fatal("server never entered listener admission")
+			}
+			if err := server.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := waitForTestAccept(t, done); !errors.Is(err, http.ErrServerClosed) {
+				t.Fatalf("server exited incorrectly on shutdown: %v", err)
+			}
+		})
+	}
+}
+
+func testQuotaListener(t *testing.T, name string, quotas *peerQuotas) *quotaListener {
+	t.Helper()
+	raw, err := net.ListenUnix("unix", &net.UnixAddr{Net: "unix", Name: filepath.Join(unixRuntime(t), name)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener := newQuotaListener(raw, quotas)
+	t.Cleanup(func() { _ = listener.Close() })
+	return listener
+}
+
+func dialTestPeer(t *testing.T, listener *quotaListener) net.Conn {
+	t.Helper()
+	conn, err := net.DialTimeout("unix", listener.Addr().String(), 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	if err := conn.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	return conn
+}
+
+func acceptTestPeer(listener *quotaListener) <-chan error {
+	done := make(chan error, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err == nil {
+			err = conn.Close()
+		}
+		done <- err
+	}()
+	return done
+}
+
+func waitForTestAccept(t *testing.T, done <-chan error) error {
+	t.Helper()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(2 * time.Second):
+		t.Fatal("broker accept did not finish within the test deadline")
+		return nil
+	}
+}
+
 func TestBrokerRequiresKernelUIDAndIgnoresClaimedUID(t *testing.T) {
 	quotas := newPeerQuotas()
 	quotas.global = rate.NewLimiter(0, 8)
@@ -138,7 +300,7 @@ func TestBrokerRequiresKernelUIDAndIgnoresClaimedUID(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_ = server.Serve(&quotaListener{UnixListener: raw, quotas: quotas})
+		_ = server.Serve(newQuotaListener(raw, quotas))
 	}()
 	t.Cleanup(func() {
 		_ = server.Close()

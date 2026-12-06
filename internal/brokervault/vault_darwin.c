@@ -32,6 +32,16 @@ done:
     return safe;
 }
 
+bool broker_private_file_acl_safe(int fd) {
+    struct stat info;
+    if (fstat(fd, &info) || !S_ISREG(info.st_mode)) return false;
+    acl_t acl = acl_get_fd_np(fd, ACL_TYPE_EXTENDED);
+    // ENOENT denotes an absent extended ACL on an open macOS inode.
+    if (!acl) return errno == ENOENT;
+    acl_free(acl);
+    return false;
+}
+
 // The installed broker has one hardened executable. Keychain binds the ACL
 // to its designated requirement, including the code hash for a local build.
 static int trusted_broker(SecTrustedApplicationRef *trusted) {
