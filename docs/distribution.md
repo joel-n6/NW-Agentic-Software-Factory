@@ -82,6 +82,11 @@ all live under the evaluation directory. The automated archive smoke test cleans
 up its temporary installation. For a retained fixture, use a private directory
 and one installed poller per enrollment. [Manual installation](fixture.md#evaluate-installed-repository-ownership)
 
+When first starting this evaluation, retain a verified copy of the Temporal
+executable in durable private storage. Record its resolved path, SHA-256 and
+CLI/server version output at launch, and start the fixture with that exact
+copy. A package-manager link can change while the old server is still running.
+
 If your setup differs, use the recovery procedure for your installation before
 moving anything. This includes flat installs, external files or Git object
 stores, shared databases, workers, candidate deliveries, pending decisions
@@ -113,10 +118,12 @@ Git identities. [Installation recovery](fixture.md#evaluate-installed-repository
    (`objects/info/alternates`) or another external dependency, use the
    complete recovery procedure above. A copied checkout cannot restore the
    original directory's inode.
-3. Record the original Temporal startup command and set `temporal_bin` to
-   the absolute executable path it used. Save that path, its SHA-256, its CLI and embedded server versions from
-   `"$temporal_bin" --version`, and the database filename (`--db-filename`),
-   address and namespace. Resolve the database filename from the running
+3. Get the original startup command and Temporal binary identity from the
+   launch record. For an existing server without a launch record, confirm
+   the actual binary loaded by that process before checkpointing its digest
+   and `--version` output. Keep the evaluation in place if that identity is
+   uncertain. Record the database filename (`--db-filename`), address and
+   namespace. Resolve the database filename from the running
    server's working directory and record its physical absolute path. Keep
    these values with the independent checkpoints. Also retain a runnable copy
    of that host executable or its verified original package in durable private
@@ -197,11 +204,16 @@ using the saved revision, run and attempt. Skip only `gh run download`
 when using files already staged there. Require the run check, checksum,
 both signatures from that workflow attempt and its SBOM comparison to pass.
 
-Continue with [Verify and install](#verify-and-install). For fresh fixtures,
-start a separate Temporal server with a new SQLite store on a free port. Wait
-for it to be ready and set the new namespace retention to 72 hours. Enroll
-both new checkouts through the new installation's CLI and start one installed
-poller per enrollment. [Fixture setup](fixture.md#start-the-fixture) · [Installed enrollments](fixture.md#evaluate-installed-repository-ownership)
+Continue with [Verify and install](#verify-and-install). For a fresh evaluation,
+select a free `port` and generate the two repositories with
+`"$lab/installation/bin/factory" fixture --dir "$lab/fixture" --port "$port" --object-format sha256 --project-mode separate`.
+Start a dedicated Temporal server on that port with its new SQLite store
+under `"$lab/temporal"`. Wait for it to be ready and set the new namespace
+retention to 72 hours. Use `"$lab/installation/bin/factory"` for both
+enrollments and `"$lab/installation/bin/factoryd"` for their two pollers.
+The fixture guide gives the server and namespace commands, and the ownership
+guide gives the per-enrollment arguments. Use the new archive installation
+and the directories above throughout. [Fixture setup](fixture.md#start-the-fixture) · [Installed enrollments](fixture.md#evaluate-installed-repository-ownership)
 
 To recover the original runs, use the printed paths on the original Mac.
 If you tested a fresh install at the old location, stop it and move that whole
