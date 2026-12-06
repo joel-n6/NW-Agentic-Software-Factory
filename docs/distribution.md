@@ -195,6 +195,9 @@ definitions you added for this installation. [Evidence retention](postgres-recov
 **Reinstall or recover**
 
 To start fresh, set `lab` to a new, empty private directory's absolute path.
+Canonicalize it with `lab=$(CDPATH= cd -P -- "$lab" && /bin/pwd -P)` before
+staging the archive or installing. This preserves the physical root expected
+by the installer even when a macOS parent such as `/var` is an alias.
 Create `"$lab/distribution"` and copy the separately saved archive and its
 checksum into it with their original filenames. From `"$lab/distribution"`,
 verify the retained bytes against the independently saved digest.
@@ -249,8 +252,12 @@ or the binary recovered from its verified package. Compare its SHA-256 and
 `"$temporal_bin" --version` with the independent checkpoint. On a match,
 use that same binary with the original address and namespace. Pass the saved
 physical absolute SQLite path as `--db-filename`, even if the original command
-used a relative path. Verify the file exists before starting the service. If using the [fixture launcher](../scripts/start-temporal.sh),
-first verify its `temporal` on PATH resolves to the checked binary. Use
+used a relative path. Verify the file exists before starting the service.
+Use the [fixture launcher](../scripts/start-temporal.sh) only when its
+`temporal` on PATH resolves to the checked binary and its physical
+`$state_dir/temporal.sqlite` is the recorded database. For a custom filename,
+use the original invocation with the verified binary and recorded absolute
+database path. Use
 `"$install_root/bin/factory" restore-check` for each of the two
 successful deterministic runs with its original `--enrollment`, `--receipt`,
 `--manifest` and `--checkpoint`. These runs omit `--candidate-root`. The check
