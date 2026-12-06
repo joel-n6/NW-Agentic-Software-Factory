@@ -60,6 +60,19 @@ if result["native_provider_artifact"] != hashlib.sha256(b"return value\n").hexdi
 `
 
 func TestNativeWorkerKeepsWaitingForVerifiedCompletion(t *testing.T) {
+	const longWait = 6500 * time.Millisecond
+	t.Run("slow reservation", func(t *testing.T) {
+		t.Parallel()
+		checkNativeWorkerWait(t, longWait, 0)
+	})
+	t.Run("slow provider", func(t *testing.T) {
+		t.Parallel()
+		checkNativeWorkerWait(t, 0, longWait)
+	})
+}
+
+func checkNativeWorkerWait(t *testing.T, reservationWait, providerWait time.Duration) {
+	t.Helper()
 	// The Unix socket must fit macOS's path limit, even under a long test name.
 	dir, err := os.MkdirTemp("/tmp", "factory-broker-wire-")
 	if err != nil {
@@ -71,12 +84,11 @@ func TestNativeWorkerKeepsWaitingForVerifiedCompletion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var reserved, dialed atomic.Int32
+	var admissions, reserved, keyReads, dialed atomic.Int32
 	peer := netip.MustParseAddr("8.8.8.8")
 	provider, roots := localProviderTLS(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		dialed.Add(1)
-		// Finish well after the production worker's waiting window.
-		timer := time.NewTimer(6500 * time.Millisecond)
+		timer := time.NewTimer(providerWait)
 		defer timer.Stop()
 		select {
 		case <-r.Context().Done():
@@ -96,16 +108,30 @@ func TestNativeWorkerKeepsWaitingForVerifiedCompletion(t *testing.T) {
 	}
 	h := &handler{
 		peerUID: fixturePeerUID,
-		reserve: func(_ context.Context, _ uint32, bearer string, envelope []byte) (brokerpolicy.Permit, error) {
+		reserve: func(ctx context.Context, _ uint32, bearer string, envelope []byte) (brokerpolicy.Permit, error) {
 			if bearer != dummyBearer || string(envelope) != `{"offline":"heartbeat"}` {
 				return brokerpolicy.Permit{}, brokerpolicy.ErrDenied
 			}
-			reserved.Add(1)
+			admissions.Add(1)
+			timer := time.NewTimer(reservationWait)
+			defer timer.Stop()
+			select {
+			case <-ctx.Done():
+				return brokerpolicy.Permit{}, ctx.Err()
+			case <-timer.C:
+				reserved.Add(1)
+			}
 			permit := permitForTest()
 			permit.ExpiresAt = time.Now().Add(12 * time.Second)
 			return permit, nil
 		},
-		readKey: func() ([]byte, error) { return []byte(dummyKey), nil },
+		readKey: func() ([]byte, error) {
+			keyReads.Add(1)
+			if reserved.Load() != 1 {
+				t.Error("broker read the key before authorization completed")
+			}
+			return []byte(dummyKey), nil
+		},
 		upstream: func(netip.Addr) http.RoundTripper {
 			return transport
 		},
@@ -122,8 +148,8 @@ func TestNativeWorkerKeepsWaitingForVerifiedCompletion(t *testing.T) {
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("native worker waiting for broker: %v: %s", err, output)
 	}
-	if reservations, upstreamCalls := reserved.Load(), dialed.Load(); reservations != 1 || upstreamCalls != 1 {
-		t.Fatal("heartbeat created a second reservation or provider dispatch")
+	if admissions.Load() != 1 || reserved.Load() != 1 || keyReads.Load() != 1 || dialed.Load() != 1 {
+		t.Fatal("heartbeat changed the exact number of authorization, key or provider operations")
 	}
 	statusData, err := os.ReadFile(filepath.Join(dir, "provider.json"))
 	if err != nil || !json.Valid(statusData) || strings.Contains(string(statusData), dummyKey) {

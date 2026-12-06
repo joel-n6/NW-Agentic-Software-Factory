@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"crypto/tls"
+	"encoding/json/jsontext"
 	"errors"
 	"io"
 	"mime"
@@ -77,72 +78,78 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxEnvelope+1))
-	if err != nil || int64(len(body)) != r.ContentLength {
+	envelope := jsontext.Value(body)
+	if err != nil || int64(len(body)) != r.ContentLength || envelope.Kind() != '{' || !envelope.IsValid() {
 		http.Error(w, "invalid broker request", http.StatusBadRequest)
 		return
 	}
 
-	permit, err := h.reserve(r.Context(), uid, authorization[0][len("Bearer "):], body)
-	if err != nil {
-		http.Error(w, "provider dispatch was not authorized", http.StatusForbidden)
-		return
-	}
-	request, stream, err := h.awaitExchange(w, r, permit)
+	result := h.awaitDispatch(w, r, uid, authorization[0][len("Bearer "):], body)
 	if r.Context().Err() != nil {
 		return
 	}
-	if err != nil {
-		switch err {
+	if result.err != nil {
+		switch result.err {
+		case errNoApproval:
+			http.Error(w, "provider dispatch was not authorized", http.StatusForbidden)
 		case errKeychain:
 			http.Error(w, "check enrollment and the approved provider connection; reservation retained", http.StatusServiceUnavailable)
 		case errRejectedKey:
 			http.Error(w, "provider rejected the enrolled credential; reservation retained", http.StatusBadGateway)
 		default:
-			http.Error(w, "provider result unavailable; reservation retained", http.StatusBadGateway)
+			http.Error(w, "provider result unavailable; any reservation retained", http.StatusBadGateway)
 		}
 		return
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Content-Length", strconv.Itoa(len(stream)))
+	w.Header().Set("Content-Length", strconv.Itoa(len(result.stream)))
 	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Client-Request-Id", permit.DispatchID)
-	w.Header().Set("X-Request-Id", request)
-	_, _ = w.Write(stream)
+	w.Header().Set("X-Client-Request-Id", result.dispatchID)
+	w.Header().Set("X-Request-Id", result.requestID)
+	_, _ = w.Write(result.stream)
 }
 
-func (h *handler) awaitExchange(w http.ResponseWriter, r *http.Request, permit brokerpolicy.Permit) (string, []byte, error) {
-	deadline := time.Now().Add(exchangeLimit)
-	if permit.ExpiresAt.Before(deadline) {
-		deadline = permit.ExpiresAt
-	}
-	ctx, cancel := context.WithDeadline(r.Context(), deadline)
-	defer cancel()
-	if r.ProtoMajor != 1 || !r.ProtoAtLeast(1, 1) {
-		return h.exchange(ctx, permit)
-	}
+type dispatchResult struct {
+	dispatchID string
+	requestID  string
+	stream     []byte
+	err        error
+}
 
-	type result struct {
-		requestID string
-		stream    []byte
-		err       error
-	}
-	completed := make(chan result, 1)
-	go func() {
+func (h *handler) awaitDispatch(w http.ResponseWriter, r *http.Request, uid uint32, bearer string, body []byte) dispatchResult {
+	ctx, cancel := context.WithTimeout(r.Context(), exchangeLimit)
+	defer cancel()
+	run := func() dispatchResult {
+		if ctx.Err() != nil {
+			return dispatchResult{err: errProvider}
+		}
+		permit, err := h.reserve(ctx, uid, bearer, body)
+		if err != nil {
+			return dispatchResult{err: errNoApproval}
+		}
+		if ctx.Err() != nil {
+			return dispatchResult{err: errProvider}
+		}
 		requestID, stream, err := h.exchange(ctx, permit)
-		completed <- result{requestID: requestID, stream: stream, err: err}
-	}()
+		return dispatchResult{dispatchID: permit.DispatchID, requestID: requestID, stream: stream, err: err}
+	}
+	if r.ProtoMajor != 1 || !r.ProtoAtLeast(1, 1) {
+		return run()
+	}
 
 	heartbeat := time.NewTicker(workerHeartbeat)
 	defer heartbeat.Stop()
+	completed := make(chan dispatchResult, 1)
+	go func() { completed <- run() }()
 	for {
 		select {
 		case <-ctx.Done():
-			return "", nil, errProvider
+			return dispatchResult{err: errProvider}
 		case answer := <-completed:
 			if ctx.Err() != nil {
-				return "", nil, errProvider
+				return dispatchResult{err: errProvider}
 			}
-			return answer.requestID, answer.stream, answer.err
+			return answer
 		case <-heartbeat.C:
 			if ctx.Err() == nil {
 				// Python http.client skips 100 responses while waiting for
@@ -154,6 +161,7 @@ func (h *handler) awaitExchange(w http.ResponseWriter, r *http.Request, permit b
 }
 
 var (
+	errNoApproval  = errors.New("provider dispatch not authorized")
 	errProvider    = errors.New("provider exchange unavailable")
 	errKeychain    = errors.New("provider credential unavailable")
 	errRejectedKey = errors.New("provider rejected credential")

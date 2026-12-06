@@ -136,7 +136,7 @@ Run the following as the broker operator with the **independently reviewed** dig
 
 Start the prepared workers through their usual isolated launch path. Each authorized bearer can send one matching projection. The broker holds the entire worst-case amount durably before accessing the key. It sends the reconstructed, reviewed body in one TLS request to the pinned IP, with hostname verification for `api.openai.com`. It returns validated response fields to the worker. A replay, conflicting project/launch credential, unsupported task, exhausted budget or expired grant cannot authorize another paid dispatch. A key mismatch or locked Keychain stops before network dispatch. A provider-side revocation may first be observed as an upstream rejection. The reservation stays held on every uncertain outcome. After the worker stops, release the corresponding guest credential with `"${relay[@]}" retire "${request_args[@]}"`.
 
-The broker sends empty interim HTTP responses while it validates a slow provider response. The worker receives the final output only after validation. The earlier of the grant expiry and a three-minute exchange limit ends the request. A timeout retains the reservation.
+After reading the verified controller's complete request, the broker sends empty interim HTTP responses while it checks authorization and waits for the provider. The worker receives the final output after validation. The request has a three-minute limit starting before authorization. An earlier grant expiry ends the exchange. A timeout retains any committed reservation.
 
 ## Cancel a funded launch
 

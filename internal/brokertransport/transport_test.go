@@ -129,7 +129,7 @@ func TestOnlyApprovedOperationUsesCredentialAndReturnsSafeStream(t *testing.T) {
 }
 
 func TestRefusedRequestsDoNotReadKey(t *testing.T) {
-	for _, name := range []string{"path", "query", "method", "encoding", "duplicate bearer", "missing length", "missing identity", "zero UID", "policy"} {
+	for _, name := range []string{"path", "query", "method", "encoding", "duplicate bearer", "missing length", "missing identity", "zero UID", "malformed body", "policy"} {
 		t.Run(name, func(t *testing.T) {
 			h := &handler{
 				peerUID: fixturePeerUID,
@@ -158,6 +158,9 @@ func TestRefusedRequestsDoNotReadKey(t *testing.T) {
 				input.Header.Add("Authorization", "Bearer "+dummyBearer)
 			case "missing length":
 				input.ContentLength = -1
+			case "malformed body":
+				input.Body = io.NopCloser(strings.NewReader("{"))
+				input.ContentLength = 1
 			case "missing identity":
 				h.peerUID = func(context.Context) (uint32, bool) { return 0, false }
 				input.Header.Set("X-Forwarded-UID", "501")
@@ -170,6 +173,32 @@ func TestRefusedRequestsDoNotReadKey(t *testing.T) {
 				t.Fatal("expected request rejection")
 			}
 		})
+	}
+}
+
+func TestCanceledReservationDoesNotOpenVault(t *testing.T) {
+	ctx, disconnect := context.WithCancel(context.Background())
+	defer disconnect()
+	calls := 0
+	h := &handler{
+		peerUID: fixturePeerUID,
+		reserve: func(context.Context, uint32, string, []byte) (brokerpolicy.Permit, error) {
+			calls++
+			disconnect()
+			return permitForTest(), nil
+		},
+		readKey: func() ([]byte, error) {
+			t.Fatal("a late reservation opened the vault after disconnect")
+			return nil, nil
+		},
+	}
+	input := requestForTest().WithContext(ctx)
+	// Exercise the same admission/dispatch function synchronously.
+	input.Proto, input.ProtoMinor = "HTTP/1.0", 0
+	out := httptest.NewRecorder()
+	h.ServeHTTP(out, input)
+	if calls != 1 || out.Body.Len() != 0 {
+		t.Fatal("disconnected request was repeated or received a final response")
 	}
 }
 
