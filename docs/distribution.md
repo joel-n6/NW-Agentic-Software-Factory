@@ -201,14 +201,19 @@ if not any(parent.samefile(root) for parent in database.parents):
   python3 -I -S -c '
 import os, sys
 source, destination, record = sys.argv[1:]
+def sync_parent(path):
+    directory = os.open(os.path.dirname(path), os.O_RDONLY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
 with open(record, "rb") as stream:
     os.fsync(stream.fileno())
-directory = os.open(os.path.dirname(record), os.O_RDONLY)
-try:
-    os.fsync(directory)
-finally:
-    os.close(directory)
+sync_parent(record)
 os.rename(source, destination)
+sync_parent(destination)
+sync_parent(source)
 ' "$evaluation" "$saved/evaluation" "$mapping"
   test ! -e "$evaluation"
   test ! -x "$install_root/bin/factory"
@@ -241,6 +246,9 @@ For a signed build, also stage its matching SBOM and follow the [hosted verifica
 using the saved revision, run and attempt. Skip only `gh run download`
 when using files already staged there. Require the run check, checksum,
 both signatures from that workflow attempt and its SBOM comparison to pass.
+Verification still requires access to GitHub, its original workflow run and
+the hosted attestations. If any of those checks are unavailable, keep the
+archive staged until it can be verified.
 
 Continue with [Verify and install](#verify-and-install). For a fresh evaluation,
 select a free `port` and the SHA-256-capable Apple Git toolchain that the
@@ -297,9 +305,23 @@ saved="/absolute/path/to/the/printed/recovery/directory"
   test "$physical_parent" = "$parent"
   test ! -e "$evaluation"
   test ! -L "$evaluation"
-  python3 -I -S -c 'import os, sys; os.rename(*sys.argv[1:])' "$saved/evaluation" "$evaluation"
+  python3 -I -S -c '
+import os, sys
+source, destination = sys.argv[1:]
+os.rename(source, destination)
+for path in (destination, source):
+    directory = os.open(os.path.dirname(path), os.O_RDONLY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+' "$saved/evaluation" "$evaluation"
 )
 ```
+
+If either rename reports an error, check both recorded paths before retrying.
+A move may have taken effect before a directory flush failed. Keep the
+pollers stopped while reconciling the saved and original locations.
 
 Set `install_root` to the restored install root. With pollers stopped,
 compare the restored release status with the saved
