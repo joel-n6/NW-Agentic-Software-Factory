@@ -114,6 +114,9 @@ Git identities. [Installation recovery](fixture.md#evaluate-installed-repository
    `DEVELOPER_DIR="$DEVELOPER_DIR"` immediately after `-i`, with the
    original toolchain path. This keeps the Apple Git selection while clearing
    repository overrides such as `GIT_DIR`.
+   Record the enrollment's `DEVELOPER_DIR` value or its unset state, the
+   selected developer tools path and `/usr/bin/git --version` with the
+   independent checkpoints.
    For each result, resolve its physical path and measure its device and inode
    with `stat -f '%d:%i' "$common_dir"`. Check all three against the ownership
    registry and save the two measured identities with the independent checkpoints
@@ -252,19 +255,20 @@ saved="/absolute/path/to/the/printed/recovery/directory"
 
 Set `install_root` to the restored install root. With pollers stopped,
 compare the restored release status with the saved
-installation ID, generation and hashes. Check both Git common directories
+installation ID, generation and hashes. Export the recorded `DEVELOPER_DIR`
+or unset it as originally configured. Verify the selected Apple tools and
+Git version before checking identities, running `restore-check` or starting
+pollers. Check both Git common directories
 against their original physical paths, devices and inodes. Before reopening
 SQLite, set `temporal_bin` to the recorded executable, the retained copy,
 or the binary recovered from its verified package. Compare its SHA-256 and
 `"$temporal_bin" --version` with the independent checkpoint. On a match,
-use that same binary with the original address and namespace. Pass the saved
-physical absolute SQLite path as `--db-filename`, even if the original command
-used a relative path. Verify the file exists before starting the service.
-Use the [fixture launcher](../scripts/start-temporal.sh) only when its
-`temporal` on PATH resolves to the checked binary and its physical
-`$state_dir/temporal.sqlite` is the recorded database. For a custom filename,
-use the original invocation with the verified binary and recorded absolute
-database path. Use
+run that verified binary with the original server arguments, including
+the same bind address, ports and namespace configuration. Pass the saved
+physical absolute SQLite path as `--db-filename`, even if the original
+command used a relative path. Verify the file exists and the original ports
+are available before starting the service. Wait for the original namespace to
+be available at the enrolled address. Use
 `"$install_root/bin/factory" restore-check` for each of the two
 successful deterministic runs with its original `--enrollment`, `--receipt`,
 `--manifest` and `--checkpoint`. These runs omit `--candidate-root`. The check
