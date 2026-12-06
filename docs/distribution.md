@@ -146,7 +146,11 @@ Git identities. [Installation recovery](fixture.md#evaluate-installed-repository
    Confirm no process still uses the SQLite database or writes inside the tree.
    Keep other writers out of its parent directories during both moves.
 
-Set `evaluation` to the original absolute path ending in its directory name.
+Set `evaluation` to the directory created solely for this evaluation, using
+its original absolute path ending in its directory name. Inspect its contents,
+including hidden entries, before proceeding. If the directory also contains
+another installation, project or unrelated data, leave it in place. Confirm
+the selected directory boundary independently of the containment checks below.
 Set `install_root` to the actual installed child (`installed` or `installation`).
 Set `sqlite_db` to the database filename you recorded.
 Choose an existing owner-only directory (mode 0700) for `recovery_parent`,
@@ -187,16 +191,20 @@ if not any(parent.samefile(root) for parent in database.parents):
   case "$recovery_parent" in "$evaluation"|"$evaluation"/*) exit 1 ;; esac
   test "$(stat -f '%u:%Lp' "$recovery_parent")" = "$(id -u):700"
   saved=$(mktemp -d "$recovery_parent/.factory-uninstall.XXXXXXXX")
+  mapping=$(mktemp "$recovery_parent/uninstall-paths.XXXXXXXX")
+  printf 'Original directory: %s\nRecovery directory: %s\n' "$evaluation" "$saved" > "$mapping"
+  printf 'Path checkpoint: %s\n' "$mapping" >&2
   python3 -I -S -c 'import os, sys; os.rename(*sys.argv[1:])' "$evaluation" "$saved/evaluation"
-  printf 'Original directory: %s\n' "$evaluation"
-  printf 'Recovery directory: %s\n' "$saved"
   test ! -e "$evaluation"
   test ! -x "$install_root/bin/factory"
   test ! -x "$install_root/bin/factoryd"
+  cat "$mapping"
 )
 ```
 
-Save both printed paths in your independent checkpoint. The launchers are
+The private `uninstall-paths.*` checkpoint records both paths before the
+rename. If interrupted, inspect those paths to see which tree is present
+before retrying. Keep this record with the independent checkpoints. The launchers are
 gone from the original install root. The saved tree contains the binaries,
 local history, fixture repositories and any reviews inside it. A separate
 `reviews/` archive stays in its original location. Back it up separately
@@ -220,8 +228,10 @@ when using files already staged there. Require the run check, checksum,
 both signatures from that workflow attempt and its SBOM comparison to pass.
 
 Continue with [Verify and install](#verify-and-install). For a fresh evaluation,
-select a free `port` and generate the two repositories with
-`"$lab/installation/bin/factory" fixture --dir "$lab/fixture" --port "$port" --object-format sha256 --project-mode separate`.
+select a free `port` and the SHA-256-capable Apple Git toolchain that the
+installed CLI will use. Restore the recorded `DEVELOPER_DIR` selection in
+this shell. To generate the fixture using enrollment's `/usr/bin/git`, run
+`PATH=/usr/bin:/bin:/usr/sbin:/sbin "$lab/installation/bin/factory" fixture --dir "$lab/fixture" --port "$port" --object-format sha256 --project-mode separate`.
 For this fresh fixture, set `temporal_bin` to the absolute path to the verified
 Temporal copy, and choose a free `http_port` distinct from the gRPC `port`.
 Record the launch details as above. Start the new SQLite server in the same shell.
