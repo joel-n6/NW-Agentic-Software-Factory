@@ -225,7 +225,7 @@ func (p *Policy) ApprovePlan(ctx context.Context, grants []Grant) error {
 	now := time.Now().UTC()
 	original := len(current)
 	for _, grant := range grants {
-		if !p.controllerAllowed(grant.WorkerUID) {
+		if !p.controllerAllowed(grant.WorkerUID) || grant.WorkerLivenessAuthority != WorkerAuthorityControllerJournal {
 			return ErrDenied
 		}
 		if err := anchor.rejectRevoked(grant.Launch); err != nil {

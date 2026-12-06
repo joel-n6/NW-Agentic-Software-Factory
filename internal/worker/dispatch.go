@@ -2,13 +2,11 @@ package worker
 
 import (
 	"context"
-	"errors"
 	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
-	"golang.org/x/sys/unix"
 )
 
 // DispatchBinding is supplied by the trusted local operator to the model
@@ -72,7 +70,7 @@ func (b DispatchBinding) withDispatch(ctx context.Context, ref contracts.LaunchR
 		return contracts.WithCause(contracts.CodeConflict, "model dispatch journal differs from the approved journal", err)
 	}
 	crossAccount := broker && ownerUID != uint32(os.Geteuid())
-	if crossAccount && (inspectACL == nil || !brokerReadOnly(root, inspectACL, ".")) {
+	if crossAccount && inspectACL == nil {
 		return contracts.Reject(contracts.CodeConflict, "broker requires read-only access to the controller journal")
 	}
 	access := journalWrite
@@ -84,10 +82,19 @@ func (b DispatchBinding) withDispatch(ctx context.Context, ref contracts.LaunchR
 		return err
 	}
 	defer j.close()
-	if crossAccount && !brokerStepReadOnly(j, inspectACL) {
-		return contracts.Reject(contracts.CodeConflict, "broker requires a private worker step with a read-only broker ACL")
+	read := j.read
+	var pinned *brokerJournal
+	if crossAccount {
+		pinned, err = pinBrokerJournal(root, j, ref, info, inspectACL)
+		if err != nil {
+			return err
+		}
+		defer pinned.close()
+		read = func(ref contracts.LaunchRef) (contracts.LaunchInvocation, contracts.LaunchReceipt, error) {
+			return readJournalRecords(ref, pinned.read)
+		}
 	}
-	in, receipt, err := j.read(ref)
+	in, receipt, err := read(ref)
 	if err != nil {
 		return err
 	}
@@ -116,6 +123,11 @@ func (b DispatchBinding) withDispatch(ctx context.Context, ref contracts.LaunchR
 			return contracts.Reject(contracts.CodeConflict, "model dispatch public task differs from authorized worker intent")
 		}
 	}
+	if pinned != nil {
+		if err := pinned.verify(inspectACL); err != nil {
+			return err
+		}
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -128,40 +140,4 @@ func recentBrokerHeartbeat(receipt contracts.LaunchReceipt, now time.Time) bool 
 	const maxAge = 30 * time.Second
 	beat := receipt.Observation.HeartbeatAt
 	return beat != nil && !receipt.CheckedAt.After(now) && !beat.Before(now.Add(-maxAge))
-}
-
-func brokerReadOnly(root *os.Root, inspectACL func(*os.File) bool, names ...string) bool {
-	dir, err := root.Open(".")
-	if err != nil {
-		return false
-	}
-	defer dir.Close()
-	for _, name := range names {
-		err := unix.Faccessat(int(dir.Fd()), name, unix.W_OK, unix.AT_EACCESS)
-		if !errors.Is(err, unix.EACCES) && !errors.Is(err, unix.EPERM) {
-			return false
-		}
-		file, err := root.OpenFile(name, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
-		if err != nil {
-			return false
-		}
-		safe := inspectACL(file)
-		file.Close()
-		if !safe {
-			return false
-		}
-	}
-	return true
-}
-
-func brokerStepReadOnly(j *journal, inspectACL func(*os.File) bool) bool {
-	if !brokerReadOnly(j.dir, inspectACL, ".", "lock", intentFile, receiptFile) || !inspectACL(j.lock) {
-		return false
-	}
-	locked, err := j.lock.Stat()
-	if err != nil {
-		return false
-	}
-	path, err := j.dir.Lstat("lock")
-	return err == nil && os.SameFile(path, locked)
 }

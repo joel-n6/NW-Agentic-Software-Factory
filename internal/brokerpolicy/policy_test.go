@@ -84,7 +84,8 @@ func prepareGrant(t *testing.T, n byte, run string, task *contracts.PublicTaskIn
 	worker := testfixture.Prepare(t, ref, task, now, expiry)
 	grant := Grant{
 		SchemaVersion: 1, Launch: ref, Worker: worker.Binding, WorkerUID: uint32(os.Geteuid()), WorkerProfileSHA256: worker.Request.ProfileSHA256,
-		CredentialSHA256: contracts.SHA256([]byte(bearer)), ConnectionSHA256: contracts.SHA256([]byte("synthetic connection")),
+		WorkerLivenessAuthority: WorkerAuthorityControllerJournal,
+		CredentialSHA256:        contracts.SHA256([]byte(bearer)), ConnectionSHA256: contracts.SHA256([]byte("synthetic connection")),
 		PublicTask: task, NotBefore: now,
 		ObservedModel: model, PeerIPv4: peer,
 		Quote: spend.ReviewedQuote{
@@ -202,6 +203,40 @@ func TestPlanConflictDoesNotPublishAnyNewGrant(t *testing.T) {
 		if err := p.ApprovePlan(t.Context(), []Grant{invalid}); !errors.Is(err, ErrDenied) {
 			t.Fatalf("unapproved quote or route accepted: %v", err)
 		}
+	}
+}
+
+func TestBrokerRequiresExplicitWorkerLivenessAuthority(t *testing.T) {
+	for _, test := range []struct{ name, authority string }{
+		{"absent", ""},
+		{"unsupported", "externally-attested"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			p, state := testPolicy(t, 2)
+			approved, approvedBearer, body := testGrant(t, 1, "one")
+			unacknowledged, unacknowledgedBearer, _ := testGrant(t, 2, "two")
+			unacknowledged.WorkerLivenessAuthority = test.authority
+			if err := p.ApprovePlan(t.Context(), []Grant{approved, unacknowledged}); !errors.Is(err, ErrDenied) {
+				t.Fatalf("unacknowledged worker authority went through operator approval: %v", err)
+			}
+			if _, err := p.Authorize(t.Context(), approved.WorkerUID, approvedBearer, body); !errors.Is(err, ErrDenied) {
+				t.Fatalf("rejected plan partially approved a separate grant: %v", err)
+			}
+			replaceApprovalSnapshot(t, p, []Grant{approved, unacknowledged})
+			reopened, err := Open(t.Context(), state, p.guardPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := reopened.ApprovePlan(t.Context(), []Grant{unacknowledged}); !errors.Is(err, ErrDenied) {
+				t.Fatalf("operator approval accepted a persisted grant without recognized authority: %v", err)
+			}
+			if _, err := reopened.Authorize(t.Context(), unacknowledged.WorkerUID, unacknowledgedBearer, body); !errors.Is(err, ErrDenied) {
+				t.Fatalf("persisted grant without recognized authority authorized a dispatch: %v", err)
+			}
+			if _, err := reopened.Authorize(t.Context(), approved.WorkerUID, approvedBearer, body); err != nil {
+				t.Fatalf("valid grant with explicit authority was not dispatchable: %v", err)
+			}
+		})
 	}
 }
 

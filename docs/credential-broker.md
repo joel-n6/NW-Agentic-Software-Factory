@@ -64,7 +64,9 @@ The broker trusts OpenAI, the issuer of the key, to protect the Authorization he
 
 ## Connect the worker journal
 
-Use a dedicated worker journal for each enrolled worker configuration. The controller account owns the journal. The broker needs read and directory-traversal access so it can take the worker step's existing lock. Under that lock it verifies the active launch and records the spending reservation. A cancellation that has already been recorded blocks a new reservation even if the worker is still running. A reservation that won the lock before cancellation stays held.
+Use a dedicated worker journal for each enrolled worker configuration. The controller owns the journal, observes the isolated worker, and reports whether it is running. Before funding, decide whether you trust that controller account to report worker state accurately. Each funded grant must name its controller UID and explicitly select `"worker_liveness_authority": "controller-journal"`. An omitted or unsupported choice is refused.
+
+The broker takes the worker step's existing lock, checks the controller's recent observation for the exact launch, and records the spending reservation. The broker independently enforces the approved request, bearer, spending limit and revocation. If the trusted controller is compromised and obtains the one-use bearer, it can falsely report a running worker and consume that exact funded request. Deployments that require independent proof of guest execution need a separate source of attestation. Only approve controllers whose observation you can rely on.
 
 Build the controller and worker from the broker-capable revision. Set `"credential_broker": true` on the trusted native worker configuration for the reviewed Sol route or funded Luna route. The prepared launch must carry the same setting so its request digest commits to broker-controlled spending and cancellation. Keep the broker's `run/control.sock` on the controller host. The guest relay forwards only `run/gateway.sock`.
 
@@ -78,7 +80,7 @@ chmod +a 'user:nwfactorybroker allow list,search,readattr,readsecurity,directory
 chmod +a 'user:nwfactorybroker allow read,readattr,readsecurity,file_inherit,directory_inherit,only_inherit' "$worker_journal" || exit 1
 ```
 
-Record the controller's numeric UID, the worker's journal ID from `factory-worker doctor` and the pinned profile from the trusted preparation. Keep ordinary POSIX permissions at 0700 for directories and 0600 for records. The controller normally observes a running worker every two seconds. At admission the broker requires a verified running heartbeat from the last 30 seconds. A missing, stale, mismatched, canceled or unconfirmed worker launch stops before a spending reservation. Resume normal observation to refresh a still-running worker.
+Record the controller's numeric UID, the worker's journal ID from `factory-worker doctor` and the pinned profile from the trusted preparation. Keep ordinary POSIX permissions at 0700 for directories and 0600 for records. The controller normally observes a running worker every two seconds. At admission the broker checks that the named controller reported the exact worker running within the last 30 seconds. A missing, stale, mismatched or canceled observation stops before a spending reservation. Resume normal observation to refresh a still-running worker.
 
 ## Approve and run a batch
 
@@ -121,7 +123,7 @@ jq -n --slurpfile w "$worker_request" --slurpfile p projection.json --slurpfile 
   '$w[0] as $w | {schema_version:1, launch:$w.ref, public_task:$w.public_task,
     credential_sha256:$bearer, peer_ipv4:$ip, observed_model:$observed,
     worker:{state_root:$state, journal_sha256:$journal, request_sha256:$prepared[0].facts.binding.request_sha256},
-    worker_uid:$uid, worker_profile_sha256:$w.profile_sha256,
+    worker_uid:$uid, worker_liveness_authority:"controller-journal", worker_profile_sha256:$w.profile_sha256,
     not_before:$w.issued_at, reviewed_quote:($rates[0] + $r[0] + {
       schema_version:1, model:$p[0].binding.model,
       projected_request_sha256:$p[0].request_sha256, max_input_tokens:1050000,
@@ -130,7 +132,7 @@ jq -s '.' grant-one.json grant-two.json > plan.json
 shasum -a 256 plan.json
 ```
 
-Run the following as the broker operator with the **independently reviewed** digest. A successful command binds the entire batch atomically to the enrolled provider connection. Future windows can be approved together. Identical resubmission preserves the existing grants. An altered duplicate rejects the whole batch. Workers cannot issue grants or change the budget over the socket.
+Run the following as the broker operator with the **independently reviewed** digest. A successful command binds the entire batch atomically to the enrolled provider connection. Future windows can be approved together. Identical resubmission preserves the existing grants. An altered duplicate rejects the whole batch. If an earlier development build accepted a grant without a liveness authority, keep its spending records, reconcile its reservation, and use a fresh launch reference for the new approval. Workers cannot issue grants or change the budget over the socket.
 
 ```sh
 "$broker" approve "$reviewed_plan_sha" < plan.json

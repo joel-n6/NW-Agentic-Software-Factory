@@ -12,7 +12,7 @@ The prior Keychain implementation enrolled the OpenAI provider key from a genera
 
 On macOS arm64, run a dedicated, hardened native broker in a separate standard login account. Give its Keychain item an explicit application-specific access list. Install the executable in a root-owned location. Only the broker constructs the outbound provider connection. A client supplies its launch bearer and a request over a Unix socket. Policy reconstructs the reviewed projection and atomically reserves its full worst-case cost before credential access. An operator can preapprove several exact launches in one operation; the serve interface cannot authorize new grants. [Broker runbook](../credential-broker.md)
 
-The broker checks the controller's journal using an inherited read-only ACL and the existing step lock. It pins the journal identity, controller UID, worker request and profile. It accepts a running observation and a matching managed launch. Cancellation and reservation compete for the same lock, so a canceled launch cannot start a new charge. The controller continues to own its journal. The broker remains the only writer of the spending ledger.
+Each funded grant explicitly delegates worker-liveness reporting to its named controller UID through `worker_liveness_authority`. In this single-host design the controller supervises the guest and owns its journal. The broker reads that controller's recent running observation under the step lock and verifies the pinned journal, request and profile. The broker independently controls the provider key, permitted request, spending ledger and revocations.
 
 Canceling an approved launch records permanent revocation in the broker's independent checkpoint. Restoring the worker journal cannot reopen that grant. The authenticated controller can revoke its own approvals through a separate control socket on the host. The broker operator can recover a lost acknowledgement. Before worker start, cancellation requires both a local no-dispatch record and a durable broker record that closes this launch for this controller, even if approval has yet to arrive. A reservation already committed retains its original spending and recovery rules.
 
@@ -25,6 +25,8 @@ Per-use Keychain confirmation interrupts unattended runs. A helper that emits a 
 The authenticated provider is inside the credential trust boundary. It issues the project key and receives it in the HTTP Authorization header. The broker confines local use of the key to approved requests. Its response filter addresses accidental literal reflection. Containment against a provider that intentionally discloses its own credential would require a different provider authorization mechanism, such as a provider-enforced, single-request credential.
 
 Operators maintain a separate account and an unlocked user Keychain. The local build's signature can change on upgrade. Expired grants and rejected or unresolved operations keep the ledger conservative. Worker, provider, network and pricing expansions require independent qualification.
+
+The operator trusts the enrolled controller to report worker state accurately. A compromised controller holding the launch bearer could spend that exact grant without a running worker. Operators who require proof of guest execution independent of the controller need a different attestation authority before funding such a deployment.
 
 ## Evidence and revisit conditions
 

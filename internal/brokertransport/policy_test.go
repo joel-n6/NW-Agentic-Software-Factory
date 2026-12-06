@@ -85,8 +85,9 @@ func TestApprovedLaunchesReuseOneCredentialWithDurableBudget(t *testing.T) {
 		}
 		grant := brokerpolicy.Grant{
 			SchemaVersion: 1, CredentialSHA256: contracts.SHA256([]byte(bearer)),
-			ConnectionSHA256: contracts.SHA256([]byte(connection)),
-			NotBefore:        now, ObservedModel: contracts.CodexSmokeModel, PeerIPv4: peer.String(),
+			WorkerLivenessAuthority: brokerpolicy.WorkerAuthorityControllerJournal,
+			ConnectionSHA256:        contracts.SHA256([]byte(connection)),
+			NotBefore:               now, ObservedModel: contracts.CodexSmokeModel, PeerIPv4: peer.String(),
 			Launch: contracts.LaunchRef{
 				Scope:  contracts.Scope{ProjectID: "test", RepositoryID: "repo", SourceID: "fixture"},
 				Run:    contracts.RunRef{WorkflowID: "work", RunID: string(rune('a' + i))},

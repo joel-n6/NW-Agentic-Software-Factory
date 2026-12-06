@@ -295,8 +295,14 @@ func (j *journal) initialize(in contracts.LaunchInvocation, receipt contracts.La
 }
 
 func (j *journal) read(ref contracts.LaunchRef) (contracts.LaunchInvocation, contracts.LaunchReceipt, error) {
+	return readJournalRecords(ref, func(name string, out any) error {
+		return readFileForOwner(j.dir, name, out, j.owner)
+	})
+}
+
+func readJournalRecords(ref contracts.LaunchRef, read func(string, any) error) (contracts.LaunchInvocation, contracts.LaunchReceipt, error) {
 	var receipt contracts.LaunchReceipt
-	in, err := readIntentForOwner(j.dir, j.owner)
+	in, err := readLaunchIntent(read)
 	if err != nil {
 		return in, receipt, err
 	}
@@ -313,7 +319,7 @@ func (j *journal) read(ref contracts.LaunchRef) (contracts.LaunchInvocation, con
 	if in.Request.Ref != ref {
 		return in, receipt, contracts.Reject(contracts.CodeConflict, "worker step already has a different launch identity")
 	}
-	if err := readFileForOwner(j.dir, receiptFile, &receipt, j.owner); err != nil {
+	if err := read(receiptFile, &receipt); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return in, receipt, contracts.WithCause(contracts.CodeMissingLineage, "existing launch receipt is absent; reconcile before retry", err)
 		}
@@ -330,8 +336,14 @@ func readIntent(dir *os.Root) (contracts.LaunchInvocation, error) {
 }
 
 func readIntentForOwner(dir *os.Root, owner uint32) (contracts.LaunchInvocation, error) {
+	return readLaunchIntent(func(name string, out any) error {
+		return readFileForOwner(dir, name, out, owner)
+	})
+}
+
+func readLaunchIntent(read func(string, any) error) (contracts.LaunchInvocation, error) {
 	var in contracts.LaunchInvocation
-	if err := readFileForOwner(dir, intentFile, &in, owner); err != nil {
+	if err := read(intentFile, &in); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return in, contracts.WithCause(contracts.CodeMissingLineage, "existing reservation has no launch intent; reconcile before retry", err)
 		}
@@ -426,12 +438,16 @@ func readFileForOwner(dir *os.Root, name string, out any, owner uint32) error {
 	if !privateFileForOwner(info, owner) {
 		return errors.New("worker journal file must be private and regular")
 	}
+	return decodeJournalFile(f, name, out)
+}
+
+func decodeJournalFile(input io.Reader, name string, out any) error {
 	limit := jsoninput.MaxBytes
 	intent, intentRecord := out.(*contracts.LaunchInvocation)
 	if name == intentFile && intentRecord {
 		limit = jsoninput.MaxDraftRepairBytes
 	}
-	raw, err := io.ReadAll(io.LimitReader(f, int64(limit)+1))
+	raw, err := io.ReadAll(io.LimitReader(input, int64(limit)+1))
 	if err != nil {
 		return err
 	}

@@ -22,23 +22,28 @@ const (
 	workerReserveWindow = 4 * time.Second
 )
 
+// WorkerAuthorityControllerJournal delegates liveness evidence to the exact
+// controller UID and worker journal named in an operator-approved grant.
+const WorkerAuthorityControllerJournal = "controller-journal"
+
 var ErrDenied = errors.New("no current broker approval matches this credential and request")
 
 // Grant carries exact per-launch approval. The reusable provider key never
 // appears here. The only credential input is the digest of a one-use bearer.
 type Grant struct {
-	SchemaVersion       int                        `json:"schema_version"`
-	Launch              contracts.LaunchRef        `json:"launch"`
-	Worker              worker.DispatchBinding     `json:"worker"`
-	WorkerUID           uint32                     `json:"worker_uid"`
-	WorkerProfileSHA256 string                     `json:"worker_profile_sha256"`
-	CredentialSHA256    string                     `json:"credential_sha256"`
-	ConnectionSHA256    string                     `json:"connection_sha256"`
-	PublicTask          *contracts.PublicTaskInput `json:"public_task,omitempty"`
-	Quote               spend.ReviewedQuote        `json:"reviewed_quote"`
-	NotBefore           time.Time                  `json:"not_before"`
-	ObservedModel       string                     `json:"observed_model"`
-	PeerIPv4            string                     `json:"peer_ipv4"`
+	SchemaVersion           int                        `json:"schema_version"`
+	Launch                  contracts.LaunchRef        `json:"launch"`
+	Worker                  worker.DispatchBinding     `json:"worker"`
+	WorkerUID               uint32                     `json:"worker_uid"`
+	WorkerLivenessAuthority string                     `json:"worker_liveness_authority"`
+	WorkerProfileSHA256     string                     `json:"worker_profile_sha256"`
+	CredentialSHA256        string                     `json:"credential_sha256"`
+	ConnectionSHA256        string                     `json:"connection_sha256"`
+	PublicTask              *contracts.PublicTaskInput `json:"public_task,omitempty"`
+	Quote                   spend.ReviewedQuote        `json:"reviewed_quote"`
+	NotBefore               time.Time                  `json:"not_before"`
+	ObservedModel           string                     `json:"observed_model"`
+	PeerIPv4                string                     `json:"peer_ipv4"`
 }
 
 // Permit carries the canonical provider body and the bounds of one already
@@ -70,7 +75,7 @@ func TLSPolicySHA256() string {
 func (g Grant) validate(limit int64) (spend.BrokerProjection, int64, error) {
 	ip, err := netip.ParseAddr(g.PeerIPv4)
 	if g.SchemaVersion != version || g.Launch.Validate() != nil || !contracts.IsDigest(g.CredentialSHA256) || !contracts.IsDigest(g.ConnectionSHA256) ||
-		g.Worker.Validate() != nil || g.WorkerUID == 0 ||
+		g.Worker.Validate() != nil || g.WorkerUID == 0 || g.WorkerLivenessAuthority != WorkerAuthorityControllerJournal ||
 		err != nil || !PublicIPv4(ip) || ip.String() != g.PeerIPv4 ||
 		g.Quote.HostRouteSHA256 != RouteSHA256(g.PeerIPv4) || g.Quote.TLSPeerPolicySHA256 != TLSPolicySHA256() ||
 		g.NotBefore.IsZero() || g.NotBefore.Location() != time.UTC || !g.NotBefore.Before(g.Quote.ExpiresAt) ||
