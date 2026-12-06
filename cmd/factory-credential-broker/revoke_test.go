@@ -145,7 +145,7 @@ func TestControllerRevocationIsUnavailableOnDataSocket(t *testing.T) {
 	} {
 		path := filepath.Join(dir, test.socket)
 		info, err := os.Stat(path)
-		if err != nil || info.Mode().Perm() != 0660 {
+		if err != nil || info.Mode().Perm() != 0666 {
 			t.Fatalf("unprotected Unix socket %s: %v", test.socket, err)
 		}
 		client := unixClient(path)
@@ -197,7 +197,7 @@ func TestControlOccupantFencesRecoveryOfBothSockets(t *testing.T) {
 	if err := os.WriteFile(control, sentinel, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := serve(t.Context(), dir, http.NotFoundHandler(), http.NotFoundHandler()); err == nil {
+	if err := serve(t.Context(), dir, uint32(os.Geteuid()), http.NotFoundHandler(), http.NotFoundHandler()); err == nil {
 		t.Fatal("accepted an occupied control path")
 	}
 	got, err := os.ReadFile(control)

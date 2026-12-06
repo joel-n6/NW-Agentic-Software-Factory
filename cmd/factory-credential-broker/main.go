@@ -78,9 +78,13 @@ func run(ctx context.Context, args []string) error {
 	if err := unix.Setrlimit(unix.RLIMIT_CORE, &unix.Rlimit{}); err != nil {
 		return errors.New("cannot disable core dumps")
 	}
+	controllerUID, err := enrolledController(base, os.Geteuid())
+	if err != nil {
+		return err
+	}
 	state := filepath.Join(base, "state")
 	openPolicy := func() (*brokerpolicy.Policy, error) {
-		return brokerpolicy.OpenDedicated(ctx, state, guardPath, brokervault.CheckWorkerJournalACL, brokervault.CheckPrivateBrokerFileACL)
+		return brokerpolicy.OpenDedicated(ctx, state, guardPath, controllerUID, brokervault.CheckWorkerJournalACL, brokervault.CheckPrivateBrokerFileACL)
 	}
 	switch {
 	case args[0] == "init" && len(args) == 2:
@@ -96,7 +100,11 @@ func run(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		return serve(ctx, filepath.Join(base, "run"), brokertransport.New(policy.Authorize, brokerPeerUID, brokervault.Read),
+		dir := filepath.Join(base, "run", strconv.FormatUint(uint64(controllerUID), 10))
+		if err := isolateControllerDirectory(dir, controllerUID); err != nil {
+			return err
+		}
+		return serve(ctx, dir, controllerUID, brokertransport.New(policy.Authorize, brokerPeerUID, brokervault.Read),
 			revocations(policy.RevokeForController, policy.CloseUndispatchedForController))
 	case args[0] == "approve" && len(args) == 2:
 		grants, err := readPlan(os.Stdin, args[1])
@@ -191,18 +199,9 @@ func installedAccount() error {
 	if err := checkPrivateBrokerEntries(guardPath, uid, brokerpolicy.ClosedLaunchDirectory); err != nil {
 		return err
 	}
-	clients, err := user.LookupGroup("nwfactoryclients")
-	if err != nil {
-		return errors.New("configure the dedicated nwfactoryclients group")
-	}
-	for name, mode := range map[string]os.FileMode{"state": 0700, "run": 0710} {
-		info, err := os.Lstat(filepath.Join(base, name))
-		if err != nil || !info.IsDir() || !owned(info, uid) || info.Mode().Perm() != mode {
-			return errors.New("the broker state or socket directory has unsafe ownership or permissions")
-		}
-		if name == "run" && strconv.FormatUint(uint64(info.Sys().(*syscall.Stat_t).Gid), 10) != clients.Gid {
-			return errors.New("the broker runtime directory must belong to nwfactoryclients")
-		}
+	info, err = os.Lstat(filepath.Join(base, "state"))
+	if err != nil || !info.IsDir() || !owned(info, uid) || info.Mode().Perm() != 0700 {
+		return errors.New("the broker state directory has unsafe ownership or permissions")
 	}
 	// Go may log HTTP/2 headers when diagnostic tracing is enabled.
 	for _, name := range []string{"GODEBUG", "SSLKEYLOGFILE", "SSL_CERT_FILE", "SSL_CERT_DIR"} {

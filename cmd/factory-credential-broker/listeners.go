@@ -22,7 +22,7 @@ type brokerEndpoint struct {
 
 // One process lock protects startup, recovery, and shutdown of both sockets.
 // The SSH relay forwards only the data socket.
-func serve(ctx context.Context, dir string, gateway, control http.Handler) error {
+func serve(ctx context.Context, dir string, controllerUID uint32, gateway, control http.Handler) error {
 	lock, err := os.OpenFile(filepath.Join(dir, "serve.lock"), os.O_CREATE|os.O_RDWR|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0600)
 	if err != nil {
 		return errors.New("cannot open the broker listener lock")
@@ -33,11 +33,6 @@ func serve(ctx context.Context, dir string, gateway, control http.Handler) error
 		unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB) != nil {
 		return errors.New("another broker is serving or the listener lock is unsafe")
 	}
-	runtimeDir, err := os.Stat(dir)
-	if err != nil {
-		return err
-	}
-	gid := int(runtimeDir.Sys().(*syscall.Stat_t).Gid)
 
 	endpoints := []brokerEndpoint{
 		{path: filepath.Join(dir, socketName), handler: gateway},
@@ -52,7 +47,7 @@ func serve(ctx context.Context, dir string, gateway, control http.Handler) error
 	}
 	var listeners []*net.UnixListener
 	for _, p := range endpoints {
-		listener, err := bindSocket(p.path, p.previous, gid)
+		listener, err := bindSocket(p.path, p.previous)
 		if err != nil {
 			return err
 		}
@@ -72,7 +67,9 @@ func serve(ctx context.Context, dir string, gateway, control http.Handler) error
 		server.SetKeepAlivesEnabled(false)
 		servers = append(servers, server)
 		go func(listener *net.UnixListener) {
-			results <- server.Serve(newQuotaListener(listener, quotas))
+			bounded := newQuotaListener(listener, quotas)
+			bounded.controllerUID = &controllerUID
+			results <- server.Serve(bounded)
 		}(listeners[i])
 	}
 	left := len(servers)
@@ -116,7 +113,7 @@ func inspectSocket(path string) (os.FileInfo, error) {
 	return info, nil
 }
 
-func bindSocket(path string, previous os.FileInfo, gid int) (*net.UnixListener, error) {
+func bindSocket(path string, previous os.FileInfo) (*net.UnixListener, error) {
 	if previous != nil {
 		now, err := os.Lstat(path)
 		if err != nil || !os.SameFile(now, previous) {
@@ -130,11 +127,8 @@ func bindSocket(path string, previous os.FileInfo, gid int) (*net.UnixListener, 
 	if err != nil {
 		return nil, err
 	}
-	if err := os.Chown(path, -1, gid); err != nil {
-		_ = listener.Close()
-		return nil, err
-	}
-	if err := os.Chmod(path, 0660); err != nil {
+	// The private parent directory admits only the enrolled controller.
+	if err := os.Chmod(path, 0666); err != nil {
 		_ = listener.Close()
 		return nil, err
 	}

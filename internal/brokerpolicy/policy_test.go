@@ -353,13 +353,25 @@ func TestDispatchRequiresExactJournalEvidenceAndNeverCreatesMissingLock(t *testi
 	}
 }
 
-func TestDedicatedBrokerRejectsControllerWithSameUID(t *testing.T) {
+func TestDedicatedBrokerRejectsUnenrolledController(t *testing.T) {
 	p, path := testPolicy(t, 10_000)
 	grant, bearer, body := testGrant(t, 1, "one")
 	inspectACL := func(*os.File) bool { return false }
-	dedicated, err := OpenDedicated(t.Context(), path, p.guardPath, inspectACL, inspectACL)
+	controller := uint32(os.Geteuid()) + 1
+	dedicated, err := OpenDedicated(t.Context(), path, p.guardPath, controller, inspectACL, inspectACL)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !dedicated.controllerAllowed(controller) {
+		t.Fatal("dedicated policy refused its enrolled controller")
+	}
+	foreign := grant
+	foreign.WorkerUID = controller + 1
+	if err := dedicated.ApprovePlan(t.Context(), []Grant{foreign}); !errors.Is(err, ErrDenied) {
+		t.Fatalf("dedicated policy accepted a different controller: %v", err)
+	}
+	if err := dedicated.CloseUndispatchedForController(t.Context(), foreign.WorkerUID, foreign.Launch); !errors.Is(err, ErrDenied) {
+		t.Fatalf("dedicated policy accepted closure from a different controller: %v", err)
 	}
 	if err := dedicated.ApprovePlan(t.Context(), []Grant{grant}); !errors.Is(err, ErrDenied) {
 		t.Fatalf("dedicated policy accepted its own UID: %v", err)
@@ -370,7 +382,7 @@ func TestDedicatedBrokerRejectsControllerWithSameUID(t *testing.T) {
 	if _, err := dedicated.Authorize(t.Context(), uint32(os.Geteuid()), bearer, body); !errors.Is(err, ErrDenied) {
 		t.Fatalf("serving broker accepted a preexisting same-UID grant: %v", err)
 	}
-	if _, err := OpenDedicated(t.Context(), path, p.guardPath, inspectACL, inspectACL); !errors.Is(err, spend.ErrUnavailable) {
+	if _, err := OpenDedicated(t.Context(), path, p.guardPath, controller, inspectACL, inspectACL); !errors.Is(err, spend.ErrUnavailable) {
 		t.Fatalf("dedicated broker reopened a same-UID approval: %v", err)
 	}
 }

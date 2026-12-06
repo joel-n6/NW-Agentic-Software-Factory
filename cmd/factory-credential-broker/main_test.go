@@ -202,12 +202,12 @@ func TestUnixListenerRecoversStaleSocketAndFencesConcurrentStart(t *testing.T) {
 	})
 	cancel, done := startBrokerListener(t, dir, handler)
 	info, err := os.Stat(path)
-	if err != nil || info.Mode().Perm() != 0660 {
-		t.Fatal("broker socket must exclude accounts outside its local client group", err)
+	if err != nil || info.Mode().Perm() != 0666 {
+		t.Fatal("broker socket must use the mode supported by the private controller directory", err)
 	}
 	timer, stop := context.WithTimeout(t.Context(), time.Second)
 	defer stop()
-	if err := serve(timer, dir, handler, http.NotFoundHandler()); err == nil || !strings.Contains(err.Error(), "another broker") {
+	if err := serve(timer, dir, uint32(os.Geteuid()), handler, http.NotFoundHandler()); err == nil || !strings.Contains(err.Error(), "another broker") {
 		t.Fatalf("second listener changed active endpoint: %v", err)
 	}
 	client := unixClient(path)
@@ -262,7 +262,7 @@ func TestUnixListenerKeepsNonSocketAndCancelsHandlerOnShutdown(t *testing.T) {
 	if err := os.WriteFile(path, []byte(fixture), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := serve(t.Context(), dir, http.NotFoundHandler(), http.NotFoundHandler()); err == nil {
+	if err := serve(t.Context(), dir, uint32(os.Geteuid()), http.NotFoundHandler(), http.NotFoundHandler()); err == nil {
 		t.Fatal("occupied non-socket path accepted")
 	}
 	got, err := os.ReadFile(path)
@@ -314,7 +314,7 @@ func startBrokerEndpoints(t *testing.T, dir string, gateway, control http.Handle
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 	done := make(chan error, 1)
-	go func() { done <- serve(ctx, dir, gateway, control) }()
+	go func() { done <- serve(ctx, dir, uint32(os.Geteuid()), gateway, control) }()
 	path := filepath.Join(dir, controlName)
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {

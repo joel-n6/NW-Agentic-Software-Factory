@@ -6,13 +6,7 @@ Connect a provider once in a dedicated macOS login. Approve a batch of exact lau
 
 The broker trusts OpenAI, the issuer of the key, to protect the Authorization header at its authenticated API endpoint and bill at the approved tariff. The broker sends the header only to that endpoint. The worker receives selected response fields. The response filter catches accidental verbatim key reflection, including JSON escapes and joined text deltas. An upstream that deliberately encodes the credential in generated output can disclose it. Choose a dedicated project key for this connection and revoke it at the provider if the endpoint or key is compromised. The local cap governs requests sent through this broker.
 
-1. Create a standard macOS login named `nwfactorybroker` with its own login Keychain. Use a separate account for the factory checkout, controller, workers and Lima. Give only trusted operators access to the broker login. As administrator create the dedicated local group `nwfactoryclients` and add the broker login and each approved controller. Skip group creation when reusing an existing group and verify that all current members are approved. Have the new members sign out and back in before testing access.
-
-   ```sh
-   sudo /usr/sbin/dseditgroup -o create nwfactoryclients
-   sudo /usr/sbin/dseditgroup -o edit -a nwfactorybroker -t user nwfactoryclients
-   sudo /usr/sbin/dseditgroup -o edit -a "$controller_login" -t user nwfactoryclients
-   ```
+1. Create a standard macOS login named `nwfactorybroker` with its own login Keychain. Select one separate, non-root Mac account to run the factory controller and Lima. Set `controller_login` to that account's short login name. It can supervise multiple isolated workers across multiple repositories. Give only trusted operators access to the broker login.
 
 2. Build the reviewed source **as the build user** with the pinned Go toolchain and Apple command-line tools. Use a new absolute output path. The alpha's Keychain tests use the default hardened ad hoc signature, which binds access to the exact executable. An organization evaluating `FACTORY_BROKER_SIGN_IDENTITY` must also verify which other builds its signing identity would allow to read the item before enrolling a real key.
 
@@ -20,7 +14,7 @@ The broker trusts OpenAI, the issuer of the key, to protect the Authorization he
    bash scripts/build-credential-broker.sh "$PWD/factory-credential-broker"
    ```
 
-3. Have the administrator independently verify the SHA-256 of the [installer](../scripts/install-credential-broker.py), the hardened executable, and the [LaunchAgent](../deploy/local/org.nwagentic.software-factory.credential-broker.plist). Supply those approved digests in order. The shell streams the three files without privileges. System Python verifies the exact installer bytes before executing them. The installer verifies the executable and LaunchAgent in root-only staging, including the native signature and exact LaunchAgent properties. It publishes the guard and installation with no-replace renames.
+3. Have the administrator independently verify the SHA-256 of the [installer](../scripts/install-credential-broker.py), the hardened executable, and the [LaunchAgent](../deploy/local/org.nwagentic.software-factory.credential-broker.plist). Supply those approved digests in order, followed by the selected controller login. The installer records that account’s numeric UID in the root-owned `controller.uid` file. The shell streams the three files without privileges. System Python verifies the exact installer bytes before executing them. The installer verifies the executable and LaunchAgent in root-only staging, including the native signature and exact LaunchAgent properties. It publishes the guard and installation with no-replace renames.
 
    ```sh
    set -o pipefail
@@ -43,10 +37,10 @@ The broker trusts OpenAI, the issuer of the key, to protect the Authorization he
        sys.exit("installer differs from the independently approved digest")
    del sys.argv[1]
    exec(compile(source, "<verified broker installer>", "exec"), {"__name__": "__main__"})
-   ' "$approved_installer_sha" "$approved_binary_sha" "$approved_plist_sha"
+   ' "$approved_installer_sha" "$approved_binary_sha" "$approved_plist_sha" "$controller_login"
    ```
 
-   Treat an interrupted install as occupied until the administrator has confirmed which directories were published. Leave the original guard and ledger in place on upgrades. The initial installer never replaces them. Stop the agent and reconcile held reservations before separately reviewing any change to the installed binary or signing identity.
+   Treat an interrupted install as occupied until the administrator has confirmed which directories were published. Leave the original guard and ledger in place on upgrades. The initial installer never replaces them. Before replacing an earlier development installation, stop the old broker and have an administrator retire its shared sockets and writable runtime directory. Startup refuses legacy endpoints. Retain and reconcile the original ledger and guard before bringing up the isolated installation. Stop the agent and reconcile held reservations before separately reviewing any change to the installed binary or signing identity.
 
 4. Sign in to the **broker account** and unlock its login Keychain. Initialize a positive lifetime cap in integer micro-USD, then enter the project-scoped OpenAI key at the hidden prompt. Use the amount available after existing commitments. When migrating an active budget, drain and disable the previous writer, reconcile retained and uncertain reservations, and assign only the independently verified remainder. Initialization is exclusive and fails on an occupied or interrupted state directory.
 
@@ -60,7 +54,7 @@ The broker trusts OpenAI, the issuer of the key, to protect the Authorization he
    launchctl bootstrap "gui/$(id -u)" "$base/org.nwagentic.software-factory.credential-broker.plist"
    ```
 
-   For a foreground session use `"$broker" serve` in place of the LaunchAgent. The broker checks its installed path, account and access controls. It listens on `$base/run/gateway.sock` and accepts connections from its dedicated client group. Credential reads disable Keychain interaction and validate the item's application-specific ACL. Operator sign-in after a reboot, a locked Keychain, and a new binary identity require attention. Repeated runs under the enrolled identity use the stored key without prompting.
+   For a foreground session use `"$broker" serve` in place of the LaunchAgent. The broker checks its installed path, account and access controls. It listens on `$base/run/<controller-uid>/gateway.sock` and `control.sock`. The broker-owned directory admits only the enrolled controller through a macOS search ACL. The broker checks the kernel-reported UID again before processing any request. Credential reads disable Keychain interaction and validate the item's application-specific ACL. Operator sign-in after a reboot, a locked Keychain, and a new binary identity require attention. Repeated runs under the enrolled identity use the stored key without prompting.
 
 ## Connect the worker journal
 
@@ -68,7 +62,7 @@ Use a dedicated worker journal for each enrolled worker configuration. The contr
 
 The broker takes the worker step's existing lock, checks the controller's recent observation for the exact launch, and records the spending reservation. The broker independently enforces the approved request, bearer, spending limit and revocation. If the trusted controller is compromised and obtains the one-use bearer, it can falsely report a running worker and consume that exact funded request. Deployments that require independent proof of guest execution need a separate source of attestation. Only approve controllers whose observation you can rely on.
 
-Build the controller and worker from the broker-capable revision. Set `"credential_broker": true` on the trusted native worker configuration for the reviewed Sol route or funded Luna route. The prepared launch must carry the same setting so its request digest commits to broker-controlled spending and cancellation. Keep the broker's `run/control.sock` on the controller host. The guest relay forwards only `run/gateway.sock`.
+Build the controller and worker from the broker-capable revision. Set `"credential_broker": true` on the trusted native worker configuration for the reviewed Sol route or funded Luna route. The prepared launch must carry the same setting so its request digest commits to broker-controlled spending and cancellation. Keep the broker's `run/<controller-uid>/control.sock` on the controller host. The guest relay forwards only `run/<controller-uid>/gateway.sock`.
 
 The broker releases the installation spending lock while waiting for an individual worker. Other ready workers can reserve during that wait. The broker checks the current approval and spend checkpoint again under the worker lock before reserving.
 
@@ -86,7 +80,7 @@ Record the controller's numeric UID, the worker's journal ID from `factory-worke
 
 Prepare the pinned reviewed Codex worker as in [the worker profile guide](native-profiles.md). For an admitted public-file task, save the original output of `factory delivery prepare-attempt` before supplying its managed launch grant. Confirm that the measured effect authorizes the reviewed provider route. The broker grant and the worker launch grant are separate. [Prepare the builder attempt](delivery-fixture.md#deliver-an-enrolled-public-python-file-through-the-synthetic-route) · [Inspect the prepared attempt](managed-launch.md#inspect-the-next-delivery-before-authorizing-it)
 
-Stage a fresh bearer for each launch inside its own builder's verified, swap-disabled tmpfs. Use a trusted controller login in the broker's client group. Provision a private SSH agent with the approved control identity. Independently record the builder's runner ID, boot ID, SSH port and login, Ed25519 host public key and client public key from trusted provisioning. The enrollment JSON uses `schema_version: 1`, `runner_id`, `boot_id`, `ssh_port`, `ssh_user`, `ssh_host_key`, and `ssh_client_key`. Each key is an `ssh-ed25519` public key followed by its base64 payload. Keep the enrollment's reviewed SHA-256 with the operator's records. Use a separate enrollment when a builder or its identity changes.
+Stage a fresh bearer for each launch inside its own builder's verified, swap-disabled tmpfs. Use the controller login selected at installation. Provision a private SSH agent with the approved control identity. Independently record the builder's runner ID, boot ID, SSH port and login, Ed25519 host public key and client public key from trusted provisioning. The enrollment JSON uses `schema_version: 1`, `runner_id`, `boot_id`, `ssh_port`, `ssh_user`, `ssh_host_key`, and `ssh_client_key`. Each key is an `ssh-ed25519` public key followed by its base64 payload. Keep the enrollment's reviewed SHA-256 with the operator's records. Use a separate enrollment when a builder or its identity changes.
 
 ```bash
 umask 077
@@ -104,7 +98,7 @@ worker_key_sha=$(jq -er --arg enrollment "$reviewed_builder_sha" --arg request "
 "${relay[@]}" relay
 ```
 
-Use the independently reviewed digest of the exact launch **file bytes** for `reviewed_request_file_sha`. The separately recorded worker journal digest identifies the parsed request. Run the relay in its own process. It forwards the builder socket to the broker. The reusable provider credential stays in the broker account. The shared Unix socket admits the local client group and identifies each connection by its kernel-reported UID. Run the relay as the controller account whose UID is in the grant. The broker requires both that UID and the matching launch bearer before consulting the worker journal or reserving spend.
+Use the independently reviewed digest of the exact launch **file bytes** for `reviewed_request_file_sha`. The separately recorded worker journal digest identifies the parsed request. Run the relay in its own process. It forwards the builder socket to the broker. The reusable provider credential stays in the broker account. The macOS directory ACL restricts both sockets to the enrolled controller. The data and control sockets have independent limits. Each accepts up to 32 connection attempts per second with a burst of 16, including attempts that fail authentication. Each allows up to four simultaneous connections from the controller and a burst of four HTTP requests replenished at two per second. Workers under this controller share the gateway quota. The guest relay never opens the controller’s cancellation socket.
 
 The gateway and control sockets have separate limits. Each accepts connections using a burst of 16 permits replenished at 32 per second, including connections it subsequently rejects. A listener can reserve one permit while waiting for a connection. Each socket allows up to 16 admitted connections and a burst of 16 HTTP requests replenished at eight per second. Per socket, each account gets up to four admitted connections and a burst of four HTTP requests replenished at two per second. Multiple workers using the same controller account share its quota. These limits apply before grant authorization or spending. Clients allowed to connect to the same socket share its operating-system listen queue and can still delay each other before broker admission. The relay reaches the gateway socket only.
 
@@ -150,7 +144,7 @@ The two outcomes are tracked separately. A successful revocation prevents new re
 
 If you cancel before a worker starts, the factory first closes local launch admission. The broker then records closure for that controller and launch, including when no grant has been issued. A plan arriving after an acknowledged cancellation cannot fund the same reference. A cancellation before funding does not consume a paid grant slot. Use a fresh launch reference for later work.
 
-The broker retains up to 96 cancellations before funding per controller UID in the guard's `closed-launches` directory. The main checkpoint records the expected digest for each controller's file and supports up to 4,096 distinct controller UIDs. Repeating a recorded closure uses the existing slot. At capacity, a new unfunded cancellation that needs another slot remains unconfirmed. Previously funded grants can still be revoked. Back up the entire guard, including this directory and its file metadata, when retaining the spending ledger and review records.
+The broker retains up to 96 cancellations before funding per controller UID in the guard's `closed-launches` directory. The main checkpoint records the expected digest for the enrolled controller’s file. Repeating a recorded closure uses the existing slot. At capacity, a new unfunded cancellation that needs another slot remains unconfirmed. Previously funded grants can still be revoked. Back up the entire guard, including this directory and its file metadata, when retaining the spending ledger and review records.
 
 If the workflow cannot read its managed plan, or you suspect the controller has been compromised, use the broker operator command to confirm revocation directly. It works from the separately retained reviewed request and verifies the broker's own records independently of anything the controller reports. Extract the reference, independently verify the SHA-256 of that reference file, and run the following as the broker operator. Repeating the exact revocation is safe. Restore the managed plan and resume worker cleanup if its stop was unconfirmed.
 

@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	brokerControlPath  = "/Library/Application Support/NW Agentic Software Factory/Broker/run/control.sock"
+	brokerRunPath      = "/Library/Application Support/NW Agentic Software Factory/Broker/run"
 	brokerRevokePath   = "/v1/control/revoke"
 	brokerClosePath    = "/v1/control/close-undispatched"
 	brokerRevokeWindow = 3 * time.Second
@@ -58,31 +58,27 @@ func requestControl(ctx context.Context, operation string, ref contracts.LaunchR
 	if err != nil || uid == 0 || callerUID < 0 || uid == uint64(callerUID) {
 		return brokerRevocationUnconfirmed
 	}
-	clients, err := user.LookupGroup("nwfactoryclients")
-	if err != nil {
+	path := filepath.Join(brokerRunPath, strconv.Itoa(callerUID), "control.sock")
+	if callerUID == 0 || !protectedControlSocket(path, uint32(uid)) {
 		return brokerRevocationUnconfirmed
 	}
-	gid, err := strconv.ParseUint(clients.Gid, 10, 32)
-	if err != nil || gid == 0 || !protectedControlSocket(brokerControlPath, uint32(uid), uint32(gid)) {
-		return brokerRevocationUnconfirmed
-	}
-	return sendControlRequest(ctx, brokerControlPath, uint32(uid), operation, ref)
+	return sendControlRequest(ctx, path, uint32(uid), operation, ref)
 }
 
-func protectedControlSocket(path string, uid, gid uint32) bool {
+func protectedControlSocket(path string, uid uint32) bool {
 	socket, err := os.Lstat(path)
-	if err != nil || socket.Mode()&os.ModeType != os.ModeSocket || socket.Mode().Perm() != 0o660 ||
-		!controlOwner(socket, uid, &gid) {
+	if err != nil || socket.Mode()&os.ModeType != os.ModeSocket || socket.Mode().Perm() != 0o666 ||
+		!controlOwner(socket, uid) {
 		return false
 	}
 	run := filepath.Dir(path)
 	info, err := os.Lstat(run)
-	if err != nil || !info.IsDir() || info.Mode().Perm() != 0o710 || !controlOwner(info, uid, &gid) {
+	if err != nil || info.Mode() != os.ModeDir|0700 || !controlOwner(info, uid) {
 		return false
 	}
 	for parent := filepath.Dir(run); ; parent = filepath.Dir(parent) {
 		info, err := os.Lstat(parent)
-		if err != nil || !info.IsDir() || info.Mode().Perm()&0o022 != 0 || !controlOwner(info, 0, nil) {
+		if err != nil || !info.IsDir() || info.Mode().Perm()&0o022 != 0 || !controlOwner(info, 0) {
 			return false
 		}
 		if parent == "/" {
@@ -91,9 +87,9 @@ func protectedControlSocket(path string, uid, gid uint32) bool {
 	}
 }
 
-func controlOwner(file os.FileInfo, uid uint32, gid *uint32) bool {
+func controlOwner(file os.FileInfo, uid uint32) bool {
 	owner, ok := file.Sys().(*syscall.Stat_t)
-	return ok && owner.Uid == uid && (gid == nil || owner.Gid == *gid)
+	return ok && owner.Uid == uid
 }
 
 func sendControlRequest(ctx context.Context, path string, expectedUID uint32, operation string, ref contracts.LaunchRef) error {

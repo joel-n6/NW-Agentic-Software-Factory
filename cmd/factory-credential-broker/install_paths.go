@@ -2,9 +2,12 @@ package main
 
 import (
 	"errors"
+	"golang.org/x/sys/unix"
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"syscall"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/brokervault"
@@ -26,9 +29,15 @@ func checkProtectedBrokerPaths(installRoot string, uid int) error {
 			return errors.New("broker executable or LaunchAgent has unsafe ownership or access")
 		}
 	}
-	for _, directory := range []string{"state", "run"} {
-		if err := brokervault.CheckFilesystemACL(filepath.Join(installRoot, directory), false); err != nil {
-			return err
+	if err := brokervault.CheckFilesystemACL(filepath.Join(installRoot, "state"), false); err != nil {
+		return err
+	}
+	if err := protectedInstallDirectory(filepath.Join(installRoot, "run")); err != nil {
+		return err
+	}
+	for _, name := range []string{socketName, controlName} {
+		if _, err := os.Lstat(filepath.Join(installRoot, "run", name)); !errors.Is(err, os.ErrNotExist) {
+			return errors.New("legacy shared broker endpoint must be retired before serving")
 		}
 	}
 	return checkPrivateBrokerEntries(filepath.Join(installRoot, "state"), uid, "")
@@ -84,4 +93,39 @@ func secureRegular(info os.FileInfo, uid int) bool {
 	native, ok := info.Sys().(*syscall.Stat_t)
 	return ok && info.Mode().IsRegular() && owned(info, uid) && native.Nlink == 1 &&
 		info.Mode()&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky) == 0
+}
+
+// The installer publishes this single root-owned enrollment beside the binary.
+func enrolledController(installRoot string, brokerUID int) (uint32, error) {
+	invalid := errors.New("the administrator-installed controller UID is missing or unsafe")
+	path := filepath.Join(installRoot, "controller.uid")
+	file, err := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return 0, invalid
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !secureRegular(info, 0) || info.Mode().Perm() != 0444 ||
+		!brokervault.CheckPrivateBrokerFileACL(file) {
+		return 0, invalid
+	}
+	data, err := io.ReadAll(io.LimitReader(file, 12))
+	if err != nil {
+		return 0, invalid
+	}
+	raw := strings.TrimSuffix(string(data), "\n")
+	uid, err := strconv.ParseUint(raw, 10, 32)
+	if err != nil || uid == 0 || uid == uint64(brokerUID) || string(data) != strconv.FormatUint(uid, 10)+"\n" {
+		return 0, invalid
+	}
+	return uint32(uid), nil
+}
+
+func isolateControllerDirectory(path string, uid uint32) error {
+	dir, err := os.OpenFile(path, os.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return brokervault.GrantBrokerSocketTraversal(dir, uid)
 }

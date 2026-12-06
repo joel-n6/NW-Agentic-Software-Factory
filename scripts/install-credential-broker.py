@@ -1,6 +1,5 @@
 """Provision the approved broker on macOS from an unprivileged artifact stream."""
 import ctypes
-import grp
 import hashlib
 import os
 from pathlib import Path
@@ -105,13 +104,19 @@ def private_directory(path, uid, gid, mode):
     path.chmod(mode)
 
 
+def controller_uid(login, broker_uid):
+    uid = pwd.getpwnam(login).pw_uid
+    if not 0 < uid <= 0xFFFFFFFF or uid == broker_uid:
+        raise ValueError("select one non-root controller account distinct from the broker")
+    return uid
+
+
 def main(argv):
-    if len(argv) != 2 or sys.platform != "darwin" or os.geteuid() != 0:
-        raise ValueError("the verified installer must run as the macOS administrator with two approved digests")
+    if len(argv) != 3 or sys.platform != "darwin" or os.geteuid() != 0:
+        raise ValueError("the verified installer must run as the macOS administrator with two approved digests and one controller login")
     account = pwd.getpwnam("nwfactorybroker")
-    clients = grp.getgrnam("nwfactoryclients").gr_gid
-    if clients not in os.getgrouplist(account.pw_name, account.pw_gid):
-        raise ValueError("add the dedicated broker login to nwfactoryclients before installing")
+    binary_pin, agent_pin, controller_login = argv
+    uid = controller_uid(controller_login, account.pw_uid)
     os.umask(0o077)
 
     check_ancestors(SUPPORT)
@@ -131,12 +136,18 @@ def main(argv):
         stage = Path(scratch) / "Broker"
         stage.mkdir()
         subprocess.run(["/bin/chmod", "-N", scratch, str(stage)], check=True)
-        stage_inputs(sys.stdin.buffer, stage, *argv)
+        stage_inputs(sys.stdin.buffer, stage, binary_pin, agent_pin)
         (stage / BINARY).chmod(0o755)
         (stage / AGENT).chmod(0o644)
         stage.chmod(0o755)
         private_directory(stage / "state", account.pw_uid, account.pw_gid, 0o700)
-        private_directory(stage / "run", account.pw_uid, clients, 0o710)
+        private_directory(stage / "run", 0, 0, 0o755)
+        private_directory(stage / "run" / str(uid), account.pw_uid, account.pw_gid, 0o700)
+        with (stage / "controller.uid").open("xb") as pin:
+            pin.write(f"{uid}\n".encode("ascii"))
+            pin.flush()
+            os.fchmod(pin.fileno(), 0o444)
+            os.fsync(pin.fileno())
         with tempfile.TemporaryDirectory(prefix=".broker-guard-", dir=GUARD.parent) as guard_stage:
             subprocess.run(["/bin/chmod", "-N", guard_stage], check=True)
             pending = Path(guard_stage) / "guard"

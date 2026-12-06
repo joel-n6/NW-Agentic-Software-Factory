@@ -1,7 +1,6 @@
 """Stage one-launch bearers and connect a disposable builder to the local broker."""
 import argparse
 from contextlib import contextmanager
-import grp
 import hashlib
 import json
 import os
@@ -18,8 +17,9 @@ import tempfile
 import time
 
 
-HOST_SOCKET = Path("/Library/Application Support/NW Agentic Software Factory/Broker/run/gateway.sock")
-BROKER = HOST_SOCKET.parent.parent / "factory-credential-broker"
+BROKER_BASE = Path("/Library/Application Support/NW Agentic Software Factory/Broker")
+HOST_SOCKET = BROKER_BASE / "run" / str(os.geteuid()) / "gateway.sock"
+BROKER = BROKER_BASE / "factory-credential-broker"
 BRIDGE = "/run/factory-gateway-fixture"
 GUEST_SOCKET = BRIDGE + "/gateway.sock"
 UNIT = re.compile(r"factory-[a-f0-9]{64}\.service")
@@ -304,17 +304,17 @@ class SSHSession:
 
 def verify_host_socket():
     broker_uid = pwd.getpwnam("nwfactorybroker").pw_uid
-    client_gid = grp.getgrnam("nwfactoryclients").gr_gid
+    check(os.geteuid() not in (0, broker_uid), "run the relay as the enrolled controller")
     runtime = HOST_SOCKET.parent.lstat()
-    check(stat.S_ISDIR(runtime.st_mode) and runtime.st_uid == broker_uid and runtime.st_gid == client_gid
-          and stat.S_IMODE(runtime.st_mode) == 0o710, "local broker runtime directory differs from the enrolled listener")
+    check(stat.S_ISDIR(runtime.st_mode) and runtime.st_uid == broker_uid
+          and stat.S_IMODE(runtime.st_mode) == 0o700, "local broker runtime directory differs from the enrolled listener")
     for parent in HOST_SOCKET.parents[1:]:
         info = parent.lstat()
         check(stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022,
               "local broker install ancestors must be protected by root")
     info = HOST_SOCKET.lstat()
-    check(stat.S_ISSOCK(info.st_mode) and info.st_uid == broker_uid and info.st_gid == client_gid
-          and stat.S_IMODE(info.st_mode) == 0o660, "the factory broker must be listening at its fixed socket")
+    check(stat.S_ISSOCK(info.st_mode) and info.st_uid == broker_uid
+          and stat.S_IMODE(info.st_mode) == 0o666, "the factory broker must be listening at its fixed socket")
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
         probe.settimeout(3)
         probe.connect(str(HOST_SOCKET))

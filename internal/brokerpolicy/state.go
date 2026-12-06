@@ -33,6 +33,7 @@ type configuration struct {
 }
 
 type Policy struct {
+	controllerUID          uint32
 	path                   string
 	guardPath              string
 	state                  os.FileInfo
@@ -126,20 +127,20 @@ func createLock(root *os.Root, name string) error {
 
 // Open pins the operator's existing budget and state directory before serving.
 func Open(ctx context.Context, path, guardPath string) (*Policy, error) {
-	return open(ctx, path, guardPath, nil, nil)
+	return open(ctx, path, guardPath, 0, nil, nil)
 }
 
-// OpenDedicated requires distinct identities for the credential broker and all
-// pinned controller journals. Native access inspectors govern cross-account
+// OpenDedicated restricts the installation to one controller UID distinct
+// from the broker account. Native access inspectors govern cross-account
 // journal reads and private closure records.
-func OpenDedicated(ctx context.Context, path, guardPath string, inspectWorkerACL, inspectClosedLaunchACL func(*os.File) bool) (*Policy, error) {
-	if inspectWorkerACL == nil || inspectClosedLaunchACL == nil {
+func OpenDedicated(ctx context.Context, path, guardPath string, controllerUID uint32, inspectWorkerACL, inspectClosedLaunchACL func(*os.File) bool) (*Policy, error) {
+	if controllerUID == 0 || controllerUID == uint32(os.Geteuid()) || inspectWorkerACL == nil || inspectClosedLaunchACL == nil {
 		return nil, spend.ErrUnavailable
 	}
-	return open(ctx, path, guardPath, inspectWorkerACL, inspectClosedLaunchACL)
+	return open(ctx, path, guardPath, controllerUID, inspectWorkerACL, inspectClosedLaunchACL)
 }
 
-func open(ctx context.Context, path, guardPath string, inspectWorkerACL, inspectClosedLaunchACL func(*os.File) bool) (*Policy, error) {
+func open(ctx context.Context, path, guardPath string, controllerUID uint32, inspectWorkerACL, inspectClosedLaunchACL func(*os.File) bool) (*Policy, error) {
 	if !independentDirectories(path, guardPath) {
 		return nil, errCheckpoint
 	}
@@ -169,7 +170,7 @@ func open(ctx context.Context, path, guardPath string, inspectWorkerACL, inspect
 		return nil, err
 	}
 	policy := &Policy{
-		path: path, guardPath: guardPath, state: info, config: cfg,
+		path: path, guardPath: guardPath, state: info, config: cfg, controllerUID: controllerUID,
 		inspectWorkerACL: inspectWorkerACL, inspectClosedLaunchACL: inspectClosedLaunchACL,
 	}
 	for _, grant := range approvals {
@@ -181,7 +182,7 @@ func open(ctx context.Context, path, guardPath string, inspectWorkerACL, inspect
 }
 
 func (p *Policy) controllerAllowed(uid uint32) bool {
-	return uid != 0 && (p.inspectWorkerACL == nil || uid != uint32(os.Geteuid()))
+	return uid != 0 && (p.controllerUID == 0 || uid == p.controllerUID)
 }
 
 // ApprovePlan publishes a group of exact grants together. This is an operator

@@ -7,6 +7,8 @@ import runpy
 import subprocess
 import sys
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 from tempfile import TemporaryDirectory
 from textwrap import dedent
 
@@ -24,6 +26,15 @@ def frame(*values):
 
 
 class BrokerInstallerInputs(unittest.TestCase):
+    def test_installer_selects_one_distinct_non_root_controller(self):
+        for resolved, accepted in ((502, True), (501, False), (0, False)):
+            with self.subTest(uid=resolved), patch("pwd.getpwnam", return_value=SimpleNamespace(pw_uid=resolved)):
+                if accepted:
+                    self.assertEqual(INSTALL["controller_uid"]("fixture", 501), resolved)
+                else:
+                    with self.assertRaisesRegex(ValueError, "non-root controller"):
+                        INSTALL["controller_uid"]("fixture", 501)
+
     def test_documented_bootstrap_executes_only_the_pinned_inline_bytes(self):
         docs = (REPO / "docs" / "credential-broker.md").read_text()
         payload = docs.split("/usr/bin/python3 -I -S -c '\n", 1)[1].split("\n   '", 1)[0]

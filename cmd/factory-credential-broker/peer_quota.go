@@ -90,6 +90,7 @@ func (q *peerQuotas) allow(uid uint32, now time.Time) bool {
 }
 
 type quotaListener struct {
+	controllerUID *uint32
 	*net.UnixListener
 	quotas      *peerQuotas
 	ctx         context.Context
@@ -121,7 +122,7 @@ func (l *quotaListener) Accept() (net.Conn, error) {
 			return nil, err
 		}
 		uid, err := operator.ReadPeerUID(conn)
-		if err == nil && l.quotas.admit(uid, time.Now()) {
+		if err == nil && (l.controllerUID == nil || uid == *l.controllerUID) && l.quotas.admit(uid, time.Now()) {
 			return &quotaConn{Conn: conn, uid: uid, quotas: l.quotas}, nil
 		}
 		_ = conn.Close()
