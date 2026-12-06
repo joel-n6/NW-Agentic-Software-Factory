@@ -142,22 +142,28 @@ func socketPeer(ctx context.Context, conn net.Conn) context.Context {
 }
 
 func identify(conn net.Conn) peer {
+	uid, err := ReadPeerUID(conn)
+	return peer{uid: uid, valid: err == nil}
+}
+
+// ReadPeerUID identifies an accepted Unix stream peer using kernel credentials.
+func ReadPeerUID(conn net.Conn) (uint32, error) {
 	u, ok := conn.(*net.UnixConn)
 	if !ok {
-		return peer{}
+		return 0, errors.New("expected Unix stream peer credentials")
 	}
 	raw, err := u.SyscallConn()
 	if err != nil {
-		return peer{}
+		return 0, err
 	}
-	var p peer
+	var uid uint32
+	var identityErr error
 	if err := raw.Control(func(fd uintptr) {
-		uid, err := peerUID(int(fd))
-		p = peer{uid: uid, valid: err == nil}
+		uid, identityErr = peerUID(int(fd))
 	}); err != nil {
-		return peer{}
+		return 0, err
 	}
-	return p
+	return uid, identityErr
 }
 
 func (s *Server) Serve() error {

@@ -26,9 +26,7 @@ import (
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/brokervault"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/jsoninput"
-	"golang.org/x/net/netutil"
 	"golang.org/x/sys/unix"
-	"golang.org/x/time/rate"
 )
 
 const (
@@ -246,9 +244,9 @@ func serve(ctx context.Context, dir string, handler http.Handler) error {
 	if err := os.Chmod(path, 0660); err != nil {
 		return err
 	}
-	// Reject excess work before decoding a request or opening the private spending ledger.
-	limited := limitRequests(handler, rate.NewLimiter(8, 16))
-	server := &http.Server{Handler: limited, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 12 * time.Second,
+	quotas := newPeerQuotas()
+	server := &http.Server{Handler: quotas.limitRequests(handler), ConnContext: brokerConnContext,
+		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 12 * time.Second,
 		WriteTimeout: contracts.MaxLaunchWindow + 10*time.Second, IdleTimeout: 5 * time.Second, MaxHeaderBytes: 8192}
 	server.SetKeepAlivesEnabled(false)
 	done := make(chan struct{})
@@ -259,20 +257,10 @@ func serve(ctx context.Context, dir string, handler http.Handler) error {
 		case <-done:
 		}
 	}()
-	err = server.Serve(netutil.LimitListener(listener, 16))
+	err = server.Serve(&quotaListener{UnixListener: listener, quotas: quotas})
 	close(done)
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}
 	return err
-}
-
-func limitRequests(next http.Handler, budget *rate.Limiter) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !budget.Allow() {
-			http.Error(w, "broker busy", http.StatusTooManyRequests)
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
 }

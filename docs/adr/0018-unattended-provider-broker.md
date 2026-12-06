@@ -20,6 +20,8 @@ Per-use Keychain confirmation interrupts unattended runs. A helper that emits a 
 
 ## Consequences
 
+The authenticated provider is inside the credential trust boundary. It issues the project key and receives it in the HTTP Authorization header. The broker confines local use of the key to approved requests. Its response filter addresses accidental literal reflection. Containment against a provider that intentionally discloses its own credential would require a different provider authorization mechanism, such as a provider-enforced, single-request credential.
+
 Operators maintain a separate account and an unlocked user Keychain. The local build's signature can change on upgrade. Expired grants and rejected or unresolved operations keep the ledger conservative. Worker, provider, network and pricing expansions require independent qualification.
 
 ## Evidence and revisit conditions

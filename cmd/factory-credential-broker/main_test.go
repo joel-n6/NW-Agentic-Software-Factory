@@ -231,13 +231,20 @@ func TestUnixListenerRecoversStaleSocketAndFencesConcurrentStart(t *testing.T) {
 
 func TestUnauthenticatedBurstIsBoundedBeforeAuthorization(t *testing.T) {
 	calls := 0
-	h := limitRequests(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	quotas := newPeerQuotas()
+	quotas.global = rate.NewLimiter(0, 1)
+	const uid = 42
+	if !quotas.admit(uid, time.Now()) {
+		t.Fatal("could not admit synthetic peer")
+	}
+	ctx := brokerConnContext(t.Context(), &quotaConn{uid: uid})
+	h := quotas.limitRequests(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		calls++
 		http.Error(w, "unauthorized", http.StatusForbidden)
-	}), rate.NewLimiter(0, 1))
+	}))
 	for _, expected := range []int{http.StatusForbidden, http.StatusTooManyRequests} {
 		w := httptest.NewRecorder()
-		h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/v1/responses", nil))
+		h.ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/responses", nil))
 		if w.Code != expected {
 			t.Fatalf("expected %d, got %d", expected, w.Code)
 		}
