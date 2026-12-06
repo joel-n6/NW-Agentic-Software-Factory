@@ -116,7 +116,9 @@ Git identities. [Installation recovery](fixture.md#evaluate-installed-repository
 3. Record the original Temporal startup command and set `temporal_bin` to
    the absolute executable path it used. Save that path, its SHA-256, its CLI and embedded server versions from
    `"$temporal_bin" --version`, and the database filename (`--db-filename`),
-   address and namespace. Keep these with the independent checkpoints.
+   address and namespace. Resolve the database filename from the running
+   server's working directory and record its physical absolute path. Keep
+   these values with the independent checkpoints.
    Resolve the actual SQLite file and **both** projects' original enrollment
    JSON files, manifests, receipts, evidence and repositories to confirm
    they are physically inside the evaluation. Keep durable copies of any
@@ -145,8 +147,8 @@ recovery_parent="/absolute/path/to/private/durable/storage"
   case "$evaluation" in */|*/.|*/..) exit 1 ;; /*) ;; *) exit 1 ;; esac
   test ! -L "$evaluation"
   test ! -L "$install_root"
-  physical_evaluation=$(CDPATH= cd -P -- "$evaluation" && pwd -P)
-  physical_root=$(CDPATH= cd -P -- "$install_root" && pwd -P)
+  physical_evaluation=$(CDPATH= cd -P -- "$evaluation" && /bin/pwd -P)
+  physical_root=$(CDPATH= cd -P -- "$install_root" && /bin/pwd -P)
   case "$physical_root" in "$physical_evaluation"/*) ;; *) exit 1 ;; esac
   test -f "$sqlite_db"
   test ! -L "$sqlite_db"
@@ -161,7 +163,7 @@ if not any(parent.samefile(root) for parent in database.parents):
   install_root=$physical_root
   test -x "$install_root/bin/factory"
   test -x "$install_root/bin/factoryd"
-  recovery_parent=$(CDPATH= cd -P -- "$recovery_parent" && pwd -P)
+  recovery_parent=$(CDPATH= cd -P -- "$recovery_parent" && /bin/pwd -P)
   case "$recovery_parent" in "$evaluation"|"$evaluation"/*) exit 1 ;; esac
   test "$(stat -f '%u:%Lp' "$recovery_parent")" = "$(id -u):700"
   saved=$(mktemp -d "$recovery_parent/.factory-uninstall.XXXXXXXX")
@@ -193,8 +195,11 @@ using the saved revision, run and attempt. Skip only `gh run download`
 when using files already staged there. Require the run check, checksum,
 both signatures from that workflow attempt and its SBOM comparison to pass.
 
-Continue with [Verify and install](#verify-and-install), then enroll fresh
-fixtures under the new installation ID.
+Continue with [Verify and install](#verify-and-install). For fresh fixtures,
+start a separate Temporal server with a new SQLite store on a free port. Wait
+for it to be ready and set the new namespace retention to 72 hours. Enroll
+both new checkouts through the new installation's CLI and start one installed
+poller per enrollment. [Fixture setup](fixture.md#start-the-fixture) · [Installed enrollments](fixture.md#evaluate-installed-repository-ownership)
 
 To recover the original runs, use the printed paths on the original Mac.
 If you tested a fresh install at the old location, stop it and move that whole
@@ -207,13 +212,13 @@ evaluation="/absolute/path/to/the/printed/original/directory"
 saved="/absolute/path/to/the/printed/recovery/directory"
 (
   set -eu
-  physical_saved=$(CDPATH= cd -P -- "$saved" && pwd -P)
+  physical_saved=$(CDPATH= cd -P -- "$saved" && /bin/pwd -P)
   test "$physical_saved" = "$saved"
   test "$(stat -f '%u:%Lp' "$saved")" = "$(id -u):700"
   test -d "$saved/evaluation"
   test ! -L "$saved/evaluation"
   parent=$(dirname "$evaluation")
-  physical_parent=$(CDPATH= cd -P -- "$parent" && pwd -P)
+  physical_parent=$(CDPATH= cd -P -- "$parent" && /bin/pwd -P)
   test "$physical_parent" = "$parent"
   test ! -e "$evaluation"
   test ! -L "$evaluation"
@@ -227,8 +232,9 @@ installation ID, generation and hashes. Check both Git common directories
 against their original physical paths, devices and inodes. Before reopening
 SQLite, set `temporal_bin` to the recorded executable path and compare its
 SHA-256 and `"$temporal_bin" --version` with the saved values. On a match,
-use that same binary in the recorded startup command with the original database,
-address and namespace. If using the [fixture launcher](../scripts/start-temporal.sh),
+use that same binary with the original address and namespace. Pass the saved
+physical absolute SQLite path as `--db-filename`, even if the original command
+used a relative path. Verify the file exists before starting the service. If using the [fixture launcher](../scripts/start-temporal.sh),
 first verify its `temporal` on PATH resolves to the checked binary. Use
 `"$install_root/bin/factory" restore-check` for each of the two
 successful deterministic runs with its original `--enrollment`, `--receipt`,
