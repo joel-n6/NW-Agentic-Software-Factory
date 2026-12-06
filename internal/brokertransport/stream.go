@@ -55,11 +55,11 @@ type usage struct {
 }
 
 type inputDetails struct {
-	Cached int64 `json:"cached_tokens"`
+	Cached *int64 `json:"cached_tokens,omitempty"`
 }
 
 type outputDetails struct {
-	Reasoning int64 `json:"reasoning_tokens"`
+	Reasoning *int64 `json:"reasoning_tokens,omitempty"`
 }
 
 // Read the bounded stream completely before returning any bytes. Rebuild the
@@ -169,8 +169,12 @@ func validUsage(value *usage, permit brokerpolicy.Permit) bool {
 		*value.Total < *value.Input || *value.Total-*value.Input != *value.Output {
 		return false
 	}
-	return (value.InputDetails == nil || (value.InputDetails.Cached >= 0 && value.InputDetails.Cached <= *value.Input)) &&
-		(value.OutputDetails == nil || (value.OutputDetails.Reasoning >= 0 && value.OutputDetails.Reasoning <= *value.Output))
+	return (value.InputDetails == nil || optionalUsageCount(value.InputDetails.Cached, *value.Input)) &&
+		(value.OutputDetails == nil || optionalUsageCount(value.OutputDetails.Reasoning, *value.Output))
+}
+
+func optionalUsageCount(count *int64, total int64) bool {
+	return count == nil || (*count >= 0 && *count <= total)
 }
 
 func oneOutput(items []modelItem) (modelItem, error) {
