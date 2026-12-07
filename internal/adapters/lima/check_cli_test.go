@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"maps"
+	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -12,6 +13,57 @@ import (
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 )
+
+func TestDriverGuardPreservesRecoveryAndValidatesSize(t *testing.T) {
+	check := &contracts.PythonCLICheck{SchemaVersion: contracts.Version, File: "tools/standalone.py", Driver: "print(1)\n", Cases: []contracts.PythonCLICase{{}}}
+	recipe, err := renderPythonCheck(check, guestRecipe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport := transport{home: "/test/guest", instance: "guest", binaryDigest: strings.Repeat("a", 64), recipe: recipe, pythonCheck: check}
+	transport.id = transport.recipeRunnerID(recipe)
+	legacy := strings.Replace(recipe, boundedPythonPayloadGuard, legacyPythonPayloadGuard, 1)
+	legacyID := transport.recipeRunnerID(legacy)
+	// Captured from the protected base revision with this exact fixture. Keep
+	// the historical ID independent of the new recovery helper's calculation.
+	if legacyID != "lima-9e17b51e71fa42bd0a9171c0bc45e2c8" ||
+		contracts.SHA256([]byte(legacy)) != "88bd43fa71fe34d3740e582a0ca1106d8e6edced6945e9787c246980eab8aa8d" {
+		t.Fatal("pre-change driver identity or recipe drifted")
+	}
+	if got := transport.recoverVerifierLaunch("start", legacyID); got.id != transport.id {
+		t.Fatal("a new start selected the legacy recipe")
+	}
+	for _, op := range []string{"observe", "stop"} {
+		if got := transport.recoverVerifierLaunch(op, legacyID); got.id != legacyID || got.recipe != legacy {
+			t.Fatalf("%s did not recover the legacy recipe", op)
+		}
+		if got := transport.recoverVerifierLaunch(op, "unrelated"); got.id != transport.id {
+			t.Fatalf("%s accepted an unrelated runner", op)
+		}
+	}
+	_, after, ok := strings.Cut(recipe, "if [[ $verification = true ]]; then\n")
+	guard, _, end := strings.Cut(after, "    check_root=$record/work\n")
+	if !ok || !end || strings.Contains(guard, legacyPythonPayloadGuard) {
+		t.Fatal("rendered driver recipe does not contain only the bounded payload guard")
+	}
+	// Point the executable check at the current Bash for this shell-only test.
+	guard = strings.Replace(guard, "/usr/bin/python3.12", `"$BASH"`, 1)
+	for _, tc := range []struct {
+		value string
+		want  string
+	}{
+		{strings.Repeat("A", 10924), "accepted"},
+		{"", "rejected"},
+		{strings.Repeat("A", 10925), "rejected"},
+		{"text-with-hyphen", "rejected"},
+	} {
+		cmd := exec.CommandContext(t.Context(), "bash", "-c", "unknown() { printf rejected; exit; }; candidate_check_payload=$1\n"+guard+"\nprintf accepted", "guard", tc.value)
+		got, err := cmd.CombinedOutput()
+		if err != nil || string(got) != tc.want {
+			t.Fatalf("payload length %d: got %q (%v), want %q", len(tc.value), got, err, tc.want)
+		}
+	}
+}
 
 func TestPythonCheckProjectsPinnedDriver(t *testing.T) {
 	const driver = "import sys\nprint(sys.argv[1])\n"
@@ -35,6 +87,8 @@ func TestPythonCheckProjectsPinnedDriver(t *testing.T) {
 		}
 		for _, required := range []string{
 			"# approved Python CLI check " + pin + "\n",
+			`(( ${#payload} >= 1 && ${#payload} <= 10924 )) || unknown`,
+			`$payload != *[!A-Za-z0-9+/=]*`,
 			"candidate_check_driver_sha256=" + contracts.SHA256([]byte(driver)) + "\n",
 			"candidate_check_driver_b64=" + base64.StdEncoding.EncodeToString([]byte(driver)) + "\n",
 			`base64 --decode > "$check_root/fixture/driver.py" || unknown`,
@@ -87,15 +141,16 @@ func TestPythonCheckProjectsPinnedDriver(t *testing.T) {
 	}
 }
 
-func TestPythonCheckWithoutDriverKeepsLegacyIdentity(t *testing.T) {
-	// Captured from the production renderer before optional drivers were added.
+func TestPythonCheckWithoutDriverBoundsNewStartsAndRecoversLegacyIdentity(t *testing.T) {
+	// Captured from the production renderer before the payload guard changed.
 	for _, legacy := range []struct {
 		version        int
 		checkSHA256    string
 		renderedSHA256 string
+		runnerID       string
 	}{
-		{contracts.Version, "4733b6d157531ed8a09ccc50478e43f897ef4d0aed07449c65c370b047487057", "e92483ebd48aaa0202aba408c350c4c36196269d9c143666834674439854e2e7"},
-		{contracts.PythonCLICheckOutputLimitVersion, "cce67a93ea4b7fedc00639a08d679e5555f6113ebca4aef3581a430d53af2ccb", "7c87c64c6c1976da1bd1616bb332f8bd9930251033834d6f530bbdfec4f7cf5e"},
+		{contracts.Version, "4733b6d157531ed8a09ccc50478e43f897ef4d0aed07449c65c370b047487057", "e92483ebd48aaa0202aba408c350c4c36196269d9c143666834674439854e2e7", "lima-707e2bc356079e0ca9f7a01b64b10099"},
+		{contracts.PythonCLICheckOutputLimitVersion, "cce67a93ea4b7fedc00639a08d679e5555f6113ebca4aef3581a430d53af2ccb", "7c87c64c6c1976da1bd1616bb332f8bd9930251033834d6f530bbdfec4f7cf5e", "lima-d63dcb55797e2dd6e1c7d1808b0dade7"},
 	} {
 		check := &contracts.PythonCLICheck{
 			SchemaVersion: legacy.version, File: "tools/standalone.py",
@@ -106,9 +161,61 @@ func TestPythonCheckWithoutDriverKeepsLegacyIdentity(t *testing.T) {
 			t.Fatalf("schema %d no-driver check identity changed: %s (%v)", legacy.version, pin, err)
 		}
 		shell, err := renderPythonCheck(check, guestRecipe)
-		if err != nil || contracts.SHA256([]byte(shell)) != legacy.renderedSHA256 {
-			t.Fatalf("schema %d no-driver shell identity changed: %v", legacy.version, err)
+		if err != nil || !strings.Contains(shell, boundedPythonPayloadGuard) || strings.Contains(shell, legacyPythonPayloadGuard) {
+			t.Fatalf("schema %d no-driver shell lacks the bounded guard: %v", legacy.version, err)
 		}
+		old := strings.Replace(shell, boundedPythonPayloadGuard, legacyPythonPayloadGuard, 1)
+		tx := transport{home: "/test/guest", instance: "guest", binaryDigest: strings.Repeat("a", 64), recipe: shell, pythonCheck: check}
+		tx.id = tx.recipeRunnerID(shell)
+		if contracts.SHA256([]byte(old)) != legacy.renderedSHA256 || tx.recipeRunnerID(old) != legacy.runnerID {
+			t.Fatalf("schema %d pre-change no-driver identity drifted", legacy.version)
+		}
+		if got := tx.recoverVerifierLaunch("start", legacy.runnerID); got.id != tx.id {
+			t.Fatal("new no-driver start selected the old guard")
+		}
+		for _, op := range []string{"observe", "stop"} {
+			if got := tx.recoverVerifierLaunch(op, legacy.runnerID); got.id != legacy.runnerID || got.recipe != old {
+				t.Fatalf("%s did not recover the historical no-driver recipe", op)
+			}
+		}
+	}
+}
+
+func TestFixedVerifierBoundsNewStartsAndRecoversLegacyIdentity(t *testing.T) {
+	inputs, err := json.Marshal(candidateCheckDefinition.Inputs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := "candidate_check_inputs_b64=" + base64.StdEncoding.EncodeToString(inputs) + "\n" +
+		"candidate_check_recipe=$(cat <<'FACTORY_CHECK_PY'\n" + candidateCheckSource + "FACTORY_CHECK_PY\n)\n" + guestRecipe
+	if strings.Count(legacy, legacyPythonPayloadGuard) != 1 {
+		t.Fatal("fixed verifier historical guard changed")
+	}
+	bounded := strings.Replace(legacy, legacyPythonPayloadGuard, boundedPythonPayloadGuard, 1)
+	tx := transport{home: "/test/guest", instance: "guest", binaryDigest: strings.Repeat("a", 64), recipe: bounded}
+	tx.id = tx.recipeRunnerID(bounded)
+	legacyID := tx.recipeRunnerID(legacy)
+	// Captured from the protected base's fixed verifier recipe.
+	if contracts.SHA256([]byte(legacy)) != "05e14619a6bc33250a6870e6c758230713273361d7e2ca1b2bae6a85f6b154ce" ||
+		legacyID != "lima-e3de2f5e4df2ff89389b745b6a4d07aa" {
+		t.Fatal("pre-change fixed verifier identity or recipe drifted")
+	}
+	if tx.id == legacyID || strings.Contains(bounded, legacyPythonPayloadGuard) {
+		t.Fatal("fixed verifier still starts with the historical guard")
+	}
+	if got := tx.recoverVerifierLaunch("start", legacyID); got.id != tx.id {
+		t.Fatal("new fixed verifier start selected the historical recipe")
+	}
+	for _, op := range []string{"observe", "stop"} {
+		if got := tx.recoverVerifierLaunch(op, legacyID); got.id != legacyID || got.recipe != legacy {
+			t.Fatalf("%s did not recover the historical fixed verifier recipe", op)
+		}
+		if got := tx.recoverVerifierLaunch(op, "unrelated"); got.id != tx.id {
+			t.Fatalf("%s accepted an unrelated runner", op)
+		}
+	}
+	if got := (transport{recipe: "native recipe", id: "native"}).recoverVerifierLaunch("observe", legacyID); got.id != "native" {
+		t.Fatal("native runner accepted a verifier identity")
 	}
 }
 

@@ -18,6 +18,12 @@ var pythonCheckSource string
 //go:embed check_cli_v2.py
 var pythonCheckV2Source string
 
+const legacyPythonPayloadGuard = `    [[ ${candidate_check_payload:-} =~ ^[A-Za-z0-9+/=]{1,10924}$ && -x /usr/bin/python3.12 ]] || unknown`
+
+const boundedPythonPayloadGuard = `    payload=${candidate_check_payload:-}
+    (( ${#payload} >= 1 && ${#payload} <= 10924 )) || unknown
+    [[ $payload != *[!A-Za-z0-9+/=]* && -x /usr/bin/python3.12 ]] || unknown`
+
 func pythonCheckRecipe(check *contracts.PythonCLICheck) string {
 	if check.SchemaVersion == contracts.PythonCLICheckOutputLimitVersion {
 		return pythonCheckV2Source
@@ -82,6 +88,12 @@ func renderPythonCheck(check *contracts.PythonCLICheck, recipe string) (string, 
 	}
 	stageInput := "    install -d -m 0755 \"$(dirname -- \"$check_root/fixture/program/$candidate_check_file\")\" || unknown\n" +
 		strings.Replace(stage, staged, `"$check_root/fixture/program/$candidate_check_file"`, 1)
+	// Every Python CLI check stages a candidate source before its isolated
+	// verifier unit starts. Bound the guard for both driver and no-driver checks.
+	if strings.Count(recipe, legacyPythonPayloadGuard) != 1 {
+		return "", contracts.Reject(contracts.CodeInvalid, "Python check requires a known guest payload guard")
+	}
+	recipe = strings.Replace(recipe, legacyPythonPayloadGuard, boundedPythonPayloadGuard, 1)
 	driverInput := ""
 	if check.Driver != "" {
 		const driverStage = `    [[ ${candidate_check_driver_b64:-} =~ ^[A-Za-z0-9+/=]{1,MAX_DRIVER_BASE64}$ &&
