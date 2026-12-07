@@ -183,12 +183,15 @@ go test -tags integration -run '^TestInstalledOwnership$' -count=1 ./test/integr
 
 Before an upgrade, verify the candidate archive and its source revision, rehearse compatibility with outstanding histories, and retain a backup of the installation and evidence. Take the two executable checksums from the verified archive inventory. Record the selected generation before making a change.
 
-An enrolled delivery with a Python CLI verifier, with or without a driver,
-cannot switch in place to
-the bounded guard release: the verifier recipe and runner ID change, and the
-poller rejects the old target before accepting work. Finish or reconcile every
+An enrolled delivery with a fixed or Python CLI verifier cannot switch in
+place to the bounded guard release: the verifier recipe and runner ID change,
+and the poller rejects the old target before accepting work. Finish or reconcile every
 delivery with the prior release and retain that release and its evidence. The
 old worker can still observe or stop an exact launch during reconciliation.
+On the disposable pinned Ubuntu guest, the historical Bash guard on a valid
+10,924-character encoded source was killed after 2.61 seconds at 1,829,248 KiB
+maximum RSS. The bounded guard accepted the same input in less than 0.01
+seconds at 3,072 KiB. The fixed-verifier guest drill passed with the new recipe.
 Do not edit the existing config or target. If that enrollment must remain
 servable for status, cancellation, or later review, keep its installation on
 the prior release and evaluate the bounded guard in a separate installation

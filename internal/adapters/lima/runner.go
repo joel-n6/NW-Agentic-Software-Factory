@@ -160,8 +160,9 @@ func (t transport) recipeRunnerID(recipe string) string {
 	return "lima-" + contracts.SHA256([]byte(t.home + "\x00" + t.instance + "\x00" + t.binaryDigest + "\x00" + contracts.SHA256([]byte(recipe))))[:32]
 }
 
-func (t transport) recoverPythonCheckLaunch(operation, runnerID string) transport {
-	if (operation != "observe" && operation != "stop") || runnerID == t.id || t.pythonCheck == nil {
+func (t transport) recoverVerifierLaunch(operation, runnerID string) transport {
+	if (operation != "observe" && operation != "stop") || runnerID == t.id ||
+		strings.Count(t.recipe, boundedPythonPayloadGuard) != 1 {
 		return t
 	}
 	// The old recipe is selected only for an exact, previously pinned launch.
@@ -279,6 +280,10 @@ func (r Runner) transport() (transport, error) {
 		inputs, _ := json.Marshal(candidateCheckDefinition.Inputs)
 		recipe = "candidate_check_inputs_b64=" + base64.StdEncoding.EncodeToString(inputs) + "\n" +
 			"candidate_check_recipe=$(cat <<'FACTORY_CHECK_PY'\n" + candidateCheckSource + "FACTORY_CHECK_PY\n)\n" + recipe
+		if strings.Count(recipe, legacyPythonPayloadGuard) != 1 {
+			return transport{}, contracts.Reject(contracts.CodeInvalid, "fixed verifier requires a known guest payload guard")
+		}
+		recipe = strings.Replace(recipe, legacyPythonPayloadGuard, boundedPythonPayloadGuard, 1)
 	}
 	t := transport{path: path, home: home, instance: r.Instance, binaryDigest: binaryDigest,
 		nativeProfile: r.NativeProfileSHA256, recipe: recipe, syntheticGateway: syntheticGateway, reviewedGateway: reviewedGateway, publicTaskGateway: publicTaskGateway, fundedPublicTaskGateway: fundedPublicTaskGateway, publicTaskModel: r.PublicTaskModel,
@@ -478,7 +483,7 @@ func (r Runner) operation(ctx context.Context, operation string, launch contract
 	if err != nil {
 		return contracts.RunnerObservation{}, err
 	}
-	t = t.recoverPythonCheckLaunch(operation, launch.Request.RunnerID)
+	t = t.recoverVerifierLaunch(operation, launch.Request.RunnerID)
 	if operation == "start" && r.ClaudeReviewer {
 		input, err := r.PreparedClaude.input(launch.Request)
 		if err != nil {

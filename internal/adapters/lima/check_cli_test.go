@@ -30,14 +30,14 @@ func TestDriverGuardPreservesRecoveryAndValidatesSize(t *testing.T) {
 		contracts.SHA256([]byte(legacy)) != "88bd43fa71fe34d3740e582a0ca1106d8e6edced6945e9787c246980eab8aa8d" {
 		t.Fatal("pre-change driver identity or recipe drifted")
 	}
-	if got := transport.recoverPythonCheckLaunch("start", legacyID); got.id != transport.id {
+	if got := transport.recoverVerifierLaunch("start", legacyID); got.id != transport.id {
 		t.Fatal("a new start selected the legacy recipe")
 	}
 	for _, op := range []string{"observe", "stop"} {
-		if got := transport.recoverPythonCheckLaunch(op, legacyID); got.id != legacyID || got.recipe != legacy {
+		if got := transport.recoverVerifierLaunch(op, legacyID); got.id != legacyID || got.recipe != legacy {
 			t.Fatalf("%s did not recover the legacy recipe", op)
 		}
-		if got := transport.recoverPythonCheckLaunch(op, "unrelated"); got.id != transport.id {
+		if got := transport.recoverVerifierLaunch(op, "unrelated"); got.id != transport.id {
 			t.Fatalf("%s accepted an unrelated runner", op)
 		}
 	}
@@ -170,14 +170,52 @@ func TestPythonCheckWithoutDriverBoundsNewStartsAndRecoversLegacyIdentity(t *tes
 		if contracts.SHA256([]byte(old)) != legacy.renderedSHA256 || tx.recipeRunnerID(old) != legacy.runnerID {
 			t.Fatalf("schema %d pre-change no-driver identity drifted", legacy.version)
 		}
-		if got := tx.recoverPythonCheckLaunch("start", legacy.runnerID); got.id != tx.id {
+		if got := tx.recoverVerifierLaunch("start", legacy.runnerID); got.id != tx.id {
 			t.Fatal("new no-driver start selected the old guard")
 		}
 		for _, op := range []string{"observe", "stop"} {
-			if got := tx.recoverPythonCheckLaunch(op, legacy.runnerID); got.id != legacy.runnerID || got.recipe != old {
+			if got := tx.recoverVerifierLaunch(op, legacy.runnerID); got.id != legacy.runnerID || got.recipe != old {
 				t.Fatalf("%s did not recover the historical no-driver recipe", op)
 			}
 		}
+	}
+}
+
+func TestFixedVerifierBoundsNewStartsAndRecoversLegacyIdentity(t *testing.T) {
+	inputs, err := json.Marshal(candidateCheckDefinition.Inputs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := "candidate_check_inputs_b64=" + base64.StdEncoding.EncodeToString(inputs) + "\n" +
+		"candidate_check_recipe=$(cat <<'FACTORY_CHECK_PY'\n" + candidateCheckSource + "FACTORY_CHECK_PY\n)\n" + guestRecipe
+	if strings.Count(legacy, legacyPythonPayloadGuard) != 1 {
+		t.Fatal("fixed verifier historical guard changed")
+	}
+	bounded := strings.Replace(legacy, legacyPythonPayloadGuard, boundedPythonPayloadGuard, 1)
+	tx := transport{home: "/test/guest", instance: "guest", binaryDigest: strings.Repeat("a", 64), recipe: bounded}
+	tx.id = tx.recipeRunnerID(bounded)
+	legacyID := tx.recipeRunnerID(legacy)
+	// Captured from the protected base's fixed verifier recipe.
+	if contracts.SHA256([]byte(legacy)) != "05e14619a6bc33250a6870e6c758230713273361d7e2ca1b2bae6a85f6b154ce" ||
+		legacyID != "lima-e3de2f5e4df2ff89389b745b6a4d07aa" {
+		t.Fatal("pre-change fixed verifier identity or recipe drifted")
+	}
+	if tx.id == legacyID || strings.Contains(bounded, legacyPythonPayloadGuard) {
+		t.Fatal("fixed verifier still starts with the historical guard")
+	}
+	if got := tx.recoverVerifierLaunch("start", legacyID); got.id != tx.id {
+		t.Fatal("new fixed verifier start selected the historical recipe")
+	}
+	for _, op := range []string{"observe", "stop"} {
+		if got := tx.recoverVerifierLaunch(op, legacyID); got.id != legacyID || got.recipe != legacy {
+			t.Fatalf("%s did not recover the historical fixed verifier recipe", op)
+		}
+		if got := tx.recoverVerifierLaunch(op, "unrelated"); got.id != tx.id {
+			t.Fatalf("%s accepted an unrelated runner", op)
+		}
+	}
+	if got := (transport{recipe: "native recipe", id: "native"}).recoverVerifierLaunch("observe", legacyID); got.id != "native" {
+		t.Fatal("native runner accepted a verifier identity")
 	}
 }
 
