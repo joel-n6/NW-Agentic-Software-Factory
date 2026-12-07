@@ -186,6 +186,15 @@ func (c *Controller) ServeClampDelivery(ctx context.Context, cfg ClampDeliveryCo
 	if err != nil {
 		return err
 	}
+	legacyRecovery := false
+	if verify != cfg.VerifierTarget && cfg.Verifier.PythonCheck != nil && cfg.Verifier.PythonCheck.Driver != "" {
+		identity, recoveryErr := cfg.Verifier.Runner().RecoveryIdentity(startup, cfg.VerifierTarget.RunnerID)
+		if recoveryErr == nil {
+			verify = contracts.WorkerTarget{RunnerID: identity.RunnerID, BootID: identity.BootID,
+				JournalID: journal, CapacitySHA256: cfg.Verifier.CapacitySHA256}
+			legacyRecovery = true
+		}
+	}
 	cancel()
 	if native != cfg.NativeTarget || verify != cfg.VerifierTarget {
 		return contracts.Reject(contracts.CodeConflict, "current runner, boot or journal differs from delivery enrollment")
@@ -194,7 +203,7 @@ func (c *Controller) ServeClampDelivery(ctx context.Context, cfg ClampDeliveryCo
 	// A different boot can report uncertainty but cannot replace a lease.
 	delivery := ClampDelivery{
 		Enrollment: c.enrollment, CandidateRoot: cfg.CandidateRoot, Task: cfg.Task,
-		Verifier: cfg.Verifier, VerificationTarget: verify,
+		Verifier: cfg.Verifier, VerificationTarget: verify, RecoveryOnly: legacyRecovery,
 	}
 	delivery.Builder = clampNative{config: cfg.Native, target: native, plans: cfg.PlansRoot, task: cfg.Task, repair: delivery.repairInput}
 	return c.ServeDelivery(ctx, bound.Delivery.ConfigSHA256, delivery)

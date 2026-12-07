@@ -32,6 +32,7 @@ type ClampDelivery struct {
 	CandidateRoot      string
 	Verifier           lima.WorkerConfig
 	VerificationTarget contracts.WorkerTarget
+	RecoveryOnly       bool
 	Builder            ClampBuilder
 	Task               *contracts.PublicFileTask
 }
@@ -51,6 +52,9 @@ func deliveryLaunch(c contracts.DeliveryCall, stage string) contracts.LaunchRef 
 
 func (d ClampDelivery) Advance(ctx context.Context, step contracts.DeliveryStep) (contracts.DeliveryStageResult, error) {
 	c := step.Call
+	if d.RecoveryOnly && step.Action == contracts.DeliveryStart {
+		return contracts.DeliveryStageResult{}, contracts.Reject(contracts.CodeConflict, "legacy verifier enrollment permits recovery only; drain with the prior release before new work")
+	}
 	if d.Enrollment.Delivery != nil && d.Enrollment.Delivery.FundedPublicTask && c.Attempt != 1 {
 		return contracts.DeliveryStageResult{}, contracts.Reject(contracts.CodeConflict, "funded public task admits only its initial delivery attempt")
 	}

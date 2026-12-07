@@ -183,6 +183,16 @@ go test -tags integration -run '^TestInstalledOwnership$' -count=1 ./test/integr
 
 Before an upgrade, verify the candidate archive and its source revision, rehearse compatibility with outstanding histories, and retain a backup of the installation and evidence. Take the two executable checksums from the verified archive inventory. Record the selected generation before making a change.
 
+For a delivery enrollment with a configured Python verifier driver, drain every
+verification that has not started using the prior release before switching.
+The bounded payload guard changes the verifier recipe and runner ID. The new
+release accepts the exact previous runner ID only to observe or stop an
+already launched verification; it refuses a new start on that enrollment.
+Keep the pinned config and target unchanged for recovery. Bind a fresh delivery
+enrollment under the new release for later work. If an old verification cannot
+be drained or reconciled, keep the prior release available and do not move
+that enrollment's poller to the new release yet.
+
 ```sh
 "$install_root/bin/factory" release status --root "$install_root"
 ```
