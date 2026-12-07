@@ -24,6 +24,12 @@ func TestDriverGuardPreservesRecoveryAndValidatesSize(t *testing.T) {
 	transport.id = transport.recipeRunnerID(recipe)
 	legacy := strings.Replace(recipe, boundedPythonPayloadGuard, legacyPythonPayloadGuard, 1)
 	legacyID := transport.recipeRunnerID(legacy)
+	// Captured from the protected base revision with this exact fixture. Keep
+	// the historical ID independent of the new recovery helper's calculation.
+	if legacyID != "lima-9e17b51e71fa42bd0a9171c0bc45e2c8" ||
+		contracts.SHA256([]byte(legacy)) != "88bd43fa71fe34d3740e582a0ca1106d8e6edced6945e9787c246980eab8aa8d" {
+		t.Fatal("pre-change driver identity or recipe drifted")
+	}
 	if got := transport.recoverDriverLaunch("start", legacyID); got.id != transport.id {
 		t.Fatal("a new start selected the legacy recipe")
 	}

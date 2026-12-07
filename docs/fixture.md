@@ -188,12 +188,17 @@ the bounded guard release: the verifier recipe and runner ID change, and the
 poller rejects the old target before accepting work. Finish or reconcile every
 delivery with the prior release and retain that release and its evidence. The
 old worker can still observe or stop an exact launch during reconciliation.
-Do not edit the existing config or target. The installation ownership registry
-also prevents a second enrollment of the same checkout or scope. To try the
-bounded guard after draining, use a separate physical clone and a distinct
-project scope under the installation, retaining the old claim and history.
-This is a new evaluation lane, not an in-place migration of the old enrollment.
-In-place claim reassignment is not qualified for this alpha.
+Do not edit the existing config or target. If that enrollment must remain
+servable for status, cancellation, or later review, keep its installation on
+the prior release and evaluate the bounded guard in a separate installation
+with a separate physical clone and project scope. Preserve both installations'
+registries and evidence. This is a new evaluation lane, not an in-place
+migration. If the same installation is switched to the new release, the old
+enrollment stays offline until a compatible rollback; its retained daemon
+cannot serve from a retired generation. Check rollback compatibility with any
+new histories before switching back. The ownership registry prevents binding
+a second enrollment to the old checkout or scope, and in-place claim
+reassignment is not qualified for this alpha.
 
 ```sh
 "$install_root/bin/factory" release status --root "$install_root"
