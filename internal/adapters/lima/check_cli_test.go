@@ -35,6 +35,8 @@ func TestPythonCheckProjectsPinnedDriver(t *testing.T) {
 		}
 		for _, required := range []string{
 			"# approved Python CLI check " + pin + "\n",
+			`(( ${#payload} >= 1 && ${#payload} <= 10924 )) || unknown`,
+			`$payload != *[!A-Za-z0-9+/=]*`,
 			"candidate_check_driver_sha256=" + contracts.SHA256([]byte(driver)) + "\n",
 			"candidate_check_driver_b64=" + base64.StdEncoding.EncodeToString([]byte(driver)) + "\n",
 			`base64 --decode > "$check_root/fixture/driver.py" || unknown`,
