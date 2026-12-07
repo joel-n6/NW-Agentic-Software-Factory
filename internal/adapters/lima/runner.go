@@ -173,20 +173,6 @@ func (t transport) recoverDriverLaunch(operation, runnerID string) transport {
 	return t
 }
 
-// RecoveryIdentity probes the exact older driver recipe for an enrollment
-// that was pinned before the bounded guard. It cannot authorize a new start.
-func (r Runner) RecoveryIdentity(ctx context.Context, runnerID string) (Identity, error) {
-	t, err := r.transport()
-	if err != nil {
-		return Identity{}, err
-	}
-	t = t.recoverDriverLaunch("observe", runnerID)
-	if t.id != runnerID || t.pythonCheck == nil || t.pythonCheck.Driver == "" {
-		return Identity{}, contracts.Reject(contracts.CodeConflict, "runner has no exact legacy driver identity")
-	}
-	return t.identity(ctx)
-}
-
 // ExpectedNativeProfileSHA256 pins the Codex recipe for managed policy checks.
 func (i Identity) ExpectedNativeProfileSHA256() string {
 	return nativeProfileFor(i.SyntheticGateway, i.ReviewedGateway, i.PublicTaskGateway, i.FundedPublicTaskGateway, i.PublicTaskModel)

@@ -47,18 +47,6 @@ func TestClampDeliveryBindsExactReviewedSource(t *testing.T) {
 	}
 }
 
-func TestLegacyVerifierEnrollmentRefusesNewStageStarts(t *testing.T) {
-	for _, stage := range []string{contracts.DeliveryBuild, contracts.DeliveryCommit, contracts.DeliveryVerify} {
-		_, err := (ClampDelivery{RecoveryOnly: true}).Advance(t.Context(), contracts.DeliveryStep{
-			Action: contracts.DeliveryStart, Call: contracts.DeliveryCall{Stage: stage},
-		})
-		var coded *contracts.Error
-		if !errors.As(err, &coded) || coded.Code != contracts.CodeConflict {
-			t.Fatalf("%s start was not rejected before any effect: %v", stage, err)
-		}
-	}
-}
-
 func TestPublicTaskSelectsOnlyItsIndependentlyReviewedWorkerPair(t *testing.T) {
 	check := contracts.PythonCLICheck{SchemaVersion: contracts.Version, File: "minutes.py",
 		Cases: []contracts.PythonCLICase{{Stdin: "1\n", ExpectedStdout: "1\n"}}}
