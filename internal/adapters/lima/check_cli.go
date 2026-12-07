@@ -18,6 +18,12 @@ var pythonCheckSource string
 //go:embed check_cli_v2.py
 var pythonCheckV2Source string
 
+const legacyPythonPayloadGuard = `    [[ ${candidate_check_payload:-} =~ ^[A-Za-z0-9+/=]{1,10924}$ && -x /usr/bin/python3.12 ]] || unknown`
+
+const boundedPythonPayloadGuard = `    payload=${candidate_check_payload:-}
+    (( ${#payload} >= 1 && ${#payload} <= 10924 )) || unknown
+    [[ $payload != *[!A-Za-z0-9+/=]* && -x /usr/bin/python3.12 ]] || unknown`
+
 func pythonCheckRecipe(check *contracts.PythonCLICheck) string {
 	if check.SchemaVersion == contracts.PythonCLICheckOutputLimitVersion {
 		return pythonCheckV2Source
@@ -99,14 +105,10 @@ func renderPythonCheck(check *contracts.PythonCLICheck, recipe string) (string, 
 		stageInput = limits.Replace(driverStage) + stageInput
 		// Bash's large repetition in the legacy payload guard can exhaust
 		// the guest before it launches a verifier. Retain no-driver identities.
-		const payloadGuard = `    [[ ${candidate_check_payload:-} =~ ^[A-Za-z0-9+/=]{1,10924}$ && -x /usr/bin/python3.12 ]] || unknown`
-		const boundedGuard = `    payload=${candidate_check_payload:-}
-    (( ${#payload} >= 1 && ${#payload} <= 10924 )) || unknown
-    [[ $payload != *[!A-Za-z0-9+/=]* && -x /usr/bin/python3.12 ]] || unknown`
-		if strings.Count(recipe, payloadGuard) != 1 {
+		if strings.Count(recipe, legacyPythonPayloadGuard) != 1 {
 			return "", contracts.Reject(contracts.CodeInvalid, "Python driver requires a known guest payload guard")
 		}
-		recipe = strings.Replace(recipe, payloadGuard, boundedGuard, 1)
+		recipe = strings.Replace(recipe, legacyPythonPayloadGuard, boundedPythonPayloadGuard, 1)
 		driverInput = "candidate_check_driver_b64=" + base64.StdEncoding.EncodeToString([]byte(check.Driver)) + "\n" +
 			"candidate_check_driver_sha256=" + contracts.SHA256([]byte(check.Driver)) + "\n"
 	}

@@ -156,6 +156,23 @@ type transport struct {
 	env                                        []string
 }
 
+func (t transport) recipeRunnerID(recipe string) string {
+	return "lima-" + contracts.SHA256([]byte(t.home + "\x00" + t.instance + "\x00" + t.binaryDigest + "\x00" + contracts.SHA256([]byte(recipe))))[:32]
+}
+
+func (t transport) recoverDriverLaunch(operation, runnerID string) transport {
+	if (operation != "observe" && operation != "stop") || runnerID == t.id || t.pythonCheck == nil || t.pythonCheck.Driver == "" {
+		return t
+	}
+	// The old recipe is selected only for an exact, previously pinned launch.
+	// Observe and stop do not execute its start-only payload guard.
+	legacy := strings.Replace(t.recipe, boundedPythonPayloadGuard, legacyPythonPayloadGuard, 1)
+	if t.recipeRunnerID(legacy) == runnerID {
+		t.id, t.recipe = runnerID, legacy
+	}
+	return t
+}
+
 // ExpectedNativeProfileSHA256 pins the Codex recipe for managed policy checks.
 func (i Identity) ExpectedNativeProfileSHA256() string {
 	return nativeProfileFor(i.SyntheticGateway, i.ReviewedGateway, i.PublicTaskGateway, i.FundedPublicTaskGateway, i.PublicTaskModel)
@@ -263,11 +280,12 @@ func (r Runner) transport() (transport, error) {
 		recipe = "candidate_check_inputs_b64=" + base64.StdEncoding.EncodeToString(inputs) + "\n" +
 			"candidate_check_recipe=$(cat <<'FACTORY_CHECK_PY'\n" + candidateCheckSource + "FACTORY_CHECK_PY\n)\n" + recipe
 	}
-	id := "lima-" + contracts.SHA256([]byte(home + "\x00" + r.Instance + "\x00" + binaryDigest + "\x00" + contracts.SHA256([]byte(recipe))))[:32]
-	return transport{path: path, home: home, instance: r.Instance, id: id, binaryDigest: binaryDigest,
+	t := transport{path: path, home: home, instance: r.Instance, binaryDigest: binaryDigest,
 		nativeProfile: r.NativeProfileSHA256, recipe: recipe, syntheticGateway: syntheticGateway, reviewedGateway: reviewedGateway, publicTaskGateway: publicTaskGateway, fundedPublicTaskGateway: fundedPublicTaskGateway, publicTaskModel: r.PublicTaskModel,
 		claude: r.ClaudeFixture || r.ClaudeReviewer, pythonCheck: r.PythonCheck, checkSHA256: r.ExpectedCandidateCheckSHA256(),
-		env: []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "HOME=" + hostHome, "LIMA_HOME=" + home}}, nil
+		env: []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "HOME=" + hostHome, "LIMA_HOME=" + home}}
+	t.id = t.recipeRunnerID(recipe)
+	return t, nil
 }
 
 func executableDigest(path string) (string, error) {
@@ -460,6 +478,7 @@ func (r Runner) operation(ctx context.Context, operation string, launch contract
 	if err != nil {
 		return contracts.RunnerObservation{}, err
 	}
+	t = t.recoverDriverLaunch(operation, launch.Request.RunnerID)
 	if operation == "start" && r.ClaudeReviewer {
 		input, err := r.PreparedClaude.input(launch.Request)
 		if err != nil {

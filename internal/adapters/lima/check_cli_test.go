@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"maps"
+	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -12,6 +13,51 @@ import (
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 )
+
+func TestDriverGuardPreservesRecoveryAndValidatesSize(t *testing.T) {
+	check := &contracts.PythonCLICheck{SchemaVersion: contracts.Version, File: "tools/standalone.py", Driver: "print(1)\n", Cases: []contracts.PythonCLICase{{}}}
+	recipe, err := renderPythonCheck(check, guestRecipe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport := transport{home: "/test/guest", instance: "guest", binaryDigest: strings.Repeat("a", 64), recipe: recipe, pythonCheck: check}
+	transport.id = transport.recipeRunnerID(recipe)
+	legacy := strings.Replace(recipe, boundedPythonPayloadGuard, legacyPythonPayloadGuard, 1)
+	legacyID := transport.recipeRunnerID(legacy)
+	if got := transport.recoverDriverLaunch("start", legacyID); got.id != transport.id {
+		t.Fatal("a new start selected the legacy recipe")
+	}
+	for _, op := range []string{"observe", "stop"} {
+		if got := transport.recoverDriverLaunch(op, legacyID); got.id != legacyID || got.recipe != legacy {
+			t.Fatalf("%s did not recover the legacy recipe", op)
+		}
+		if got := transport.recoverDriverLaunch(op, "unrelated"); got.id != transport.id {
+			t.Fatalf("%s accepted an unrelated runner", op)
+		}
+	}
+	_, after, ok := strings.Cut(recipe, "if [[ $verification = true ]]; then\n")
+	guard, _, end := strings.Cut(after, "    check_root=$record/work\n")
+	if !ok || !end || strings.Contains(guard, legacyPythonPayloadGuard) {
+		t.Fatal("rendered driver recipe does not contain only the bounded payload guard")
+	}
+	// Point the executable check at the current Bash for this shell-only test.
+	guard = strings.Replace(guard, "/usr/bin/python3.12", `"$BASH"`, 1)
+	for _, tc := range []struct {
+		value string
+		want  string
+	}{
+		{strings.Repeat("A", 10924), "accepted"},
+		{"", "rejected"},
+		{strings.Repeat("A", 10925), "rejected"},
+		{"text-with-hyphen", "rejected"},
+	} {
+		cmd := exec.CommandContext(t.Context(), "bash", "-c", "unknown() { printf rejected; exit; }; candidate_check_payload=$1\n"+guard+"\nprintf accepted", "guard", tc.value)
+		got, err := cmd.CombinedOutput()
+		if err != nil || string(got) != tc.want {
+			t.Fatalf("payload length %d: got %q (%v), want %q", len(tc.value), got, err, tc.want)
+		}
+	}
+}
 
 func TestPythonCheckProjectsPinnedDriver(t *testing.T) {
 	const driver = "import sys\nprint(sys.argv[1])\n"
