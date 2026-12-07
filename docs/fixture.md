@@ -183,7 +183,8 @@ go test -tags integration -run '^TestInstalledOwnership$' -count=1 ./test/integr
 
 Before an upgrade, verify the candidate archive and its source revision, rehearse compatibility with outstanding histories, and retain a backup of the installation and evidence. Take the two executable checksums from the verified archive inventory. Record the selected generation before making a change.
 
-An enrolled delivery with a Python verifier driver cannot switch in place to
+An enrolled delivery with a Python CLI verifier, with or without a driver,
+cannot switch in place to
 the bounded guard release: the verifier recipe and runner ID change, and the
 poller rejects the old target before accepting work. Finish or reconcile every
 delivery with the prior release and retain that release and its evidence. The

@@ -30,14 +30,14 @@ func TestDriverGuardPreservesRecoveryAndValidatesSize(t *testing.T) {
 		contracts.SHA256([]byte(legacy)) != "88bd43fa71fe34d3740e582a0ca1106d8e6edced6945e9787c246980eab8aa8d" {
 		t.Fatal("pre-change driver identity or recipe drifted")
 	}
-	if got := transport.recoverDriverLaunch("start", legacyID); got.id != transport.id {
+	if got := transport.recoverPythonCheckLaunch("start", legacyID); got.id != transport.id {
 		t.Fatal("a new start selected the legacy recipe")
 	}
 	for _, op := range []string{"observe", "stop"} {
-		if got := transport.recoverDriverLaunch(op, legacyID); got.id != legacyID || got.recipe != legacy {
+		if got := transport.recoverPythonCheckLaunch(op, legacyID); got.id != legacyID || got.recipe != legacy {
 			t.Fatalf("%s did not recover the legacy recipe", op)
 		}
-		if got := transport.recoverDriverLaunch(op, "unrelated"); got.id != transport.id {
+		if got := transport.recoverPythonCheckLaunch(op, "unrelated"); got.id != transport.id {
 			t.Fatalf("%s accepted an unrelated runner", op)
 		}
 	}
@@ -141,15 +141,16 @@ func TestPythonCheckProjectsPinnedDriver(t *testing.T) {
 	}
 }
 
-func TestPythonCheckWithoutDriverKeepsLegacyIdentity(t *testing.T) {
-	// Captured from the production renderer before optional drivers were added.
+func TestPythonCheckWithoutDriverBoundsNewStartsAndRecoversLegacyIdentity(t *testing.T) {
+	// Captured from the production renderer before the payload guard changed.
 	for _, legacy := range []struct {
 		version        int
 		checkSHA256    string
 		renderedSHA256 string
+		runnerID       string
 	}{
-		{contracts.Version, "4733b6d157531ed8a09ccc50478e43f897ef4d0aed07449c65c370b047487057", "e92483ebd48aaa0202aba408c350c4c36196269d9c143666834674439854e2e7"},
-		{contracts.PythonCLICheckOutputLimitVersion, "cce67a93ea4b7fedc00639a08d679e5555f6113ebca4aef3581a430d53af2ccb", "7c87c64c6c1976da1bd1616bb332f8bd9930251033834d6f530bbdfec4f7cf5e"},
+		{contracts.Version, "4733b6d157531ed8a09ccc50478e43f897ef4d0aed07449c65c370b047487057", "e92483ebd48aaa0202aba408c350c4c36196269d9c143666834674439854e2e7", "lima-707e2bc356079e0ca9f7a01b64b10099"},
+		{contracts.PythonCLICheckOutputLimitVersion, "cce67a93ea4b7fedc00639a08d679e5555f6113ebca4aef3581a430d53af2ccb", "7c87c64c6c1976da1bd1616bb332f8bd9930251033834d6f530bbdfec4f7cf5e", "lima-d63dcb55797e2dd6e1c7d1808b0dade7"},
 	} {
 		check := &contracts.PythonCLICheck{
 			SchemaVersion: legacy.version, File: "tools/standalone.py",
@@ -160,8 +161,22 @@ func TestPythonCheckWithoutDriverKeepsLegacyIdentity(t *testing.T) {
 			t.Fatalf("schema %d no-driver check identity changed: %s (%v)", legacy.version, pin, err)
 		}
 		shell, err := renderPythonCheck(check, guestRecipe)
-		if err != nil || contracts.SHA256([]byte(shell)) != legacy.renderedSHA256 {
-			t.Fatalf("schema %d no-driver shell identity changed: %v", legacy.version, err)
+		if err != nil || !strings.Contains(shell, boundedPythonPayloadGuard) || strings.Contains(shell, legacyPythonPayloadGuard) {
+			t.Fatalf("schema %d no-driver shell lacks the bounded guard: %v", legacy.version, err)
+		}
+		old := strings.Replace(shell, boundedPythonPayloadGuard, legacyPythonPayloadGuard, 1)
+		tx := transport{home: "/test/guest", instance: "guest", binaryDigest: strings.Repeat("a", 64), recipe: shell, pythonCheck: check}
+		tx.id = tx.recipeRunnerID(shell)
+		if contracts.SHA256([]byte(old)) != legacy.renderedSHA256 || tx.recipeRunnerID(old) != legacy.runnerID {
+			t.Fatalf("schema %d pre-change no-driver identity drifted", legacy.version)
+		}
+		if got := tx.recoverPythonCheckLaunch("start", legacy.runnerID); got.id != tx.id {
+			t.Fatal("new no-driver start selected the old guard")
+		}
+		for _, op := range []string{"observe", "stop"} {
+			if got := tx.recoverPythonCheckLaunch(op, legacy.runnerID); got.id != legacy.runnerID || got.recipe != old {
+				t.Fatalf("%s did not recover the historical no-driver recipe", op)
+			}
 		}
 	}
 }

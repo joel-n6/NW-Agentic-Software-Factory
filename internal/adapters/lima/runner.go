@@ -160,8 +160,8 @@ func (t transport) recipeRunnerID(recipe string) string {
 	return "lima-" + contracts.SHA256([]byte(t.home + "\x00" + t.instance + "\x00" + t.binaryDigest + "\x00" + contracts.SHA256([]byte(recipe))))[:32]
 }
 
-func (t transport) recoverDriverLaunch(operation, runnerID string) transport {
-	if (operation != "observe" && operation != "stop") || runnerID == t.id || t.pythonCheck == nil || t.pythonCheck.Driver == "" {
+func (t transport) recoverPythonCheckLaunch(operation, runnerID string) transport {
+	if (operation != "observe" && operation != "stop") || runnerID == t.id || t.pythonCheck == nil {
 		return t
 	}
 	// The old recipe is selected only for an exact, previously pinned launch.
@@ -478,7 +478,7 @@ func (r Runner) operation(ctx context.Context, operation string, launch contract
 	if err != nil {
 		return contracts.RunnerObservation{}, err
 	}
-	t = t.recoverDriverLaunch(operation, launch.Request.RunnerID)
+	t = t.recoverPythonCheckLaunch(operation, launch.Request.RunnerID)
 	if operation == "start" && r.ClaudeReviewer {
 		input, err := r.PreparedClaude.input(launch.Request)
 		if err != nil {

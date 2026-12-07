@@ -88,6 +88,12 @@ func renderPythonCheck(check *contracts.PythonCLICheck, recipe string) (string, 
 	}
 	stageInput := "    install -d -m 0755 \"$(dirname -- \"$check_root/fixture/program/$candidate_check_file\")\" || unknown\n" +
 		strings.Replace(stage, staged, `"$check_root/fixture/program/$candidate_check_file"`, 1)
+	// Every Python CLI check stages a candidate source before its isolated
+	// verifier unit starts. Bound the guard for both driver and no-driver checks.
+	if strings.Count(recipe, legacyPythonPayloadGuard) != 1 {
+		return "", contracts.Reject(contracts.CodeInvalid, "Python check requires a known guest payload guard")
+	}
+	recipe = strings.Replace(recipe, legacyPythonPayloadGuard, boundedPythonPayloadGuard, 1)
 	driverInput := ""
 	if check.Driver != "" {
 		const driverStage = `    [[ ${candidate_check_driver_b64:-} =~ ^[A-Za-z0-9+/=]{1,MAX_DRIVER_BASE64}$ &&
@@ -103,12 +109,6 @@ func renderPythonCheck(check *contracts.PythonCLICheck, recipe string) (string, 
 			"MAX_DRIVER_BYTES", strconv.Itoa(contracts.MaxPythonCheckDriver),
 		)
 		stageInput = limits.Replace(driverStage) + stageInput
-		// Bash's large repetition in the legacy payload guard can exhaust
-		// the guest before it launches a verifier. Retain no-driver identities.
-		if strings.Count(recipe, legacyPythonPayloadGuard) != 1 {
-			return "", contracts.Reject(contracts.CodeInvalid, "Python driver requires a known guest payload guard")
-		}
-		recipe = strings.Replace(recipe, legacyPythonPayloadGuard, boundedPythonPayloadGuard, 1)
 		driverInput = "candidate_check_driver_b64=" + base64.StdEncoding.EncodeToString([]byte(check.Driver)) + "\n" +
 			"candidate_check_driver_sha256=" + contracts.SHA256([]byte(check.Driver)) + "\n"
 	}
