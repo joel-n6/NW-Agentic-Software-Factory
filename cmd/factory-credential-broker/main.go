@@ -209,7 +209,7 @@ func installedAccount() error {
 		return err
 	}
 	info, err := os.Lstat(guardPath)
-	if err != nil || !info.IsDir() || !owned(info, uid) || info.Mode().Perm() != 0700 ||
+	if err != nil || !info.IsDir() || !owned(info, uint64(uid)) || info.Mode().Perm() != 0700 ||
 		brokervault.CheckFilesystemACL(guardPath, false) != nil {
 		return errors.New("the independent broker spend checkpoint directory has unsafe ownership or access")
 	}
@@ -217,7 +217,7 @@ func installedAccount() error {
 		return err
 	}
 	info, err = os.Lstat(filepath.Join(base, "state"))
-	if err != nil || !info.IsDir() || !owned(info, uid) || info.Mode().Perm() != 0700 {
+	if err != nil || !info.IsDir() || !owned(info, uint64(uid)) || info.Mode().Perm() != 0700 {
 		return errors.New("the broker state directory has unsafe ownership or permissions")
 	}
 	// Go may log HTTP/2 headers when diagnostic tracing is enabled.
@@ -229,7 +229,7 @@ func installedAccount() error {
 	return nil
 }
 
-func owned(info os.FileInfo, uid int) bool {
+func owned(info os.FileInfo, uid uint64) bool {
 	stat, ok := info.Sys().(*syscall.Stat_t)
-	return ok && uint64(stat.Uid) == uint64(uid)
+	return ok && uint64(stat.Uid) == uid
 }

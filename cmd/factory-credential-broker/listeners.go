@@ -29,7 +29,7 @@ func serve(ctx context.Context, dir string, controllerUID uint32, gateway, contr
 	}
 	defer lock.Close()
 	info, err := lock.Stat()
-	if err != nil || !info.Mode().IsRegular() || !owned(info, os.Geteuid()) || info.Mode().Perm() != 0600 ||
+	if err != nil || !info.Mode().IsRegular() || !owned(info, uint64(os.Geteuid())) || info.Mode().Perm() != 0600 ||
 		unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB) != nil {
 		return errors.New("another broker is serving or the listener lock is unsafe")
 	}
@@ -100,7 +100,7 @@ func inspectSocket(path string) (os.FileInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	if info.Mode()&os.ModeSocket == 0 || !owned(info, os.Geteuid()) {
+	if info.Mode()&os.ModeSocket == 0 || !owned(info, uint64(os.Geteuid())) {
 		return nil, errors.New("refusing occupied broker endpoint")
 	}
 	conn, err := net.DialTimeout("unix", path, 200*time.Millisecond)

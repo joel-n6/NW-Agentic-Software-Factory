@@ -30,13 +30,13 @@ func TestEnrollmentSocketRequiresPrivateControllerPath(t *testing.T) {
 	if err := os.Chmod(path, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if !validEnrollmentSocket(path, os.Geteuid()) || validEnrollmentSocket(path, os.Geteuid()+1) {
+	if !validEnrollmentSocket(path, uint64(os.Geteuid())) || validEnrollmentSocket(path, uint64(os.Geteuid())+1) {
 		t.Fatal("the socket must belong to the enrolled controller")
 	}
 	if err := os.Chmod(path, 0666); err != nil {
 		t.Fatal(err)
 	}
-	if validEnrollmentSocket(path, os.Geteuid()) {
+	if validEnrollmentSocket(path, uint64(os.Geteuid())) {
 		t.Fatal("a socket writable by other users must be rejected")
 	}
 }

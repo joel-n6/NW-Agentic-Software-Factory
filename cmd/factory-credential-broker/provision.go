@@ -57,7 +57,7 @@ func provisionSystemKeychain(socket string) error {
 	if err != nil {
 		return err
 	}
-	if !validEnrollmentSocket(socket, int(controller)) {
+	if !validEnrollmentSocket(socket, uint64(controller)) {
 		return errEnrollmentSocket
 	}
 	if err := unix.Setrlimit(unix.RLIMIT_CORE, &unix.Rlimit{}); err != nil {
@@ -84,7 +84,7 @@ func provisionSystemKeychain(socket string) error {
 	return brokervault.EnrollSystem(key[:length])
 }
 
-func validEnrollmentSocket(socket string, controller int) bool {
+func validEnrollmentSocket(socket string, controller uint64) bool {
 	directory := filepath.Dir(socket)
 	if filepath.Clean(socket) != socket || filepath.Base(socket) != "credential.sock" ||
 		filepath.Dir(directory) != "/private/tmp" || !enrollmentDirectory.MatchString(filepath.Base(directory)) {

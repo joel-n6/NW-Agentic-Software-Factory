@@ -77,7 +77,7 @@ func checkPrivateBrokerEntries(path string, uid int, privateSubdirectory string)
 			return errors.New("broker private state contains an unsafe entry")
 		}
 		if entry.Name() == privateSubdirectory {
-			if info.Mode() != os.ModeDir|0700 || !owned(info, uid) {
+			if info.Mode() != os.ModeDir|0700 || !owned(info, uint64(uid)) {
 				return errors.New("broker closure directory has unsafe ownership or access")
 			}
 			continue
@@ -91,7 +91,7 @@ func checkPrivateBrokerEntries(path string, uid int, privateSubdirectory string)
 
 func secureRegular(info os.FileInfo, uid int) bool {
 	native, ok := info.Sys().(*syscall.Stat_t)
-	return ok && info.Mode().IsRegular() && owned(info, uid) && native.Nlink == 1 &&
+	return ok && info.Mode().IsRegular() && owned(info, uint64(uid)) && native.Nlink == 1 &&
 		info.Mode()&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky) == 0
 }
 
