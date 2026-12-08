@@ -26,6 +26,8 @@ an exact-match retry before the operator relies on the saved key.
 The readiness child verifies its installed account, executable and vault mode
 without scanning mutable spending files. Broker shutdown cancels and reaps an
 active readiness child before the service exits.
+The child checks that its vault selection still matches the running broker's
+startup choice and disables core dumps before reading the credential.
 
 The proposed logged-out profile uses the same broker account and access
 boundary. An administrator selects System Keychain on initial installation

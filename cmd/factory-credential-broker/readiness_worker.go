@@ -22,8 +22,10 @@ type readinessHandler struct {
 	active  sync.WaitGroup
 }
 
-func newBoundedReadinessHandler(parent context.Context) *readinessHandler {
-	return newReadinessHandler(parent, boundedReadinessWorker)
+func newBoundedReadinessHandler(parent context.Context, system bool) *readinessHandler {
+	return newReadinessHandler(parent, func(ctx context.Context) ([]byte, error) {
+		return boundedReadinessWorker(ctx, system)
+	})
 }
 
 func newReadinessHandler(parent context.Context, read func(context.Context) ([]byte, error)) *readinessHandler {
@@ -56,12 +58,16 @@ func (h *readinessHandler) Close() {
 
 // Keep a stalled Security.framework read out of the long-lived broker. The
 // child returns one status byte, never the credential or its digest.
-func boundedReadinessWorker(ctx context.Context) ([]byte, error) {
+func boundedReadinessWorker(ctx context.Context, system bool) ([]byte, error) {
 	executable, err := os.Executable()
 	if err != nil {
 		return nil, errors.New("Keychain readiness cannot be confirmed")
 	}
-	return runReadinessChild(ctx, executable, []string{"readiness-worker"}, readinessWorkerWindow)
+	vault := "login"
+	if system {
+		vault = "system"
+	}
+	return runReadinessChild(ctx, executable, []string{"readiness-worker", vault}, readinessWorkerWindow)
 }
 
 func runReadinessChild(parent context.Context, executable string, args []string, window time.Duration) ([]byte, error) {

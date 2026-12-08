@@ -78,13 +78,20 @@ func run(ctx context.Context, args []string) error {
 			"host_route_sha256": brokerpolicy.RouteSHA256(args[1]), "tls_peer_policy_sha256": brokerpolicy.TLSPolicySHA256(),
 		})
 	}
-	if args[0] == "readiness-worker" && len(args) == 1 {
+	if args[0] == "readiness-worker" && len(args) == 2 {
 		if err := installedReadinessAccount(); err != nil {
 			return err
+		}
+		if err := unix.Setrlimit(unix.RLIMIT_CORE, &unix.Rlimit{}); err != nil {
+			return errors.New("cannot disable credential readiness core dumps")
 		}
 		system, err := systemKeychainMode(base)
 		if err != nil {
 			return err
+		}
+		if args[1] != "system" && args[1] != "login" ||
+			(args[1] == "system") != system {
+			return errors.New("selected Keychain vault changed since broker startup")
 		}
 		read := brokervault.Read
 		if system {
@@ -118,7 +125,7 @@ func run(ctx context.Context, args []string) error {
 	if systemKeychain {
 		readKey = brokervault.ReadSystem
 	}
-	readiness := newBoundedReadinessHandler(ctx)
+	readiness := newBoundedReadinessHandler(ctx, systemKeychain)
 	state := filepath.Join(base, "state")
 	openPolicy := func() (*brokerpolicy.Policy, error) {
 		return brokerpolicy.OpenDedicated(ctx, state, guardPath, controllerUID, brokervault.CheckWorkerJournalACL, brokervault.CheckPrivateBrokerFileACL)
