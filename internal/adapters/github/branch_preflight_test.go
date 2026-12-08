@@ -124,7 +124,7 @@ func TestBranchPreflightReportsGitHubRateLimitReset(t *testing.T) {
 		peer.Client(), peer.URL, func() time.Time { return observedTime })
 	coded, ok := errors.AsType[*contracts.Error](err)
 	if !ok || coded.Code != contracts.CodeUnknown ||
-		!strings.Contains(coded.Message, "Retry at or after "+reset.Format(time.RFC3339)) {
+		!strings.Contains(coded.Message, "branch-reconcile at or after "+reset.Format(time.RFC3339)) {
 		t.Fatalf("preflight returned %v, want a retry time of %s", err, reset)
 	}
 	if reads.Load() != 1 {
@@ -145,7 +145,7 @@ func TestBranchPreflightPreservesFractionalRetryAfter(t *testing.T) {
 		peer.Client(), peer.URL, func() time.Time { return now })
 	coded, ok := errors.AsType[*contracts.Error](err)
 	want := now.Add(2 * time.Second).Format(time.RFC3339Nano)
-	if !ok || coded.Code != contracts.CodeUnknown || !strings.Contains(coded.Message, "Retry at or after "+want) {
+	if !ok || coded.Code != contracts.CodeUnknown || !strings.Contains(coded.Message, "branch-reconcile at or after "+want) {
 		t.Fatalf("preflight returned %v, want precise retry time %s", err, want)
 	}
 }

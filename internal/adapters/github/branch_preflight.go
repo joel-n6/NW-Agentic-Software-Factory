@@ -54,18 +54,18 @@ func checkBranchPush(ctx context.Context, e contracts.Enrollment, t Target, app 
 	}
 	ctx, cancel := context.WithTimeout(ctx, window)
 	defer cancel()
-	requests := probe{client: client, origin: origin, now: now}
+	requests := probe{client: client, origin: origin, now: now, inspectRateLimitBody: true}
 	defer func() {
 		if failure == nil || len(requests.rateLimits) == 0 {
 			return
 		}
-		message := "GitHub limited anonymous branch checks. GitHub supplied no retry time; wait at least one minute before re-observing"
+		message := "GitHub limited anonymous branch checks. Do not rerun branch-create; wait at least one minute, then use read-only branch-reconcile"
 		retry := requests.retryAt(now())
 		if onRetry != nil {
 			onRetry(retry)
 		}
 		if !retry.IsZero() {
-			message = "GitHub limited anonymous branch checks. Retry at or after " + retry.Format(time.RFC3339Nano)
+			message = "GitHub limited anonymous branch checks. Do not rerun branch-create; use read-only branch-reconcile at or after " + retry.Format(time.RFC3339Nano)
 		}
 		failure = contracts.WithCause(contracts.CodeUnknown, message, failure)
 	}()

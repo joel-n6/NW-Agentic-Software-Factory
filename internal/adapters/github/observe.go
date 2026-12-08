@@ -175,11 +175,12 @@ func anonymousClient() *http.Client {
 }
 
 type probe struct {
-	client     *http.Client
-	origin     string
-	count      int
-	now        func() time.Time
-	rateLimits []time.Time
+	client               *http.Client
+	origin               string
+	count                int
+	now                  func() time.Time
+	rateLimits           []time.Time
+	inspectRateLimitBody bool
 }
 
 // Response hyperlinks only indicate that another page exists. Each next
@@ -202,7 +203,11 @@ func (p *probe) get(ctx context.Context, path string, out any) (http.Header, str
 	switch response.StatusCode {
 	case http.StatusOK:
 	case http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests:
-		if isGitHubRateLimit(response.StatusCode, response.Header, response.Body) {
+		var limitBody io.Reader
+		if p.inspectRateLimitBody {
+			limitBody = response.Body
+		}
+		if isGitHubRateLimit(response.StatusCode, response.Header, limitBody) {
 			when := time.Now()
 			if p.now != nil {
 				when = p.now()
@@ -233,6 +238,9 @@ func isGitHubRateLimit(status int, headers http.Header, body io.Reader) bool {
 	}
 	if headers.Get("X-RateLimit-Remaining") == "0" || headers.Get("Retry-After") != "" {
 		return true
+	}
+	if body == nil {
+		return false
 	}
 	// GitHub can report a secondary limit only in the 403 JSON message.
 	// Read a small bounded body only on this ambiguous error path.

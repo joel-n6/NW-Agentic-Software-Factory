@@ -243,10 +243,10 @@ func TestCreateBranchDispatchAndReadback(t *testing.T) {
 				if !errors.As(err, &typed) || typed.Code != tc.errorCode {
 					t.Fatalf("got %v, want %s", err, tc.errorCode)
 				}
-				if tc.limited && !tc.limitedNoHint && !strings.Contains(typed.Message, "Retry at or after "+observedTime.Add(2*time.Minute).Format(time.RFC3339)) {
+				if tc.limited && !tc.limitedNoHint && !strings.Contains(typed.Message, "branch-reconcile at or after "+observedTime.Add(2*time.Minute).Format(time.RFC3339)) {
 					t.Fatalf("rate-limited recheck returned no retry time: %v", err)
 				}
-				if tc.limitedNoHint && !strings.Contains(typed.Message, "wait at least one minute before re-observing") {
+				if tc.limitedNoHint && !strings.Contains(typed.Message, "wait at least one minute, then use read-only branch-reconcile") {
 					t.Fatalf("headerless secondary limit returned no fallback wait: %v", err)
 				}
 			}

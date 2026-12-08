@@ -1,7 +1,9 @@
 package github
 
 import (
+	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -11,6 +13,42 @@ import (
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 )
+
+type rateLimitTransport func(*http.Request) (*http.Response, error)
+
+func (transport rateLimitTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	return transport(request)
+}
+
+type countingRateLimitBody struct {
+	io.Reader
+	reads *int
+}
+
+func (body countingRateLimitBody) Read(data []byte) (int, error) {
+	*body.reads = *body.reads + 1
+	return body.Reader.Read(data)
+}
+
+func (countingRateLimitBody) Close() error { return nil }
+
+func TestProbeReadsSecondaryLimitBodyOnlyWhenRequested(t *testing.T) {
+	const message = `{"message":"You have exceeded a secondary rate limit."}`
+	for _, inspect := range []bool{false, true} {
+		reads := 0
+		client := &http.Client{Transport: rateLimitTransport(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusForbidden, Header: make(http.Header),
+				Body: countingRateLimitBody{Reader: strings.NewReader(message), reads: &reads}}, nil
+		})}
+		requests := probe{client: client, origin: "https://fixture.invalid", inspectRateLimitBody: inspect}
+		if _, reason := requests.get(context.Background(), "/test", nil); reason != "access_or_rate_limit" {
+			t.Fatalf("unexpected 403 reason: %s", reason)
+		}
+		if (reads != 0) != inspect || (len(requests.rateLimits) != 0) != inspect {
+			t.Fatalf("body inspection mismatch: opt-in=%t reads=%d limits=%d", inspect, reads, len(requests.rateLimits))
+		}
+	}
+}
 
 const (
 	testRepo = "/repos/fixture/example"
