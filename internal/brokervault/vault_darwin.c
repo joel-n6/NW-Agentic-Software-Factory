@@ -205,8 +205,15 @@ static int read_vault(SecKeychainRef keychain, unsigned char *key, UInt32 *lengt
         result = policy == 0 ? BROKER_VAULT_POLICY : BROKER_VAULT_UNAVAILABLE;
         goto done;
     }
-    if (SecKeychainItemCopyContent(item, NULL, NULL, &size, &data) ||
-        !data || size == 0 || size > BROKER_KEY_MAX_BYTES) {
+    if (SecKeychainItemCopyContent(item, NULL, NULL, &size, &data)) {
+        result = BROKER_VAULT_UNAVAILABLE;
+        goto done;
+    }
+    if (size == 0 || size > BROKER_KEY_MAX_BYTES) {
+        result = BROKER_VAULT_INVALID_KEY;
+        goto done;
+    }
+    if (!data) {
         result = BROKER_VAULT_UNAVAILABLE;
         goto done;
     }

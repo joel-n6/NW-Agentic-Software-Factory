@@ -59,6 +59,8 @@ func vaultStatus(status C.int) error {
 		return errors.New("credential broker requires its hardened macOS code signature")
 	case C.BROKER_VAULT_POLICY:
 		return ErrAccessPolicy
+	case C.BROKER_VAULT_INVALID_KEY:
+		return ErrInvalidStoredKey
 	default:
 		return errors.New("provider Keychain is locked or unavailable, or the broker key is missing")
 	}

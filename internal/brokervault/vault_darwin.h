@@ -10,6 +10,7 @@ enum BrokerVaultStatus {
     BROKER_VAULT_UNAVAILABLE,
     BROKER_VAULT_POLICY,
     BROKER_VAULT_DUPLICATE,
+    BROKER_VAULT_INVALID_KEY,
 };
 
 int broker_vault_read(SecKeychainRef keychain, unsigned char *key, UInt32 *length);

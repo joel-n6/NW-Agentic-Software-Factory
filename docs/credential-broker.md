@@ -248,6 +248,11 @@ jq -e '.ref' "$worker_request" > "$launch_ref"
 "$broker" revoke "$reviewed_ref_sha" < "$launch_ref"
 ```
 
+The operator revocation reads the independent broker policy records without
+opening either Keychain vault. If the vault-mode marker is missing or damaged,
+new funding remains unavailable, but an already approved launch can still be
+revoked from its verified reference.
+
 ## Stop, reconcile and recover
 
 Before moving state, replacing a binary, rotating the key, or uninstalling,
@@ -273,6 +278,10 @@ LaunchAgent again. To uninstall, remove the LaunchAgent link and the
 administrator-installed broker executable after shutdown. Keep the state
 and independent guard. Revoke and remove the login Keychain item when
 retiring the connection.
+
+An existing item with empty, oversized or invalid key content is a rotation
+conflict. Enrollment leaves it in place; remove it only after reviewing the
+provider-side key and the broker's retained state.
 
 ### System Keychain recovery
 
@@ -317,4 +326,4 @@ Keychain. Reconcile and retire any legacy credentials separately.
 
 ## Verify without provider spend
 
-On macOS run `bash internal/brokervault/testdata/check_keychain.sh` to verify two unattended uses, refusal of a different signed executable and locked-store handling with a disposable Keychain. Run `go test -race ./cmd/factory-credential-broker ./internal/broker... ./internal/spend` for the spending, transport, native response and listener tests. Synthetic tests use a local TLS peer. No credentials from the user's login Keychain are required.
+On macOS run `bash internal/brokervault/testdata/check_keychain.sh` to verify two unattended uses, oversized stored-item detection, refusal of a different signed executable and locked-store handling with a disposable Keychain. Run `go test -race ./cmd/factory-credential-broker ./internal/broker... ./internal/spend` for the spending, transport, native response and listener tests. Synthetic tests use a local TLS peer. No credentials from the user's login Keychain are required.

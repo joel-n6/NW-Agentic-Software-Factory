@@ -117,6 +117,18 @@ func run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	if args[0] == "revoke" && len(args) == 2 {
+		ref, err := readRevocation(os.Stdin, args[1])
+		if err != nil {
+			return err
+		}
+		policy, err := brokerpolicy.OpenDedicated(ctx, filepath.Join(base, "state"), guardPath,
+			controllerUID, brokervault.CheckWorkerJournalACL, brokervault.CheckPrivateBrokerFileACL)
+		if err != nil {
+			return err
+		}
+		return policy.Revoke(ctx, ref)
+	}
 	systemKeychain, err := systemKeychainMode(base)
 	if err != nil {
 		return err
@@ -186,16 +198,6 @@ func run(ctx context.Context, args []string) error {
 			grants[i].ConnectionSHA256 = pin
 		}
 		return policy.ApprovePlan(ctx, grants)
-	case args[0] == "revoke" && len(args) == 2:
-		ref, err := readRevocation(os.Stdin, args[1])
-		if err != nil {
-			return err
-		}
-		policy, err := openPolicy()
-		if err != nil {
-			return err
-		}
-		return policy.Revoke(ctx, ref)
 	default:
 		return errors.New(usage)
 	}

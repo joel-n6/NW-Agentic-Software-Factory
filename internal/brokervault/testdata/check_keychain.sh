@@ -35,6 +35,12 @@ done
 "$temp/trusted" duplicate "$keychain"
 "$temp/trusted" use "$keychain"
 "$temp/trusted" use "$keychain"
+"$temp/trusted" oversize-content "$keychain"
+"$temp/trusted" invalid-content "$keychain"
+"$temp/trusted" delete "$keychain"
+"$temp/trusted" create "$keychain"
+"$temp/trusted" unlock "$keychain"
+"$temp/trusted" enroll "$keychain"
 "$temp/trusted" owner-policy "$keychain"
 "$temp/other" blocked "$keychain"
 "$temp/trusted" lock "$keychain"
@@ -49,4 +55,4 @@ done
 "$temp/trusted" unlock "$unsafe"
 "$temp/other" wrong-policy-item "$unsafe"
 "$temp/trusted" blocked "$unsafe"
-printf '%s\n' 'Disposable Keychain allowed two separate unattended uses and denied a different executable, a locked or empty store and unsafe read or owner policies. It recovered after credential replacement in the disposable store.'
+printf '%s\n' 'Disposable Keychain allowed two separate unattended uses, classified malformed item content, and denied a different executable, a locked or empty store and unsafe read or owner policies. It recovered after credential replacement in the disposable store.'
