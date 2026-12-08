@@ -248,9 +248,14 @@ runner. It requests no token permissions and does not check out a repository,
 call an action or a reusable workflow, read secrets, access an environment,
 or use candidate-controlled input in the shell. The publisher pins the exact
 new workflow digest; an older signed writer rejects these bytes. Before a
-new live trial, update both disposable targets' protected base through their
-normal review paths, authorize a fresh enrollment against that base, and
-create and independently verify a new candidate on a fresh branch. Verify a
+new live trial, first reconcile or explicitly quarantine every pending branch
+or draft write under the old enrollment while its original base is still
+current. Then update both disposable targets' protected base through their
+normal review paths. In an existing installation, retain each old enrollment
+and its evidence, use an independent clone with a different Git common
+directory (not a linked worktree) and a distinct project scope, and authorize
+a fresh enrollment against the new base. Create and independently verify a new
+candidate on a fresh branch. Verify a
 signed factory build containing the new pin before publication; an old
 checkpoint cannot be carried across the base change. No fixture workflow runs on
 the factory repository. [Workflow syntax and permissions](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax)
