@@ -67,6 +67,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		encoder.SetIndent("", "  ")
 		if proof, ok := result.(candidate.ReviewedMergeProof); ok {
 			err = writeReviewedMergeProof(ctx, encoder, proof)
+		} else if receipt, ok := result.(github.BranchCreation); ok {
+			if writeErr := writeBranchReceipt(stdout, receipt); writeErr != nil {
+				return writeCommandFailure(writeErr, receipt, true, stderr)
+			}
 		} else {
 			err = encoder.Encode(result)
 		}
@@ -78,20 +82,27 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 }
 
 func reportCommandFailure(command string, result any, failure error, stdout, stderr io.Writer) int {
-	receiptWriteFailed := false
 	if command == "branch-create" {
 		if receipt, ok := result.(github.BranchCreation); ok &&
 			(!receipt.RetryAt.IsZero() || (receipt.AppScope != nil && receipt.AppScope.RevocationStatus == "unconfirmed")) {
-			// A closed stdout pipe must not suppress the failure diagnostic on stderr.
-			signal.Ignore(syscall.SIGPIPE)
-			defer signal.Reset(syscall.SIGPIPE)
-			encoder := json.NewEncoder(stdout)
-			encoder.SetIndent("", "  ")
-			if err := encoder.Encode(receipt); err != nil {
-				receiptWriteFailed = true
+			if err := writeBranchReceipt(stdout, receipt); err != nil {
+				return writeCommandFailure(failure, receipt, true, stderr)
 			}
 		}
 	}
+	return writeCommandFailure(failure, result, false, stderr)
+}
+
+func writeBranchReceipt(stdout io.Writer, receipt github.BranchCreation) error {
+	// A closed stdout pipe must not suppress the cleanup diagnostic on stderr.
+	signal.Ignore(syscall.SIGPIPE)
+	defer signal.Reset(syscall.SIGPIPE)
+	encoder := json.NewEncoder(stdout)
+	encoder.SetIndent("", "  ")
+	return encoder.Encode(receipt)
+}
+
+func writeCommandFailure(failure error, result any, receiptWriteFailed bool, stderr io.Writer) int {
 	var coded *contracts.Error
 	if !errors.As(failure, &coded) {
 		coded = &contracts.Error{Code: "error", Message: failure.Error()}

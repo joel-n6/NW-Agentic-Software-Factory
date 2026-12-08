@@ -115,6 +115,41 @@ func (failingBranchReceiptWriter) Write([]byte) (int, error) {
 	return 0, errors.New("synthetic stdout failure")
 }
 
+type partialBranchReceiptWriter struct {
+	calls int
+	bytes.Buffer
+}
+
+func (writer *partialBranchReceiptWriter) Write(data []byte) (int, error) {
+	writer.calls++
+	if writer.calls > 1 {
+		return writer.Buffer.Write(data)
+	}
+	count := len(data) / 2
+	_, _ = writer.Buffer.Write(data[:count])
+	return count, errors.New("synthetic partial stdout failure")
+}
+
+func TestBranchReceiptPartialWriteIsNotRetried(t *testing.T) {
+	receipt := github.BranchCreation{SchemaVersion: contracts.Version, State: "unconfirmed",
+		Reason: "token_revocation_unconfirmed", DispatchStatus: "not_attempted",
+		AppScope: &github.AppScopeObservation{RevocationStatus: "unconfirmed"}}
+	writer := &partialBranchReceiptWriter{}
+	err := writeBranchReceipt(writer, receipt)
+	if err == nil {
+		t.Fatal("partial stdout write succeeded")
+	}
+	var stderr bytes.Buffer
+	if code := writeCommandFailure(err, receipt, true, &stderr); code != 1 || writer.calls != 1 {
+		t.Fatalf("partial receipt was retried: code=%d calls=%d", code, writer.calls)
+	}
+	var coded contracts.Error
+	if err := json.Unmarshal(stderr.Bytes(), &coded); err != nil ||
+		!strings.Contains(coded.Message, "App token revocation is unconfirmed") {
+		t.Fatalf("partial receipt lost cleanup diagnostic: %+v, %v", coded, err)
+	}
+}
+
 func TestFailedBranchReceiptWriteIsReported(t *testing.T) {
 	retry := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
 	receipt := github.BranchCreation{SchemaVersion: contracts.Version, State: "blocked",

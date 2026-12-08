@@ -316,11 +316,11 @@ uses anonymous reads for independent public verification. In the successful
 local TLS scenarios for revision `5c0e68a`, branch creation used 27 anonymous
 requests per repository, including public readback. Both branch creations
 and both push workflow receipts used 64 requests against a quota of 60.
-Plan to collect some receipts in the next quota window. A rate-limited
-check reports GitHub's retry time when available. App scope verification,
-public branch readback, and a branch creation receipt with a limited post-mint
-recheck include a `retry_at` field when an anonymous read supplies a usable
-reset time. The furthest deadline survives later responses without a hint and
+Plan to collect some receipts in the next quota window. App scope verification,
+public branch readback, and branch creation with a limited post-mint recheck
+include a `retry_at` field when an anonymous read supplies a usable reset time.
+Push workflow observation reports `access_or_rate_limit` without a retry time.
+The furthest known deadline survives later responses without a hint and
 an unconfirmed token revocation. If the post-mint check fails with a known
 retry time or unconfirmed token revocation, `branch-create` writes the
 structured receipt to stdout and still exits unsuccessfully. When stdout is
