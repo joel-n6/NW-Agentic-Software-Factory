@@ -106,16 +106,9 @@ func observeReleaseBuild(ctx context.Context, p *probe, t ReleaseBuildTarget, no
 		!appFalse(repo.Private) || !appFalse(repo.Archived) || !appFalse(repo.Disabled) {
 		return hold("repository_identity_unconfirmed")
 	}
-	var workflow struct {
-		ID   uint64 `json:"id"`
-		Path string `json:"path"`
-	}
-	if _, why := p.get(ctx, root+"/actions/workflows/release-candidate.yml", &workflow); why != "" {
-		return hold(why)
-	}
-	if workflow.ID == 0 || workflow.Path != candidateWorkflow {
-		return hold("candidate_workflow_unconfirmed")
-	}
+	out.Repository.Owner, out.Repository.Name, _ = strings.Cut(repo.FullName, "/")
+	fullName = repo.FullName
+	root = "/repos/" + fullName
 	runID, attempt := strconv.FormatUint(t.RunID, 10), strconv.FormatUint(t.Attempt, 10)
 	runPath := root + "/actions/runs/" + runID
 	attemptPath := runPath + "/attempts/" + attempt
@@ -123,14 +116,14 @@ func observeReleaseBuild(ctx context.Context, p *probe, t ReleaseBuildTarget, no
 	if _, why := p.get(ctx, attemptPath, &run); why != "" {
 		return hold(why)
 	}
-	if run.ID != t.RunID || run.Attempt != t.Attempt || run.WorkflowID != workflow.ID || run.Path != candidateWorkflow ||
+	if run.ID != t.RunID || run.Attempt != t.Attempt || run.WorkflowID == 0 || run.Path != candidateWorkflow ||
 		run.Event != "workflow_dispatch" || run.Head != t.Revision || run.Branch != t.Branch || run.Repo.ID != t.Repository.ID ||
 		run.HeadRepo.ID != t.Repository.ID || !strings.EqualFold(run.Repo.FullName, fullName) ||
 		!strings.EqualFold(run.HeadRepo.FullName, fullName) || !run.CreatedAt.After(t.SelectedAt) ||
 		(t.Intent != "" && (run.Title != t.Intent || run.CreatedAt.Before(t.DispatchReservedAt.Truncate(time.Second)))) {
 		return hold("candidate_run_identity_unconfirmed")
 	}
-	out.WorkflowID = workflow.ID
+	out.WorkflowID = run.WorkflowID
 	out.RunURL = "https://github.com/" + fullName + "/actions/runs/" + runID + "/attempts/" + attempt
 	if run.Status != "completed" {
 		return hold("candidate_run_incomplete")

@@ -121,6 +121,13 @@ func verifyCandidateArchive(ctx context.Context, build ReleaseBuild, directory s
 			"--signer-workflow", repository + "/" + candidateWorkflow, "--source-ref", "refs/heads/main",
 			"--source-digest", build.Revision, "--signer-digest", build.Revision,
 			"--deny-self-hosted-runners", "--predicate-type", predicate, "--format", "json"})
+		if cause := ctx.Err(); cause != nil {
+			code := contracts.CodeCanceled
+			if errors.Is(cause, context.DeadlineExceeded) {
+				code = contracts.CodeExpired
+			}
+			return out, contracts.WithCause(code, "candidate attestation verification interrupted", cause)
+		}
 		if err != nil {
 			return out, err
 		}

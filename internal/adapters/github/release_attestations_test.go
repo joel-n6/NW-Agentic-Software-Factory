@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -29,6 +30,7 @@ func TestCandidateArchiveBindsBothAttestationsToExactAttempt(t *testing.T) {
 		{"wrong subject hash", "digest"},
 		{"wrong provenance invocation", "provenance"},
 		{"bad checksum", "checksum"},
+		{"canceled verifier", "canceled"},
 		{"linked archive", "link"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -56,8 +58,14 @@ func TestCandidateArchiveBindsBothAttestationsToExactAttempt(t *testing.T) {
 				save(candidateArchive, contents)
 			}
 			calls := 0
-			out, err := verifyCandidateArchive(t.Context(), build, dir, func(_ context.Context, temp string, args []string) ([]byte, error) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			out, err := verifyCandidateArchive(ctx, build, dir, func(_ context.Context, temp string, args []string) ([]byte, error) {
 				calls++
+				if tc.failure == "canceled" {
+					cancel()
+					return nil, contracts.Reject(contracts.CodeConflict, "GitHub CLI attestation verification failed")
+				}
 				predicate := provenancePredicate
 				if calls == 2 {
 					predicate = spdxPredicate
@@ -103,6 +111,14 @@ func TestCandidateArchiveBindsBothAttestationsToExactAttempt(t *testing.T) {
 					"signature": map[string]any{"certificate": cert}, "statement": statement,
 				}}})
 			})
+			if tc.failure == "canceled" {
+				var rejected *contracts.Error
+				if calls != 1 || !errors.As(err, &rejected) || rejected.Code != contracts.CodeCanceled ||
+					!errors.Is(err, context.Canceled) || out.ArchiveSHA256 != "" {
+					t.Fatalf("canceled verification was not preserved: %+v, %v", out, err)
+				}
+				return
+			}
 			if tc.failure != "" {
 				if err == nil || out.ArchiveSHA256 != "" {
 					t.Fatalf("mismatched evidence verified: %+v, %v", out, err)
