@@ -88,9 +88,10 @@ def read_commands(commands, feedback, recording, started_ns, session):
                   file=feedback, flush=True)
 
 
-def record(study_dir, task, arm, commands, feedback, expected_study_sha256=None):
+def record(study_dir, task, arm, commands, feedback, expected_study_sha256=None, *, allow_unpinned_legacy=False):
     study_dir = Path(study_dir).resolve(strict=True)
-    study_sha256, tasks = load_study(study_dir, expected_study_sha256)
+    study_sha256, tasks = load_study(study_dir, expected_study_sha256,
+                                     allow_unpinned_legacy=allow_unpinned_legacy)
     if not SLUG.fullmatch(task) or task not in tasks or arm not in ARMS:
         raise ValueError("Select a registered task and the manual or factory arm.")
     name = f"{task}.{arm}.jsonl"
@@ -126,11 +127,7 @@ def freeze(study_dir, assignments):
         REPORT["validate_assignment"](row)
         if task in manifests:
             raise ValueError("Duplicate task assignment.")
-        declared = REPORT["decode"](manifest)
-        if declared.get("base_revision") != base:
-            raise ValueError(f"Frozen manifest for {task} must name the assigned base revision.")
-        if "planned_first_arm" in declared and declared["planned_first_arm"] != first_arm:
-            raise ValueError(f"Frozen manifest for {task} must name the assigned first arm.")
+        REPORT["validate_manifest_assignment"](row, manifest)
         manifests[task] = manifest
         tasks.append(row)
     plan = json.dumps({"version": 2, "tasks": tasks}, indent=2).encode() + b"\n"
@@ -151,6 +148,11 @@ def freeze(study_dir, assignments):
         os.fsync(directory_fd)
     finally:
         os.close(directory_fd)
+    parent_fd = os.open(study_dir.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(parent_fd)
+    finally:
+        os.close(parent_fd)
     return load_study(study_dir, hashlib.sha256(plan).hexdigest())[0]
 
 
@@ -166,6 +168,8 @@ def main():
     record_parser.add_argument("task")
     record_parser.add_argument("arm", choices=ARMS)
     record_parser.add_argument("--study-sha256", help="Preregistration digest retained outside the study directory")
+    record_parser.add_argument("--allow-unpinned-legacy", action="store_true",
+                               help="Record against a historical version 1 study without a retained digest")
     freeze_parser = commands.add_parser("freeze", help="create a study and retain its exact task inputs")
     freeze_parser.add_argument("study_dir", type=Path)
     freeze_parser.add_argument("--task", action="append", nargs=4, required=True,
@@ -175,7 +179,8 @@ def main():
         if args.command == "freeze":
             print(freeze(args.study_dir, args.task))
             return 0
-        return record(args.study_dir, args.task, args.arm, sys.stdin.buffer, sys.stderr, args.study_sha256)
+        return record(args.study_dir, args.task, args.arm, sys.stdin.buffer, sys.stderr,
+                      args.study_sha256, allow_unpinned_legacy=args.allow_unpinned_legacy)
     except KeyboardInterrupt:
         print("Recording interrupted. Any saved events remain available.", file=sys.stderr)
         return 130

@@ -83,7 +83,7 @@ def decode(data):
     return value
 
 
-def load_study(directory, expected_study_sha256=None):
+def load_study(directory, expected_study_sha256=None, *, allow_unpinned_legacy=False):
     """Verify the retained study pin and return the digest and task table."""
     data = read_file(directory / "study.json", MAX_RECORD_BYTES)
     digest = hashlib.sha256(data).hexdigest()
@@ -94,8 +94,8 @@ def load_study(directory, expected_study_sha256=None):
     require(plan.keys() == {"version", "tasks"} and type(plan["version"]) is int
             and plan["version"] in (1, 2) and isinstance(plan["tasks"], list) and plan["tasks"],
             "study must declare a nonempty supported task list")
-    require(plan["version"] == 1 or expected_study_sha256 is not None,
-            "a frozen study requires its independently retained --study-sha256")
+    require(expected_study_sha256 is not None or (plan["version"] == 1 and allow_unpinned_legacy),
+            "a study requires its independently retained --study-sha256; use --allow-unpinned-legacy only for historical records")
     by_id = {}
     for task in plan["tasks"]:
         validate_assignment(task)
@@ -105,9 +105,7 @@ def load_study(directory, expected_study_sha256=None):
                 raw = read_file(directory / (task["id"] + ".manifest.json"), MAX_RECORD_BYTES)
             except (OSError, Invalid) as err:
                 raise Invalid(f"frozen task manifest unavailable for {task['id']}") from err
-            require(hashlib.sha256(raw).hexdigest() == task["manifest_sha256"] and
-                    decode(raw).get("base_revision") == task["base_revision"],
-                    f"frozen task manifest differs for {task['id']}")
+            validate_manifest_assignment(task, raw)
         by_id[task["id"]] = {**task, "frozen_manifest": "verified"} if plan["version"] == 2 else task
     return digest, by_id
 
@@ -118,6 +116,16 @@ def validate_assignment(task):
             and matches(SLUG, task["id"]) and opaque_revision(task["base_revision"])
             and matches(DIGEST, task["manifest_sha256"]) and task["first_arm"] in ARMS,
             "invalid task assignment")
+
+
+def validate_manifest_assignment(task, raw):
+    require(hashlib.sha256(raw).hexdigest() == task["manifest_sha256"],
+            f"frozen task manifest differs for {task['id']}")
+    manifest = decode(raw)
+    require(manifest.get("base_revision") == task["base_revision"],
+            f"Frozen manifest for {task['id']} must name the assigned base revision.")
+    require("planned_first_arm" not in manifest or manifest["planned_first_arm"] == task["first_arm"],
+            f"Frozen manifest for {task['id']} must name the assigned first arm.")
 
 
 def timestamp(value):
@@ -366,8 +374,9 @@ def pairing_status(arms):
     return "both_terminal"
 
 
-def build_report(directory, expected_study_sha256=None):
-    digest, tasks = load_study(directory, expected_study_sha256)
+def build_report(directory, expected_study_sha256=None, *, allow_unpinned_legacy=False):
+    digest, tasks = load_study(directory, expected_study_sha256,
+                               allow_unpinned_legacy=allow_unpinned_legacy)
     assigned = {arm: [] for arm in ARMS}
     rows = []
     for task, definition in tasks.items():
@@ -407,9 +416,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("study_dir", type=Path)
     parser.add_argument("--study-sha256", help="Preregistration digest retained outside the study directory")
+    parser.add_argument("--allow-unpinned-legacy", action="store_true",
+                        help="Read a historical version 1 study without a retained digest")
     args = parser.parse_args()
     try:
-        report = build_report(args.study_dir, args.study_sha256)
+        report = build_report(args.study_dir, args.study_sha256,
+                              allow_unpinned_legacy=args.allow_unpinned_legacy)
     except (OSError, Invalid) as error:
         parser.exit(1, f"cannot report study: {error}\n")
     print(json.dumps(report, indent=2, sort_keys=True))

@@ -34,7 +34,8 @@ class ComparisonClockTest(unittest.TestCase):
         self.study_sha = hashlib.sha256(study_bytes).hexdigest()
 
     def replay(self, commands, task="sample", arm="factory"):
-        return clock.record(self.study_dir, task, arm, io.BytesIO(commands), self.feedback)
+        return clock.record(self.study_dir, task, arm, io.BytesIO(commands), self.feedback,
+                            allow_unpinned_legacy=True)
 
     def events(self):
         return [json.loads(line) for line in self.path.read_bytes().splitlines()]
@@ -83,14 +84,16 @@ class ComparisonClockTest(unittest.TestCase):
 
     def test_isolated_cli_piped_rehearsal_reports_no_measured_human_effort(self):
         recording = subprocess.run(
-            [sys.executable, "-I", SCRIPTS / "comparison_clock.py", "record", self.study_dir, "sample", "factory"],
+            [sys.executable, "-I", SCRIPTS / "comparison_clock.py", "record", self.study_dir,
+             "sample", "factory", "--allow-unpinned-legacy"],
             input=b"start\nfinish failed unknown\n", capture_output=True, check=True, timeout=5,
         )
         self.assertEqual(recording.stdout, b"")
         self.assertIn(b"Recorded start.", recording.stderr)
         self.assertIn(b"Recorded finish.", recording.stderr)
         result = subprocess.check_output(
-            [sys.executable, "-I", SCRIPTS / "comparison_report.py", self.study_dir], timeout=5,
+            [sys.executable, "-I", SCRIPTS / "comparison_report.py", self.study_dir,
+             "--allow-unpinned-legacy"], timeout=5,
         )
         task, = json.loads(result)["tasks"]
         factory = task["arms"]["factory"]
@@ -99,6 +102,13 @@ class ComparisonClockTest(unittest.TestCase):
         self.assertGreaterEqual(factory["elapsed_ns"], 0)
         self.assertIsNone(factory["person_ns"])
         self.assertEqual(task["arms"]["manual"]["state"], "unstarted")
+
+    def test_legacy_study_needs_a_pin_or_explicit_opt_in_before_recording(self):
+        with self.assertRaisesRegex(ValueError, "independently retained"):
+            clock.record(self.study_dir, "sample", "factory", io.BytesIO(b"blocked\n"), self.feedback)
+        self.assertFalse(self.path.exists())
+        self.assertEqual(clock.record(self.study_dir, "sample", "factory", io.BytesIO(b"blocked\n"),
+                                      self.feedback, self.study_sha), 0)
 
     def test_freeze_binds_both_arms_to_the_retained_manifest_bytes(self):
         manifest = self.study_dir / "inputs.json"
@@ -133,6 +143,9 @@ class ComparisonClockTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "independently retained"):
             clock.record(trial, "sample", "manual", io.BytesIO(b"blocked\n"), self.feedback)
         with self.assertRaisesRegex(ValueError, "independently retained"):
+            clock.record(trial, "sample", "manual", io.BytesIO(b"blocked\n"), self.feedback,
+                         allow_unpinned_legacy=True)
+        with self.assertRaisesRegex(ValueError, "independently retained"):
             clock.REPORT["build_report"](trial)
 
         plan_file = trial / "study.json"
@@ -160,6 +173,37 @@ class ComparisonClockTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "assigned first arm"):
             clock.freeze(trial, [("sample", TASK["base_revision"], str(manifest), "manual")])
         self.assertFalse(trial.exists())
+
+    def test_load_rejects_a_frozen_manifest_with_conflicting_arm_order(self):
+        manifest = self.study_dir / "planned.json"
+        manifest.write_text(json.dumps({"base_revision": TASK["base_revision"], "planned_first_arm": "manual"}))
+        trial = self.study_dir / "fresh"
+        clock.freeze(trial, [("sample", TASK["base_revision"], str(manifest), "manual")])
+        plan_file = trial / "study.json"
+        plan = json.loads(plan_file.read_bytes())
+        plan["tasks"][0]["first_arm"] = "factory"
+        changed = json.dumps(plan).encode()
+        plan_file.write_bytes(changed)
+        with self.assertRaisesRegex(ValueError, "assigned first arm"):
+            clock.load_study(trial, hashlib.sha256(changed).hexdigest())
+
+    def test_freeze_syncs_parent_before_returning_digest(self):
+        manifest = self.study_dir / "planned.json"
+        manifest.write_text(json.dumps({"base_revision": TASK["base_revision"]}))
+        parent = self.study_dir.stat()
+        observed_parent = []
+        original_fsync = os.fsync
+
+        def sync(fd):
+            info = os.fstat(fd)
+            if (info.st_dev, info.st_ino) == (parent.st_dev, parent.st_ino):
+                observed_parent.append(True)
+            return original_fsync(fd)
+
+        with patch.object(clock.os, "fsync", side_effect=sync):
+            clock.freeze(self.study_dir / "fresh",
+                         [("sample", TASK["base_revision"], str(manifest), "manual")])
+        self.assertEqual(observed_parent, [True])
 
     def test_unknown_effort_preserves_open_interval(self):
         self.assertEqual(self.replay(b"start\nbegin actor review\nfinish abandoned unknown\n"), 0)

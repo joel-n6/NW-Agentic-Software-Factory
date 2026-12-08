@@ -66,7 +66,7 @@ class ComparisonReportTest(unittest.TestCase):
                         self.event("finish", 32, outcome=outcome, effort=effort))
 
     def report(self):
-        return REPORT["build_report"](self.root)
+        return REPORT["build_report"](self.root, allow_unpinned_legacy=True)
 
     def run_row(self, task, arm):
         return next(row["arms"][arm] for row in self.report()["tasks"] if row["id"] == task)
@@ -245,7 +245,7 @@ class ComparisonReportTest(unittest.TestCase):
             self.report()
 
     def test_cli_prints_empty_study_results_and_rejects_unassigned_records(self):
-        command = [sys.executable, str(SCRIPT), str(self.root)]
+        command = [sys.executable, str(SCRIPT), str(self.root), "--allow-unpinned-legacy"]
         result = subprocess.run(command, capture_output=True, text=True, timeout=5)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout)["arms"]["manual"]["started"], 0)
@@ -254,6 +254,16 @@ class ComparisonReportTest(unittest.TestCase):
         result = subprocess.run(command, capture_output=True, text=True, timeout=5)
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertEqual(json.loads(result.stdout)["unassigned_records"], 1)
+
+    def test_cli_requires_pin_or_explicit_legacy_opt_in(self):
+        command = [sys.executable, str(SCRIPT), str(self.root)]
+        result = subprocess.run(command, capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("independently retained", result.stderr)
+        pinned = subprocess.run(command + ["--study-sha256", self.pin],
+                                capture_output=True, text=True, timeout=5)
+        self.assertEqual(pinned.returncode, 0, pinned.stderr)
+        self.assertEqual(json.loads(pinned.stdout)["study_pin"], "verified")
 
 
 if __name__ == "__main__":
