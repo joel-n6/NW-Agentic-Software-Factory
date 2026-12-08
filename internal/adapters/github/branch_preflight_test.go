@@ -6,7 +6,9 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -100,6 +102,34 @@ func TestVerifyBranchPush(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+}
+
+func TestBranchPreflightReportsGitHubRateLimitReset(t *testing.T) {
+	e, intent := stagedTestIntent(t)
+	app := AppInstallationTarget{SchemaVersion: contracts.Version, AppID: 87, InstallationID: 88, AccountID: 142}
+	reset := observedTime.Add(22 * time.Minute)
+	var reads atomic.Int32
+	peer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reads.Add(1)
+		if r.Method != http.MethodGet || r.URL.Path != testRepo || r.Header.Get("Authorization") != "" {
+			t.Errorf("unexpected preflight request for %s", r.URL.Path)
+		}
+		w.Header().Set("X-RateLimit-Remaining", "0")
+		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(reset.Unix(), 10))
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	t.Cleanup(peer.Close)
+
+	err := verifyBranchPush(t.Context(), e, intent.Target, app, "sha1",
+		peer.Client(), peer.URL, func() time.Time { return observedTime })
+	coded, ok := errors.AsType[*contracts.Error](err)
+	if !ok || coded.Code != contracts.CodeUnknown ||
+		!strings.Contains(coded.Message, "Retry at or after "+reset.Format(time.RFC3339)) {
+		t.Fatalf("preflight returned %v, want a retry time of %s", err, reset)
+	}
+	if reads.Load() != 1 {
+		t.Fatalf("rate-limited preflight made %d requests, want 1", reads.Load())
+	}
 }
 
 func TestVerifyBranchPushRefsSkipsImmutableObjects(t *testing.T) {

@@ -309,6 +309,18 @@ policy review. Choose a fresh name under `factory-fixture/`. GitHub must allow
 creation and restrict updates and deletion for that name, with the publisher
 outside the bypass list. Keep control of both refs during the operation.
 
+Check the anonymous GitHub REST quota before issuing a short write approval.
+From the publication host, use an unauthenticated `GET /rate_limit` and
+inspect `resources.core.remaining` and `resources.core.reset`. The publisher
+uses anonymous reads for independent public verification. In the successful
+local TLS scenarios for revision `5c0e68a`, branch creation used 27 anonymous
+requests per repository, including public readback. Both branch creations
+and both push workflow receipts used 64 requests against a quota of 60.
+Plan to collect some receipts in the next quota window. A rate-limited
+check reports GitHub's retry time when available. If an attempt is
+interrupted, reconcile the exact branch and inspect the durable journal
+before deciding whether a fresh approval is needed.
+
 Prepare the same intent and approval fields described in the [draft
 procedure below](#create-one-draft-from-an-operator-staged-candidate). For the
 branch approval add `"effect": "push"` before reviewing and pinning its exact

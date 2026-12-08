@@ -40,7 +40,7 @@ func verifyBranchPushRefs(ctx context.Context, e contracts.Enrollment, t Target,
 }
 
 func checkBranchPush(ctx context.Context, e contracts.Enrollment, t Target, app AppInstallationTarget, objectFormat string,
-	client *http.Client, origin string, now func() time.Time, workflow bool) error {
+	client *http.Client, origin string, now func() time.Time, workflow bool) (failure error) {
 	window, err := fixturePublicationWindow(e, t, now())
 	if err != nil {
 		return err
@@ -54,6 +54,16 @@ func checkBranchPush(ctx context.Context, e contracts.Enrollment, t Target, app 
 	ctx, cancel := context.WithTimeout(ctx, window)
 	defer cancel()
 	requests := probe{client: client, origin: origin}
+	defer func() {
+		if failure == nil || requests.rateLimit == nil {
+			return
+		}
+		message := "GitHub limited anonymous branch checks. Retry after GitHub's rate limit resets"
+		if retry := requests.retryAt(now()); !retry.IsZero() {
+			message = "GitHub limited anonymous branch checks. Retry at or after " + retry.Format(time.RFC3339)
+		}
+		failure = contracts.WithCause(contracts.CodeUnknown, message, failure)
+	}()
 	root := "/repos/" + t.Owner + "/" + t.Repository
 	if err := checkBranchAccount(ctx, &requests, root, t, app.AccountID); err != nil {
 		return err
