@@ -16,7 +16,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -67,10 +66,14 @@ func VerifyCandidateArchive(ctx context.Context, build ReleaseBuild, directory, 
 			cmd := exec.CommandContext(ctx, gh, args...)
 			cmd.Dir = dir
 			cmd.WaitDelay = 3 * time.Second
-			cmd.Env = verificationCLIEnvironment()
+			cmd.Env = verificationCLIEnvironment(dir)
+			configureVerifierProcess(cmd)
 			output := &boundedAttestationOutput{}
 			cmd.Stdout = output
 			if err := cmd.Run(); err != nil {
+				if ctx.Err() != nil && cmd.Process != nil {
+					_ = cmd.Cancel() // Kill a credential helper that survived its leader.
+				}
 				message := "GitHub CLI attestation verification was unavailable"
 				if errors.Is(err, syscall.EACCES) {
 					message = "verified GitHub CLI could not execute from trusted staging; check for a noexec mount"
@@ -90,9 +93,9 @@ func VerifyCandidateArchive(ctx context.Context, build ReleaseBuild, directory, 
 // CLI can still honor its deadline: its caller leaves this read-only worker
 // behind and exits, while the worker cleans up if the filesystem recovers.
 type verificationProcessGate struct {
-	mu      sync.Mutex
-	closing bool
-	active  bool
+	mu        sync.Mutex
+	closing   bool
+	childDone chan struct{}
 }
 
 func (g *verificationProcessGate) begin(ctx context.Context) error {
@@ -104,21 +107,22 @@ func (g *verificationProcessGate) begin(ctx context.Context) error {
 	if g.closing {
 		return context.Canceled
 	}
-	g.active = true
+	g.childDone = make(chan struct{})
 	return nil
 }
 
 func (g *verificationProcessGate) end() {
 	g.mu.Lock()
-	g.active = false
+	close(g.childDone)
+	g.childDone = nil
 	g.mu.Unlock()
 }
 
-func (g *verificationProcessGate) close() bool {
+func (g *verificationProcessGate) close() <-chan struct{} {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.closing = true
-	return g.active
+	return g.childDone
 }
 
 func verifyCandidateWithDeadline(ctx context.Context, work func(context.Context, *verificationProcessGate) (VerifiedCandidateArchive, error)) (VerifiedCandidateArchive, error) {
@@ -139,8 +143,8 @@ func verifyCandidateWithDeadline(ctx context.Context, work func(context.Context,
 	}()
 	select {
 	case <-ctx.Done():
-		if gate.close() {
-			<-done // The authenticated child must be reaped before the CLI exits.
+		if childDone := gate.close(); childDone != nil {
+			<-childDone // Do not wait for potentially stalled filesystem cleanup.
 		}
 		return VerifiedCandidateArchive{}, interruptedCandidateVerification(ctx.Err())
 	case finished := <-done:
@@ -220,7 +224,10 @@ func verifyCandidateArchive(ctx context.Context, build ReleaseBuild, directory s
 		return out, err
 	}
 	checksum, err := readCandidateFile(source, candidateArchive+".sha256", 512)
-	if err != nil || string(checksum) != candidateChecksum(digest) {
+	if err != nil {
+		return out, contracts.WithCause(contracts.CodeUnknown, "downloaded checksum is unavailable", err)
+	}
+	if string(checksum) != candidateChecksum(digest) {
 		return out, contracts.Reject(contracts.CodeConflict, "downloaded checksum does not match the candidate archive")
 	}
 	sbom, err := readCandidateFile(source, candidateArchive+".spdx.json", maxCandidateSPDX)
@@ -391,17 +398,16 @@ func matchCandidateAttestation(raw []byte, predicate string, repo contracts.Publ
 	return false
 }
 
-func verificationCLIEnvironment() []string {
-	var env []string
-	for _, item := range os.Environ() {
-		name, _, _ := strings.Cut(item, "=")
-		switch name {
-		case "GH_FORCE_TTY", "CLICOLOR_FORCE", "CLICOLOR", "FORCE_COLOR", "NO_COLOR":
-			continue
+func verificationCLIEnvironment(staging string) []string {
+	env := []string{"PATH=/usr/bin:/bin", "GH_HOST=github.com", "GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1",
+		"NO_COLOR=1", "CLICOLOR=0", "CLICOLOR_FORCE=0", "FORCE_COLOR=0", "LC_ALL=C", "TMPDIR=" + staging}
+	for _, name := range []string{"HOME", "USER", "LOGNAME", "GH_TOKEN", "GITHUB_TOKEN", "GH_CONFIG_DIR", "XDG_CONFIG_HOME",
+		"HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR"} {
+		if value, ok := os.LookupEnv(name); ok {
+			env = append(env, name+"="+value)
 		}
-		env = append(env, item)
 	}
-	return append(env, "GH_HOST=github.com", "GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1", "NO_COLOR=1", "CLICOLOR=0", "CLICOLOR_FORCE=0", "FORCE_COLOR=0")
+	return env
 }
 
 func preciseJSON(data []byte) (any, error) {
