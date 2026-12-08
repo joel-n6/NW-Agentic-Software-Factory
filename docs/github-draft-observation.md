@@ -259,6 +259,13 @@ uncertain, keep that target and installation on the old base and generation;
 use a separately authorized disposable target and installation for the new
 trial.
 
+Before advancing either target's base, compare all prior branch and draft
+publication journals with independently retained checkpoints from the first
+publisher installation. Reconcile every gap while the old base is current.
+Matching journal and witness digests alone do not establish continuity after
+a coherent restore. If continuity cannot be established, leave that target
+unchanged and use a separately authorized new target for this trial.
+
 For this qualification, verify a newly signed build and create a separate
 clean installation with its publication journal and witness. Confirm the
 installed release identity and journal readiness before moving either target
@@ -269,12 +276,9 @@ Git common directories and scopes in the new installation, authorize fresh
 enrollments against the new bases, and independently verify new candidates on
 fresh branches. Before choosing each name, compare the numeric repository ID
 and full branch name against all prior branch and draft publication journals
-for that target. Verify their continuity from the first publisher installation;
-never reuse a reserved name even if its remote ref was deleted. If any prior
-journal is missing or stale, use a separately authorized new target instead.
-An old checkpoint cannot
-cross the base change. No fixture workflow runs on
-the factory repository. [Workflow syntax and permissions](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax)
+for that target. Never reuse a reserved name even if its remote ref was
+deleted. An old checkpoint cannot cross the base change. No fixture workflow
+runs on the factory repository. [Workflow syntax and permissions](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax)
 · [Actions event behavior](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows)
 
 ### Verify the local handoff before either write
