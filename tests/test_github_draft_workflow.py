@@ -1,9 +1,11 @@
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 
 
@@ -41,6 +43,19 @@ def inspect(repository, base, head):
 
 
 class GitHubDraftWorkflowTest(unittest.TestCase):
+    def test_event_signal_preserves_large_github_ids(self):
+        script = textwrap.dedent(TEMPLATE.read_text().split("        run: |\n", 1)[1])
+        script = script.replace("${{ github.event.action }}", "opened")
+        environment = dict(os.environ, GITHUB_EVENT_NAME="pull_request",
+                           GITHUB_RUN_ID="9007199254740993", GITHUB_RUN_ATTEMPT="2",
+                           GITHUB_REPOSITORY_ID="9007199254740995",
+                           GITHUB_REF="refs/pull/77/merge")
+        result = subprocess.run(["bash", "-e", "-c", script], env=environment,
+                                capture_output=True, text=True, check=True)
+        self.assertIn("event=pull_request action=opened", result.stdout)
+        self.assertIn("run=9007199254740993 attempt=2", result.stdout)
+        self.assertIn("repository=9007199254740995 ref=refs/pull/77/merge", result.stdout)
+
     def test_reviewed_profile_in_two_sealed_repositories(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

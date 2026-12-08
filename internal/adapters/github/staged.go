@@ -15,7 +15,7 @@ import (
 
 const (
 	fixtureWorkflowName   = "factory-fixture.yml"
-	fixtureWorkflowSHA256 = "1d7832126be3ed360050053d63200c4e7f2fa9746137c1fc3a43ff59e19e17c9"
+	fixtureWorkflowSHA256 = "cd5757eebca8efe3c4b667e60d9a89753979e6eaeb3749a25ee366f429919319"
 	fixtureDraftCheck     = "Factory fixture draft"
 	fixtureCheckAppID     = 15368
 )

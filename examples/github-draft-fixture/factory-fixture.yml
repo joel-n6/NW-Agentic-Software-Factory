@@ -19,7 +19,7 @@ jobs:
         shell: bash
         run: |
           printf '%s\n' 'Disposable factory workflow ran'
-          printf 'factory-fixture event=%s action=%s run=%s attempt=%s repository=%s pr=%s\n' \
-            '${{ github.event_name }}' '${{ github.event.action }}' \
-            '${{ github.run_id }}' '${{ github.run_attempt }}' \
-            '${{ github.event.repository.id }}' '${{ github.event.pull_request.id }}'
+          printf 'factory-fixture event=%s action=%s run=%s attempt=%s repository=%s ref=%s\n' \
+            "$GITHUB_EVENT_NAME" '${{ github.event.action }}' \
+            "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" \
+            "$GITHUB_REPOSITORY_ID" "$GITHUB_REF"
