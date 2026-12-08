@@ -71,9 +71,11 @@ func TestFailedBranchCreationReportsUnconfirmedRevocationWithoutRetry(t *testing
 func TestBranchFailureSurvivesClosedStdoutPipe(t *testing.T) {
 	if os.Getenv("NWA_TEST_CLOSED_BRANCH_STDOUT") == "1" {
 		_, _ = io.Copy(io.Discard, os.Stdin)
+		expires := time.Date(2026, 12, 8, 12, 5, 0, 0, time.UTC)
 		receipt := github.BranchCreation{SchemaVersion: contracts.Version, State: "blocked",
 			Reason: "public_recheck_rate_limited", DispatchStatus: "not_attempted",
-			RetryAt: time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)}
+			RetryAt:  time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC),
+			AppScope: &github.AppScopeObservation{RevocationStatus: "unconfirmed", ExpiresAt: &expires}}
 		os.Exit(reportCommandFailure("branch-create", receipt,
 			contracts.Reject(contracts.CodeUnknown, "GitHub limited the public recheck"),
 			os.Stdout, os.Stderr))
@@ -100,7 +102,9 @@ func TestBranchFailureSurvivesClosedStdoutPipe(t *testing.T) {
 	}
 	var coded contracts.Error
 	if err := json.Unmarshal(stderr.Bytes(), &coded); err != nil || coded.Code != contracts.CodeUnknown ||
-		!strings.Contains(coded.Message, "receipt could not be written") {
+		!strings.Contains(coded.Message, "receipt could not be written") ||
+		!strings.Contains(coded.Message, "App token revocation is unconfirmed") ||
+		!strings.Contains(coded.Message, "2026-12-08T12:05:00Z") {
 		t.Fatalf("closed stdout lost the diagnostic: %+v, %v", coded, err)
 	}
 }

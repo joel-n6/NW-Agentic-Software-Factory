@@ -202,7 +202,7 @@ func (p *probe) get(ctx context.Context, path string, out any) (http.Header, str
 	switch response.StatusCode {
 	case http.StatusOK:
 	case http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests:
-		if isGitHubRateLimit(response.StatusCode, response.Header) {
+		if isGitHubRateLimit(response.StatusCode, response.Header, response.Body) {
 			when := time.Now()
 			if p.now != nil {
 				when = p.now()
@@ -224,9 +224,33 @@ func (p *probe) get(ctx context.Context, path string, out any) (http.Header, str
 	return response.Header, ""
 }
 
-func isGitHubRateLimit(status int, headers http.Header) bool {
-	return status == http.StatusTooManyRequests || (status == http.StatusForbidden &&
-		(headers.Get("X-RateLimit-Remaining") == "0" || headers.Get("Retry-After") != ""))
+func isGitHubRateLimit(status int, headers http.Header, body io.Reader) bool {
+	if status == http.StatusTooManyRequests {
+		return true
+	}
+	if status != http.StatusForbidden {
+		return false
+	}
+	if headers.Get("X-RateLimit-Remaining") == "0" || headers.Get("Retry-After") != "" {
+		return true
+	}
+	// GitHub can report a secondary limit only in the 403 JSON message.
+	// Read a small bounded body only on this ambiguous error path.
+	const maxRateLimitMessage = 4096
+	raw, err := io.ReadAll(io.LimitReader(body, maxRateLimitMessage+1))
+	if err != nil || len(raw) > maxRateLimitMessage {
+		return false
+	}
+	var payload struct {
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(raw, &payload) != nil {
+		return false
+	}
+	message := strings.ToLower(payload.Message)
+	return strings.Contains(message, "secondary rate limit") ||
+		strings.Contains(message, "api rate limit exceeded") ||
+		strings.Contains(message, "abuse detection mechanism")
 }
 
 func (p *probe) retryAt(now time.Time) time.Time {

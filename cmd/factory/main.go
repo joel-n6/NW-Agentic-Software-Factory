@@ -99,6 +99,13 @@ func reportCommandFailure(command string, result any, failure error, stdout, std
 	message := coded.Message
 	if receiptWriteFailed {
 		message += "; branch retry receipt could not be written to stdout"
+		if receipt, ok := result.(github.BranchCreation); ok && receipt.AppScope != nil &&
+			receipt.AppScope.RevocationStatus == "unconfirmed" {
+			message += "; App token revocation is unconfirmed"
+			if receipt.AppScope.ExpiresAt != nil {
+				message += "; token expires at " + receipt.AppScope.ExpiresAt.UTC().Format(time.RFC3339)
+			}
+		}
 	}
 	_ = json.NewEncoder(stderr).Encode(struct {
 		Code    string `json:"code"`

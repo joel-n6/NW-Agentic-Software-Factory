@@ -25,6 +25,7 @@ func TestCreateBranchDispatchAndReadback(t *testing.T) {
 	cases := []struct {
 		name, dispatch, state, reason, outcome, errorCode    string
 		visible, moved, limited, expired, cancel, revokeLost bool
+		limitedNoHint                                        bool
 		scopeLimited, readbackLimited                        bool
 		callerWindow, targetWindow, tokenWindow              time.Duration
 		mints, reservations, pushes, revocations             int32
@@ -52,6 +53,9 @@ func TestCreateBranchDispatchAndReadback(t *testing.T) {
 			reason: "public_recheck_rate_limited", limited: true, errorCode: contracts.CodeUnknown, mints: 1, revocations: 1},
 		{name: "rate-limited recheck and lost token revocation", dispatch: "not_attempted", state: "unconfirmed",
 			reason: "token_revocation_unconfirmed", limited: true, revokeLost: true,
+			errorCode: contracts.CodeUnknown, mints: 1, revocations: 1},
+		{name: "secondary rate-limited recheck without headers and lost revocation", dispatch: "not_attempted", state: "unconfirmed",
+			reason: "token_revocation_unconfirmed", limited: true, limitedNoHint: true, revokeLost: true,
 			errorCode: contracts.CodeUnknown, mints: 1, revocations: 1},
 		{name: "App bot read rate limited before mint", dispatch: "not_attempted", state: "unconfirmed",
 			reason: "app_bot_identity_access_or_rate_limit", scopeLimited: true},
@@ -138,8 +142,13 @@ func TestCreateBranchDispatchAndReadback(t *testing.T) {
 						}
 					case fixtureNamespaceInventory:
 						if tc.limited && mints.Load() > 0 {
-							w.Header().Set("Retry-After", "120")
-							w.WriteHeader(http.StatusTooManyRequests)
+							if tc.limitedNoHint {
+								w.WriteHeader(http.StatusForbidden)
+								_, _ = w.Write([]byte(`{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`))
+							} else {
+								w.Header().Set("Retry-After", "120")
+								w.WriteHeader(http.StatusTooManyRequests)
+							}
 							return
 						}
 						if tc.moved && mints.Load() > 0 {
@@ -234,7 +243,7 @@ func TestCreateBranchDispatchAndReadback(t *testing.T) {
 				if !errors.As(err, &typed) || typed.Code != tc.errorCode {
 					t.Fatalf("got %v, want %s", err, tc.errorCode)
 				}
-				if tc.limited && !strings.Contains(typed.Message, "Retry at or after "+observedTime.Add(2*time.Minute).Format(time.RFC3339)) {
+				if tc.limited && !tc.limitedNoHint && !strings.Contains(typed.Message, "Retry at or after "+observedTime.Add(2*time.Minute).Format(time.RFC3339)) {
 					t.Fatalf("rate-limited recheck returned no retry time: %v", err)
 				}
 			}
@@ -257,8 +266,11 @@ func TestCreateBranchDispatchAndReadback(t *testing.T) {
 				}
 			}
 			retry := observedTime.Add(2 * time.Minute)
-			if tc.limited && tc.revokeLost && !got.RetryAt.Equal(retry) {
+			if tc.limited && !tc.limitedNoHint && tc.revokeLost && !got.RetryAt.Equal(retry) {
 				t.Fatalf("lost token revocation erased recheck retry time: %+v", got)
+			}
+			if tc.limitedNoHint && !got.RetryAt.IsZero() {
+				t.Fatalf("headerless secondary limit invented a retry time: %+v", got)
 			}
 			if tc.scopeLimited && (got.AppScope == nil || !got.AppScope.RetryAt.Equal(retry)) {
 				t.Fatalf("App-scope receipt lost the retry time: %+v", got.AppScope)

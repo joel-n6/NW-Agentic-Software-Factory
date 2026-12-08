@@ -47,7 +47,7 @@ func (p *appScopeHTTP) request(ctx context.Context, method, path, bearer, body s
 	}
 	defer res.Body.Close()
 	if res.StatusCode != expected {
-		if method == http.MethodGet && bearer == "" && isGitHubRateLimit(res.StatusCode, res.Header) {
+		if method == http.MethodGet && bearer == "" && isGitHubRateLimit(res.StatusCode, res.Header, res.Body) {
 			when := time.Now()
 			if p.now != nil {
 				when = p.now()
