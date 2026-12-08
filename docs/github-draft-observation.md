@@ -249,26 +249,24 @@ The workflow runs a fixed command on the standard `ubuntu-24.04` GitHub-hosted
 runner. It requests no token permissions and does not check out a repository,
 call an action or a reusable workflow, read secrets, access an environment,
 or use candidate-controlled input in the shell. The publisher pins the exact
-new workflow digest; an older signed writer rejects these bytes. Before a
-new live trial, stop new dispatches, drain old publishers and reconcile every
-pending branch or draft write under the old enrollment to a confirmed outcome
-while its original base is still current. Finish or explicitly retire every
-open draft and active repair lineage, including a draft awaiting first review,
-a running corrective build or a verified successor awaiting publication. If
-an open draft must remain active, keep its target on the old base. Quarantine
-alone does not make an
-in-flight GitHub write safe to retarget. If an old effect remains uncertain,
-keep that target's base fixed and use a different disposable repository for
-the new trial only after separately authorizing its App scope and enrollment.
-Once no old write is in flight, update both eligible disposable
-targets' protected base through their
-normal review paths. In an existing installation, retain each old enrollment
-and its evidence, use an independent clone with a different Git common
-directory (not a linked worktree) and a distinct project scope, and authorize
-a fresh enrollment against the new base. Create and independently verify a new
-candidate on a fresh branch. Verify a
-signed factory build containing the new pin before publication; an old
-checkpoint cannot be carried across the base change. No fixture workflow runs on
+new workflow digest; an older signed writer rejects these bytes. Before a new
+live trial, stop dispatches and drain old publishers. Reconcile every pending
+write, and finish or explicitly retire every open draft and repair lineage
+while the old base is current. This includes drafts awaiting review, running
+corrective builds and verified successors awaiting publication. Quarantine
+alone does not resolve an in-flight GitHub write. If work remains active or
+uncertain, keep that target and installation on the old base and generation;
+use a separately authorized disposable target and installation for the new
+trial.
+
+For an eligible target, update protected `main` through its normal review
+path. In an existing installation, retain the old enrollment and evidence,
+then use an independent clone with a different Git common directory (not a
+linked worktree) and a distinct scope. Authorize a fresh enrollment against
+the new base and independently verify a new candidate on a fresh branch.
+Verify a signed factory build containing the new pin, activate its generation,
+and read back the selected generation and digest before publication. An old
+checkpoint cannot cross the base change. No fixture workflow runs on
 the factory repository. [Workflow syntax and permissions](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax)
 · [Actions event behavior](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows)
 
