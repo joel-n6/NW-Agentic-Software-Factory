@@ -23,14 +23,17 @@ func releaseVerifyArchive(ctx context.Context, args []string, help io.Writer) (g
 	run := flags.Uint64("run-id", 0, "Exact Actions workflow run ID")
 	attempt := flags.Uint64("attempt", 0, "Exact Actions attempt number")
 	directory := flags.String("download-dir", "", "Absolute directory containing the downloaded archive, checksum, and SPDX inventory")
+	ghBinary := flags.String("gh-binary", "", "Independently reviewed absolute path to the GitHub CLI executable")
+	ghSHA256 := flags.String("gh-sha256", "", "Independently reviewed SHA-256 of the GitHub CLI executable")
 	if err := flags.Parse(args); err != nil {
 		return empty, err
 	}
 	owner, repository, _ := strings.Cut(*name, "/")
 	reviewedAt, err := time.Parse(time.RFC3339, *reviewed)
 	pin := contracts.PublicGitHubRepository{Owner: owner, Name: repository, ID: *repositoryID}
-	if flags.NArg() != 0 || err != nil || pin.Validate() != nil || !filepath.IsAbs(*directory) || filepath.Clean(*directory) != *directory {
-		return empty, contracts.Reject(contracts.CodeInvalid, "supply the reviewed repository, source, workflow attempt, and canonical download directory")
+	if flags.NArg() != 0 || err != nil || pin.Validate() != nil || !filepath.IsAbs(*directory) || filepath.Clean(*directory) != *directory ||
+		!filepath.IsAbs(*ghBinary) || filepath.Clean(*ghBinary) != *ghBinary || !contracts.IsDigest(*ghSHA256) {
+		return empty, contracts.Reject(contracts.CodeInvalid, "supply the reviewed repository, source, workflow attempt, download directory, and GitHub CLI pin")
 	}
 	target := github.ReleaseBuildTarget{
 		Repository: pin, Branch: "main", Revision: *revision, SelectedAt: reviewedAt, RunID: *run, Attempt: *attempt,
@@ -42,7 +45,7 @@ func releaseVerifyArchive(ctx context.Context, args []string, help io.Writer) (g
 	if build.State != "artifact_observed" {
 		return empty, contracts.Reject(contracts.CodeConflict, "candidate build not confirmed: "+build.Reason)
 	}
-	verified, err := github.VerifyCandidateArchive(ctx, build, *directory)
+	verified, err := github.VerifyCandidateArchive(ctx, build, *directory, *ghBinary, *ghSHA256)
 	if err != nil {
 		return empty, err
 	}

@@ -134,3 +134,37 @@ func TestCandidateArchiveBindsBothAttestationsToExactAttempt(t *testing.T) {
 		})
 	}
 }
+
+func TestSnapshotGitHubCLIPinsExecutableBytes(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "gh")
+	original := []byte("reviewed executable bytes")
+	if err := os.WriteFile(path, original, 0700); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, cleanup, err := snapshotGitHubCLI(path, contracts.SHA256(original))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	if snapshot == path || filepath.Dir(snapshot) == dir {
+		t.Fatalf("verifier was not copied into private storage: %s", snapshot)
+	}
+	if err := os.WriteFile(path, []byte("substituted executable"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	actual, err := os.ReadFile(snapshot)
+	if err != nil || !bytes.Equal(actual, original) {
+		t.Fatalf("snapshot changed after source substitution: %q, %v", actual, err)
+	}
+	if _, cleanup, err := snapshotGitHubCLI(path, contracts.SHA256(original)); err == nil || cleanup != nil {
+		t.Fatal("substituted executable matched the reviewed digest")
+	}
+	link := filepath.Join(dir, "linked-gh")
+	if err := os.Symlink(path, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, cleanup, err := snapshotGitHubCLI(link, contracts.SHA256(original)); err == nil || cleanup != nil {
+		t.Fatal("symlinked executable was accepted")
+	}
+}

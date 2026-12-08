@@ -42,19 +42,26 @@ If the installed factory includes `release verify-archive`, identify the
 numeric repository ID, reviewed source commit, and workflow attempt
 independently. Retain the UTC source review time from before dispatch.
 Download the named artifact and extract it into a fresh directory. Run the
-command with a trusted, authenticated GitHub CLI on `PATH`.
+command with an authenticated GitHub CLI whose actual executable bytes you
+have independently reviewed. Resolve any Homebrew symlink before pinning the
+path and digest. The factory copies those bytes into a private executable
+snapshot and never executes a later `PATH` match.
 
 ```sh
+gh_binary="$(realpath "$(command -v gh)")"
+gh_sha256="$(shasum -a 256 "$gh_binary" | cut -d ' ' -f 1)"
+# Independently review and retain gh_binary and gh_sha256 before verification.
 factory release verify-archive --repo "$repository" --repo-id "$repository_id" \
   --source-revision "$revision" --reviewed-at "$reviewed_at" \
-  --run-id "$run_id" --attempt "$attempt" --download-dir "$candidate_dir"
+  --run-id "$run_id" --attempt "$attempt" --download-dir "$candidate_dir" \
+  --gh-binary "$gh_binary" --gh-sha256 "$gh_sha256"
 ```
 
 The factory checks that `main` is currently protected and is the default
 branch. It observes the pinned workflow attempt and its unique named artifact,
 verifies both signatures against one private archive snapshot, and checks the
 public metadata again. The receipt binds the local archive and inventory
-digests to the signed attempt. To establish which ZIP carried those files,
+digests and the reviewed GitHub CLI digest to the signed attempt. To establish which ZIP carried those files,
 retain GitHub's separate artifact download record. Measure the files again
 before using them for a separately approved installation or release.
 

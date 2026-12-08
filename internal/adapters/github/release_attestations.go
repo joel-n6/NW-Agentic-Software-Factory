@@ -27,29 +27,32 @@ const (
 	maxCandidateArchive = 256 << 20
 	maxCandidateSPDX    = 8 << 20
 	maxGHAttestation    = 32 << 20
+	maxGitHubCLI        = 128 << 20
 )
 
 type VerifiedCandidateArchive struct {
-	SchemaVersion int                              `json:"schema_version"`
-	Repository    contracts.PublicGitHubRepository `json:"repository"`
-	Revision      string                           `json:"revision"`
-	RunID         uint64                           `json:"run_id,string"`
-	Attempt       uint64                           `json:"attempt,string"`
-	ArchiveSHA256 string                           `json:"archive_sha256"`
-	SBOMSHA256    string                           `json:"sbom_sha256"`
+	SchemaVersion   int                              `json:"schema_version"`
+	Repository      contracts.PublicGitHubRepository `json:"repository"`
+	Revision        string                           `json:"revision"`
+	RunID           uint64                           `json:"run_id,string"`
+	Attempt         uint64                           `json:"attempt,string"`
+	ArchiveSHA256   string                           `json:"archive_sha256"`
+	SBOMSHA256      string                           `json:"sbom_sha256"`
+	GitHubCLISHA256 string                           `json:"github_cli_sha256,omitempty"`
 }
 
 // VerifyCandidateArchive verifies a private snapshot of the downloaded files.
 // The GitHub CLI verifies the signatures; Factory binds them to numeric repo,
 // source, workflow attempt and the exact local archive and SPDX bytes.
-func VerifyCandidateArchive(ctx context.Context, build ReleaseBuild, directory string) (VerifiedCandidateArchive, error) {
-	gh, err := exec.LookPath("gh")
-	if err != nil || !filepath.IsAbs(gh) {
-		return VerifiedCandidateArchive{}, contracts.Reject(contracts.CodeInvalid, "a trusted GitHub CLI is required on PATH")
+func VerifyCandidateArchive(ctx context.Context, build ReleaseBuild, directory, ghBinary, ghSHA256 string) (VerifiedCandidateArchive, error) {
+	gh, cleanup, err := snapshotGitHubCLI(ghBinary, ghSHA256)
+	if err != nil {
+		return VerifiedCandidateArchive{}, err
 	}
+	defer cleanup()
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	return verifyCandidateArchive(ctx, build, directory, func(ctx context.Context, dir string, args []string) ([]byte, error) {
+	verified, err := verifyCandidateArchive(ctx, build, directory, func(ctx context.Context, dir string, args []string) ([]byte, error) {
 		cmd := exec.CommandContext(ctx, gh, args...)
 		cmd.Dir = dir
 		cmd.WaitDelay = 3 * time.Second
@@ -61,6 +64,37 @@ func VerifyCandidateArchive(ctx context.Context, build ReleaseBuild, directory s
 		}
 		return output.data.Bytes(), nil
 	})
+	if err == nil {
+		verified.GitHubCLISHA256 = ghSHA256
+	}
+	return verified, err
+}
+
+// Pin and snapshot the verifier before executing it. PATH lookup or a digest
+// check followed by executing the mutable original could substitute the
+// attestation verifier between review and use.
+func snapshotGitHubCLI(path, expectedSHA256 string) (string, func(), error) {
+	invalid := contracts.Reject(contracts.CodeInvalid, "supply an absolute GitHub CLI path and independently reviewed SHA-256")
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path || !contracts.IsDigest(expectedSHA256) {
+		return "", nil, invalid
+	}
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return "", nil, contracts.Reject(contracts.CodeConflict, "reviewed GitHub CLI is unavailable")
+	}
+	defer root.Close()
+	private, err := os.MkdirTemp("", "factory-gh-verify-")
+	if err != nil {
+		return "", nil, err
+	}
+	cleanup := func() { _ = os.RemoveAll(private) }
+	snapshot := filepath.Join(private, "gh")
+	digest, _, err := snapshotCandidateFile(root, filepath.Base(path), snapshot, maxGitHubCLI)
+	if err != nil || digest != expectedSHA256 || os.Chmod(snapshot, 0500) != nil {
+		cleanup()
+		return "", nil, contracts.Reject(contracts.CodeConflict, "GitHub CLI differs from the reviewed executable")
+	}
+	return snapshot, cleanup, nil
 }
 
 type boundedAttestationOutput struct{ data bytes.Buffer }
