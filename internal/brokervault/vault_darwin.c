@@ -81,45 +81,53 @@ done:
     return result;
 }
 
-static bool acl_matches(SecACLRef acl, CFDataRef expected) {
+static int acl_matches(SecACLRef acl, CFDataRef expected) {
     CFArrayRef applications = NULL;
     CFStringRef description = NULL;
     CFDataRef identity = NULL;
     SecKeychainPromptSelector prompt;
-    bool matches = !SecACLCopyContents(acl, &applications, &description, &prompt) &&
-        applications && CFArrayGetCount(applications) == 1 &&
-        !SecTrustedApplicationCopyData((SecTrustedApplicationRef)CFArrayGetValueAtIndex(applications, 0), &identity) &&
-        identity && CFEqual(identity, expected);
+    int matches = -1;
+    if (SecACLCopyContents(acl, &applications, &description, &prompt)) goto done;
+    if (!applications || CFArrayGetCount(applications) != 1) { matches = 0; goto done; }
+    if (SecTrustedApplicationCopyData((SecTrustedApplicationRef)CFArrayGetValueAtIndex(applications, 0), &identity)) goto done;
+    if (!identity) goto done;
+    matches = CFEqual(identity, expected) ? 1 : 0;
+done:
     if (identity) CFRelease(identity);
     if (description) CFRelease(description);
     if (applications) CFRelease(applications);
     return matches;
 }
 
-static bool acl_requires_confirmation(SecACLRef acl) {
+static int acl_requires_confirmation(SecACLRef acl) {
     CFArrayRef applications = NULL;
     CFStringRef description = NULL;
     SecKeychainPromptSelector prompt;
     // An absent list trusts every application. An empty list requires
     // interactive owner confirmation, even with the Keychain unlocked.
-    bool protected = !SecACLCopyContents(acl, &applications, &description, &prompt) &&
-        applications && CFArrayGetCount(applications) == 0;
+    int protected = -1;
+    if (!SecACLCopyContents(acl, &applications, &description, &prompt)) {
+        protected = applications && CFArrayGetCount(applications) == 0 ? 1 : 0;
+    }
     if (description) CFRelease(description);
     if (applications) CFRelease(applications);
     return protected;
 }
 
-bool broker_keychain_access_matches(SecAccessRef access, SecTrustedApplicationRef trusted) {
+static int broker_keychain_access_status(SecAccessRef access, SecTrustedApplicationRef trusted) {
     CFArrayRef entries = NULL;
     CFDataRef expected = NULL;
-    bool matches = false, read = false, owner = false;
-    if (SecAccessCopyACLList(access, &entries) || SecTrustedApplicationCopyData(trusted, &expected)) {
+    int matches = -1;
+    bool read = false, owner = false;
+    if (SecAccessCopyACLList(access, &entries) || SecTrustedApplicationCopyData(trusted, &expected) ||
+        !entries || !expected) {
         goto done;
     }
+    matches = 0;
     for (CFIndex index = 0; index < CFArrayGetCount(entries); index++) {
         SecACLRef entry = (SecACLRef)CFArrayGetValueAtIndex(entries, index);
         CFArrayRef tags = SecACLCopyAuthorizations(entry);
-        if (!tags) goto done;
+        if (!tags) { matches = -1; goto done; }
         CFRange all = CFRangeMake(0, CFArrayGetCount(tags));
         bool canRead = CFArrayContainsValue(tags, all, kSecACLAuthorizationDecrypt) ||
                        CFArrayContainsValue(tags, all, kSecACLAuthorizationExportClear) ||
@@ -133,17 +141,27 @@ bool broker_keychain_access_matches(SecAccessRef access, SecTrustedApplicationRe
         CFRelease(tags);
         if (wildcard || changeOwner) goto done;
         if (changeACL) {
-            if (owner || count != 1 || !acl_requires_confirmation(entry)) goto done;
+            int confirmation = acl_requires_confirmation(entry);
+            if (confirmation < 0) { matches = -1; goto done; }
+            if (owner || count != 1 || !confirmation) goto done;
             owner = true;
         }
-        if (canRead && !acl_matches(entry, expected)) goto done;
+        if (canRead) {
+            int match = acl_matches(entry, expected);
+            if (match < 0) { matches = -1; goto done; }
+            if (!match) goto done;
+        }
         read |= decrypt;
     }
-    matches = read && owner;
+    matches = read && owner ? 1 : 0;
 done:
     if (expected) CFRelease(expected);
     if (entries) CFRelease(entries);
     return matches;
+}
+
+bool broker_keychain_access_matches(SecAccessRef access, SecTrustedApplicationRef trusted) {
+    return broker_keychain_access_status(access, trusted) == 1;
 }
 
 // Restrict lookup to one Keychain rather than the account's search list.
@@ -178,8 +196,13 @@ static int read_vault(SecKeychainRef keychain, unsigned char *key, UInt32 *lengt
         result = BROKER_VAULT_UNAVAILABLE;
         goto done;
     }
-    if (SecKeychainItemCopyAccess(item, &access) || !broker_keychain_access_matches(access, trusted)) {
-        result = BROKER_VAULT_POLICY;
+    if (SecKeychainItemCopyAccess(item, &access)) {
+        result = BROKER_VAULT_UNAVAILABLE;
+        goto done;
+    }
+    int policy = broker_keychain_access_status(access, trusted);
+    if (policy != 1) {
+        result = policy == 0 ? BROKER_VAULT_POLICY : BROKER_VAULT_UNAVAILABLE;
         goto done;
     }
     if (SecKeychainItemCopyContent(item, NULL, NULL, &size, &data) ||
@@ -236,7 +259,7 @@ static int enroll_vault(SecKeychainRef keychain, const unsigned char *key, UInt3
     const void *onlyBroker[] = {trusted};
     applications = CFArrayCreate(kCFAllocatorDefault, onlyBroker, 1, &kCFTypeArrayCallBacks);
     if (!applications || SecAccessCreate(CFSTR("Factory OpenAI connection"), applications, &access)) {
-        result = BROKER_VAULT_POLICY;
+        result = BROKER_VAULT_UNAVAILABLE;
         goto done;
     }
     SecKeychainAttribute fields[] = {

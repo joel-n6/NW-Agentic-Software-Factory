@@ -121,6 +121,10 @@ func run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	if err := requireSystemModeForBootService(
+		"/Library/LaunchDaemons/"+launchAgentName, systemKeychain); err != nil {
+		return err
+	}
 	if args[0] == "serve-system" && (len(args) != 1 || !systemKeychain) {
 		return errors.New("system service requires the administrator-selected System Keychain vault")
 	}
@@ -195,6 +199,17 @@ func run(ctx context.Context, args []string) error {
 	default:
 		return errors.New(usage)
 	}
+}
+
+func requireSystemModeForBootService(servicePath string, system bool) error {
+	_, err := os.Lstat(servicePath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil || !system {
+		return errors.New("System boot service requires its protected Keychain vault marker")
+	}
+	return nil
 }
 
 // Print the same unit that the sandboxed worker will use, before staging its bearer.

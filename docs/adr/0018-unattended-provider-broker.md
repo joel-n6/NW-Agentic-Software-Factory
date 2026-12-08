@@ -31,6 +31,8 @@ startup choice and disables core dumps before reading the credential.
 The System boot service requires its protected vault marker at startup;
 absence cannot select the legacy login vault. Enrollment distinguishes a
 known incompatible Keychain ACL from a timeout with an unknown outcome.
+Broker operator commands refuse the login vault while the System boot service
+is installed. ACL inspection failures remain unconfirmed.
 
 The proposed logged-out profile uses the same broker account and access
 boundary. An administrator selects System Keychain on initial installation
