@@ -139,7 +139,7 @@ def freeze(study_dir, assignments):
             raise ValueError("The study needs a nonempty task list within the record limit.")
     if not tasks:
         raise ValueError("The study needs a nonempty task list within the record limit.")
-    for row, source in zip(tasks, sources, strict=True):
+    for row, source in zip(tasks, sources):
         manifest = REPORT["read_file"](Path(source), REPORT["MAX_RECORD_BYTES"])
         row["manifest_sha256"] = hashlib.sha256(manifest).hexdigest()
         REPORT["validate_manifest_assignment"](row, manifest)
