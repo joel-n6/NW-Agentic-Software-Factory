@@ -2,6 +2,7 @@
 
 import argparse
 import ctypes
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -10,6 +11,7 @@ from pathlib import Path
 import runpy
 import selectors
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -20,6 +22,9 @@ import unicodedata
 
 # Load only the adjacent research script, including under Python -I.
 REPORT = runpy.run_path(str(Path(__file__).resolve().with_name("comparison_report.py")))
+inspect_bundle_pack = runpy.run_path(
+    str(Path(__file__).resolve().with_name("comparison_pack.py"))
+)["inspect_bundle_pack"]
 ARMS = REPORT["ARMS"]
 MAX_EVENTS = REPORT["MAX_EVENTS"]
 SLUG = REPORT["SLUG"]
@@ -30,6 +35,11 @@ MAX_BUNDLE_BYTES = 64 * 1024 * 1024
 MAX_TREE_BYTES = 8 * 1024 * 1024
 MAX_CHECKOUT_BLOB_BYTES = 128 * 1024 * 1024
 GIT_TIMEOUT_SECONDS = 60
+GIT_POLL_SECONDS = 0.2
+GIT_ADDRESS_SPACE_BYTES = 1536 * 1024 * 1024
+GIT_FILE_BYTES = 256 * 1024 * 1024
+STAGED_GIT_CONFIG = ("core.hooksPath=" + os.devnull, "core.autocrlf=false",
+                     "core.attributesFile=" + os.devnull)
 TERMINAL = ("blocked", "finish")
 
 
@@ -226,31 +236,97 @@ def copy_pinned_bundle(source, snapshot, expected):
         raise ValueError("The base bundle differs from the reviewed manifest.")
 
 
-def bounded_git_output(command, env, limit, message):
+def set_git_limits():
+    import resource
+
+    limits = [(resource.RLIMIT_CPU, GIT_TIMEOUT_SECONDS),
+              (resource.RLIMIT_FSIZE, GIT_FILE_BYTES)]
+    if sys.platform == "linux":
+        limits.append((resource.RLIMIT_AS, GIT_ADDRESS_SPACE_BYTES))
+    for kind, ceiling in limits:
+        soft, _ = resource.getrlimit(kind)
+        if soft != resource.RLIM_INFINITY:
+            ceiling = min(ceiling, soft)
+        resource.setrlimit(kind, (ceiling, ceiling))
+
+
+def terminate_git_group(process):
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    except PermissionError:
+        try:
+            process.wait(timeout=0.1)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            raise ValueError("Git process-group cleanup is unavailable.") from None
+
+
+class StageInterrupted(Exception):
+    pass
+
+
+@contextmanager
+def staging_signals():
+    interrupted = None
+
+    def notify(signum, _frame):
+        nonlocal interrupted
+        interrupted = signum
+
+    def check():
+        if interrupted is not None:
+            raise StageInterrupted(interrupted)
+
+    previous = {signum: signal.signal(signum, notify) for signum in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        yield check
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+
+
+def git_wait(process, command, deadline, check_interrupted):
+    while True:
+        check_interrupted()
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired(command, GIT_TIMEOUT_SECONDS)
+        try:
+            return process.wait(timeout=min(remaining, GIT_POLL_SECONDS))
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def bounded_git_output(command, env, limit, message, check_interrupted):
     deadline = time.monotonic() + GIT_TIMEOUT_SECONDS
     with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                          stdin=subprocess.DEVNULL, env=env) as process:
+                          stdin=subprocess.DEVNULL, env=env, start_new_session=True,
+                          preexec_fn=set_git_limits) as process:
         try:
             with selectors.DefaultSelector() as selector:
                 selector.register(process.stdout, selectors.EVENT_READ)
                 output = bytearray()
                 while True:
+                    check_interrupted()
                     remaining = deadline - time.monotonic()
-                    if remaining <= 0 or not selector.select(remaining):
+                    if remaining <= 0:
                         raise subprocess.TimeoutExpired(command, GIT_TIMEOUT_SECONDS)
+                    if not selector.select(min(remaining, GIT_POLL_SECONDS)):
+                        continue
                     chunk = os.read(process.stdout.fileno(), min(65536, limit + 1 - len(output)))
                     if not chunk:
                         break
                     output.extend(chunk)
                     if len(output) > limit:
                         raise ValueError(message)
-            code = process.wait(timeout=max(0, deadline - time.monotonic()))
+            code = git_wait(process, command, deadline, check_interrupted)
             if code:
                 raise subprocess.CalledProcessError(code, command)
             return output
         except BaseException:
-            if process.poll() is None:
-                process.kill()
+            terminate_git_group(process)
             raise
 
 
@@ -269,13 +345,15 @@ def check_stage_tree(raw):
             blob_bytes += int(size)
             if blob_bytes > MAX_CHECKOUT_BLOB_BYTES:
                 raise ValueError("The pinned Git tree exceeds the checkout blob size limit.")
-        name = unicodedata.normalize("NFD", path.decode("utf-8").casefold())
+        spelling = unicodedata.normalize("NFD", path.decode("utf-8"))
+        name = unicodedata.normalize("NFD", spelling.casefold())
         if name in names:
             raise ValueError("The pinned Git tree contains colliding paths.")
         names.add(name)
 
 
-def stage_checkout(study_dir, task, expected_study_sha256, bundle, staging_parent):
+def stage_checkout(study_dir, task, expected_study_sha256, bundle, staging_parent,
+                   *, check_interrupted=lambda: None):
     """Create a private checkout from the base bundle named by the reviewed manifest."""
     manifest = verified_manifest(study_dir, task, expected_study_sha256)
     inputs = REPORT["decode"](manifest)
@@ -287,27 +365,52 @@ def stage_checkout(study_dir, task, expected_study_sha256, bundle, staging_paren
     stage = Path(tempfile.mkdtemp(prefix="comparison-", dir=Path(staging_parent).resolve(strict=True)))
     snapshot = stage / "base.bundle"
     worktree = stage / "checkout"
+    env["TMPDIR"] = str(stage)
 
     def git_command(directory, *args):
-        return ["git", "-c", "core.hooksPath=" + os.devnull, "-c", "core.autocrlf=false",
-                "-c", "core.attributesFile=" + os.devnull,
+        isolated = [part for setting in STAGED_GIT_CONFIG for part in ("-c", setting)]
+        return ["git", *isolated, "-c", "pack.threads=1", "-c", "core.deltaBaseCacheLimit=32m",
                 "-C", str(directory), *args]
 
+    @contextmanager
+    def git_phase(phase):
+        try:
+            yield
+        except subprocess.TimeoutExpired as err:
+            raise ValueError(f"Git {phase} timed out during comparison staging.") from err
+        except subprocess.CalledProcessError as err:
+            raise ValueError(f"Git {phase} exited with status {err.returncode} during comparison staging.") from err
+        except (OSError, subprocess.SubprocessError) as err:
+            raise ValueError(f"Git {phase} could not start with staging limits.") from err
+
     def git(directory, *args):
-        subprocess.run(git_command(directory, *args), check=True, stdout=subprocess.DEVNULL,
-                       stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, env=env,
-                       timeout=GIT_TIMEOUT_SECONDS)
+        command = git_command(directory, *args)
+        with git_phase(args[0]), subprocess.Popen(
+                command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                stdin=subprocess.DEVNULL, env=env, start_new_session=True,
+                preexec_fn=set_git_limits) as process:
+            try:
+                code = git_wait(process, command, time.monotonic() + GIT_TIMEOUT_SECONDS, check_interrupted)
+                if code:
+                    raise subprocess.CalledProcessError(code, command)
+            except BaseException:
+                terminate_git_group(process)
+                raise
 
     def git_output(directory, args, limit, message):
-        return bounded_git_output(git_command(directory, *args), env, limit, message)
+        with git_phase(" ".join(args[:2]) if args[0] == "bundle" else args[0]):
+            return bounded_git_output(git_command(directory, *args), env, limit, message, check_interrupted)
 
     try:
         copy_pinned_bundle(bundle, snapshot, digest)
+        inspect_bundle_pack(snapshot, base)
+        check_interrupted()
         heads = git_output(stage, ("bundle", "list-heads", str(snapshot)), 512,
                            "The base bundle advertises too many refs.")
         if heads != (base + " HEAD\n").encode("ascii"):
             raise ValueError("The base bundle must advertise only the assigned commit as HEAD.")
-        git(stage, "clone", "--no-checkout", "--template=", "--", str(snapshot), str(worktree))
+        config = [part for setting in STAGED_GIT_CONFIG for part in ("--config", setting)]
+        git(stage, "clone", "--no-checkout", "--template=", *config, "--", str(snapshot), str(worktree))
         revision = git_output(worktree, ("rev-parse", "--verify", "--end-of-options",
                                          base + "^{commit}"), 256,
                               "The Git revision exceeds the output limit.")
@@ -318,13 +421,14 @@ def stage_checkout(study_dir, task, expected_study_sha256, bundle, staging_paren
         check_stage_tree(raw)
         git(worktree, "checkout", "--detach", base)
         git(worktree, "remote", "remove", "origin")
+        check_interrupted()
         snapshot.unlink()
         (stage / "manifest.json").write_bytes(manifest)
         return worktree
     except BaseException as err:
         shutil.rmtree(stage)
-        if isinstance(err, (subprocess.CalledProcessError, subprocess.TimeoutExpired, UnicodeError)):
-            raise ValueError("Git could not stage the pinned base bundle.") from err
+        if isinstance(err, UnicodeError):
+            raise ValueError("The pinned comparison bundle contains a name that is not valid UTF-8.") from err
         raise
 
 
@@ -376,11 +480,16 @@ def main():
             sys.stdout.buffer.write(verified_manifest(args.study_dir, args.task, args.study_sha256))
             return 0
         if args.command == "stage":
-            print(stage_checkout(args.study_dir, args.task, args.study_sha256,
-                                 args.bundle, args.staging_parent))
+            with staging_signals() as check_interrupted:
+                print(stage_checkout(args.study_dir, args.task, args.study_sha256,
+                                     args.bundle, args.staging_parent,
+                                     check_interrupted=check_interrupted))
             return 0
         return record(args.study_dir, args.task, args.arm, sys.stdin.buffer, sys.stderr,
                       args.study_sha256, allow_unpinned_legacy=args.allow_unpinned_legacy)
+    except StageInterrupted as err:
+        print("Comparison staging interrupted.", file=sys.stderr)
+        return 128 + err.args[0]
     except KeyboardInterrupt:
         print("Recording interrupted. Any saved events remain available.", file=sys.stderr)
         return 130

@@ -5,13 +5,15 @@ import hashlib
 import io
 import json
 import os
+import signal
 from pathlib import Path
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
@@ -253,6 +255,99 @@ class ComparisonClockTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "only the assigned commit"):
             clock.stage_checkout(bad, "sample", digest, self.bundle, self.study_dir)
         self.assertEqual(list(self.study_dir.glob("comparison-*")), [])
+
+    def test_stage_checks_pack_limits_before_running_git(self):
+        manifest = self.study_dir / "inputs.json"
+        self.reviewed_inputs(manifest)
+        trial = self.study_dir / "fresh"
+        digest = clock.freeze(trial, [self.assignment(manifest)])
+        bounds = clock.inspect_bundle_pack.__globals__
+        for bound, reason in (("MAX_PACK_OBJECTS", "pack header or object count"),
+                              ("MAX_EXPANDED_BYTES", "expanded history limit")):
+            with self.subTest(bound=bound), patch.dict(bounds, {bound: 1}):
+                with patch.object(clock.subprocess, "Popen") as popen:
+                    with self.assertRaisesRegex(ValueError, reason):
+                        clock.stage_checkout(trial, "sample", digest, self.bundle, self.study_dir)
+                popen.assert_not_called()
+                self.assertEqual(list(self.study_dir.glob("comparison-*")), [])
+
+    def test_stage_counts_reconstructed_deltas_in_reviewed_pack(self):
+        tracked = self.checkout / "draft.txt"
+        paragraphs = [f"Public fixture paragraph {index}." for index in range(1000)]
+        for revision in (1, 2, 3):
+            paragraphs[20] = f"Public revision {revision}"
+            tracked.write_text("\n".join(paragraphs) + "\n")
+            self.git("add", "draft.txt")
+            self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                     "commit", "-qm", f"draft {revision}")
+        self.base = self.git("rev-parse", "HEAD").decode().strip()
+        manifest = self.study_dir / "inputs.json"
+        self.reviewed_inputs(manifest)
+        trial = self.study_dir / "fresh"
+        digest = clock.freeze(trial, [self.assignment(manifest)])
+        bounds = clock.inspect_bundle_pack.__globals__
+        inflate = Mock(wraps=bounds["inflate_object"])
+        delta_size = Mock(wraps=bounds["delta_output_size"])
+        with patch.dict(bounds, {"inflate_object": inflate, "delta_output_size": delta_size}):
+            clock.inspect_bundle_pack(self.bundle, self.base)
+        stored = sum(call.args[1] for call in inflate.call_args_list)
+        self.assertGreater(delta_size.call_count, 0)
+        with patch.dict(bounds, {"MAX_EXPANDED_BYTES": stored}):
+            with patch.object(clock.subprocess, "Popen") as popen:
+                with self.assertRaisesRegex(ValueError, "expanded history limit"):
+                    clock.stage_checkout(trial, "sample", digest, self.bundle, self.study_dir)
+            popen.assert_not_called()
+
+    def test_stage_sigterm_cancels_active_child_and_cleans_up(self):
+        manifest = self.study_dir / "inputs.json"
+        self.reviewed_inputs(manifest)
+        trial = self.study_dir / "fresh"
+        digest = clock.freeze(trial, [self.assignment(manifest)])
+        bin_dir = self.study_dir / "bin"
+        bin_dir.mkdir()
+        pid_file = self.study_dir / "git.pid"
+        git = bin_dir / "git"
+        git.write_text('#!/bin/sh\nprintf "%s\\n" "$$" > "$TEST_GIT_PID"\nexec /bin/sleep 30\n')
+        git.chmod(0o700)
+        env = dict(self.git_env, PATH=str(bin_dir) + os.pathsep + os.environ["PATH"],
+                   TEST_GIT_PID=str(pid_file))
+        command = [sys.executable, "-I", SCRIPTS / "comparison_clock.py", "stage", trial,
+                   "sample", self.bundle, self.study_dir, "--study-sha256", digest]
+        with subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as stage:
+            try:
+                deadline = time.monotonic() + 4
+                while (not pid_file.exists() or not pid_file.stat().st_size) and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                pid = int(pid_file.read_text())
+                stage.send_signal(signal.SIGTERM)
+                _, errors = stage.communicate(timeout=4)
+                self.assertEqual(stage.returncode, 128 + signal.SIGTERM, errors)
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(pid, 0)
+                self.assertEqual(list(self.study_dir.glob("comparison-*")), [])
+            finally:
+                if stage.poll() is None:
+                    stage.kill()
+
+    def test_stage_rejects_canonically_equivalent_case_folded_paths(self):
+        entries = b"".join(
+            ("100644 blob " + self.base + " 1\t" + name + "\0").encode()
+            for name in ("\u1f82", "\u1f80\u0300")
+        )
+        with self.assertRaisesRegex(ValueError, "colliding paths"):
+            clock.check_stage_tree(entries)
+
+    def test_stage_retains_checkout_settings_for_later_git_commands(self):
+        manifest = self.study_dir / "inputs.json"
+        self.reviewed_inputs(manifest)
+        trial = self.study_dir / "fresh"
+        digest = clock.freeze(trial, [self.assignment(manifest)])
+        arm = clock.stage_checkout(trial, "sample", digest, self.bundle, self.study_dir)
+        for setting in clock.STAGED_GIT_CONFIG:
+            key, expected = setting.split("=", 1)
+            result = subprocess.check_output(["git", "-C", arm, "config", "--local", "--get", key],
+                                             env=self.git_env, text=True)
+            self.assertEqual(result.rstrip("\n"), expected)
 
     def test_stage_rejects_large_tree_listing_and_expanded_blobs(self):
         manifest = self.study_dir / "inputs.json"

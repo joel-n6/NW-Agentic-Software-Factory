@@ -109,11 +109,14 @@ arm_repo=$(python3 -I scripts/comparison_clock.py stage "$study" sample \
 
 Staging verifies a private copy of the bundle before Git reads it, checks out
 the full assigned commit, and removes the source remote. The disposable
-fixture profile accepts reviewed bundles up to 64 MiB, Git tree listings up
-to 8 MiB, and up to 128 MiB in tracked Git blob bytes. These limits cover
-the fixture inputs and listing, not Git's temporary storage or memory use
-while importing the reviewed bundle. Use fixtures without symlinks,
-submodules or paths that collide by case or Unicode normalization.
+fixture profile accepts reviewed bundles up to 64 MiB. Before invoking Git,
+staging checks the full pack for at most 4,096 objects and 192 MiB in total
+expanded history, including reconstructed delta sizes, with a 128 MiB cap
+per object. It separately limits the tree listing to 8 MiB and tracked Git
+blobs to 128 MiB before checkout. Git runs with private scratch, a wall-clock
+deadline, CPU and per-file limits, and a bounded delta cache. Linux also
+enforces a process address-space limit. Use reviewed fixtures without
+symlinks, submodules or paths that collide by case or Unicode normalization.
 Keep the two staging directories private until each arm starts.
 
 Before either operator sees the task, the evaluator must verify every check or
