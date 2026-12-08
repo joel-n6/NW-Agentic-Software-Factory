@@ -201,8 +201,7 @@ func (p *probe) get(ctx context.Context, path string, out any) (http.Header, str
 	switch response.StatusCode {
 	case http.StatusOK:
 	case http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests:
-		if response.StatusCode == http.StatusTooManyRequests || (response.StatusCode == http.StatusForbidden &&
-			(response.Header.Get("X-RateLimit-Remaining") == "0" || response.Header.Get("Retry-After") != "")) {
+		if isGitHubRateLimit(response.StatusCode, response.Header) {
 			p.rateLimit = response.Header
 		}
 		return nil, "access_or_rate_limit"
@@ -220,15 +219,24 @@ func (p *probe) get(ctx context.Context, path string, out any) (http.Header, str
 	return response.Header, ""
 }
 
+func isGitHubRateLimit(status int, headers http.Header) bool {
+	return status == http.StatusTooManyRequests || (status == http.StatusForbidden &&
+		(headers.Get("X-RateLimit-Remaining") == "0" || headers.Get("Retry-After") != ""))
+}
+
 func (p *probe) retryAt(now time.Time) time.Time {
+	return githubRetryAt(p.rateLimit, now)
+}
+
+func githubRetryAt(headers http.Header, now time.Time) time.Time {
 	var retry time.Time
-	if p.rateLimit.Get("X-RateLimit-Remaining") == "0" {
-		if seconds, err := strconv.ParseInt(p.rateLimit.Get("X-RateLimit-Reset"), 10, 64); err == nil && seconds > 0 && seconds <= now.Add(24*time.Hour).Unix() {
+	if headers.Get("X-RateLimit-Remaining") == "0" {
+		if seconds, err := strconv.ParseInt(headers.Get("X-RateLimit-Reset"), 10, 64); err == nil && seconds > 0 && seconds <= now.Add(24*time.Hour).Unix() {
 			retry = time.Unix(seconds, 0).UTC()
 		}
 	}
 	var after time.Time
-	value := p.rateLimit.Get("Retry-After")
+	value := headers.Get("Retry-After")
 	if seconds, err := strconv.ParseUint(value, 10, 32); err == nil && seconds <= 86_400 {
 		after = now.Add(time.Duration(seconds) * time.Second)
 	} else if instant, err := http.ParseTime(value); err == nil && instant.Before(now.Add(24*time.Hour)) {

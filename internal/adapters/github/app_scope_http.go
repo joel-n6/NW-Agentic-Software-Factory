@@ -12,6 +12,7 @@ type appScopeHTTP struct {
 	client          *http.Client
 	origin, version string
 	count           int
+	rateLimit       http.Header
 }
 
 // Only call with adapter-generated paths and a known TLS origin. Response
@@ -44,6 +45,9 @@ func (p *appScopeHTTP) request(ctx context.Context, method, path, bearer, body s
 	}
 	defer res.Body.Close()
 	if res.StatusCode != expected {
+		if method == http.MethodGet && bearer == "" && isGitHubRateLimit(res.StatusCode, res.Header) {
+			p.rateLimit = res.Header
+		}
 		switch res.StatusCode {
 		case http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests:
 			return nil, res.StatusCode, "access_or_rate_limit"

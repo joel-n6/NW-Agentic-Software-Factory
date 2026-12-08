@@ -25,6 +25,7 @@ func TestCreateBranchDispatchAndReadback(t *testing.T) {
 	cases := []struct {
 		name, dispatch, state, reason, outcome, errorCode    string
 		visible, moved, limited, expired, cancel, revokeLost bool
+		scopeLimited, readbackLimited                        bool
 		callerWindow, targetWindow, tokenWindow              time.Duration
 		mints, reservations, pushes, revocations             int32
 	}{
@@ -49,6 +50,11 @@ func TestCreateBranchDispatchAndReadback(t *testing.T) {
 			moved: true, errorCode: contracts.CodeConflict, mints: 1, revocations: 1},
 		{name: "public recheck rate limited after mint", dispatch: "not_attempted", state: "blocked",
 			limited: true, errorCode: contracts.CodeUnknown, mints: 1, revocations: 1},
+		{name: "App bot read rate limited before mint", dispatch: "not_attempted", state: "unconfirmed",
+			reason: "app_bot_identity_access_or_rate_limit", scopeLimited: true},
+		{name: "public readback rate limited after push", dispatch: "attempted", state: "unconfirmed",
+			reason: "branch_effect_unconfirmed", outcome: "new_ref_acknowledged", readbackLimited: true,
+			mints: 1, reservations: 1, pushes: 1, revocations: 1},
 		{name: "deadline followed the reservation", dispatch: "reserved", state: "unconfirmed",
 			reason: "dispatch_window_ended_after_reservation", expired: true, mints: 1, reservations: 1, revocations: 1},
 		{name: "cancellation during push", dispatch: "attempted", state: "unconfirmed",
@@ -87,6 +93,11 @@ func TestCreateBranchDispatchAndReadback(t *testing.T) {
 				case r.Method == http.MethodGet && r.URL.Path == "/app":
 					auth, value = credential, map[string]any{"id": app.AppID, "slug": "factory-trial"}
 				case r.Method == http.MethodGet && r.URL.Path == "/users/factory-trial[bot]":
+					if tc.scopeLimited {
+						w.Header().Set("Retry-After", "120")
+						w.WriteHeader(http.StatusTooManyRequests)
+						return
+					}
 					value = appAccount{ID: intent.AppBotID, Type: "Bot", Login: "factory-trial[bot]"}
 				case r.Method == http.MethodPost && r.URL.Path == mintPath:
 					auth, status, value = credential, http.StatusCreated, fixture.mint
@@ -116,6 +127,12 @@ func TestCreateBranchDispatchAndReadback(t *testing.T) {
 						return
 					}
 					switch r.URL.Path {
+					case testRepo:
+						if tc.readbackLimited && revocations.Load() > 0 {
+							w.Header().Set("Retry-After", "120")
+							w.WriteHeader(http.StatusTooManyRequests)
+							return
+						}
 					case fixtureNamespaceInventory:
 						if tc.limited && mints.Load() > 0 {
 							w.Header().Set("Retry-After", "120")
@@ -229,9 +246,19 @@ func TestCreateBranchDispatchAndReadback(t *testing.T) {
 				if tc.visible {
 					wantObservation = "branch_observed"
 				}
+				if tc.readbackLimited {
+					wantObservation = "unconfirmed"
+				}
 				if got.Observation == nil || got.Observation.State != wantObservation {
 					t.Fatalf("independent ref observation got %+v; want %s", got.Observation, wantObservation)
 				}
+			}
+			retry := observedTime.Add(2 * time.Minute)
+			if tc.scopeLimited && (got.AppScope == nil || !got.AppScope.RetryAt.Equal(retry)) {
+				t.Fatalf("App-scope receipt lost the retry time: %+v", got.AppScope)
+			}
+			if tc.readbackLimited && (got.Observation == nil || !got.Observation.RetryAt.Equal(retry)) {
+				t.Fatalf("branch readback lost the retry time: %+v", got.Observation)
 			}
 			encoded, err := json.Marshal(got)
 			if err != nil || strings.Contains(string(encoded), testAppToken) || strings.Contains(string(encoded), credential) {

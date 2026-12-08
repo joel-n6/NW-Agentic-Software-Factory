@@ -19,6 +19,7 @@ type BranchPushObservation struct {
 	Branches      *DraftBranchObservation `json:"branches,omitempty"`
 	ObservedAt    time.Time               `json:"observed_at"`
 	APIRequests   int                     `json:"api_requests"`
+	RetryAt       time.Time               `json:"retry_at,omitzero"`
 }
 
 // VerifyBranchPush verifies the public side of the disposable publishing
@@ -182,6 +183,7 @@ func observeBranchPush(ctx context.Context, e contracts.Enrollment, t Target, ap
 	out = BranchPushObservation{SchemaVersion: contracts.Version, Target: t, State: "unconfirmed"}
 	defer func() {
 		out.ObservedAt, out.APIRequests = now().UTC(), requests.count
+		out.RetryAt = requests.retryAt(out.ObservedAt)
 	}()
 	if err := checkBranchAccount(ctx, &requests, root, t, app.AccountID); err != nil {
 		out.Reason = "repository_identity_unconfirmed_before_refs"

@@ -40,6 +40,7 @@ type AppScopeObservation struct {
 	MintStatus       string                `json:"mint_status"`
 	RevocationStatus string                `json:"revocation_status"`
 	ExpiresAt        *time.Time            `json:"expires_at,omitempty"`
+	RetryAt          time.Time             `json:"retry_at,omitzero"`
 }
 
 type appAccount struct {
@@ -142,6 +143,7 @@ func withAppScope(ctx context.Context, e contracts.Enrollment, t Target, p AppIn
 		Permission: permission + ":write", MintStatus: "not_attempted", RevocationStatus: "not_required"}
 	defer func() {
 		out.ObservedAt, out.APIRequests = now().UTC(), requests.count
+		out.RetryAt = githubRetryAt(requests.rateLimit, out.ObservedAt)
 	}()
 	result := func(state, reason string) (AppScopeObservation, error) {
 		out.State, out.Reason = state, reason

@@ -317,9 +317,11 @@ local TLS scenarios for revision `5c0e68a`, branch creation used 27 anonymous
 requests per repository, including public readback. Both branch creations
 and both push workflow receipts used 64 requests against a quota of 60.
 Plan to collect some receipts in the next quota window. A rate-limited
-check reports GitHub's retry time when available. If an attempt is
-interrupted, reconcile the exact branch and inspect the durable journal
-before deciding whether a fresh approval is needed.
+check reports GitHub's retry time when available. App scope verification
+and public branch readback include a `retry_at` field when an anonymous
+read hits a limit with a usable reset time. A retry time is for observation.
+Reconcile the exact branch and inspect the durable journal before deciding
+whether a fresh write approval is needed.
 
 Prepare the same intent and approval fields described in the [draft
 procedure below](#create-one-draft-from-an-operator-staged-candidate). For the
