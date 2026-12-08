@@ -14,7 +14,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"strconv"
 	"time"
 
@@ -111,6 +110,10 @@ func verifyCandidateArchive(ctx context.Context, build ReleaseBuild, directory s
 	if err != nil || !ok || document["spdxVersion"] != "SPDX-2.3" {
 		return out, contracts.Reject(contracts.CodeInvalid, "downloaded inventory must be SPDX 2.3 JSON")
 	}
+	expectedInventory, err := stdjson.Marshal(document)
+	if err != nil {
+		return out, contracts.Reject(contracts.CodeInvalid, "downloaded inventory could not be normalized")
+	}
 	repository := repo.Owner + "/" + repo.Name
 	expectedRun := fmt.Sprintf("https://github.com/%s/actions/runs/%d/attempts/%d", repository, build.RunID, build.Attempt)
 	for _, predicate := range []string{provenancePredicate, spdxPredicate} {
@@ -121,7 +124,7 @@ func verifyCandidateArchive(ctx context.Context, build ReleaseBuild, directory s
 		if err != nil {
 			return out, err
 		}
-		if !matchCandidateAttestation(verified, predicate, repo, build.Revision, expectedRun, digest, inventory) {
+		if !matchCandidateAttestation(verified, predicate, repo, build.Revision, expectedRun, digest, expectedInventory) {
 			return out, contracts.Reject(contracts.CodeConflict, "verified "+predicate+" attestation does not match the selected attempt and files")
 		}
 	}
@@ -209,7 +212,7 @@ type candidateAttestation struct {
 	} `json:"verificationResult"`
 }
 
-func matchCandidateAttestation(raw []byte, predicate string, repo contracts.PublicGitHubRepository, revision, invocation, digest string, inventory any) bool {
+func matchCandidateAttestation(raw []byte, predicate string, repo contracts.PublicGitHubRepository, revision, invocation, digest string, inventory []byte) bool {
 	var entries []candidateAttestation
 	if len(raw) > maxGHAttestation || json.Unmarshal(raw, &entries) != nil {
 		return false
@@ -232,8 +235,11 @@ func matchCandidateAttestation(raw []byte, predicate string, repo contracts.Publ
 			if json.Unmarshal(stmt.Predicate, &provenance) == nil && provenance.RunDetails.Metadata.Invocation == invocation {
 				return true
 			}
-		} else if signed, err := preciseJSON(stmt.Predicate); err == nil && reflect.DeepEqual(signed, inventory) {
-			return true
+		} else if signed, err := preciseJSON(stmt.Predicate); err == nil {
+			normalized, err := stdjson.Marshal(signed)
+			if err == nil && bytes.Equal(normalized, inventory) {
+				return true
+			}
 		}
 	}
 	return false
