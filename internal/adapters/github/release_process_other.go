@@ -12,6 +12,6 @@ func configureVerifierProcess(cmd *exec.Cmd) {
 	// staging preflight refuses it before a verifier process can start.
 }
 
-func stopVerifierGroupAfterWait(*exec.Cmd) error {
+func runVerifierProcess(*exec.Cmd) error {
 	return errors.New("release verifier process isolation is unsupported on this platform")
 }

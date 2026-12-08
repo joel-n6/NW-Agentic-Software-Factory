@@ -21,26 +21,55 @@ func configureVerifierProcess(cmd *exec.Cmd) {
 	}
 }
 
-func stopVerifierGroupAfterWait(cmd *exec.Cmd) error {
-	group := -cmd.Process.Pid
-	if err := syscall.Kill(group, 0); errors.Is(err, syscall.ESRCH) {
-		return nil
-	} else if err != nil && !errors.Is(err, syscall.EPERM) {
-		return errors.Join(errVerifierShutdownUnconfirmed, err)
+func runVerifierProcess(cmd *exec.Cmd) error {
+	// Keep a credential-free group leader waitable until all verifier children
+	// have been stopped. Its unreaped PID pins the group identity, so cleanup
+	// cannot signal an unrelated group after the verifier leader exits.
+	guardian := exec.Command("/bin/sleep", "300")
+	guardian.Env = []string{"PATH=/usr/bin:/bin"}
+	guardian.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := guardian.Start(); err != nil {
+		return err
 	}
-	// A surviving group member inherited the verifier's temporary token.
-	// Stop it even if the leader exited successfully, and withhold the receipt.
-	if err := syscall.Kill(group, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
-		return errors.Join(errVerifierShutdownUnconfirmed, err)
+	group := -guardian.Process.Pid
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pgid: guardian.Process.Pid}
+	cmd.Cancel = func() error {
+		err := syscall.Kill(group, syscall.SIGKILL)
+		if errors.Is(err, syscall.ESRCH) {
+			return os.ErrProcessDone
+		}
+		return err
+	}
+	runErr := cmd.Run()
+	stopErr := syscall.Kill(group, syscall.SIGKILL)
+	if errors.Is(stopErr, syscall.ESRCH) {
+		stopErr = nil
+	}
+	waitDone := make(chan error, 1)
+	go func() { waitDone <- guardian.Wait() }()
+	var waitErr error
+	select {
+	case waitErr = <-waitDone:
+	case <-time.After(3 * time.Second):
+		return errors.Join(runErr, errVerifierShutdownUnconfirmed, stopErr)
+	}
+	if waitErr != nil {
+		var exited *exec.ExitError
+		if errors.As(waitErr, &exited) {
+			waitErr = nil // SIGKILL is the expected guardian shutdown.
+		}
+	}
+	if stopErr != nil || waitErr != nil {
+		return errors.Join(runErr, errVerifierShutdownUnconfirmed, stopErr, waitErr)
 	}
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		if err := syscall.Kill(group, 0); errors.Is(err, syscall.ESRCH) {
-			return errors.New("verifier left an authenticated helper process")
+			return runErr
 		} else if err != nil && !errors.Is(err, syscall.EPERM) {
-			return errors.Join(errVerifierShutdownUnconfirmed, err)
+			return errors.Join(runErr, errVerifierShutdownUnconfirmed, err)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	return errVerifierShutdownUnconfirmed
+	return errors.Join(runErr, errVerifierShutdownUnconfirmed)
 }

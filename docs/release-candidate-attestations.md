@@ -51,13 +51,15 @@ normal GitHub CLI configuration and requires a temporary `GH_TOKEN` or
 trusted credential source before this step; do not run the mutable verifier
 binary to retrieve it. Do not write the token to a file or paste it into the
 command line. Select the signed factory executable by its reviewed absolute
-path and digest before running it.
+path and digest before running it. Set `receipt_root` to an existing,
+owner-only evidence directory on a trusted local volume; verify its owner and
+permissions before this command.
 
 ```sh
 gh_binary="$(realpath "$(command -v gh)")"
 gh_sha256="$(shasum -a 256 "$gh_binary" | cut -d ' ' -f 1)"
 # Independently review and retain gh_binary and gh_sha256 before verification.
-receipt_dir="$(mktemp -d)"
+receipt_dir="$(mktemp -d "$receipt_root/verify-archive.XXXXXX")" || exit 1
 "$factory_binary" release verify-archive --repo "$repository" --repo-id "$repository_id" \
   --source-revision "$revision" --reviewed-at "$reviewed_at" \
   --run-id "$run_id" --attempt "$attempt" --download-dir "$candidate_dir" \
@@ -77,6 +79,10 @@ public metadata again. The receipt binds the local archive and inventory
 digests and the reviewed GitHub CLI digest to the signed attempt. To establish which ZIP carried those files,
 retain GitHub's separate artifact download record. Measure the files again
 before using them for a separately approved installation or release.
+The CLI fetches at most eight matching attestations per predicate before
+filtering for the selected workflow attempt. If that bounded search cannot
+confirm the attempt, the result is `unknown`; review the run manually rather
+than treating a different attempt as proof.
 
 If verification is interrupted, the factory waits briefly for the verifier
 and its private staging cleanup. An `unknown` result reporting failed or

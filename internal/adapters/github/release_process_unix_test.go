@@ -89,15 +89,15 @@ func TestVerifierLeaderExitStopsPipeHoldingHelper(t *testing.T) {
 	t.Fatal("pipe-holding helper remained live after verifier leader exited")
 }
 
-func TestSuccessfulVerifierLeaderCannotLeaveCredentialHelper(t *testing.T) {
+func TestSuccessfulVerifierLeaderStopsCredentialHelperBeforeReceipt(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 7*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", `/bin/sleep 30 >/dev/null 2>&1 & printf '%s\n' "$!"`)
 	configureVerifierProcess(cmd)
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
-	if err := runVerifierCommand(cmd); err == nil {
-		t.Fatal("successful leader retained a live authenticated helper")
+	if err := runVerifierCommand(cmd); err != nil && !errors.Is(err, errVerifierShutdownUnconfirmed) {
+		t.Fatalf("successful leader had an unexpected stop failure: %v", err)
 	}
 	pid := strings.TrimSpace(stdout.String())
 	if _, err := strconv.Atoi(pid); err != nil {

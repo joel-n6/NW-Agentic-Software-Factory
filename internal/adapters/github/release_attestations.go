@@ -31,7 +31,7 @@ const (
 	maxCandidateSPDX     = 8 << 20
 	maxGHAttestation     = 32 << 20
 	maxGitHubCLI         = 128 << 20
-	maxAttestationSearch = 1000
+	maxAttestationSearch = 8
 )
 
 type VerifiedCandidateArchive struct {
@@ -105,18 +105,16 @@ func VerifyCandidateArchive(ctx context.Context, build ReleaseBuild, directory, 
 func reportVerificationCleanup(path string, verified *VerifiedCandidateArchive, resultErr *error) {
 	if err := os.RemoveAll(path); err != nil {
 		*verified = VerifiedCandidateArchive{}
-		*resultErr = contracts.WithCause(contracts.CodeUnknown, "verifier staging cleanup failed; inspect private verification directories before retrying", errors.Join(errVerificationCleanup, *resultErr, err))
+		message := "verifier staging cleanup failed; inspect private verification directories before retrying"
+		if errors.Is(*resultErr, errVerifierShutdownUnconfirmed) {
+			message = "verifier shutdown and staging cleanup are unconfirmed; stop using the scoped token and inspect private verification directories"
+		}
+		*resultErr = contracts.WithCause(contracts.CodeUnknown, message, errors.Join(errVerificationCleanup, *resultErr, err))
 	}
 }
 
 func runVerifierCommand(cmd *exec.Cmd) error {
-	err := cmd.Run()
-	if cmd.Process != nil {
-		// A helper can close its pipes and outlive a successful leader. Never
-		// accept an attestation while that helper still has the scoped token.
-		err = errors.Join(err, stopVerifierGroupAfterWait(cmd))
-	}
-	return err
+	return runVerifierProcess(cmd)
 }
 
 // File I/O on a stalled filesystem may block inside the kernel. The public

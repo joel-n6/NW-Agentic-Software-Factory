@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -103,7 +104,7 @@ func TestCandidateArchiveBindsBothAttestationsToExactAttempt(t *testing.T) {
 				want := []string{"attestation", "verify", filepath.Join(temp, candidateArchive), "--repo", "fixture/example",
 					"--source-ref", "refs/heads/main",
 					"--cert-identity", "https://github.com/fixture/example/" + candidateWorkflow + "@refs/heads/main",
-					"--source-digest", headSHA, "--signer-digest", headSHA, "--deny-self-hosted-runners", "--predicate-type", predicate, "--format", "json", "--limit", "1000",
+					"--source-digest", headSHA, "--signer-digest", headSHA, "--deny-self-hosted-runners", "--predicate-type", predicate, "--format", "json", "--limit", "8",
 					"--jq", `[.[] | select(.verificationResult.signature.certificate.runInvocationURI == "https://github.com/fixture/example/actions/runs/99/attempts/3")]`}
 				if temp == dir || !slices.Equal(args, want) {
 					t.Fatalf("verification omitted a signer or source pin: %v", args)
@@ -412,6 +413,21 @@ func TestFailedVerificationCleanupDiscardsReceipt(t *testing.T) {
 	var typed *contracts.Error
 	if !errors.As(resultErr, &typed) || typed.Code != contracts.CodeUnknown || verified != (VerifiedCandidateArchive{}) {
 		t.Fatalf("failed cleanup retained receipt or lost uncertainty: %v, %+v", resultErr, verified)
+	}
+}
+
+func TestCombinedShutdownAndCleanupFailureWarnsAboutToken(t *testing.T) {
+	parent := filepath.Join(t.TempDir(), "ordinary-file")
+	if err := os.WriteFile(parent, []byte("synthetic"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	verified := VerifiedCandidateArchive{SchemaVersion: contracts.Version}
+	var resultErr error = contracts.WithCause(contracts.CodeUnknown, "helper stop unconfirmed", errVerifierShutdownUnconfirmed)
+	reportVerificationCleanup(filepath.Join(parent, "child"), &verified, &resultErr)
+	if verified != (VerifiedCandidateArchive{}) || !errors.Is(resultErr, errVerifierShutdownUnconfirmed) ||
+		!strings.Contains(resultErr.Error(), "stop using the scoped token") ||
+		!strings.Contains(resultErr.Error(), "inspect private verification directories") {
+		t.Fatalf("combined failure lost one recovery action: %v, %+v", resultErr, verified)
 	}
 }
 
