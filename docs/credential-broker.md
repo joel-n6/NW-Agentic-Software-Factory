@@ -91,6 +91,7 @@ step 4. After independently verifying the installed service definition, start
 it as a macOS administrator:
 
 ```sh
+sudo launchctl enable system/org.nwagentic.software-factory.credential-broker
 sudo launchctl bootstrap system "/Library/LaunchDaemons/org.nwagentic.software-factory.credential-broker.plist"
 ```
 
@@ -103,8 +104,17 @@ prompt from the enrolled controller's desktop:
 ```
 
 Paste the key into the native prompt and confirm with macOS administrator
-approval. The helper sends the credential through an authenticated local
-socket. The broker stores it in System Keychain and reports only credential
+approval. Then, from the enrolled controller account, run:
+
+```sh
+factory credential-status
+```
+
+The result is `keychain-readable`, `keychain-unavailable`, or
+`broker-unreachable`; it exposes no key material. Check it before funding and
+after rotation. If the prompt says the save is unconfirmed, check this status
+before trying again. The helper sends the credential through an authenticated
+local socket. The broker stores it in System Keychain and reports only credential
 readiness on its control endpoint. A fresh installation still needs an
 installed reboot qualification. Gateway requests and spending controls stay
 closed until the approved ledger is initialized and the service restarts.

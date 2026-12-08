@@ -57,14 +57,17 @@ static bool writeFrame(int client, const char *key, size_t length) {
     return offset == length + 2 && shutdown(client, SHUT_WR) == 0;
 }
 
-static bool handoff(const char *key, size_t length) {
+typedef enum { HandoffNotSent, HandoffUnconfirmed, HandoffConfirmed } HandoffResult;
+
+static HandoffResult handoff(const char *key, size_t length) {
     char directory[] = "/private/tmp/nwfactory-connect-XXXXXXXXXXXX";
-    if (!mkdtemp(directory)) return false;
+    if (!mkdtemp(directory)) return HandoffNotSent;
     struct sockaddr_un address = { .sun_family = AF_UNIX };
     snprintf(address.sun_path, sizeof(address.sun_path), "%s/credential.sock", directory);
     address.sun_len = (unsigned char)SUN_LEN(&address);
     int listener = socket(AF_UNIX, SOCK_STREAM, 0);
     bool passed = false;
+    bool handedOff = false;
     if (listener >= 0 && bind(listener, (struct sockaddr *)&address, address.sun_len) == 0 &&
         chmod(address.sun_path, 0600) == 0 && listen(listener, 2) == 0) {
         NSTask *authorization = [[NSTask alloc] init];
@@ -92,7 +95,10 @@ static bool handoff(const char *key, size_t length) {
                 if (client < 0) continue;
                 uid_t uid;
                 gid_t gid;
-                if (getpeereid(client, &uid, &gid) == 0 && uid == 0) sent = writeFrame(client, key, length);
+                if (getpeereid(client, &uid, &gid) == 0 && uid == 0) {
+                    handedOff = true;
+                    sent = writeFrame(client, key, length);
+                }
                 close(client);
             }
             if (authorization.isRunning) [authorization terminate];
@@ -102,7 +108,8 @@ static bool handoff(const char *key, size_t length) {
     if (listener >= 0) close(listener);
     unlink(address.sun_path);
     rmdir(directory);
-    return passed;
+    if (passed) return HandoffConfirmed;
+    return handedOff ? HandoffUnconfirmed : HandoffNotSent;
 }
 
 static void showMessage(NSString *message) {
@@ -153,10 +160,11 @@ int main(int argc, const char *argv[]) {
                                                              encoding:NSUTF8StringEncoding];
             field.stringValue = @"";
             if (converted && validKey(key, length)) {
-                bool saved = handoff(key, length);
+                HandoffResult saved = handoff(key, length);
                 memset_s(key, sizeof(key), 0, sizeof(key));
-                if (!saved) showMessage(@"OpenAI key was not saved");
-                return saved ? 0 : 1;
+                if (saved == HandoffUnconfirmed) showMessage(@"Save unconfirmed. Check credential status before trying again.");
+                else if (saved == HandoffNotSent) showMessage(@"OpenAI key was not sent");
+                return saved == HandoffConfirmed ? 0 : 1;
             }
             memset_s(key, sizeof(key), 0, sizeof(key));
             showMessage(@"Paste a valid OpenAI API key");
