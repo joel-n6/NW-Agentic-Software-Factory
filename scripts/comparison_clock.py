@@ -263,32 +263,41 @@ class StageCleanupUnconfirmed(ValueError):
     pass
 
 
-def terminate_git_group(process):
+def git_group_has_live_processes(leader, *, include_leader):
+    try:
+        listing = subprocess.run(
+            ["/bin/ps", "-e", "-o", "pid=,pgid=,stat="],
+            env={"LC_ALL": "C"}, stdin=subprocess.DEVNULL, capture_output=True,
+            check=True, timeout=1,
+        ).stdout
+        for line in listing.splitlines():
+            pid, group, state = line.split()
+            if int(group) == leader and (include_leader or int(pid) != leader):
+                if not state.startswith(b"Z"):
+                    return True
+    except (OSError, subprocess.SubprocessError, ValueError) as err:
+        raise StageCleanupUnconfirmed("Could not verify Git process-group exit.") from err
+    return False
+
+
+def terminate_git_group(anchor):
+    # The direct child stays unreaped until here, reserving this group ID.
+    # Never observe or signal a numeric group after reaping the anchor.
     deadline = time.monotonic() + GIT_CLEANUP_SECONDS
     try:
-        os.killpg(process.pid, signal.SIGKILL)
+        os.killpg(anchor.pid, signal.SIGKILL)
     except ProcessLookupError:
         pass
-    except PermissionError:
-        if process.poll() is None:
-            try:
-                process.kill()
-            except OSError as err:
-                raise StageCleanupUnconfirmed("Git process-group cleanup is unavailable.") from err
-    try:
-        process.wait(timeout=max(0, deadline - time.monotonic()))
-    except subprocess.TimeoutExpired as err:
-        raise StageCleanupUnconfirmed("Git did not stop within the staging cleanup deadline.") from err
-    while True:
-        try:
-            os.killpg(process.pid, 0)
-        except ProcessLookupError:
-            return
-        except PermissionError as err:
-            raise StageCleanupUnconfirmed("Could not verify Git process-group cleanup.") from err
+    except PermissionError as err:
+        raise StageCleanupUnconfirmed("Git process-group cleanup is unavailable.") from err
+    while git_group_has_live_processes(anchor.pid, include_leader=True):
         if time.monotonic() >= deadline:
             raise StageCleanupUnconfirmed("Git's process group did not exit within the staging cleanup deadline.")
         time.sleep(0.05)
+    try:
+        anchor.wait(timeout=max(0, deadline - time.monotonic()))
+    except subprocess.TimeoutExpired as err:
+        raise StageCleanupUnconfirmed("Git did not stop within the staging cleanup deadline.") from err
 
 
 class StageInterrupted(Exception):
@@ -315,26 +324,30 @@ def staging_signals():
             signal.signal(signum, handler)
 
 
-def git_wait(process, command, deadline, check_interrupted):
-    while True:
-        check_interrupted()
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise subprocess.TimeoutExpired(command, GIT_TIMEOUT_SECONDS)
-        try:
-            return process.wait(timeout=min(remaining, GIT_POLL_SECONDS))
-        except subprocess.TimeoutExpired:
-            pass
+# The supervisor reaps Git and reports its status but remains the session
+# leader until the parent's final cleanup. Git's own descriptors are closed
+# before reporting completion so EOF still identifies a finished stream.
+GIT_STAGE_SUPERVISOR = """
+import os
+import subprocess
+import sys
+
+status_fd, lifetime_fd = (int(fd) for fd in sys.argv[1:3])
+try:
+    outcome = subprocess.run(sys.argv[3:]).returncode
+except OSError:
+    outcome = 127
+os.close(1)
+os.close(2)
+os.write(status_fd, str(outcome).encode("ascii"))
+os.close(status_fd)
+os.read(lifetime_fd, 1)
+"""
 
 
-def confirm_git_group_exit(process):
-    try:
-        os.killpg(process.pid, 0)
-    except ProcessLookupError:
-        return
-    except PermissionError as err:
-        raise StageCleanupUnconfirmed("Could not verify Git process-group exit.") from err
-    raise ValueError("Git exited while staging helpers were still running.")
+def confirm_git_group_exit(anchor):
+    if git_group_has_live_processes(anchor.pid, include_leader=False):
+        raise ValueError("Git exited while staging helpers were still running.")
 
 
 def git_failure(phase, status, diagnostic):
@@ -360,55 +373,70 @@ def run_stage_git(command, env, phase, check_interrupted, limit=None, message=No
                   input_stream=subprocess.DEVNULL):
     deadline = time.monotonic() + GIT_TIMEOUT_SECONDS
     destination = subprocess.PIPE if limit is not None else subprocess.DEVNULL
-    try:
-        process = subprocess.Popen(command, stdout=destination, stderr=subprocess.PIPE,
-                                   stdin=input_stream, env=env, start_new_session=True,
-                                   preexec_fn=set_git_limits)
-    except (OSError, subprocess.SubprocessError) as err:
-        raise ValueError(f"Git {phase} could not start with staging limits.") from err
+    status_read, status_write = os.pipe()
+    lifetime_read, lifetime_write = os.pipe()
+    anchor = None
     try:
         try:
-            output, diagnostic = bytearray(), bytearray()
-            with selectors.DefaultSelector() as selector:
-                selector.register(process.stderr, selectors.EVENT_READ)
-                if process.stdout is not None:
-                    selector.register(process.stdout, selectors.EVENT_READ)
-                while selector.get_map():
-                    check_interrupted()
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        raise subprocess.TimeoutExpired(command, GIT_TIMEOUT_SECONDS)
-                    code = process.poll()
-                    events = selector.select(0 if code else min(remaining, GIT_POLL_SECONDS))
-                    for key, _ in events:
-                        stream = key.fileobj
-                        chunk = os.read(stream.fileno(), 65536)
-                        if not chunk:
-                            selector.unregister(stream)
-                        elif stream is process.stderr:
-                            diagnostic.extend(chunk)
-                            del diagnostic[:-8192]
-                        elif len(output) + len(chunk) > limit:
-                            raise ValueError(message)
-                        else:
-                            output.extend(chunk)
-                    if code:
-                        raise git_failure(phase, code, diagnostic)
-            code = git_wait(process, command, deadline, check_interrupted)
-            if code:
-                raise git_failure(phase, code, diagnostic)
-            confirm_git_group_exit(process)
-        except subprocess.TimeoutExpired as err:
-            terminate_git_group(process)
-            raise ValueError(f"Git {phase} timed out during comparison staging.") from err
-        except BaseException:
-            terminate_git_group(process)
-            raise
+            launch = [sys.executable, "-I", "-c", GIT_STAGE_SUPERVISOR,
+                      str(status_write), str(lifetime_read), *command]
+            anchor = subprocess.Popen(launch, stdout=destination, stderr=subprocess.PIPE,
+                                      stdin=input_stream, env=env, start_new_session=True,
+                                      pass_fds=(status_write, lifetime_read), preexec_fn=set_git_limits)
+        except (OSError, subprocess.SubprocessError) as err:
+            raise ValueError(f"Git {phase} could not start with staging limits.") from err
+        finally:
+            os.close(status_write)
+            os.close(lifetime_read)
+
+        output, diagnostic, status = bytearray(), bytearray(), bytearray()
+        with selectors.DefaultSelector() as selector:
+            selector.register(anchor.stderr, selectors.EVENT_READ, "diagnostic")
+            selector.register(status_read, selectors.EVENT_READ, "status")
+            if anchor.stdout is not None:
+                selector.register(anchor.stdout, selectors.EVENT_READ, "output")
+            while selector.get_map():
+                check_interrupted()
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise ValueError(f"Git {phase} timed out during comparison staging.")
+                for key, _ in selector.select(min(remaining, GIT_POLL_SECONDS)):
+                    chunk = os.read(key.fd, 65536)
+                    if not chunk:
+                        selector.unregister(key.fd)
+                    elif key.data == "status":
+                        status.extend(chunk)
+                        if len(status) > 16:
+                            raise ValueError(f"Git {phase} returned an invalid staging status.")
+                    elif key.data == "diagnostic":
+                        diagnostic.extend(chunk)
+                        del diagnostic[:-8192]
+                    elif len(output) + len(chunk) > limit:
+                        raise ValueError(message)
+                    else:
+                        output.extend(chunk)
+        check_interrupted()
+        if not status:
+            raise ValueError(f"Git {phase} did not report a staging result.")
+        try:
+            code = int(status)
+        except ValueError as err:
+            raise ValueError(f"Git {phase} returned an invalid staging status.") from err
+        if code:
+            raise git_failure(phase, code, diagnostic)
+        confirm_git_group_exit(anchor)
+        return bytes(output)
     finally:
-        process.stderr.close()
-        if process.stdout is not None:
-            process.stdout.close()
-    return bytes(output)
+        try:
+            if anchor is not None:
+                terminate_git_group(anchor)
+        finally:
+            os.close(status_read)
+            os.close(lifetime_write)
+            if anchor is not None:
+                anchor.stderr.close()
+                if anchor.stdout is not None:
+                    anchor.stdout.close()
 
 
 def check_stage_tree(raw):

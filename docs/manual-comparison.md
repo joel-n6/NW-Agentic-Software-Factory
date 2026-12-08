@@ -118,7 +118,9 @@ marked for CRLF conversion.
 Use reviewed fixtures without symlinks, submodules, or declarations of Git
 filters, ident, or working-tree encoding. Git runs with private scratch, a wall-clock
 deadline, CPU and per-file limits, and a bounded delta cache. Linux also
-enforces a process address-space limit. Each staged repository defaults to LF
+enforces a process address-space limit. A staging supervisor retains its
+original process-group identity until Git and its helpers are accounted for.
+Each staged repository defaults to LF
 and honors explicit tracked EOL attributes. Staging reads these attributes
 from a temporary index of the pinned commit before checkout, then checks that the expected
 paths have at most 24 components, resolve to distinct filesystem entries,

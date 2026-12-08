@@ -400,7 +400,8 @@ class ComparisonClockTest(unittest.TestCase):
     def test_unconfirmed_git_cleanup_is_bounded(self):
         process = Mock(pid=12345)
         process.wait.side_effect = subprocess.TimeoutExpired("test", 2)
-        with patch.object(clock.os, "killpg"):
+        with patch.object(clock.os, "killpg"), patch.object(clock, "git_group_has_live_processes",
+                                                            return_value=False):
             with self.assertRaisesRegex(clock.StageCleanupUnconfirmed, "cleanup deadline"):
                 clock.terminate_git_group(process)
         process.wait.assert_called_once()
@@ -408,11 +409,10 @@ class ComparisonClockTest(unittest.TestCase):
 
     def test_denied_group_signal_does_not_treat_exited_leader_as_cleanup(self):
         process = Mock(pid=12345)
-        process.poll.return_value = 1
         with patch.object(clock.os, "killpg", side_effect=PermissionError):
-            with self.assertRaisesRegex(clock.StageCleanupUnconfirmed, "verify Git process-group"):
+            with self.assertRaisesRegex(clock.StageCleanupUnconfirmed, "process-group cleanup"):
                 clock.terminate_git_group(process)
-        process.wait.assert_called_once()
+        process.wait.assert_not_called()
 
     def test_stage_bounds_checkout_file_and_directory_count(self):
         revision = self.base.encode()
@@ -426,12 +426,22 @@ class ComparisonClockTest(unittest.TestCase):
 
     def test_successful_git_phase_requires_an_exited_process_group(self):
         process = Mock(pid=12345, returncode=0)
-        with patch.object(clock.os, "killpg") as signal_group:
+        with patch.object(clock, "git_group_has_live_processes", return_value=True) as check:
             with self.assertRaisesRegex(ValueError, "helpers were still running"):
                 clock.confirm_git_group_exit(process)
-            signal_group.assert_called_once_with(process.pid, 0)
-        with patch.object(clock.os, "killpg", side_effect=ProcessLookupError):
+            check.assert_called_once_with(process.pid, include_leader=False)
+        with patch.object(clock, "git_group_has_live_processes", return_value=False):
             clock.confirm_git_group_exit(process)
+
+    def test_git_cleanup_reaps_the_anchor_only_after_signaling_and_checking_the_group(self):
+        events = []
+        anchor = Mock(pid=12345)
+        anchor.wait.side_effect = lambda **_: events.append("reap")
+        with patch.object(clock.os, "killpg", side_effect=lambda *_: events.append("signal")), \
+                patch.object(clock, "git_group_has_live_processes",
+                             side_effect=lambda *_, **__: events.append("check") or False):
+            clock.terminate_git_group(anchor)
+        self.assertEqual(events, ["signal", "check", "reap"])
 
     def test_stage_rejects_large_tree_listing_and_expanded_blobs(self):
         manifest = self.study_dir / "inputs.json"
