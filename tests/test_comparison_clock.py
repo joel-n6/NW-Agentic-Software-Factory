@@ -277,6 +277,36 @@ class ComparisonClockTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Checkout has submodules"):
             clock.verify_checkout(self.checkout, base)
 
+    def test_checkout_rejects_symlink_placeholder(self):
+        link = self.checkout / "reference"
+        link.symlink_to("sample.py")
+        subprocess.run(["git", "-C", str(self.checkout), "add", "reference"],
+                       check=True, env=self.git_env)
+        subprocess.run(["git", "-C", str(self.checkout), "-c", "user.name=Fixture",
+                        "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
+                        "-c", "core.hooksPath=" + os.devnull, "commit", "-qm", "add symlink"],
+                       check=True, env=self.git_env)
+        base = subprocess.check_output(["git", "-C", str(self.checkout), "rev-parse", "HEAD"],
+                                       text=True, env=self.git_env).strip()
+        subprocess.run(["git", "-C", str(self.checkout), "config", "core.symlinks", "false"],
+                       check=True, env=self.git_env)
+        link.unlink()
+        link.write_text("sample.py")
+        with self.assertRaisesRegex(ValueError, "Checkout has changes"):
+            clock.verify_checkout(self.checkout, base)
+
+    def test_checkout_rejects_git_scan_warning(self):
+        original = subprocess.run
+
+        def warn_on_status(command, **kwargs):
+            if "status" in command:
+                return subprocess.CompletedProcess(command, 0, b"", b"warning: unable to access path")
+            return original(command, **kwargs)
+
+        with patch.object(clock.subprocess, "run", side_effect=warn_on_status):
+            with self.assertRaisesRegex(ValueError, "could not fully scan"):
+                clock.verify_checkout(self.checkout, self.base)
+
     def test_freeze_accepts_alternate_case_checkout_on_case_insensitive_volume(self):
         alias = self.checkout.with_name(self.checkout.name.upper())
         if not alias.exists() or not os.path.samefile(alias, self.checkout):

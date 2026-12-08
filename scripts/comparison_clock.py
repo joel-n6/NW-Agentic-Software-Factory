@@ -180,9 +180,12 @@ def verify_checkout(checkout, base):
 
         def git(*args):
             command = ["git", "-c", "core.fsmonitor=false", "-c", "core.fileMode=true",
-                       "-C", str(checkout), *args]
-            return subprocess.run(command, capture_output=True, check=True, timeout=5,
-                                  env=git_env).stdout
+                       "-c", "core.symlinks=true", "-C", str(checkout), *args]
+            completed = subprocess.run(command, capture_output=True, check=True, timeout=5,
+                                       env=git_env)
+            if args[0] == "status" and completed.stderr:
+                raise ValueError("Git could not fully scan the checkout.")
+            return completed.stdout
 
         root = os.fsdecode(git("rev-parse", "--show-toplevel"))
         if root.endswith("\n"):

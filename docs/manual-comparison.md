@@ -111,7 +111,7 @@ python3 -I scripts/comparison_clock.py manifest "$study" sample \
 For each arm, start a fresh disposable checkout at the staged manifest's exact
 `base_revision`. Before staging any checks or other inputs, verify the clean
 worktree with the script below. It rejects Git replacement refs, a changed
-worktree (including ignored files, hidden index entries and executable modes),
+worktree (including ignored files, hidden index entries, symlinks and executable modes),
 submodules, a moving base and
 a checkout path that points into a different repo.
 Keep `$arm_stage` outside the checkout until this check passes.
