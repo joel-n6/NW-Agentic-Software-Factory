@@ -63,13 +63,17 @@ procedures explain the behavior but are not result records.
 | PostgreSQL cold recovery | On December 8, a private copy of the attested CLI and daemon restored the original synthetic admissions for two repositories in one project without pollers. Their file hashes matched the attested inventory before and after the drill. An older snapshot returned missing lineage for both, and each rejected the other repository's checkpoint and receipt. In a separate two-project drill the installed signed CLI and daemon, worker and spend authorizer matched the attested SPDX inventory. They restored both project stores, resumed the original pending review, left the completed peer unchanged and retained both reservations and four worker receipts. Only handoff and evidence writing ran again. [Admission receipt](evidence/5c0e68a-postgres-admission.json) · [Pending-review receipt](evidence/5c0e68a-postgres-pending-review.json) · [Recovery procedure](postgres-recovery.md#rehearse-an-installed-delivery-waiting-for-owner-review) |
 | Installed upgrade and rollback | The attested `e7b3757b` and `5c0e68a` CLI/daemon pairs completed the generation transition in a disposable two-project installation. Both transitions preserved existing histories and evidence, and new synthetic tasks completed after each switch. In a separate native-verifier drill, `5c0e68a` refused to serve an enrollment pinned to the older verifier recipe. Rollback restored service for that enrollment without changing its history, evidence or configuration. Keep native enrollments on a release that can serve their recipe. [Earlier attested build](https://github.com/joel-n6/NW-Agentic-Software-Factory/actions/runs/47556153513/attempts/1) · [Generation procedure](fixture.md#switch-the-installed-release) |
 | Installed owner-socket recovery | A fresh installation of the signed CLI and daemon plus the matching packaged worker exercised two repositories with colliding local IDs in one project. The owner socket refused foreign manifest and run requests. Graceful shutdown and a daemon crash preserved the original worker invocation; reconciliation recovered it, and exact cancellation left the peer running. The retained receipt includes the driver setup changes and the test output. [Owner-socket receipt](evidence/5c0e68a-owner-socket.json) |
+| Installed clarification and redacted export | The signed build rejected approval before clarification, accepted a reply tied to the verified candidate, and exported the reviewed handoff after one repair. Independent bundle restoration and cold readback matched. The enrolled source and unenrolled peer remained unchanged. The run used synthetic responses. [Clarification and export receipt](evidence/5c0e68a-clarification-export.json) |
 | Isolated worker recovery | Source-built tests at the same revision passed on the pinned Lima guest. They covered the operator flow, detached-child cleanup, a lost Temporal completion, and slot retention after a guest reboot. [Worker recovery procedure](worker-fixture.md#validation-and-remaining-qualification) |
 | Factory test verification | The signed CLI and worker ran four operator-prepared versions of the factory's retry-configuration test on the isolated Lima guest. The corrected test passed; the base behavior, a partial correction, and an unconditional pass failed the independent checks. All four runs confirmed worker cleanup. The retained signed-drill record does not identify the target repository revision that supplied the test and native configuration, so this is an observational, credential-free rehearsal rather than an exact-target qualification. The earlier source-built exercise separately pins its target revision. [Factory test procedure](candidate-worktree.md#exercise-a-module-or-test-with-a-python-driver) |
 | Native harnesses | Using the shipped factory and worker binaries with synthetic loopback responses, Codex 0.173.0 passed profile rollout and rollback. Claude Code 2.1.332 ran both reviewed skills in one project while a peer run was canceled. [Harness procedures](native-profiles.md) |
 | Pre-run preview | The signed CLI showed the saved quote for the exact waiting builder, reported a missing quote and refused foreign request and approval records. It inspected no dispatch readiness, wrote no launch plan, and contacted no provider. The preview left synthetic spending reservations unchanged. [Preview procedure](managed-launch.md#inspect-the-next-delivery-before-authorizing-it) |
 
 The recovery receipts link the signed build, binary digests, and synthetic
-workflow identities to the tested restore paths. An earlier standalone
+workflow identities to the tested restore paths. To recompute each recovery
+stdout hash, serialize its nested `drill` object in the retained key order
+with Python `json.dumps(drill, indent=2)` and append a newline, as the probe
+prints it. An earlier standalone
 completed-delivery report lacks a retained seed revision and CLI binding.
 The generation-switch row also lacks a retained per-drill inventory and
 remains a provisional operator observation. The [earlier signed recovery record](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/43#issuecomment-7386910546)
@@ -77,15 +81,14 @@ covers a different candidate.
 
 This is a workflow artifact for evaluation. Standalone alpha qualification
 still requires a live task from a pinned installation, the remaining
-GitHub publication evidence, the measured manual comparison, and the remaining signed-candidate
-operator checks. The
+GitHub publication evidence, and the measured manual comparison. The
 [hosted two-account check](https://github.com/joel-n6/NW-Agentic-Software-Factory/actions/runs/47969935272/job/147153175227)
 verified owner socket isolation for this archive: the second account received
 `EACCES` at both project sockets while owner readback was unchanged. The
 pending-review receipt covers continuation of the original review after cold
 restore. The owner-socket receipt covers restart, reconciliation and
-cancellation. Signed-build clarification and redacted evidence export still
-need retained evidence. Real
+cancellation. The clarification and export receipt covers a synthetic owner
+reply and verified handoff. Real
 factory self-development and activation of the resulting artifact gate
 Cruuvo adoption separately. [Alpha tracker](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/43) · [Factory-first requirements](repository-isolation.md#proving-order)
 
