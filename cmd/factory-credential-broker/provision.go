@@ -110,7 +110,7 @@ func runBoundedEnrollmentCommand(executable string, args []string, key []byte, w
 	cmd.Stdin = bytes.NewReader(key)
 	cmd.Stderr = io.Discard
 	cmd.WaitDelay = time.Second
-	var response bytes.Buffer
+	var response statusReply
 	cmd.Stdout = &response
 	if err := cmd.Run(); err != nil || ctx.Err() != nil || response.Len() != 1 {
 		return errors.New("System Keychain save unconfirmed; retry the same key")

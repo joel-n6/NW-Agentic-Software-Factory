@@ -2,23 +2,23 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
 	"net/netip"
 	"os"
+	"os/exec"
 	"os/signal"
 	"os/user"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"syscall"
+	"time"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/brokerpolicy"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/brokertransport"
@@ -211,37 +211,23 @@ func requireSystemModeForBootService(manifestPath string, system bool) error {
 	if err != nil {
 		return invalid
 	}
-	defer file.Close()
-	data, err := io.ReadAll(io.LimitReader(file, 4097))
-	if err != nil || len(data) > 4096 {
+	info, err := file.Stat()
+	_ = file.Close()
+	if err != nil || info.Size() > 4096 {
 		return invalid
 	}
-	decoder := xml.NewDecoder(bytes.NewReader(data))
-	mode := ""
-	for {
-		token, err := decoder.Token()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return invalid
-		}
-		start, ok := token.(xml.StartElement)
-		if !ok || start.Name.Local != "string" {
-			continue
-		}
-		var value string
-		if err := decoder.DecodeElement(&value, &start); err != nil {
-			return invalid
-		}
-		if value == "serve" || value == "serve-system" {
-			if mode != "" {
-				return invalid
-			}
-			mode = value
-		}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "/usr/bin/plutil", "-extract", "ProgramArguments.1", "raw", "-o", "-", manifestPath)
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=/var/empty", "LC_ALL=C"}
+	cmd.Stderr = io.Discard
+	cmd.WaitDelay = time.Second
+	result, err := cmd.Output()
+	if err != nil || ctx.Err() != nil {
+		return invalid
 	}
-	if mode == "" || (mode == "serve-system") != system {
+	mode := string(result)
+	if mode != "serve\n" && mode != "serve-system\n" || (mode == "serve-system\n") != system {
 		return invalid
 	}
 	return nil

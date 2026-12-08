@@ -14,6 +14,21 @@ import (
 
 const readinessWorkerWindow = 2 * time.Second
 
+// Keep only enough stdout to distinguish one status byte from extra output.
+type statusReply struct {
+	data [2]byte
+	n    int
+}
+
+func (reply *statusReply) Write(p []byte) (int, error) {
+	reply.n += copy(reply.data[reply.n:], p)
+	return len(p), nil
+}
+
+func (reply *statusReply) Bytes() []byte { return reply.data[:reply.n] }
+
+func (reply *statusReply) Len() int { return reply.n }
+
 type readinessHandler struct {
 	http.Handler
 	cancel  context.CancelFunc
@@ -77,7 +92,7 @@ func runReadinessChild(parent context.Context, executable string, args []string,
 	cmd.Stdin = nil
 	cmd.Stderr = io.Discard
 	cmd.WaitDelay = time.Second
-	var response bytes.Buffer
+	var response statusReply
 	cmd.Stdout = &response
 	if err := cmd.Run(); err != nil || ctx.Err() != nil || !bytes.Equal(response.Bytes(), []byte{1}) {
 		return nil, errors.New("Keychain readiness cannot be confirmed")

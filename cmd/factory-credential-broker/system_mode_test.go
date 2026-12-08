@@ -3,11 +3,15 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
 
 func TestBootServiceCannotFallBackToLoginVault(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("the supported broker uses macOS plutil")
+	}
 	path := filepath.Join(t.TempDir(), launchAgentName)
 	if err := requireSystemModeForBootService(path, false); err == nil {
 		t.Fatal("missing protected service manifest was admitted")
@@ -31,6 +35,17 @@ func TestBootServiceCannotFallBackToLoginVault(t *testing.T) {
 	}
 	if err := requireSystemModeForBootService(path, false); err == nil {
 		t.Fatal("System service admitted a missing vault marker")
+	}
+	utf16 := make([]byte, 2, 2+len(login)*2)
+	utf16[0], utf16[1] = 0xff, 0xfe
+	for _, character := range strings.Replace(login, "serve</string>", "serve-system</string>", 1) {
+		utf16 = append(utf16, byte(character), 0)
+	}
+	if err := os.WriteFile(path, utf16, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := requireSystemModeForBootService(path, true); err != nil {
+		t.Fatalf("previously accepted UTF-16 service could not restart: %v", err)
 	}
 	if err := os.WriteFile(path, []byte(login+strings.Repeat(" ", 4096)), 0600); err != nil {
 		t.Fatal(err)

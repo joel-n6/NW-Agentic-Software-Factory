@@ -10,6 +10,16 @@ import (
 	"time"
 )
 
+func TestStatusReplyBoundsWorkerOutput(t *testing.T) {
+	var reply statusReply
+	output := bytes.Repeat([]byte{1}, 1<<20)
+	if written, err := reply.Write(output); err != nil || written != len(output) ||
+		reply.Len() != 2 || len(reply.Bytes()) != 2 {
+		t.Fatalf("worker status capture was not bounded: written=%d retained=%d err=%v",
+			written, reply.Len(), err)
+	}
+}
+
 func TestReadinessChildIsBoundedAndReturnsNoKey(t *testing.T) {
 	start := time.Now()
 	if key, err := runReadinessChild(t.Context(), "/bin/sh", []string{"-c", "while :; do :; done"}, 30*time.Millisecond); err == nil || len(key) != 0 || time.Since(start) > 3*time.Second {
