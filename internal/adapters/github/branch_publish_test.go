@@ -246,6 +246,9 @@ func TestCreateBranchDispatchAndReadback(t *testing.T) {
 				if tc.limited && !tc.limitedNoHint && !strings.Contains(typed.Message, "Retry at or after "+observedTime.Add(2*time.Minute).Format(time.RFC3339)) {
 					t.Fatalf("rate-limited recheck returned no retry time: %v", err)
 				}
+				if tc.limitedNoHint && !strings.Contains(typed.Message, "wait at least one minute before re-observing") {
+					t.Fatalf("headerless secondary limit returned no fallback wait: %v", err)
+				}
 			}
 			if got.DispatchStatus != tc.dispatch || got.State != tc.state || got.Reason != tc.reason ||
 				mints.Load() != tc.mints || reservations.Load() != tc.reservations || pushes.Load() != tc.pushes ||

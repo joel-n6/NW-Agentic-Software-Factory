@@ -132,6 +132,24 @@ func TestBranchPreflightReportsGitHubRateLimitReset(t *testing.T) {
 	}
 }
 
+func TestBranchPreflightPreservesFractionalRetryAfter(t *testing.T) {
+	e, intent := stagedTestIntent(t)
+	app := AppInstallationTarget{SchemaVersion: contracts.Version, AppID: 87, InstallationID: 88, AccountID: 142}
+	now := observedTime.Add(850 * time.Millisecond)
+	peer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "2")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	t.Cleanup(peer.Close)
+	err := verifyBranchPush(t.Context(), e, intent.Target, app, "sha1",
+		peer.Client(), peer.URL, func() time.Time { return now })
+	coded, ok := errors.AsType[*contracts.Error](err)
+	want := now.Add(2 * time.Second).Format(time.RFC3339Nano)
+	if !ok || coded.Code != contracts.CodeUnknown || !strings.Contains(coded.Message, "Retry at or after "+want) {
+		t.Fatalf("preflight returned %v, want precise retry time %s", err, want)
+	}
+}
+
 func TestVerifyBranchPushRefsSkipsImmutableObjects(t *testing.T) {
 	e, intent := stagedTestIntent(t)
 	app := AppInstallationTarget{SchemaVersion: contracts.Version, AccountID: 142}

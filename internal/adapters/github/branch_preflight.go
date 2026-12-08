@@ -59,13 +59,13 @@ func checkBranchPush(ctx context.Context, e contracts.Enrollment, t Target, app 
 		if failure == nil || len(requests.rateLimits) == 0 {
 			return
 		}
-		message := "GitHub limited anonymous branch checks. Retry after GitHub's rate limit resets"
+		message := "GitHub limited anonymous branch checks. GitHub supplied no retry time; wait at least one minute before re-observing"
 		retry := requests.retryAt(now())
 		if onRetry != nil {
 			onRetry(retry)
 		}
 		if !retry.IsZero() {
-			message = "GitHub limited anonymous branch checks. Retry at or after " + retry.Format(time.RFC3339)
+			message = "GitHub limited anonymous branch checks. Retry at or after " + retry.Format(time.RFC3339Nano)
 		}
 		failure = contracts.WithCause(contracts.CodeUnknown, message, failure)
 	}()
