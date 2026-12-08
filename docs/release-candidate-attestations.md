@@ -91,8 +91,9 @@ than treating a different attempt as proof.
 An attestation response above the verifier's output limit is also `unknown`;
 verify the selected run manually instead of retrying the same oversized response.
 
-If verification is interrupted, the factory waits briefly for the verifier
-and its private staging cleanup. An `unknown` result reporting failed or
+If verification is interrupted by `SIGINT`, `SIGTERM`, or terminal hangup
+(`SIGHUP`), the factory waits briefly for the verifier and its private staging
+cleanup. An `unknown` result reporting failed or
 unconfirmed staging cleanup means no receipt is usable. After the factory process has
 exited (or after a reboot if disk I/O was stalled), inspect the owner and
 contents of `/tmp/factory-gh-verify-*` and
