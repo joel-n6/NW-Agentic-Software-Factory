@@ -85,7 +85,8 @@ list after the verified inline Python:
 The installer verifies both hardened binaries and the service definition,
 records the selected vault, and publishes the service under
 `/Library/LaunchDaemons`. It refuses to overwrite a broker, guard or service.
-Use a fresh installation for this preview.
+The System service invokes `serve-system` and refuses to start if its protected
+vault marker is missing. Use a fresh installation for this preview.
 
 For this preview, use the system service in place of the login LaunchAgent in
 step 4. After independently verifying the installed service definition, start
@@ -121,6 +122,8 @@ local socket. The elevated broker runs the Keychain write in a child process wit
 an eight-second deadline. A timeout is unconfirmed because the item may already
 have been committed; retry the same key for exact-match reconciliation. The
 broker reports only credential readiness on its separate readiness endpoint.
+An incompatible Keychain access policy is a confirmed rejection; follow the
+rotation procedure before reconnecting.
 
 After independently approving a lifetime cap and reconciling any prior
 commitments, initialize the System-mode ledger as the dedicated broker account

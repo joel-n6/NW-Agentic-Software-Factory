@@ -63,6 +63,7 @@ class BrokerInstallerInputs(unittest.TestCase):
     def test_boot_service_requires_its_exact_unprivileged_account(self):
         INSTALL["check_launch_agent"](DAEMON, system_keychain=True)
         for service, system_keychain in ((AGENT, True), (DAEMON, False),
+                                         (DAEMON.replace(b"serve-system", b"serve"), True),
                                          (DAEMON.replace(b"nwfactorybroker", b"root"), True)):
             with self.subTest(system_keychain=system_keychain, service=service):
                 with self.assertRaisesRegex(ValueError, "approved service definition"):

@@ -318,8 +318,9 @@ func startBrokerEndpoints(t *testing.T, dir string, gateway, control, readiness 
 	path := filepath.Join(dir, readinessName)
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		info, err := os.Lstat(path)
-		if err == nil && info.Mode()&os.ModeSocket != 0 {
+		conn, err := net.DialTimeout("unix", path, 25*time.Millisecond)
+		if err == nil {
+			conn.Close()
 			return cancel, done
 		}
 		select {

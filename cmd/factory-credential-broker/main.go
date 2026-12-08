@@ -48,7 +48,7 @@ func runCommand(args []string) error {
 	ctx := context.Background()
 	// Only these commands need to restore state during shutdown. In particular,
 	// unit, approve and revoke may block on stdin and keep the OS signal defaults.
-	if len(args) == 1 && (args[0] == "serve" || args[0] == "enroll") {
+	if len(args) == 1 && (args[0] == "serve" || args[0] == "serve-system" || args[0] == "enroll") {
 		ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		return run(ctx, args)
@@ -121,6 +121,9 @@ func run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	if args[0] == "serve-system" && (len(args) != 1 || !systemKeychain) {
+		return errors.New("system service requires the administrator-selected System Keychain vault")
+	}
 	readKey := brokervault.Read
 	if systemKeychain {
 		readKey = brokervault.ReadSystem
@@ -142,7 +145,7 @@ func run(ctx context.Context, args []string) error {
 			return errors.New("System Keychain enrollment requires the administrator-approved native enrollment flow")
 		}
 		return brokervault.Enroll(ctx)
-	case args[0] == "serve" && len(args) == 1:
+	case (args[0] == "serve" || args[0] == "serve-system") && len(args) == 1:
 		policy, err := openPolicy()
 		if err != nil && (!systemKeychain || !emptyPolicyDirectories(state, guardPath)) {
 			return err

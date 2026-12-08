@@ -68,6 +68,7 @@ def check_launch_agent(raw, system_keychain=False):
                 "RunAtLoad": True, "KeepAlive": {"SuccessfulExit": False}, "ThrottleInterval": 30}
     if system_keychain:
         expected["UserName"] = "nwfactorybroker"
+        expected["ProgramArguments"][1] = "serve-system"
     value = plistlib.loads(raw, fmt=plistlib.FMT_XML, dict_type=UniqueKeys)
     if plistlib.dumps(value) != plistlib.dumps(expected):
         raise ValueError("launch service differs from the approved service definition")

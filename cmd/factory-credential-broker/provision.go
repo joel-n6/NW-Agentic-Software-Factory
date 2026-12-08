@@ -120,6 +120,8 @@ func runBoundedEnrollmentCommand(executable string, args []string, key []byte, w
 		return nil
 	case 2:
 		return brokervault.ErrDifferentKey
+	case 3:
+		return brokervault.ErrAccessPolicy
 	default:
 		return errors.New("System Keychain save unconfirmed; retry the same key")
 	}
@@ -155,6 +157,9 @@ func enrollmentResultCode(err error) byte {
 	}
 	if errors.Is(err, brokervault.ErrDifferentKey) {
 		return 2
+	}
+	if errors.Is(err, brokervault.ErrAccessPolicy) {
+		return 3
 	}
 	return 1
 }

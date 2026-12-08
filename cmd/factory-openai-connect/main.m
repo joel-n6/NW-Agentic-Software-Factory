@@ -57,7 +57,7 @@ static bool writeFrame(int client, const char *key, size_t length) {
     return offset == length + 2 && shutdown(client, SHUT_WR) == 0;
 }
 
-typedef enum { HandoffNotSent, HandoffUnconfirmed, HandoffConfirmed, HandoffConflict } HandoffResult;
+typedef enum { HandoffNotSent, HandoffUnconfirmed, HandoffConfirmed, HandoffConflict, HandoffPolicy } HandoffResult;
 
 static HandoffResult handoff(const char *key, size_t length) {
     char directory[] = "/private/tmp/nwfactory-connect-XXXXXXXXXXXX";
@@ -69,6 +69,7 @@ static HandoffResult handoff(const char *key, size_t length) {
     bool passed = false;
     bool handedOff = false;
     bool conflict = false;
+    bool policy = false;
     if (listener >= 0 && bind(listener, (struct sockaddr *)&address, address.sun_len) == 0 &&
         chmod(address.sun_path, 0600) == 0 && listen(listener, 2) == 0) {
         NSTask *authorization = [[NSTask alloc] init];
@@ -105,6 +106,7 @@ static HandoffResult handoff(const char *key, size_t length) {
                             unsigned char code = 1;
                             if (read(client, &code, 1) == 1) {
                                 if (code == 2) conflict = true;
+                                else if (code == 3) policy = true;
                                 else if (code == 0) passed = true;
                             }
                         }
@@ -124,6 +126,7 @@ static HandoffResult handoff(const char *key, size_t length) {
     rmdir(directory);
     if (passed) return HandoffConfirmed;
     if (conflict) return HandoffConflict;
+    if (policy) return HandoffPolicy;
     return handedOff ? HandoffUnconfirmed : HandoffNotSent;
 }
 
@@ -179,6 +182,7 @@ int main(int argc, const char *argv[]) {
                 memset_s(key, sizeof(key), 0, sizeof(key));
                 if (saved == HandoffUnconfirmed) showMessage(@"Save unconfirmed. Retry the same key to verify it.");
                 else if (saved == HandoffConflict) showMessage(@"A different OpenAI key is already saved. Rotate it before retrying.");
+                else if (saved == HandoffPolicy) showMessage(@"The saved key has an incompatible Keychain access policy. Follow the broker rotation procedure before reconnecting.");
                 else if (saved == HandoffNotSent) showMessage(@"OpenAI key was not sent");
                 return saved == HandoffConfirmed ? 0 : 1;
             }

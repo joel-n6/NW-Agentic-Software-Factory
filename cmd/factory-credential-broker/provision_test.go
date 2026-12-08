@@ -12,6 +12,7 @@ import (
 func TestEnrollmentResultDistinguishesDifferentStoredKey(t *testing.T) {
 	if enrollmentResultCode(nil) != 0 ||
 		enrollmentResultCode(brokervault.ErrDifferentKey) != 2 ||
+		enrollmentResultCode(brokervault.ErrAccessPolicy) != 3 ||
 		enrollmentResultCode(errors.New("Keychain readback unavailable")) != 1 {
 		t.Fatal("enrollment result failed to distinguish confirmed, conflict, and unknown")
 	}
@@ -29,15 +30,18 @@ func TestElevatedEnrollmentResultIsOneBoundedStatusByte(t *testing.T) {
 	for _, row := range []struct {
 		name, command string
 		wantConflict  bool
+		wantPolicy    bool
 		wantSuccess   bool
 	}{
-		{"confirmed", "printf '\\000'", false, true},
-		{"different-key", "printf '\\002'", true, false},
-		{"malformed", "printf '\\000\\000'", false, false},
+		{"confirmed", "printf '\\000'", false, false, true},
+		{"different-key", "printf '\\002'", true, false, false},
+		{"incompatible-acl", "printf '\\003'", false, true, false},
+		{"malformed", "printf '\\000\\000'", false, false, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			err := runBoundedEnrollmentCommand("/bin/sh", []string{"-c", row.command}, []byte("synthetic fixture"), time.Second)
-			if (err == nil) != row.wantSuccess || errors.Is(err, brokervault.ErrDifferentKey) != row.wantConflict {
+			if (err == nil) != row.wantSuccess || errors.Is(err, brokervault.ErrDifferentKey) != row.wantConflict ||
+				errors.Is(err, brokervault.ErrAccessPolicy) != row.wantPolicy {
 				t.Fatalf("unexpected bounded enrollment result: %v", err)
 			}
 		})
