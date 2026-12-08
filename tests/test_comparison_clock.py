@@ -34,14 +34,22 @@ class ComparisonClockTest(unittest.TestCase):
         self.study_sha = hashlib.sha256(study_bytes).hexdigest()
         self.checkout = self.study_dir / "checkout"
         self.checkout.mkdir()
-        subprocess.run(["git", "-C", str(self.checkout), "init", "-q"], check=True)
+        template = self.study_dir / "empty-git-template"
+        template.mkdir()
+        self.git_env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        self.git_env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+                            GIT_TEMPLATE_DIR=str(template))
+        subprocess.run(["git", "-C", str(self.checkout), "init", "-q"], check=True, env=self.git_env)
         (self.checkout / "sample.py").write_text("value = 1\n")
-        subprocess.run(["git", "-C", str(self.checkout), "add", "sample.py"], check=True)
+        subprocess.run(["git", "-C", str(self.checkout), "add", "sample.py"], check=True,
+                       env=self.git_env)
         subprocess.run(["git", "-C", str(self.checkout), "-c", "user.name=Fixture",
-                        "-c", "user.email=fixture@example.invalid", "commit", "-qm", "initial"], check=True)
+                        "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
+                        "-c", "core.hooksPath=" + os.devnull, "commit", "-qm", "initial"],
+                       check=True, env=self.git_env)
         self.base = subprocess.check_output(
             ["git", "-C", str(self.checkout), "rev-parse", "--verify", "HEAD^{commit}"],
-            text=True).strip()
+            text=True, env=self.git_env).strip()
 
     def assignment(self, manifest, first_arm="manual", base=None):
         return ("sample", self.base if base is None else base, str(manifest), first_arm,
@@ -85,7 +93,7 @@ class ComparisonClockTest(unittest.TestCase):
         self.assertGreaterEqual(times[0], 0)
         for event in (header, *events):
             self.assertTrue(event["utc"].endswith("Z"))
-            timestamp = datetime.fromisoformat(event["utc"])
+            timestamp = datetime.fromisoformat(event["utc"].replace("Z", "+00:00"))
             self.assertEqual(timestamp.tzinfo, timezone.utc)
         self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o600)
 
@@ -163,6 +171,24 @@ class ComparisonClockTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "full HEAD commit ID"):
                 clock.freeze(trial, [self.assignment(manifest, base=base)])
             self.assertFalse(trial.exists())
+
+    def test_freeze_requires_the_supplied_worktree_root(self):
+        manifest = self.study_dir / "input.json"
+        manifest.write_text(json.dumps({"base_revision": self.base}))
+        nested = self.checkout / "uninitialized-child"
+        nested.mkdir()
+        trial = self.study_dir / "fresh"
+        with self.assertRaisesRegex(ValueError, "not a Git worktree root"):
+            clock.freeze(trial, [("sample", self.base, str(manifest), "manual", str(nested))])
+        self.assertFalse(trial.exists())
+
+        outside = self.study_dir / "outside"
+        outside.mkdir()
+        with patch.dict(os.environ, {"GIT_DIR": str(self.checkout / ".git"),
+                                     "GIT_WORK_TREE": str(self.checkout)}):
+            with self.assertRaisesRegex(ValueError, "Cannot verify the pinned checkout"):
+                clock.freeze(trial, [("sample", self.base, str(manifest), "manual", str(outside))])
+        self.assertFalse(trial.exists())
 
     def test_frozen_study_requires_original_pin_at_record_and_report(self):
         manifest = self.study_dir / "inputs.json"

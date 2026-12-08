@@ -141,10 +141,17 @@ def freeze(study_dir, assignments):
     if not tasks:
         raise ValueError("The study needs a nonempty task list within the record limit.")
     for row, (source, checkout) in zip(tasks, sources):
+        # Inherited GIT_DIR/GIT_WORK_TREE and related overrides must not select
+        # a repository other than the reviewed checkout.
+        git_env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
         try:
-            revision = subprocess.run(
-                ["git", "-C", str(checkout), "rev-parse", "--verify", "HEAD^{commit}"],
-                capture_output=True, check=True, timeout=5).stdout.decode("ascii").strip()
+            checkout = Path(checkout).resolve(strict=True)
+            root = subprocess.run(["git", "-C", str(checkout), "rev-parse", "--show-toplevel"],
+                                  capture_output=True, check=True, timeout=5, env=git_env).stdout.decode("utf-8").strip()
+            if Path(root).resolve(strict=True) != checkout:
+                raise ValueError(f"Checkout for {row['id']} is not a Git worktree root.")
+            revision = subprocess.run(["git", "-C", str(checkout), "rev-parse", "--verify", "HEAD^{commit}"],
+                                      capture_output=True, check=True, timeout=5, env=git_env).stdout.decode("ascii").strip()
         except (OSError, UnicodeError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as err:
             raise ValueError(f"Cannot verify the pinned checkout for {row['id']}.") from err
         if row["base_revision"] != revision:
