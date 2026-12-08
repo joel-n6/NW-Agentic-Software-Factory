@@ -193,7 +193,11 @@ def verify_checkout(checkout, base):
         revision = git("rev-parse", "--verify", "HEAD^{commit}").decode("ascii").strip()
         if revision != base:
             raise ValueError("Assigned base revision is not the checkout's full HEAD commit ID.")
-        if git("status", "--porcelain", "--untracked-files=all"):
+        flags = git("ls-files", "-v", "-z").split(b"\0")
+        if any(not entry.startswith(b"H ") for entry in flags if entry):
+            raise ValueError("Checkout has hidden or unmerged index entries.")
+        if git("status", "--porcelain=v1", "--untracked-files=all",
+               "--ignored=matching", "--ignore-submodules=none"):
             raise ValueError("Checkout has changes; start from a clean base before staging inputs.")
         return revision
     except (OSError, UnicodeError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as err:

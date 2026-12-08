@@ -228,6 +228,26 @@ class ComparisonClockTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Checkout has changes"):
             clock.verify_checkout(self.checkout, self.base)
 
+    def test_checkout_rejects_ignored_files_and_hidden_index_entries(self):
+        (self.checkout / ".git" / "info").mkdir(exist_ok=True)
+        (self.checkout / ".git" / "info" / "exclude").write_text("*.tmp\n")
+        ignored = self.checkout / "leftover.tmp"
+        ignored.write_text("stale\n")
+        with self.assertRaisesRegex(ValueError, "Checkout has changes"):
+            clock.verify_checkout(self.checkout, self.base)
+        ignored.unlink()
+
+        subprocess.run(["git", "-C", str(self.checkout), "update-index", "--assume-unchanged",
+                        "sample.py"], check=True, env=self.git_env)
+        with self.assertRaisesRegex(ValueError, "hidden or unmerged index"):
+            clock.verify_checkout(self.checkout, self.base)
+        subprocess.run(["git", "-C", str(self.checkout), "update-index", "--no-assume-unchanged",
+                        "sample.py"], check=True, env=self.git_env)
+        subprocess.run(["git", "-C", str(self.checkout), "update-index", "--skip-worktree",
+                        "sample.py"], check=True, env=self.git_env)
+        with self.assertRaisesRegex(ValueError, "hidden or unmerged index"):
+            clock.verify_checkout(self.checkout, self.base)
+
     def test_freeze_accepts_alternate_case_checkout_on_case_insensitive_volume(self):
         alias = self.checkout.with_name(self.checkout.name.upper())
         if not alias.exists() or not os.path.samefile(alias, self.checkout):

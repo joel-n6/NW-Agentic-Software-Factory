@@ -85,7 +85,7 @@ both measured arms are available.
 
 Use the research scripts from a checkout of the factory. One directory holds the assignments, clock records, and evidence for both arms. Keep it outside the repositories being compared. Use the same directory when collecting each session so the report can show which assignments never started.
 
-Freeze the task, checks, comparison rules and planned arm order before revealing the task. Give the reviewed manifest an exact `base_revision` for its pinned disposable checkout. At review, save the manifest's SHA-256 independently as `reviewed_manifest_sha256`; do not recalculate it from a changed source at freeze time. Store the study outside those checkouts in a private persistent directory. The example assigns one task to both arms. Add another `--task` argument for each additional task.
+Freeze the task, checks, comparison rules and planned arm order before revealing the task. Give the reviewed manifest an exact `base_revision` for its pinned disposable checkout. At review, save the manifest's SHA-256 independently as `reviewed_manifest_sha256`; do not recalculate it from a changed source at freeze time. Keep the source manifest and study outside those checkouts in a private persistent directory. The example assigns one task to both arms. Add another `--task` argument for each additional task.
 
 ```sh
 umask 077
@@ -111,7 +111,8 @@ python3 -I scripts/comparison_clock.py manifest "$study" sample \
 For each arm, start a fresh disposable checkout at the staged manifest's exact
 `base_revision`. Before staging any checks or other inputs, verify the clean
 worktree with the script below. It rejects Git replacement refs, a changed
-worktree, a moving base and a checkout path that points into a different repo.
+worktree (including ignored files and hidden index entries), a moving base and
+a checkout path that points into a different repo.
 Keep `$arm_stage` outside the checkout until this check passes.
 
 ```sh
