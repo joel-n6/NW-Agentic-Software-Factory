@@ -1,0 +1,58 @@
+package main
+
+import (
+	"context"
+	"flag"
+	"io"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/github"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+)
+
+func releaseVerifyArchive(ctx context.Context, args []string, help io.Writer) (github.VerifiedCandidateArchive, error) {
+	var empty github.VerifiedCandidateArchive
+	flags := flag.NewFlagSet("release verify-archive", flag.ContinueOnError)
+	flags.SetOutput(help)
+	name := flags.String("repo", "", "Public GitHub repository in owner/name form")
+	repositoryID := flags.Uint64("repo-id", 0, "Independently reviewed numeric repository ID")
+	revision := flags.String("source-revision", "", "Independently reviewed protected main commit")
+	reviewed := flags.String("reviewed-at", "", "Recorded source review time before dispatch (RFC3339)")
+	run := flags.Uint64("run-id", 0, "Exact Actions workflow run ID")
+	attempt := flags.Uint64("attempt", 0, "Exact Actions attempt number")
+	directory := flags.String("download-dir", "", "Absolute directory containing the downloaded archive, checksum, and SPDX inventory")
+	if err := flags.Parse(args); err != nil {
+		return empty, err
+	}
+	owner, repository, _ := strings.Cut(*name, "/")
+	reviewedAt, err := time.Parse(time.RFC3339, *reviewed)
+	pin := contracts.PublicGitHubRepository{Owner: owner, Name: repository, ID: *repositoryID}
+	if flags.NArg() != 0 || err != nil || pin.Validate() != nil || !filepath.IsAbs(*directory) || filepath.Clean(*directory) != *directory {
+		return empty, contracts.Reject(contracts.CodeInvalid, "supply the reviewed repository, source, workflow attempt, and canonical download directory")
+	}
+	target := github.ReleaseBuildTarget{
+		Repository: pin, Branch: "main", Revision: *revision, SelectedAt: reviewedAt, RunID: *run, Attempt: *attempt,
+	}
+	build, err := github.ObserveReleaseBuild(ctx, target)
+	if err != nil {
+		return empty, err
+	}
+	if build.State != "artifact_observed" {
+		return empty, contracts.Reject(contracts.CodeConflict, "candidate build not confirmed: "+build.Reason)
+	}
+	verified, err := github.VerifyCandidateArchive(ctx, build, *directory)
+	if err != nil {
+		return empty, err
+	}
+	current, err := github.ObserveReleaseBuild(ctx, target)
+	if err != nil {
+		return empty, err
+	}
+	current.ObservedAt = build.ObservedAt
+	if current != build {
+		return empty, contracts.Reject(contracts.CodeConflict, "candidate build changed during attestation verification")
+	}
+	return verified, nil
+}

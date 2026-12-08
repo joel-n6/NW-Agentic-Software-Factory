@@ -1,0 +1,120 @@
+package github
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"testing"
+
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+)
+
+func TestCandidateArchiveBindsBothAttestationsToExactAttempt(t *testing.T) {
+	const contents = "synthetic archive fixture"
+	const sbom = `{"spdxVersion":"SPDX-2.3","files":[{"fixture":9007199254740993}]}`
+	const attemptURL = "https://github.com/fixture/example/actions/runs/99/attempts/3"
+	hash := contracts.SHA256([]byte(contents))
+	for _, tc := range []struct {
+		name, failure string
+	}{
+		{"verified archive and SPDX", ""},
+		{"mismatched SPDX bytes", "inventory"},
+		{"wrong attested source", "source"},
+		{"wrong workflow attempt", "attempt"},
+		{"wrong repository ID", "repository"},
+		{"wrong subject hash", "digest"},
+		{"wrong provenance invocation", "provenance"},
+		{"bad checksum", "checksum"},
+		{"linked archive", "link"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			build := ReleaseBuild{Repository: contracts.PublicGitHubRepository{Owner: "fixture", Name: "example", ID: 9007199254740993},
+				State: "artifact_observed", Revision: headSHA, RunID: 99, Attempt: 3, ArtifactID: 71}
+			save := func(name, body string) {
+				t.Helper()
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			checksum := hash
+			if tc.failure == "checksum" {
+				checksum = contracts.SHA256([]byte("different archive"))
+			}
+			save(candidateArchive+".sha256", checksum+"  "+candidateArchive+"\n")
+			save(candidateArchive+".spdx.json", sbom)
+			if tc.failure == "link" {
+				save("linked-file", contents)
+				if err := os.Symlink("linked-file", filepath.Join(dir, candidateArchive)); err != nil {
+					t.Skipf("fixture symlinks unavailable: %v", err)
+				}
+			} else {
+				save(candidateArchive, contents)
+			}
+			calls := 0
+			out, err := verifyCandidateArchive(t.Context(), build, dir, func(_ context.Context, temp string, args []string) ([]byte, error) {
+				calls++
+				predicate := provenancePredicate
+				if calls == 2 {
+					predicate = spdxPredicate
+				}
+				want := []string{"attestation", "verify", filepath.Join(temp, candidateArchive), "--repo", "fixture/example",
+					"--signer-workflow", "fixture/example/" + candidateWorkflow, "--source-ref", "refs/heads/main",
+					"--source-digest", headSHA, "--signer-digest", headSHA, "--deny-self-hosted-runners", "--predicate-type", predicate, "--format", "json"}
+				if temp == dir || !slices.Equal(args, want) {
+					t.Fatalf("verification omitted a signer or source pin: %v", args)
+				}
+				staged, err := os.ReadFile(args[2])
+				if err != nil || !bytes.Equal(staged, []byte(contents)) {
+					t.Fatalf("did not verify the same staged bytes for both attestations: %v", err)
+				}
+				if calls == 1 {
+					save(candidateArchive, "changed original file after staging")
+				}
+				cert := map[string]string{"sourceRepositoryIdentifier": strconv.FormatUint(build.Repository.ID, 10),
+					"runInvocationURI": attemptURL, "sourceRepositoryDigest": headSHA, "buildSignerDigest": headSHA}
+				subject := map[string]any{"name": candidateArchive, "digest": map[string]string{"sha256": hash}}
+				invocation := attemptURL
+				switch tc.failure {
+				case "repository":
+					cert["sourceRepositoryIdentifier"] = "9007199254740992"
+				case "attempt":
+					cert["runInvocationURI"] = "https://github.com/fixture/example/actions/runs/99/attempts/2"
+				case "source":
+					cert["buildSignerDigest"] = newSHA
+				case "digest":
+					subject["digest"] = map[string]string{"sha256": newSHA}
+				case "provenance":
+					invocation += "/different"
+				}
+				statement := map[string]any{"predicateType": predicate, "subject": []any{subject},
+					"predicate": map[string]any{"runDetails": map[string]any{"metadata": map[string]string{"invocationId": invocation}}}}
+				if predicate == spdxPredicate {
+					statement["predicate"] = json.RawMessage(sbom)
+					if tc.failure == "inventory" {
+						statement["predicate"] = json.RawMessage(`{"spdxVersion":"SPDX-2.3","files":[{"fixture":9007199254740992}]}`)
+					}
+				}
+				return json.Marshal([]any{map[string]any{"verificationResult": map[string]any{
+					"signature": map[string]any{"certificate": cert}, "statement": statement,
+				}}})
+			})
+			if tc.failure != "" {
+				if err == nil || out.ArchiveSHA256 != "" {
+					t.Fatalf("mismatched evidence verified: %+v, %v", out, err)
+				}
+				if (tc.failure == "checksum" || tc.failure == "link") && calls != 0 {
+					t.Fatal("invalid local files reached the verifier")
+				}
+				return
+			}
+			if err != nil || calls != 2 || out.ArchiveSHA256 != hash || out.SBOMSHA256 != contracts.SHA256([]byte(sbom)) || out.Attempt != 3 {
+				t.Fatalf("verified evidence changed: %+v, %v", out, err)
+			}
+		})
+	}
+}

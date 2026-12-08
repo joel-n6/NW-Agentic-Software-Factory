@@ -31,10 +31,32 @@ separately enrolled projects. [Hosted build and signatures](https://github.com/j
 
 A public fork can run the workflow on its own protected default `main` after
 enabling Actions for that fork. Its attestations identify the fork and its
-workflow. The canonical verification below accepts only the canonical
+workflow. The GitHub CLI example below accepts only the canonical
 repository and signer. To verify a fork's candidate, independently review and
 pin the fork's exact repository, workflow, and source revision before using
 the same verification procedure with those identities.
+
+## Verify a manually reviewed build with the factory CLI
+
+If the installed factory includes `release verify-archive`, identify the
+numeric repository ID, reviewed source commit, and workflow attempt
+independently. Retain the UTC source review time from before dispatch.
+Download the named artifact and extract it into a fresh directory. Run the
+command with a trusted, authenticated GitHub CLI on `PATH`.
+
+```sh
+factory release verify-archive --repo "$repository" --repo-id "$repository_id" \
+  --source-revision "$revision" --reviewed-at "$reviewed_at" \
+  --run-id "$run_id" --attempt "$attempt" --download-dir "$candidate_dir"
+```
+
+The factory reads the public workflow and unique artifact by the pinned
+identities, verifies both signatures against one private archive snapshot,
+and checks the public metadata again. Retain the archive and inventory
+digests in the resulting receipt. Measure the files again before using them
+for a separately approved installation or release.
+
+## Verify with GitHub CLI
 
 For a completed successful run, set `revision` to the independently reviewed
 commit and `run_id` to its GitHub Actions run ID. Use the build artifact name

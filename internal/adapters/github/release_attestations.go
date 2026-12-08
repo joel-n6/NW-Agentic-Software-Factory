@@ -1,0 +1,251 @@
+package github
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	stdjson "encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"strconv"
+	"time"
+
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+)
+
+const (
+	candidateArchive    = "nw-agentic-software-factory-darwin-arm64.tar.gz"
+	provenancePredicate = "https://slsa.dev/provenance/v1"
+	spdxPredicate       = "https://spdx.dev/Document/v2.3"
+	maxCandidateArchive = 256 << 20
+	maxCandidateSPDX    = 8 << 20
+	maxGHAttestation    = 32 << 20
+)
+
+type VerifiedCandidateArchive struct {
+	SchemaVersion int                              `json:"schema_version"`
+	Repository    contracts.PublicGitHubRepository `json:"repository"`
+	Revision      string                           `json:"revision"`
+	RunID         uint64                           `json:"run_id,string"`
+	Attempt       uint64                           `json:"attempt,string"`
+	ArtifactID    uint64                           `json:"artifact_id,string"`
+	ArchiveSHA256 string                           `json:"archive_sha256"`
+	SBOMSHA256    string                           `json:"sbom_sha256"`
+}
+
+// VerifyCandidateArchive verifies a private snapshot of the downloaded files.
+// The GitHub CLI verifies the signatures; Factory binds them to numeric repo,
+// source, workflow attempt and the exact local archive and SPDX bytes.
+func VerifyCandidateArchive(ctx context.Context, build ReleaseBuild, directory string) (VerifiedCandidateArchive, error) {
+	gh, err := exec.LookPath("gh")
+	if err != nil || !filepath.IsAbs(gh) {
+		return VerifiedCandidateArchive{}, contracts.Reject(contracts.CodeInvalid, "a trusted GitHub CLI is required on PATH")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	return verifyCandidateArchive(ctx, build, directory, func(ctx context.Context, dir string, args []string) ([]byte, error) {
+		cmd := exec.CommandContext(ctx, gh, args...)
+		cmd.Dir = dir
+		cmd.WaitDelay = 3 * time.Second
+		cmd.Env = append(os.Environ(), "GH_HOST=github.com", "GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1")
+		output := &boundedAttestationOutput{}
+		cmd.Stdout = output
+		if err := cmd.Run(); err != nil {
+			return nil, contracts.Reject(contracts.CodeConflict, "GitHub CLI attestation verification failed")
+		}
+		return output.data.Bytes(), nil
+	})
+}
+
+type boundedAttestationOutput struct{ data bytes.Buffer }
+
+func (o *boundedAttestationOutput) Write(p []byte) (int, error) {
+	if len(p) > maxGHAttestation-o.data.Len() {
+		return 0, errors.New("attestation output exceeded the supported size")
+	}
+	return o.data.Write(p)
+}
+
+func verifyCandidateArchive(ctx context.Context, build ReleaseBuild, directory string,
+	gh func(context.Context, string, []string) ([]byte, error),
+) (out VerifiedCandidateArchive, err error) {
+	repo := build.Repository
+	if repo.Validate() != nil || build.State != "artifact_observed" || !revision.MatchString(build.Revision) ||
+		build.RunID == 0 || build.Attempt == 0 || build.ArtifactID == 0 ||
+		!filepath.IsAbs(directory) || filepath.Clean(directory) != directory {
+		return out, contracts.Reject(contracts.CodeInvalid, "supply an observed build and an absolute download directory")
+	}
+	source, err := os.OpenRoot(directory)
+	if err != nil {
+		return out, err
+	}
+	defer source.Close()
+	private, err := os.MkdirTemp("", "factory-candidate-verify-")
+	if err != nil {
+		return out, err
+	}
+	defer os.RemoveAll(private)
+	snapshot := filepath.Join(private, candidateArchive)
+	digest, _, err := snapshotCandidateFile(source, candidateArchive, snapshot, maxCandidateArchive)
+	if err != nil {
+		return out, err
+	}
+	checksum, err := readCandidateFile(source, candidateArchive+".sha256", 512)
+	if err != nil || string(checksum) != candidateChecksum(digest) {
+		return out, contracts.Reject(contracts.CodeConflict, "downloaded checksum does not match the candidate archive")
+	}
+	sbom, err := readCandidateFile(source, candidateArchive+".spdx.json", maxCandidateSPDX)
+	if err != nil {
+		return out, err
+	}
+	inventory, err := preciseJSON(sbom)
+	document, ok := inventory.(map[string]any)
+	if err != nil || !ok || document["spdxVersion"] != "SPDX-2.3" {
+		return out, contracts.Reject(contracts.CodeInvalid, "downloaded inventory must be SPDX 2.3 JSON")
+	}
+	repository := repo.Owner + "/" + repo.Name
+	expectedRun := fmt.Sprintf("https://github.com/%s/actions/runs/%d/attempts/%d", repository, build.RunID, build.Attempt)
+	for _, predicate := range []string{provenancePredicate, spdxPredicate} {
+		verified, err := gh(ctx, private, []string{"attestation", "verify", snapshot, "--repo", repository,
+			"--signer-workflow", repository + "/" + candidateWorkflow, "--source-ref", "refs/heads/main",
+			"--source-digest", build.Revision, "--signer-digest", build.Revision,
+			"--deny-self-hosted-runners", "--predicate-type", predicate, "--format", "json"})
+		if err != nil {
+			return out, err
+		}
+		if !matchCandidateAttestation(verified, predicate, repo, build.Revision, expectedRun, digest, inventory) {
+			return out, contracts.Reject(contracts.CodeConflict, "verified "+predicate+" attestation does not match the selected attempt and files")
+		}
+	}
+	return VerifiedCandidateArchive{SchemaVersion: contracts.Version, Repository: repo, Revision: build.Revision,
+		RunID: build.RunID, Attempt: build.Attempt, ArtifactID: build.ArtifactID, ArchiveSHA256: digest,
+		SBOMSHA256: contracts.SHA256(sbom)}, nil
+}
+
+func candidateChecksum(digest string) string {
+	return digest + "  " + candidateArchive + "\n"
+}
+
+func openCandidateFile(root *os.Root, name string, limit int64) (*os.File, error) {
+	before, err := root.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !before.Mode().IsRegular() || before.Size() <= 0 || before.Size() > limit {
+		return nil, contracts.Reject(contracts.CodeInvalid, "candidate input must be a regular file within its size limit")
+	}
+	f, err := root.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || !os.SameFile(before, info) || info.Size() <= 0 || info.Size() > limit {
+		f.Close()
+		return nil, contracts.Reject(contracts.CodeInvalid, "candidate input must be a regular file within its size limit")
+	}
+	return f, nil
+}
+
+func snapshotCandidateFile(source *os.Root, name, destination string, limit int64) (string, int64, error) {
+	archive, err := openCandidateFile(source, name, limit)
+	if err != nil {
+		return "", 0, err
+	}
+	defer archive.Close()
+	snapshot, err := os.OpenFile(destination, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return "", 0, err
+	}
+	digest := sha256.New()
+	size, copyErr := io.Copy(io.MultiWriter(snapshot, digest), io.LimitReader(archive, limit+1))
+	if err := errors.Join(copyErr, snapshot.Close()); err != nil {
+		return "", 0, err
+	}
+	if size <= 0 || size > limit {
+		return "", 0, contracts.Reject(contracts.CodeInvalid, "candidate file exceeded its supported size")
+	}
+	return hex.EncodeToString(digest.Sum(nil)), size, nil
+}
+
+func readCandidateFile(source *os.Root, name string, limit int64) ([]byte, error) {
+	f, err := openCandidateFile(source, name, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil || int64(len(raw)) > limit {
+		return nil, contracts.Reject(contracts.CodeInvalid, "candidate input exceeded its supported size")
+	}
+	return raw, nil
+}
+
+type candidateAttestation struct {
+	Result struct {
+		Signature struct {
+			Certificate struct {
+				RepositoryID string `json:"sourceRepositoryIdentifier"`
+				Invocation   string `json:"runInvocationURI"`
+				SourceDigest string `json:"sourceRepositoryDigest"`
+				SignerDigest string `json:"buildSignerDigest"`
+			} `json:"certificate"`
+		} `json:"signature"`
+		Statement struct {
+			PredicateType string `json:"predicateType"`
+			Subject       []struct {
+				Name   string            `json:"name"`
+				Digest map[string]string `json:"digest"`
+			} `json:"subject"`
+			Predicate jsontext.Value `json:"predicate"`
+		} `json:"statement"`
+	} `json:"verificationResult"`
+}
+
+func matchCandidateAttestation(raw []byte, predicate string, repo contracts.PublicGitHubRepository, revision, invocation, digest string, inventory any) bool {
+	var entries []candidateAttestation
+	if len(raw) > maxGHAttestation || json.Unmarshal(raw, &entries) != nil {
+		return false
+	}
+	for _, entry := range entries {
+		cert, stmt := entry.Result.Signature.Certificate, entry.Result.Statement
+		if cert.RepositoryID != strconv.FormatUint(repo.ID, 10) || cert.Invocation != invocation ||
+			cert.SourceDigest != revision || cert.SignerDigest != revision || stmt.PredicateType != predicate ||
+			len(stmt.Subject) != 1 || stmt.Subject[0].Name != candidateArchive || stmt.Subject[0].Digest["sha256"] != digest {
+			continue
+		}
+		if predicate == provenancePredicate {
+			var provenance struct {
+				RunDetails struct {
+					Metadata struct {
+						Invocation string `json:"invocationId"`
+					} `json:"metadata"`
+				} `json:"runDetails"`
+			}
+			if json.Unmarshal(stmt.Predicate, &provenance) == nil && provenance.RunDetails.Metadata.Invocation == invocation {
+				return true
+			}
+		} else if signed, err := preciseJSON(stmt.Predicate); err == nil && reflect.DeepEqual(signed, inventory) {
+			return true
+		}
+	}
+	return false
+}
+
+func preciseJSON(data []byte) (any, error) {
+	if !jsontext.Value(data).IsValid() {
+		return nil, errors.New("invalid JSON document")
+	}
+	decoder := stdjson.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	var value any
+	err := decoder.Decode(&value)
+	return value, err
+}

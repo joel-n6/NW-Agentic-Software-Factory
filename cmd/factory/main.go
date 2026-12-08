@@ -41,6 +41,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	limit := commandTimeout
+	if len(args) > 1 && args[0] == "release" && args[1] == "verify-archive" {
+		limit = 3 * time.Minute
+	}
 	if len(args) > 1 && args[0] == "operator" {
 		switch args[1] {
 		case operator.RepairDraft:
