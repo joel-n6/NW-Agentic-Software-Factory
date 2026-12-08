@@ -9,6 +9,8 @@ import (
 	"os/exec"
 	"syscall"
 	"time"
+
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 )
 
 func configureVerifierProcess(cmd *exec.Cmd) {
@@ -30,7 +32,7 @@ func runVerifierProcess(ctx context.Context, cmd *exec.Cmd) error {
 	guardian.Env = []string{"PATH=/usr/bin:/bin"}
 	guardian.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := guardian.Start(); err != nil {
-		return err
+		return contracts.WithCause(contracts.CodeUnknown, "verifier guardian at /bin/sleep is unavailable; this host cannot run isolated verification", err)
 	}
 	group := -guardian.Process.Pid
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pgid: guardian.Process.Pid}

@@ -49,7 +49,9 @@ have independently reviewed. Resolve any Homebrew symlink before pinning the
 path and digest. A launcher script is rejected; pin the native `gh` executable
 itself. The factory copies those bytes into a private executable
 snapshot and never executes a later `PATH` match. The verifier ignores your
-normal GitHub CLI configuration and requires a temporary `GH_TOKEN` or
+normal GitHub CLI configuration and uses `/bin/sleep` as a credential-free
+process guardian; hosts without that executable receive `unknown` before
+verification starts. It requires a temporary `GH_TOKEN` or
 `GITHUB_TOKEN` environment value. Obtain a scoped token through a separately
 trusted credential source before this step; do not run the mutable verifier
 binary to retrieve it. Do not write the token to a file or paste it into the

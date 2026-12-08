@@ -102,6 +102,10 @@ func VerifyCandidateArchive(ctx context.Context, build ReleaseBuild, directory, 
 }
 
 func verifierCommandFailure(err error, output *boundedAttestationOutput) error {
+	var typed *contracts.Error
+	if errors.As(err, &typed) {
+		return err
+	}
 	message := "GitHub CLI attestation verification was unavailable"
 	if errors.Is(err, syscall.EACCES) {
 		message = "verified GitHub CLI could not execute from trusted staging; check for a noexec mount"

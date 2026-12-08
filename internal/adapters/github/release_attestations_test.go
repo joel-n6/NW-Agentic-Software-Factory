@@ -270,6 +270,26 @@ func TestAttestationOutputOverflowReportsManualVerification(t *testing.T) {
 	}
 }
 
+func TestVerifierCommandPreservesSpecificUnknownCause(t *testing.T) {
+	missing := contracts.WithCause(contracts.CodeUnknown, "verifier guardian at /bin/sleep is unavailable", os.ErrNotExist)
+	err := verifierCommandFailure(missing, &boundedAttestationOutput{})
+	if !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "/bin/sleep") {
+		t.Fatalf("specific guardian failure was hidden: %v", err)
+	}
+}
+
+func TestUnusableVerificationStagingHasTypedCause(t *testing.T) {
+	_, err := privateVerificationDirIn(filepath.Join(t.TempDir(), "missing"), "verify-")
+	var typed *contracts.Error
+	if !errors.As(err, &typed) || typed.Code != contracts.CodeUnknown || !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing staging root was not unknown: %v", err)
+	}
+	_, err = privateVerificationDirIn("/tmp", "bad/prefix")
+	if !errors.As(err, &typed) || typed.Code != contracts.CodeUnknown {
+		t.Fatalf("failed staging creation was not unknown: %v", err)
+	}
+}
+
 func TestMissingAttestationIsNotAnEvidenceMismatch(t *testing.T) {
 	entries := make([]map[string]any, maxAttestationSearch)
 	for i := range entries {

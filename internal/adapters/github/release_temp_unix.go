@@ -12,13 +12,21 @@ import (
 // Stage verifier inputs under the system sticky directory, independent of
 // TMPDIR supplied by the caller. Only root may replace this parent.
 func privateVerificationDir(prefix string) (string, error) {
-	info, err := os.Stat("/tmp")
+	return privateVerificationDirIn("/tmp", prefix)
+}
+
+func privateVerificationDirIn(parent, prefix string) (string, error) {
+	info, err := os.Stat(parent)
 	if err != nil {
-		return "", err
+		return "", contracts.WithCause(contracts.CodeUnknown, "trusted verification staging is unavailable", err)
 	}
 	owner, ok := info.Sys().(*syscall.Stat_t)
 	if !ok || owner.Uid != 0 || !info.IsDir() || info.Mode()&os.ModeSticky == 0 {
 		return "", contracts.Reject(contracts.CodeUnknown, "trusted verification staging is unavailable")
 	}
-	return os.MkdirTemp("/tmp", prefix)
+	dir, err := os.MkdirTemp(parent, prefix)
+	if err != nil {
+		return "", contracts.WithCause(contracts.CodeUnknown, "trusted verification staging could not be created", err)
+	}
+	return dir, nil
 }
