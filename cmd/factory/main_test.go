@@ -50,6 +50,30 @@ func TestBadFlagsReturnStructuredError(t *testing.T) {
 	}
 }
 
+func TestCredentialStatusIsAvailableWithoutInstallationOrSecrets(t *testing.T) {
+	previous := credentialStatusLookup
+	credentialStatusLookup = func(context.Context) string { return "keychain-readable" }
+	t.Cleanup(func() { credentialStatusLookup = previous })
+	var out, stderr bytes.Buffer
+	if code := run(t.Context(), []string{"credential-status"}, &out, &stderr); code != 0 {
+		t.Fatalf("credential status failed: %s", stderr.String())
+	}
+	var result map[string]string
+	if err := json.Unmarshal(out.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	switch result["credential_status"] {
+	case "keychain-readable", "keychain-unavailable", "probe-busy", "broker-unreachable":
+	default:
+		t.Fatalf("unexpected or secret-bearing credential status: %v", result)
+	}
+	out.Reset()
+	stderr.Reset()
+	if code := run(t.Context(), []string{"credential-status", "extra"}, &out, &stderr); code != 1 || out.Len() != 0 {
+		t.Fatalf("credential status accepted extra arguments: %s", out.String())
+	}
+}
+
 func TestRestoreCheckRequiresDeliverySnapshotRootBeforeDialing(t *testing.T) {
 	root := t.TempDir()
 	pair, err := fixture.Create(t.Context(), fixture.Options{Directory: filepath.Join(root, "fixture"), ProjectMode: "shared", Port: fixture.DefaultPort})

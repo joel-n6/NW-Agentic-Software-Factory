@@ -58,7 +58,9 @@ func vaultStatus(status C.int) error {
 	case C.BROKER_VAULT_SIGNATURE:
 		return errors.New("credential broker requires its hardened macOS code signature")
 	case C.BROKER_VAULT_POLICY:
-		return errors.New("provider Keychain access policy differs from the broker identity; retire the old item and enroll again")
+		return ErrAccessPolicy
+	case C.BROKER_VAULT_INVALID_KEY:
+		return ErrInvalidStoredKey
 	default:
 		return errors.New("provider Keychain is locked or unavailable, or the broker key is missing")
 	}
@@ -67,9 +69,24 @@ func vaultStatus(status C.int) error {
 // Read retrieves the provider key in broker memory. The caller clears the
 // returned byte slice once it has finished using it.
 func Read() ([]byte, error) {
+	return read(false)
+}
+
+// ReadSystem uses only macOS System Keychain. Its application ACL must
+// authorize the running broker's exact code identity.
+func ReadSystem() ([]byte, error) {
+	return read(true)
+}
+
+func read(system bool) ([]byte, error) {
 	var size C.UInt32
 	key := make([]byte, C.BROKER_KEY_MAX_BYTES)
-	status := C.broker_vault_read(0, (*C.uchar)(&key[0]), &size)
+	var status C.int
+	if system {
+		status = C.broker_vault_read_system((*C.uchar)(&key[0]), &size)
+	} else {
+		status = C.broker_vault_read(0, (*C.uchar)(&key[0]), &size)
+	}
 	if err := vaultStatus(status); err != nil {
 		clear(key)
 		return nil, err
@@ -77,7 +94,7 @@ func Read() ([]byte, error) {
 	key = key[:int(size)]
 	if !validKey(key) {
 		clear(key)
-		return nil, errors.New("Keychain item is not an OpenAI-issued key")
+		return nil, ErrInvalidStoredKey
 	}
 	return key, nil
 }
@@ -96,19 +113,35 @@ func Enroll(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	status := C.broker_vault_enroll(0, (*C.uchar)(&key[0]), C.UInt32(len(key)))
+	return verifyEnrollment(key, C.broker_vault_enroll(0, (*C.uchar)(&key[0]), C.UInt32(len(key))), Read)
+}
+
+// EnrollSystem creates the broker's protected item or verifies an identical
+// existing item. Administrator elevation and local peer identity are checked
+// by the installed provisioner before it calls this function.
+func EnrollSystem(key []byte) error {
+	if os.Geteuid() != 0 || !validKey(key) {
+		return errors.New("System Keychain enrollment requires administrator approval and a valid OpenAI key")
+	}
+	return verifyEnrollment(key, C.broker_vault_enroll_system((*C.uchar)(&key[0]), C.UInt32(len(key))), ReadSystem)
+}
+
+func verifyEnrollment(key []byte, status C.int, readKey func() ([]byte, error)) error {
 	if status != C.BROKER_VAULT_DUPLICATE {
 		if err := vaultStatus(status); err != nil {
 			return err
 		}
 	}
-	stored, err := Read()
+	stored, err := readKey()
 	if err != nil {
+		if status == C.BROKER_VAULT_DUPLICATE && errors.Is(err, ErrInvalidStoredKey) {
+			return ErrDifferentKey
+		}
 		return err
 	}
 	defer clear(stored)
 	if subtle.ConstantTimeCompare(stored, key) != 1 {
-		return errors.New("a different broker key is already enrolled; retire it before replacing it")
+		return ErrDifferentKey
 	}
 	return nil
 }

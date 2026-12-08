@@ -21,10 +21,11 @@ import (
 )
 
 const (
-	brokerRunPath      = "/Library/Application Support/NW Agentic Software Factory/Broker/run"
-	brokerRevokePath   = "/v1/control/revoke"
-	brokerClosePath    = "/v1/control/close-undispatched"
-	brokerRevokeWindow = 3 * time.Second
+	brokerRunPath        = "/Library/Application Support/NW Agentic Software Factory/Broker/run"
+	brokerRevokePath     = "/v1/control/revoke"
+	brokerClosePath      = "/v1/control/close-undispatched"
+	credentialStatusPath = "/v1/control/credential-status"
+	brokerRevokeWindow   = 3 * time.Second
 )
 
 var brokerRevocationUnconfirmed = errors.New("provider grant revocation is unconfirmed")
@@ -44,25 +45,37 @@ func CloseUndispatched(ctx context.Context, ref contracts.LaunchRef) error {
 }
 
 func requestControl(ctx context.Context, operation string, ref contracts.LaunchRef) error {
-	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
+	path, uid := controlEndpoint()
+	if path == "" {
 		return brokerRevocationUnconfirmed
 	}
 	ctx, cancel := context.WithTimeout(ctx, brokerRevokeWindow)
 	defer cancel()
+	return sendControlRequest(ctx, path, uid, operation, ref)
+}
+
+func controlEndpoint() (string, uint32) {
+	return brokerEndpoint("control.sock")
+}
+
+func brokerEndpoint(name string) (string, uint32) {
+	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
+		return "", 0
+	}
 	broker, err := user.Lookup("nwfactorybroker")
 	if err != nil {
-		return brokerRevocationUnconfirmed
+		return "", 0
 	}
 	uid, err := strconv.ParseUint(broker.Uid, 10, 32)
 	callerUID := os.Geteuid()
 	if err != nil || uid == 0 || callerUID < 0 || uid == uint64(callerUID) {
-		return brokerRevocationUnconfirmed
+		return "", 0
 	}
-	path := filepath.Join(brokerRunPath, strconv.Itoa(callerUID), "control.sock")
+	path := filepath.Join(brokerRunPath, strconv.Itoa(callerUID), name)
 	if callerUID == 0 || !protectedControlSocket(path, uint32(uid)) {
-		return brokerRevocationUnconfirmed
+		return "", 0
 	}
-	return sendControlRequest(ctx, path, uint32(uid), operation, ref)
+	return path, uint32(uid)
 }
 
 func protectedControlSocket(path string, uid uint32) bool {
@@ -106,8 +119,60 @@ func sendControlRequest(ctx context.Context, path string, expectedUID uint32, op
 	}
 	req.GetBody = nil
 	req.Header.Set("Content-Type", "application/json")
+	transport := controlTransport(path, expectedUID)
+	resp, err := transport.RoundTrip(req)
+	if err != nil {
+		return brokerRevocationUnconfirmed
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent || resp.ContentLength != 0 {
+		return brokerRevocationUnconfirmed
+	}
+	return nil
+}
+
+// CredentialStatus returns a local observation from a kernel-authenticated
+// broker. It is neither provider reachability nor a funding decision.
+func CredentialStatus(ctx context.Context) string {
+	path, uid := readinessEndpoint()
+	if path == "" {
+		return "broker-unreachable"
+	}
+	ctx, cancel := context.WithTimeout(ctx, brokerRevokeWindow)
+	defer cancel()
+	return credentialStatus(ctx, path, uid)
+}
+
+func readinessEndpoint() (string, uint32) {
+	return brokerEndpoint("readiness.sock")
+}
+
+func credentialStatus(ctx context.Context, path string, uid uint32) string {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://broker.invalid"+credentialStatusPath, nil)
+	if err != nil {
+		return "broker-unreachable"
+	}
+	resp, err := controlTransport(path, uid).RoundTrip(req)
+	if err != nil {
+		return "broker-unreachable"
+	}
+	defer resp.Body.Close()
+	switch {
+	case resp.StatusCode == http.StatusNoContent && resp.ContentLength == 0:
+		return "keychain-readable"
+	case resp.StatusCode == http.StatusServiceUnavailable && resp.ContentLength == 0:
+		return "keychain-unavailable"
+	case resp.StatusCode == http.StatusConflict && resp.ContentLength == 0,
+		resp.StatusCode == http.StatusTooManyRequests:
+		return "probe-busy"
+	default:
+		return "broker-unreachable"
+	}
+}
+
+func controlTransport(path string, expectedUID uint32) *http.Transport {
 	dialer := &net.Dialer{}
-	transport := &http.Transport{
+	return &http.Transport{
 		DisableKeepAlives:      true,
 		MaxResponseHeaderBytes: 4096,
 		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
@@ -126,13 +191,4 @@ func sendControlRequest(ctx context.Context, path string, expectedUID uint32, op
 			return conn, nil
 		},
 	}
-	resp, err := transport.RoundTrip(req)
-	if err != nil {
-		return brokerRevocationUnconfirmed
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusNoContent || resp.ContentLength != 0 {
-		return brokerRevocationUnconfirmed
-	}
-	return nil
 }

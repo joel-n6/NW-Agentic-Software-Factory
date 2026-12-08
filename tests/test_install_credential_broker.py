@@ -16,6 +16,7 @@ from textwrap import dedent
 REPO = Path(__file__).resolve().parents[1]
 INSTALL = runpy.run_path(str(REPO / "scripts/install-credential-broker.py"))
 AGENT = (REPO / "deploy/local" / INSTALL["AGENT"]).read_bytes()
+DAEMON = (REPO / "deploy/local" / (INSTALL["LABEL"] + ".system.plist")).read_bytes()
 
 
 def pin(data):
@@ -54,10 +55,36 @@ class BrokerInstallerInputs(unittest.TestCase):
         plist["EnvironmentVariables"] = {"EXTRA": "fixture"}
         with self.assertRaisesRegex(ValueError, "approved service definition"):
             INSTALL["check_launch_agent"](plistlib.dumps(plist))
-        with self.assertRaisesRegex(ValueError, "duplicate LaunchAgent property"):
+        with self.assertRaisesRegex(ValueError, "duplicate launch service property"):
             INSTALL["check_launch_agent"](AGENT.replace(b"<key>Label</key>", b"<key>Label</key><string>fixture</string><key>Label</key>"))
         with self.assertRaisesRegex(ValueError, "approved service definition"):
             INSTALL["check_launch_agent"](AGENT.replace(b"<true/>", b"<integer>1</integer>"))
+
+    def test_boot_service_requires_its_exact_unprivileged_account(self):
+        INSTALL["check_launch_agent"](DAEMON, system_keychain=True)
+        for service, system_keychain in ((AGENT, True), (DAEMON, False),
+                                         (DAEMON.replace(b"serve-system", b"serve"), True),
+                                         (DAEMON.replace(b"nwfactorybroker", b"root"), True)):
+            with self.subTest(system_keychain=system_keychain, service=service):
+                with self.assertRaisesRegex(ValueError, "approved service definition"):
+                    INSTALL["check_launch_agent"](service, system_keychain=system_keychain)
+
+    def test_boot_service_rejects_encodings_the_broker_cannot_parse(self):
+        utf16 = DAEMON.decode("utf-8").replace('encoding="UTF-8"', 'encoding="UTF-16"').encode("utf-16")
+        self.assertEqual(plistlib.loads(utf16, fmt=plistlib.FMT_XML)["ProgramArguments"][-1],
+                         "serve-system")
+        for service in (utf16, b"\xef\xbb\xbf" + DAEMON,
+                        DAEMON.replace(b'encoding="UTF-8"', b'encoding="ISO-8859-1"')):
+            with self.subTest(service=service[:64]):
+                with self.assertRaisesRegex(ValueError, "UTF-8 XML"):
+                    INSTALL["check_launch_agent"](service, system_keychain=True)
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS plutil is the installed parser")
+    def test_boot_service_rejects_plist_mac_os_cannot_parse(self):
+        spaced_integer = DAEMON.replace(b"<integer>30</integer>", b"<integer> 30 </integer>")
+        self.assertEqual(plistlib.loads(spaced_integer, fmt=plistlib.FMT_XML)["ThrottleInterval"], 30)
+        with self.assertRaisesRegex(ValueError, "macOS rejected"):
+            INSTALL["check_launch_agent"](spaced_integer, system_keychain=True)
 
     def test_missing_or_mismatched_digest_fails_before_artifact_use(self):
         with TemporaryDirectory() as temp:
@@ -110,6 +137,40 @@ class MacBrokerInstaller(unittest.TestCase):
                 stage.mkdir()
                 with self.assertRaises(error):
                     INSTALL["stage_inputs"](frame(binary, agent), stage, pin(binary), pin(agent))
+
+    def test_boot_service_uses_the_exact_reviewed_artifacts(self):
+        helper = self.root / "synthetic-helper"
+        helper.write_bytes(self.approved)
+        subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", "--options", "runtime", "--identifier",
+                        INSTALL["CONNECT_LABEL"], str(helper)], capture_output=True, check=True)
+        approved_helper = helper.read_bytes()
+        stage = self.root / "boot"
+        stage.mkdir()
+        result = INSTALL["stage_inputs"](frame(self.approved, DAEMON, approved_helper), stage,
+                                         pin(self.approved), pin(DAEMON), pin(approved_helper))
+        self.assertEqual(result, (stage / INSTALL["AGENT"]).read_bytes())
+        self.assertEqual((stage / INSTALL["CONNECT"]).read_bytes(), approved_helper)
+        mismatch = self.root / "wrong-helper"
+        mismatch.mkdir()
+        with self.assertRaisesRegex(ValueError, "identifier and hardened runtime"):
+            INSTALL["stage_inputs"](frame(self.approved, DAEMON, self.approved), mismatch,
+                                     pin(self.approved), pin(DAEMON), pin(self.approved))
+
+    def test_boot_service_publication_preserves_an_incumbent(self):
+        publish = INSTALL["publish_boot_service"]
+        directory = self.root / "LaunchDaemons"
+        directory.mkdir()
+        target = directory / INSTALL["AGENT"]
+        target.write_bytes(b"incumbent service")
+        with patch.dict(publish.__globals__, {"DAEMONS": directory}):
+            with self.assertRaisesRegex(ValueError, "exclusive installation publication failed"):
+                publish(DAEMON)
+            self.assertEqual(target.read_bytes(), b"incumbent service")
+            target.unlink()
+            publish(DAEMON)
+        self.assertEqual(target.read_bytes(), DAEMON)
+        self.assertEqual(target.stat().st_mode & 0o777, 0o644)
+        self.assertEqual(list(directory.iterdir()), [target])
 
     @unittest.skipUnless(platform.machine() == "arm64", "native broker build targets Apple Silicon")
     def test_build_requires_output_ancestry_protected_from_other_accounts(self):
