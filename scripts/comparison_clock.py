@@ -2,6 +2,7 @@
 
 import argparse
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -114,18 +115,62 @@ def record(study_dir, task, arm, commands, feedback):
         os.close(directory_fd)
 
 
+def freeze(study_dir, assignments):
+    """Retain the exact task manifests before either arm is assigned its log."""
+    manifests = {}
+    tasks = []
+    for task, base, source, first_arm in assignments:
+        manifest = REPORT["read_file"](Path(source), REPORT["MAX_RECORD_BYTES"])
+        pin = hashlib.sha256(manifest).hexdigest()
+        row = {"id": task, "base_revision": base, "manifest_sha256": pin, "first_arm": first_arm}
+        REPORT["validate_assignment"](row)
+        if task in manifests:
+            raise ValueError("Duplicate task assignment.")
+        if REPORT["decode"](manifest).get("base_revision") != base:
+            raise ValueError(f"Frozen manifest for {task} must name the assigned base revision.")
+        manifests[task] = manifest
+        tasks.append(row)
+    plan = json.dumps({"version": 2, "tasks": tasks}, indent=2).encode() + b"\n"
+    if not tasks or len(plan) > REPORT["MAX_RECORD_BYTES"]:
+        raise ValueError("The study needs a nonempty task list within the record limit.")
+    study_dir.mkdir(mode=0o700)
+    files = [(f"{task}.manifest.json", raw) for task, raw in manifests.items()]
+    # A failed freeze leaves no study declaration until its inputs are saved.
+    files.append(("study.json", plan))
+    for name, data in files:
+        fd = os.open(study_dir / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as output:
+            output.write(data)
+            output.flush()
+            os.fsync(output.fileno())
+    directory_fd = os.open(study_dir, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory_fd)
+    finally:
+        os.close(directory_fd)
+    return load_study(study_dir)[0]
+
+
 def main():
     parser = argparse.ArgumentParser(
         description=__doc__,
         epilog="Use begin and end only to attest actual human work. Finish with complete only if all "
                "human effort was recorded. Use unknown for synthetic runs or missing human intervals.",
     )
-    parser.add_argument("command", choices=("record",))
-    parser.add_argument("study_dir", type=Path)
-    parser.add_argument("task")
-    parser.add_argument("arm", choices=ARMS)
+    commands = parser.add_subparsers(dest="command", required=True)
+    record_parser = commands.add_parser("record", help="record one assigned trial arm")
+    record_parser.add_argument("study_dir", type=Path)
+    record_parser.add_argument("task")
+    record_parser.add_argument("arm", choices=ARMS)
+    freeze_parser = commands.add_parser("freeze", help="create a study and retain its exact task inputs")
+    freeze_parser.add_argument("study_dir", type=Path)
+    freeze_parser.add_argument("--task", action="append", nargs=4, required=True,
+                               metavar=("ID", "BASE", "MANIFEST", "FIRST_ARM"))
     args = parser.parse_args()
     try:
+        if args.command == "freeze":
+            print(freeze(args.study_dir, args.task))
+            return 0
         return record(args.study_dir, args.task, args.arm, sys.stdin.buffer, sys.stderr)
     except KeyboardInterrupt:
         print("Recording interrupted. Any saved events remain available.", file=sys.stderr)

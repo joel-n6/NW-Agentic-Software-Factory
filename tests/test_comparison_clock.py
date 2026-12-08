@@ -100,6 +100,37 @@ class ComparisonClockTest(unittest.TestCase):
         self.assertIsNone(factory["person_ns"])
         self.assertEqual(task["arms"]["manual"]["state"], "unstarted")
 
+    def test_freeze_binds_both_arms_to_the_retained_manifest_bytes(self):
+        manifest = self.study_dir / "inputs.json"
+        raw = json.dumps({"base_revision": TASK["base_revision"], "task": "synthetic"}).encode()
+        manifest.write_bytes(raw)
+        trial = self.study_dir / "fresh"
+        assignment = [("sample", TASK["base_revision"], str(manifest), "manual")]
+        digest = clock.freeze(trial, assignment)
+        frozen = trial / "sample.manifest.json"
+        self.assertEqual(frozen.read_bytes(), raw)
+        self.assertEqual(stat.S_IMODE(frozen.stat().st_mode), 0o600)
+        self.assertEqual(clock.load_study(trial)[0], digest)
+        report = clock.REPORT["build_report"](trial)
+        self.assertEqual(report["tasks"][0]["frozen_manifest"], "verified")
+        with self.assertRaises(FileExistsError):
+            clock.freeze(trial, assignment)
+        self.assertEqual(clock.record(trial, "sample", "manual", io.BytesIO(b"blocked\n"), self.feedback), 0)
+        manifest.write_bytes(b"edited source no longer used")
+        self.assertEqual(clock.load_study(trial)[0], digest)
+        frozen.write_bytes(raw + b"\n")
+        with self.assertRaisesRegex(ValueError, "frozen task manifest differs"):
+            clock.record(trial, "sample", "factory", io.BytesIO(b"start\n"), self.feedback)
+        self.assertFalse((trial / "sample.factory.jsonl").exists())
+
+    def test_freeze_rejects_a_manifest_from_another_base_before_writing(self):
+        manifest = self.study_dir / "wrong-base.json"
+        manifest.write_text(json.dumps({"base_revision": "different-base"}))
+        trial = self.study_dir / "fresh"
+        with self.assertRaisesRegex(ValueError, "assigned base revision"):
+            clock.freeze(trial, [("sample", TASK["base_revision"], str(manifest), "manual")])
+        self.assertFalse(trial.exists())
+
     def test_unknown_effort_preserves_open_interval(self):
         self.assertEqual(self.replay(b"start\nbegin actor review\nfinish abandoned unknown\n"), 0)
         _, _, begin, finish = self.events()

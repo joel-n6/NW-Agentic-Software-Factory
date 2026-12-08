@@ -85,30 +85,17 @@ both measured arms are available.
 
 Use the research scripts from a checkout of the factory. One directory holds the assignments, clock records, and evidence for both arms. Keep it outside the repositories being compared. Use the same directory when collecting each session so the report can show which assignments never started.
 
-Freeze the task, checks, comparison rules and planned arm order before revealing the task. For the first task, set `disposable_repo` to its pinned checkout and `frozen_manifest` to the file describing those frozen inputs. The example assigns one task to both arms.
+Freeze the task, checks, comparison rules and planned arm order before revealing the task. Give the reviewed manifest an exact `base_revision` for its pinned disposable checkout. Store the study outside those checkouts in a private persistent directory. The example assigns one task to both arms. Add another `--task` argument for each additional task.
 
 ```sh
 umask 077
-study=$(mktemp -d)
+study="$private_research_dir/f11-comparison"
 base=$(git -C "$disposable_repo" rev-parse --verify 'HEAD^{commit}')
-python3 - "$study" "$base" "$frozen_manifest" <<'PY'
-import hashlib
-import json
-from pathlib import Path
-import sys
-
-directory, base, manifest = sys.argv[1:]
-task = {
-    "id": "sample",
-    "base_revision": base,
-    "manifest_sha256": hashlib.sha256(Path(manifest).read_bytes()).hexdigest(),
-    "first_arm": "manual",
-}
-(Path(directory) / "study.json").write_text(json.dumps({"version": 1, "tasks": [task]}) + "\n")
-PY
+python3 -I scripts/comparison_clock.py freeze "$study" \
+  --task sample "$base" "$frozen_manifest" manual
 ```
 
-List every assigned task before opening the first clock. Each clock binds to the exact bytes of `study.json`. Run the clock on an awake host and use a separate terminal for the work itself. Run the recorder with the assigned task ID and arm.
+The command creates a new study directory, copies the reviewed manifest bytes and prints the SHA-256 of `study.json`. Keep that digest with the research record. Both the recorder and the report verify every retained manifest against the declared digest before proceeding. The report marks those task manifests as verified. Earlier study files remain readable and retain their original evidence scope. Keep evaluator-only materials separate from the inputs given to operators. Run the clock on an awake host and use a separate terminal for the work itself. Run the recorder with the assigned task ID and arm.
 
 ```sh
 python3 scripts/comparison_clock.py record "$study" sample manual

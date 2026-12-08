@@ -88,18 +88,30 @@ def load_study(directory):
     data = read_file(directory / "study.json", MAX_RECORD_BYTES)
     plan = decode(data)
     require(plan.keys() == {"version", "tasks"} and type(plan["version"]) is int
-            and plan["version"] == 1 and isinstance(plan["tasks"], list) and plan["tasks"],
-            "study must declare a nonempty version 1 task list")
+            and plan["version"] in (1, 2) and isinstance(plan["tasks"], list) and plan["tasks"],
+            "study must declare a nonempty supported task list")
     by_id = {}
     for task in plan["tasks"]:
-        require(isinstance(task, dict)
-                and task.keys() == {"id", "base_revision", "manifest_sha256", "first_arm"}
-                and matches(SLUG, task["id"]) and opaque_revision(task["base_revision"])
-                and matches(DIGEST, task["manifest_sha256"]) and task["first_arm"] in ARMS,
-                "invalid task assignment")
+        validate_assignment(task)
         require(task["id"] not in by_id, "duplicate task assignment")
-        by_id[task["id"]] = task
+        if plan["version"] == 2:
+            try:
+                raw = read_file(directory / (task["id"] + ".manifest.json"), MAX_RECORD_BYTES)
+            except (OSError, Invalid) as err:
+                raise Invalid(f"frozen task manifest unavailable for {task['id']}") from err
+            require(hashlib.sha256(raw).hexdigest() == task["manifest_sha256"] and
+                    decode(raw).get("base_revision") == task["base_revision"],
+                    f"frozen task manifest differs for {task['id']}")
+        by_id[task["id"]] = {**task, "frozen_manifest": "verified"} if plan["version"] == 2 else task
     return hashlib.sha256(data).hexdigest(), by_id
+
+
+def validate_assignment(task):
+    require(isinstance(task, dict)
+            and task.keys() == {"id", "base_revision", "manifest_sha256", "first_arm"}
+            and matches(SLUG, task["id"]) and opaque_revision(task["base_revision"])
+            and matches(DIGEST, task["manifest_sha256"]) and task["first_arm"] in ARMS,
+            "invalid task assignment")
 
 
 def timestamp(value):
