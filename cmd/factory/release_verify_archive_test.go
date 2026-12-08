@@ -79,3 +79,40 @@ func TestVerifiedArchiveReceiptPublicationChecksCancellation(t *testing.T) {
 		t.Fatalf("archive receipt was not published: %v", err)
 	}
 }
+
+type blockedReceiptWriter struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (w *blockedReceiptWriter) Write(p []byte) (int, error) {
+	close(w.entered)
+	<-w.release
+	return len(p), nil
+}
+
+func TestVerifiedArchiveReceiptPublicationStopsOnBlockedStdout(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	writer := &blockedReceiptWriter{entered: make(chan struct{}), release: make(chan struct{})}
+	result := make(chan error, 1)
+	go func() {
+		result <- writeVerifiedCandidateArchive(ctx, json.NewEncoder(writer), github.VerifiedCandidateArchive{SchemaVersion: contracts.Version})
+	}()
+	select {
+	case <-writer.entered:
+	case <-time.After(time.Second):
+		t.Fatal("receipt write never reached blocked stdout")
+	}
+	cancel()
+	select {
+	case err := <-result:
+		var typed *contracts.Error
+		if !errors.As(err, &typed) || typed.Code != contracts.CodeCanceled {
+			t.Fatalf("blocked stdout returned %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("blocked stdout prevented cancellation")
+	}
+	close(writer.release)
+}

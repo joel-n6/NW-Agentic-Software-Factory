@@ -93,9 +93,17 @@ func writeVerifiedCandidateArchive(ctx context.Context, encoder *json.Encoder, r
 	if err := ctx.Err(); err != nil {
 		return candidateReadbackInterrupted(err)
 	}
-	writeErr := encoder.Encode(receipt)
-	if err := ctx.Err(); err != nil {
-		return candidateReadbackInterrupted(err)
+	// A caller can pipe stdout to a reader that stops draining it. The CLI
+	// exits after run returns, so a blocked write must not hold cancellation.
+	writeDone := make(chan error, 1)
+	go func() { writeDone <- encoder.Encode(receipt) }()
+	select {
+	case writeErr := <-writeDone:
+		if err := ctx.Err(); err != nil {
+			return candidateReadbackInterrupted(err)
+		}
+		return writeErr
+	case <-ctx.Done():
+		return candidateReadbackInterrupted(ctx.Err())
 	}
-	return writeErr
 }

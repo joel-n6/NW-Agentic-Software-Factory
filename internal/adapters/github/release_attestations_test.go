@@ -280,10 +280,10 @@ func TestVerificationDeadlineReturnsWhileStagingIsBlocked(t *testing.T) {
 	select {
 	case err := <-result:
 		var typed *contracts.Error
-		if !errors.As(err, &typed) || typed.Code != contracts.CodeCanceled {
+		if !errors.As(err, &typed) || typed.Code != contracts.CodeUnknown {
 			t.Fatalf("blocked staging returned %v", err)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(4 * time.Second):
 		t.Fatal("blocked staging prevented cancellation")
 	}
 	close(release)
@@ -295,6 +295,7 @@ func TestVerificationCancellationWaitsForActiveChild(t *testing.T) {
 	started := make(chan *verificationProcessGate, 1)
 	release := make(chan struct{})
 	cleanup := make(chan struct{})
+	childStopped := make(chan struct{})
 	workerDone := make(chan struct{})
 	result := make(chan error, 1)
 	go func() {
@@ -305,6 +306,7 @@ func TestVerificationCancellationWaitsForActiveChild(t *testing.T) {
 			started <- gate
 			<-release
 			gate.end()
+			close(childStopped)
 			defer close(workerDone)
 			<-cleanup
 			return VerifiedCandidateArchive{}, nil
@@ -334,6 +336,13 @@ func TestVerificationCancellationWaitsForActiveChild(t *testing.T) {
 	default:
 	}
 	close(release)
+	<-childStopped
+	select {
+	case <-result:
+		t.Fatal("verification returned before private staging cleanup")
+	default:
+	}
+	close(cleanup)
 	select {
 	case err := <-result:
 		var typed *contracts.Error
@@ -343,8 +352,18 @@ func TestVerificationCancellationWaitsForActiveChild(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("verification did not finish after child exit")
 	}
-	close(cleanup)
 	<-workerDone
+}
+
+func TestMissingCandidateDownloadDirectoryIsUnknown(t *testing.T) {
+	build := ReleaseBuild{Repository: contracts.PublicGitHubRepository{Owner: "fixture", Name: "example", ID: 7},
+		State: "artifact_observed", Revision: headSHA, RunID: 99, Attempt: 3, ArtifactID: 71}
+	missing := filepath.Join(t.TempDir(), "removed")
+	_, err := verifyCandidateArchiveIn(t.Context(), build, missing, t.TempDir(), nil)
+	var typed *contracts.Error
+	if !errors.As(err, &typed) || typed.Code != contracts.CodeUnknown {
+		t.Fatalf("missing download directory returned %v, want unknown", err)
+	}
 }
 
 func TestUnconfirmedVerifierChildStopIsBounded(t *testing.T) {

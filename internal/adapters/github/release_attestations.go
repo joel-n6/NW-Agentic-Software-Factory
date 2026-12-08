@@ -163,6 +163,14 @@ func verifyCandidateWithDeadline(ctx context.Context, work func(context.Context,
 				return VerifiedCandidateArchive{}, err
 			}
 		}
+		// The worker owns both private staging directories. Wait for its
+		// deferred cleanup before the CLI exits, but do not hang on stalled
+		// filesystem I/O. An unconfirmed cleanup needs operator recovery.
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			return VerifiedCandidateArchive{}, contracts.WithCause(contracts.CodeUnknown, "verifier staging cleanup is unconfirmed; inspect private verification directories before retrying", ctx.Err())
+		}
 		return VerifiedCandidateArchive{}, interruptedCandidateVerification(ctx.Err())
 	case finished := <-done:
 		if err := ctx.Err(); err != nil {
@@ -261,7 +269,7 @@ func verifyCandidateArchiveIn(ctx context.Context, build ReleaseBuild, directory
 	}
 	source, err := os.OpenRoot(directory)
 	if err != nil {
-		return out, err
+		return out, unavailableCandidateInput("download directory", err)
 	}
 	defer source.Close()
 	snapshot := filepath.Join(private, candidateArchive)
