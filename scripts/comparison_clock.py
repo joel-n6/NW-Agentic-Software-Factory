@@ -304,12 +304,20 @@ def git_wait(process, command, deadline, check_interrupted):
 
 
 def git_failure(phase, status, diagnostic):
-    signatures = ((b"no space left", "scratch storage is full"),
-                  (b"disk quota", "scratch storage quota was reached"),
-                  (b"permission denied", "filesystem access was denied"),
-                  (b"early eof", "the input was incomplete"),
-                  (b"invalid pack", "Git rejected the bundle pack"))
-    note = next((description for pattern, description in signatures if pattern in diagnostic.lower()), "")
+    operating_system_errors = {
+        b"No space left on device": "scratch storage is full",
+        b"Disk quota exceeded": "scratch storage quota was reached",
+        b"Permission denied": "filesystem access was denied",
+    }
+    git_errors = {b"fatal: early EOF": "the input was incomplete",
+                  b"fatal: pack has bad object": "Git rejected the bundle pack"}
+    note = ""
+    for line in reversed(bytes(diagnostic).splitlines()):
+        note = git_errors.get(line, "")
+        if not note and line.startswith((b"fatal: ", b"error: ")):
+            note = operating_system_errors.get(line.rsplit(b": ", 1)[-1], "")
+        if note:
+            break
     suffix = f" ({note})" if note else ""
     return ValueError(f"Git {phase} exited with status {status} during comparison staging{suffix}.")
 
@@ -335,26 +343,31 @@ def run_stage_git(command, env, phase, check_interrupted, limit=None, message=No
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         raise subprocess.TimeoutExpired(command, GIT_TIMEOUT_SECONDS)
-                    for key, _ in selector.select(min(remaining, GIT_POLL_SECONDS)):
+                    code = process.poll()
+                    events = selector.select(0 if code else min(remaining, GIT_POLL_SECONDS))
+                    for key, _ in events:
                         stream = key.fileobj
                         chunk = os.read(stream.fileno(), 65536)
                         if not chunk:
                             selector.unregister(stream)
                         elif stream is process.stderr:
-                            diagnostic.extend(chunk[:8192 - len(diagnostic)])
+                            diagnostic.extend(chunk)
+                            del diagnostic[:-8192]
                         elif len(output) + len(chunk) > limit:
                             raise ValueError(message)
                         else:
                             output.extend(chunk)
+                    if code:
+                        raise git_failure(phase, code, diagnostic)
             code = git_wait(process, command, deadline, check_interrupted)
+            if code:
+                raise git_failure(phase, code, diagnostic)
         except subprocess.TimeoutExpired as err:
             terminate_git_group(process)
             raise ValueError(f"Git {phase} timed out during comparison staging.") from err
         except BaseException:
             terminate_git_group(process)
             raise
-    if code:
-        raise git_failure(phase, code, diagnostic)
     return output
 
 
@@ -389,7 +402,7 @@ def stage_checkout(study_dir, task, expected_study_sha256, bundle, staging_paren
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
                GIT_CONFIG_SYSTEM=os.devnull, GIT_ATTR_NOSYSTEM="1", GIT_NO_REPLACE_OBJECTS="1",
-               GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="file")
+               GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="file", LC_ALL="C")
     stage = Path(tempfile.mkdtemp(prefix="comparison-", dir=Path(staging_parent).resolve(strict=True)))
     snapshot = stage / "base.bundle"
     worktree = stage / "checkout"

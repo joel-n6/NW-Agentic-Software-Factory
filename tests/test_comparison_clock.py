@@ -396,9 +396,21 @@ class ComparisonClockTest(unittest.TestCase):
             clock.load_study(self.study_dir, hashlib.sha256(study).hexdigest())
 
     def test_git_failure_reports_only_a_known_diagnostic_category(self):
-        failure = clock.git_failure("clone", 128, b"fatal: no space left in /local/private/checkout")
+        failure = clock.git_failure("clone", 128, b"fatal: cannot write /local/private/checkout: No space left on device")
         self.assertIn("scratch storage is full", str(failure))
         self.assertNotIn("/local/private/checkout", str(failure))
+        ambiguous = clock.git_failure("checkout", 128, b"error: invalid pack.txt: File name too long")
+        self.assertNotIn("Git rejected the bundle pack", str(ambiguous))
+
+    def test_failed_git_phase_cleans_up_and_classifies_late_stderr(self):
+        script = ("import sys; sys.stderr.write('warning\\n' * 4000); "
+                  "sys.stderr.write('fatal: cannot write: No space left on device\\n'); "
+                  "sys.exit(1)")
+        with patch.object(clock, "terminate_git_group", wraps=clock.terminate_git_group) as cleanup:
+            with self.assertRaisesRegex(ValueError, "scratch storage is full"):
+                clock.run_stage_git([sys.executable, "-I", "-c", script], self.git_env,
+                                    "clone", lambda: None)
+        cleanup.assert_called_once()
 
     def test_freeze_rejects_changes_since_manifest_review(self):
         manifest = self.study_dir / "reviewed.json"
