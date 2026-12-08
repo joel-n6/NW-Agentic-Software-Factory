@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import selectors
 import shutil
 import stat
 import subprocess
@@ -26,6 +27,8 @@ load_study = REPORT["load_study"]
 MAX_COMMAND_BYTES = 256
 MAX_BUNDLE_BYTES = 64 * 1024 * 1024
 MAX_TREE_BYTES = 8 * 1024 * 1024
+MAX_CHECKOUT_BLOB_BYTES = 128 * 1024 * 1024
+GIT_TIMEOUT_SECONDS = 60
 TERMINAL = ("blocked", "finish")
 
 
@@ -201,16 +204,49 @@ def copy_pinned_bundle(source, snapshot, expected):
         raise ValueError("The base bundle differs from the reviewed manifest.")
 
 
+def bounded_git_output(command, env, limit, message):
+    deadline = time.monotonic() + GIT_TIMEOUT_SECONDS
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                          stdin=subprocess.DEVNULL, env=env) as process:
+        try:
+            with selectors.DefaultSelector() as selector:
+                selector.register(process.stdout, selectors.EVENT_READ)
+                output = bytearray()
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0 or not selector.select(remaining):
+                        raise subprocess.TimeoutExpired(command, GIT_TIMEOUT_SECONDS)
+                    chunk = os.read(process.stdout.fileno(), min(65536, limit + 1 - len(output)))
+                    if not chunk:
+                        break
+                    output.extend(chunk)
+                    if len(output) > limit:
+                        raise ValueError(message)
+            code = process.wait(timeout=max(0, deadline - time.monotonic()))
+            if code:
+                raise subprocess.CalledProcessError(code, command)
+            return output
+        except BaseException:
+            if process.poll() is None:
+                process.kill()
+            raise
+
+
 def check_stage_tree(raw):
     # Reject paths that could alias on the supported macOS volumes.
     names = set()
+    blob_bytes = 0
     if not raw.endswith(b"\0") and raw:
         raise ValueError("The pinned Git tree listing is incomplete.")
     for entry in raw.split(b"\0")[:-1]:
         metadata, path = entry.split(b"\t", 1)
-        mode, _, _ = metadata.split()
+        mode, _, _, size = metadata.split()
         if mode not in (b"040000", b"100644", b"100755"):
             raise ValueError("Comparison fixtures require regular files and directories.")
+        if mode != b"040000":
+            blob_bytes += int(size)
+            if blob_bytes > MAX_CHECKOUT_BLOB_BYTES:
+                raise ValueError("The pinned Git tree exceeds the checkout blob size limit.")
         name = unicodedata.normalize("NFD", path.decode("utf-8").casefold())
         if name in names:
             raise ValueError("The pinned Git tree contains colliding paths.")
@@ -229,32 +265,33 @@ def stage_checkout(study_dir, task, expected_study_sha256, bundle, staging_paren
     snapshot = stage / "base.bundle"
     worktree = stage / "checkout"
 
-    def git(directory, *args, stdout=subprocess.DEVNULL):
-        command = ["git", "-c", "core.hooksPath=" + os.devnull, "-c", "core.autocrlf=false",
-                   "-C", str(directory), *args]
-        subprocess.run(command, check=True, stdout=stdout, stderr=subprocess.DEVNULL,
-                       stdin=subprocess.DEVNULL, env=env, timeout=60)
+    def git_command(directory, *args):
+        return ["git", "-c", "core.hooksPath=" + os.devnull, "-c", "core.autocrlf=false",
+                "-C", str(directory), *args]
+
+    def git(directory, *args):
+        subprocess.run(git_command(directory, *args), check=True, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, env=env,
+                       timeout=GIT_TIMEOUT_SECONDS)
+
+    def git_output(directory, args, limit, message):
+        return bounded_git_output(git_command(directory, *args), env, limit, message)
 
     try:
         copy_pinned_bundle(bundle, snapshot, digest)
-        with tempfile.TemporaryFile(dir=stage) as output:
-            git(stage, "bundle", "list-heads", str(snapshot), stdout=output)
-            output.seek(0)
-            if output.read(512) != (base + " HEAD\n").encode("ascii"):
-                raise ValueError("The base bundle must advertise only the assigned commit as HEAD.")
+        heads = git_output(stage, ("bundle", "list-heads", str(snapshot)), 512,
+                           "The base bundle advertises too many refs.")
+        if heads != (base + " HEAD\n").encode("ascii"):
+            raise ValueError("The base bundle must advertise only the assigned commit as HEAD.")
         git(stage, "clone", "--no-checkout", "--template=", "--", str(snapshot), str(worktree))
-        with tempfile.TemporaryFile(dir=stage) as output:
-            git(worktree, "rev-parse", "--verify", "--end-of-options", base + "^{commit}", stdout=output)
-            output.seek(0)
-            if output.read(256).decode("ascii").strip() != base:
-                raise ValueError("The assigned base must be the full Git commit ID.")
-        with tempfile.TemporaryFile(dir=stage) as output:
-            git(worktree, "ls-tree", "-rtz", base, stdout=output)
-            output.seek(0)
-            raw = output.read(MAX_TREE_BYTES + 1)
-            if len(raw) > MAX_TREE_BYTES:
-                raise ValueError("The pinned Git tree listing exceeds 8 MiB.")
-            check_stage_tree(raw)
+        revision = git_output(worktree, ("rev-parse", "--verify", "--end-of-options",
+                                         base + "^{commit}"), 256,
+                              "The Git revision exceeds the output limit.")
+        if revision.decode("ascii").strip() != base:
+            raise ValueError("The assigned base must be the full Git commit ID.")
+        raw = git_output(worktree, ("ls-tree", "-lrtz", base), MAX_TREE_BYTES,
+                         "The pinned Git tree listing exceeds the output limit.")
+        check_stage_tree(raw)
         git(worktree, "checkout", "--detach", base)
         git(worktree, "remote", "remove", "origin")
         snapshot.unlink()

@@ -95,7 +95,7 @@ python3 -I scripts/comparison_clock.py freeze "$study" \
   --task sample "$base" "$frozen_manifest" "$reviewed_manifest_sha256" manual
 ```
 
-The command checks that the reviewed manifest names the assigned base and pins a bundle digest. Staging checks the bundle bytes and resolves the full Git commit. It then creates a new study directory, copies the reviewed manifest bytes and prints the SHA-256 of `study.json`. Save that digest outside the study directory at preregistration. Set `study_sha256` from this independent record when recording or reporting. Both commands require the original digest and verify every retained task manifest against it. Historical version 1 studies remain readable with their original evidence scope only when `--allow-unpinned-legacy` is explicitly selected; use the retained digest when one exists. The report uses `study_pin` to indicate whether it checked a preregistration digest. Keep evaluator-only materials separate from the inputs given to operators. Run the clock on an awake host and use a separate terminal for the work itself. Run the recorder with the assigned task ID and arm.
+The command checks that the reviewed manifest names the assigned base and pins a bundle digest. Freeze then creates a new study directory, copies the reviewed manifest bytes and prints the SHA-256 of `study.json`. Save that digest outside the study directory at preregistration. Set `study_sha256` from this independent record when recording or reporting. Both commands require the original digest and verify every retained task manifest against it. Historical version 1 studies remain readable with their original evidence scope only when `--allow-unpinned-legacy` is explicitly selected; use the retained digest when one exists. The report uses `study_pin` to indicate whether it checked a preregistration digest. Keep evaluator-only materials separate from the inputs given to operators. Run the clock on an awake host and use a separate terminal for the work itself. Run the recorder with the assigned task ID and arm.
 
 For each arm, use the same retained bundle and preregistration digest to
 create an independent checkout in an evaluator-controlled staging directory.
@@ -108,8 +108,11 @@ arm_repo=$(python3 -I scripts/comparison_clock.py stage "$study" sample \
 ```
 
 Staging verifies a private copy of the bundle before Git reads it, checks out
-the full assigned commit, and removes the source remote. The disposable fixture profile supports bundles up to 64 MiB and
-trees with regular files and directories. Use fixtures without symlinks,
+the full assigned commit, and removes the source remote. The disposable
+fixture profile accepts reviewed bundles up to 64 MiB, Git tree listings up
+to 8 MiB, and up to 128 MiB in tracked Git blob bytes. These limits cover
+the fixture inputs and listing, not Git's temporary storage or memory use
+while importing the reviewed bundle. Use fixtures without symlinks,
 submodules or paths that collide by case or Unicode normalization.
 Keep the two staging directories private until each arm starts.
 

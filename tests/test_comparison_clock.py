@@ -221,6 +221,18 @@ class ComparisonClockTest(unittest.TestCase):
             clock.stage_checkout(bad, "sample", digest, self.bundle, self.study_dir)
         self.assertEqual(list(self.study_dir.glob("comparison-*")), [])
 
+    def test_stage_rejects_large_tree_listing_and_expanded_blobs(self):
+        manifest = self.study_dir / "inputs.json"
+        self.reviewed_inputs(manifest)
+        trial = self.study_dir / "fresh"
+        digest = clock.freeze(trial, [self.assignment(manifest)])
+        for bound, reason in (("MAX_TREE_BYTES", "listing exceeds the output limit"),
+                              ("MAX_CHECKOUT_BLOB_BYTES", "checkout blob size limit")):
+            with self.subTest(bound=bound), patch.object(clock, bound, 5):
+                with self.assertRaisesRegex(ValueError, reason):
+                    clock.stage_checkout(trial, "sample", digest, self.bundle, self.study_dir)
+                self.assertEqual(list(self.study_dir.glob("comparison-*")), [])
+
     def test_stage_refuses_a_tracked_symlink(self):
         (self.checkout / "outside").symlink_to("../inputs.json")
         self.git("add", "outside")
