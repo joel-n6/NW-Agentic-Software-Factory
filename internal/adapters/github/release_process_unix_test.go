@@ -4,6 +4,7 @@ package github
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"os/exec"
@@ -56,4 +57,34 @@ func TestVerifierCancellationStopsCredentialHelper(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("credential helper remained live after verifier cancellation")
+}
+
+func TestVerifierLeaderExitStopsPipeHoldingHelper(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", `/bin/sleep 30 & printf '%s\n' "$!"`)
+	configureVerifierProcess(cmd)
+	cmd.WaitDelay = 100 * time.Millisecond
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+	if err := runVerifierCommand(cmd); err == nil {
+		t.Fatal("pipe-holding helper did not interrupt the verifier")
+	}
+	pid := strings.TrimSpace(stdout.String())
+	if _, err := strconv.Atoi(pid); err != nil {
+		t.Fatalf("invalid helper PID %q", pid)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		state, err := exec.Command("/bin/ps", "-o", "state=", "-p", pid).Output()
+		var gone *exec.ExitError
+		if (errors.As(err, &gone) && gone.ExitCode() == 1) || strings.HasPrefix(strings.TrimSpace(string(state)), "Z") {
+			return
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("pipe-holding helper remained live after verifier leader exited")
 }

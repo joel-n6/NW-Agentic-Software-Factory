@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -54,5 +56,26 @@ func TestCandidateObservationPreservesCancellation(t *testing.T) {
 		if !errors.As(err, &typed) || typed.Code != tc.code || !errors.Is(err, tc.cause) {
 			t.Fatalf("observation returned %v, want %s", err, tc.code)
 		}
+	}
+}
+
+func TestVerifiedArchiveReceiptPublicationChecksCancellation(t *testing.T) {
+	for _, interruptedBeforeWrite := range []bool{true, false} {
+		ctx, cancel := context.WithCancel(t.Context())
+		writer := &cancelOnReceiptWrite{cancel: cancel}
+		if interruptedBeforeWrite {
+			cancel()
+		}
+		encoder := json.NewEncoder(writer)
+		err := writeVerifiedCandidateArchive(ctx, encoder, github.VerifiedCandidateArchive{SchemaVersion: contracts.Version})
+		var typed *contracts.Error
+		if !errors.As(err, &typed) || typed.Code != contracts.CodeCanceled || writer.wrote == interruptedBeforeWrite {
+			t.Fatalf("archive receipt publication ignored cancellation: %v", err)
+		}
+		cancel()
+	}
+	var output bytes.Buffer
+	if err := writeVerifiedCandidateArchive(t.Context(), json.NewEncoder(&output), github.VerifiedCandidateArchive{SchemaVersion: contracts.Version}); err != nil || output.Len() == 0 {
+		t.Fatalf("archive receipt was not published: %v", err)
 	}
 }

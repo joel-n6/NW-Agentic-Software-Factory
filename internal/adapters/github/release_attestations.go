@@ -49,17 +49,17 @@ type VerifiedCandidateArchive struct {
 // The GitHub CLI verifies the signatures; Factory binds them to numeric repo,
 // source, workflow attempt and the exact local archive and SPDX bytes.
 func VerifyCandidateArchive(ctx context.Context, build ReleaseBuild, directory, ghBinary, ghSHA256 string) (VerifiedCandidateArchive, error) {
-	cliStage, err := privateVerificationDir("factory-gh-verify-")
-	if err != nil {
-		return VerifiedCandidateArchive{}, err
-	}
-	defer os.RemoveAll(cliStage)
-	archiveStage, err := privateVerificationDir("factory-candidate-verify-")
-	if err != nil {
-		return VerifiedCandidateArchive{}, err
-	}
-	defer os.RemoveAll(archiveStage)
 	return verifyCandidateWithDeadline(ctx, func(ctx context.Context, gate *verificationProcessGate) (VerifiedCandidateArchive, error) {
+		cliStage, err := privateVerificationDir("factory-gh-verify-")
+		if err != nil {
+			return VerifiedCandidateArchive{}, err
+		}
+		defer os.RemoveAll(cliStage)
+		archiveStage, err := privateVerificationDir("factory-candidate-verify-")
+		if err != nil {
+			return VerifiedCandidateArchive{}, err
+		}
+		defer os.RemoveAll(archiveStage)
 		gh, err := snapshotGitHubCLIIn(cliStage, ghBinary, ghSHA256)
 		if err != nil {
 			return VerifiedCandidateArchive{}, err
@@ -79,10 +79,7 @@ func VerifyCandidateArchive(ctx context.Context, build ReleaseBuild, directory, 
 			configureVerifierProcess(cmd)
 			output := &boundedAttestationOutput{}
 			cmd.Stdout = output
-			if err := cmd.Run(); err != nil {
-				if ctx.Err() != nil && cmd.Process != nil {
-					_ = cmd.Cancel() // Kill a credential helper that survived its leader.
-				}
+			if err := runVerifierCommand(cmd); err != nil {
 				message := "GitHub CLI attestation verification was unavailable"
 				if errors.Is(err, syscall.EACCES) {
 					message = "verified GitHub CLI could not execute from trusted staging; check for a noexec mount"
@@ -96,6 +93,15 @@ func VerifyCandidateArchive(ctx context.Context, build ReleaseBuild, directory, 
 		}
 		return verified, err
 	})
+}
+
+func runVerifierCommand(cmd *exec.Cmd) error {
+	err := cmd.Run()
+	if err != nil && cmd.Process != nil {
+		// WaitDelay can close a pipe while a helper survives its leader.
+		_ = cmd.Cancel()
+	}
+	return err
 }
 
 // File I/O on a stalled filesystem may block inside the kernel. The public
@@ -212,8 +218,14 @@ func snapshotGitHubCLIIn(private, path, expectedSHA256 string) (string, error) {
 	defer root.Close()
 	snapshot := filepath.Join(private, "gh")
 	digest, _, err := snapshotCandidateFile(root, filepath.Base(path), snapshot, maxGitHubCLI)
-	if err != nil || digest != expectedSHA256 || os.Chmod(snapshot, 0500) != nil {
+	if err != nil {
+		return "", unavailableCandidateInput("GitHub CLI staging", err)
+	}
+	if digest != expectedSHA256 {
 		return "", contracts.Reject(contracts.CodeConflict, "GitHub CLI differs from the reviewed executable")
+	}
+	if err := os.Chmod(snapshot, 0500); err != nil {
+		return "", contracts.WithCause(contracts.CodeUnknown, "GitHub CLI staging permissions could not be set", err)
 	}
 	return snapshot, nil
 }
@@ -255,18 +267,18 @@ func verifyCandidateArchiveIn(ctx context.Context, build ReleaseBuild, directory
 	snapshot := filepath.Join(private, candidateArchive)
 	digest, _, err := snapshotCandidateFile(source, candidateArchive, snapshot, maxCandidateArchive)
 	if err != nil {
-		return out, unavailableCandidateInput("archive", err)
+		return out, unavailableCandidateInput("downloaded archive", err)
 	}
 	checksum, err := readCandidateFile(source, candidateArchive+".sha256", 512)
 	if err != nil {
-		return out, unavailableCandidateInput("checksum", err)
+		return out, unavailableCandidateInput("downloaded checksum", err)
 	}
 	if string(checksum) != candidateChecksum(digest) {
 		return out, contracts.Reject(contracts.CodeConflict, "downloaded checksum does not match the candidate archive")
 	}
 	sbom, err := readCandidateFile(source, candidateArchive+".spdx.json", maxCandidateSPDX)
 	if err != nil {
-		return out, unavailableCandidateInput("inventory", err)
+		return out, unavailableCandidateInput("downloaded inventory", err)
 	}
 	inventory, err := preciseJSON(sbom)
 	document, ok := inventory.(map[string]any)
@@ -309,7 +321,7 @@ func unavailableCandidateInput(name string, err error) error {
 	if errors.As(err, &typed) {
 		return err
 	}
-	return contracts.WithCause(contracts.CodeUnknown, "downloaded "+name+" is unavailable", err)
+	return contracts.WithCause(contracts.CodeUnknown, name+" is unavailable", err)
 }
 
 func candidateChecksum(digest string) string {

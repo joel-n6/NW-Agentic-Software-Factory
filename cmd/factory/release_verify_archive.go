@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"io"
 	"path/filepath"
@@ -86,4 +87,15 @@ func confirmCandidateBuildReadback(build, current github.ReleaseBuild) error {
 
 func unconfirmedCandidateBuild(build github.ReleaseBuild, message string) error {
 	return contracts.Reject(contracts.CodeUnknown, message+build.Reason)
+}
+
+func writeVerifiedCandidateArchive(ctx context.Context, encoder *json.Encoder, receipt github.VerifiedCandidateArchive) error {
+	if err := ctx.Err(); err != nil {
+		return candidateReadbackInterrupted(err)
+	}
+	writeErr := encoder.Encode(receipt)
+	if err := ctx.Err(); err != nil {
+		return candidateReadbackInterrupted(err)
+	}
+	return writeErr
 }
