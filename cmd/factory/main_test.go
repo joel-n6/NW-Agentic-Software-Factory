@@ -68,6 +68,22 @@ func TestFailedBranchCreationReportsUnconfirmedRevocationWithoutRetry(t *testing
 	}
 }
 
+func TestRateLimitedBranchRecheckEmitsReceiptWithoutRetryTime(t *testing.T) {
+	receipt := github.BranchCreation{SchemaVersion: contracts.Version, State: "blocked",
+		Reason: "public_recheck_rate_limited", DispatchStatus: "not_attempted",
+		AppScope: &github.AppScopeObservation{RevocationStatus: "revoked"}}
+	var stdout, stderr bytes.Buffer
+	if code := reportCommandFailure("branch-create", receipt,
+		contracts.Reject(contracts.CodeUnknown, "GitHub limited the public recheck"),
+		&stdout, &stderr); code != 1 {
+		t.Fatal("rate-limited recheck returned success")
+	}
+	var got github.BranchCreation
+	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil || got.Reason != receipt.Reason {
+		t.Fatalf("headerless rate limit lost its structured receipt: %+v, %v", got, err)
+	}
+}
+
 func TestBranchFailureSurvivesClosedStdoutPipe(t *testing.T) {
 	if os.Getenv("NWA_TEST_CLOSED_BRANCH_STDOUT") == "1" {
 		_, _ = io.Copy(io.Discard, os.Stdin)

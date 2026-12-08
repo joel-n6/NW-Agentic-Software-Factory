@@ -75,7 +75,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			err = writeReviewedMergeProof(ctx, encoder, proof)
 		} else if receipt, ok := result.(github.BranchCreation); ok {
 			if writeErr := writeBranchReceipt(stdout, receipt); writeErr != nil {
-				return writeCommandFailure(writeErr, receipt, true, stderr)
+				return writeBranchCommandFailure(writeErr, receipt, true, stderr)
 			}
 		} else {
 			err = encoder.Encode(result)
@@ -90,10 +90,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 func reportCommandFailure(command string, result any, failure error, stdout, stderr io.Writer) int {
 	if command == "branch-create" {
 		if receipt, ok := result.(github.BranchCreation); ok &&
-			(!receipt.RetryAt.IsZero() || (receipt.AppScope != nil && receipt.AppScope.RevocationStatus == "unconfirmed")) {
+			(receipt.Reason == "public_recheck_rate_limited" || !receipt.RetryAt.IsZero() ||
+				(receipt.AppScope != nil && receipt.AppScope.RevocationStatus == "unconfirmed")) {
 			if err := writeBranchReceipt(stdout, receipt); err != nil {
-				return writeCommandFailure(failure, receipt, true, stderr)
+				return writeBranchCommandFailure(failure, receipt, true, stderr)
 			}
+			return writeBranchCommandFailure(failure, receipt, false, stderr)
 		}
 	}
 	return writeCommandFailure(failure, result, false, stderr)
@@ -145,6 +147,14 @@ func writeBoundedOutput(output io.Writer, data []byte) error {
 }
 
 func writeCommandFailure(failure error, result any, receiptWriteFailed bool, stderr io.Writer) int {
+	return writeCommandFailureWithBound(failure, result, receiptWriteFailed, false, stderr)
+}
+
+func writeBranchCommandFailure(failure error, result any, receiptWriteFailed bool, stderr io.Writer) int {
+	return writeCommandFailureWithBound(failure, result, receiptWriteFailed, true, stderr)
+}
+
+func writeCommandFailureWithBound(failure error, result any, receiptWriteFailed, bound bool, stderr io.Writer) int {
 	var coded *contracts.Error
 	if !errors.As(failure, &coded) {
 		coded = &contracts.Error{Code: "error", Message: failure.Error()}
@@ -165,7 +175,12 @@ func writeCommandFailure(failure error, result any, receiptWriteFailed bool, std
 		Message string `json:"message"`
 	}{coded.Code, message})
 	if encodeErr == nil {
-		_ = writeBoundedOutput(stderr, append(encoded, '\n'))
+		encoded = append(encoded, '\n')
+		if bound {
+			_ = writeBoundedOutput(stderr, encoded)
+		} else {
+			_, _ = stderr.Write(encoded)
+		}
 	}
 	return 1
 }
