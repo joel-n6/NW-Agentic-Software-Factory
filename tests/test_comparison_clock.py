@@ -153,6 +153,14 @@ class ComparisonClockTest(unittest.TestCase):
             clock.freeze(trial, [("sample", TASK["base_revision"], str(manifest), "manual")])
         self.assertFalse(trial.exists())
 
+    def test_freeze_rejects_a_manifest_with_a_different_arm_order(self):
+        manifest = self.study_dir / "wrong-order.json"
+        manifest.write_text(json.dumps({"base_revision": TASK["base_revision"], "planned_first_arm": "factory"}))
+        trial = self.study_dir / "fresh"
+        with self.assertRaisesRegex(ValueError, "assigned first arm"):
+            clock.freeze(trial, [("sample", TASK["base_revision"], str(manifest), "manual")])
+        self.assertFalse(trial.exists())
+
     def test_unknown_effort_preserves_open_interval(self):
         self.assertEqual(self.replay(b"start\nbegin actor review\nfinish abandoned unknown\n"), 0)
         _, _, begin, finish = self.events()

@@ -126,8 +126,11 @@ def freeze(study_dir, assignments):
         REPORT["validate_assignment"](row)
         if task in manifests:
             raise ValueError("Duplicate task assignment.")
-        if REPORT["decode"](manifest).get("base_revision") != base:
+        declared = REPORT["decode"](manifest)
+        if declared.get("base_revision") != base:
             raise ValueError(f"Frozen manifest for {task} must name the assigned base revision.")
+        if "planned_first_arm" in declared and declared["planned_first_arm"] != first_arm:
+            raise ValueError(f"Frozen manifest for {task} must name the assigned first arm.")
         manifests[task] = manifest
         tasks.append(row)
     plan = json.dumps({"version": 2, "tasks": tasks}, indent=2).encode() + b"\n"
