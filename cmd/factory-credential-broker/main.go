@@ -2,10 +2,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -134,7 +136,7 @@ func run(ctx context.Context, args []string) error {
 		return err
 	}
 	if err := requireSystemModeForBootService(
-		"/Library/LaunchDaemons/"+launchAgentName, systemKeychain); err != nil {
+		filepath.Join(base, launchAgentName), systemKeychain); err != nil {
 		return err
 	}
 	if args[0] == "serve-system" && (len(args) != 1 || !systemKeychain) {
@@ -203,16 +205,44 @@ func run(ctx context.Context, args []string) error {
 	}
 }
 
-func requireSystemModeForBootService(servicePath string, system bool) error {
-	if system {
-		return nil
+func requireSystemModeForBootService(manifestPath string, system bool) error {
+	invalid := errors.New("installed broker service and protected Keychain vault mode differ")
+	file, err := os.Open(manifestPath)
+	if err != nil {
+		return invalid
 	}
-	_, err := os.Lstat(servicePath)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, 4097))
+	if err != nil || len(data) > 4096 {
+		return invalid
 	}
-	if err != nil || !system {
-		return errors.New("System boot service requires its protected Keychain vault marker")
+	decoder := xml.NewDecoder(bytes.NewReader(data))
+	mode := ""
+	for {
+		token, err := decoder.Token()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return invalid
+		}
+		start, ok := token.(xml.StartElement)
+		if !ok || start.Name.Local != "string" {
+			continue
+		}
+		var value string
+		if err := decoder.DecodeElement(&value, &start); err != nil {
+			return invalid
+		}
+		if value == "serve" || value == "serve-system" {
+			if mode != "" {
+				return invalid
+			}
+			mode = value
+		}
+	}
+	if mode == "" || (mode == "serve-system") != system {
+		return invalid
 	}
 	return nil
 }
