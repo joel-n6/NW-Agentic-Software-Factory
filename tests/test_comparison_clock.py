@@ -204,6 +204,40 @@ class ComparisonClockTest(unittest.TestCase):
         self.assertEqual(subprocess.check_output(["git", "-C", second, "remote"]), b"")
         self.assertFalse((second.parent / "base.bundle").exists())
 
+    def test_stage_ignores_host_attributes_and_keeps_tracked_attributes(self):
+        (self.checkout / "tracked.txt").write_bytes(b"tracked\n")
+        (self.checkout / ".gitattributes").write_text("tracked.txt text eol=crlf\n")
+        self.git("add", "tracked.txt", ".gitattributes")
+        self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                 "-c", "core.hooksPath=" + os.devnull, "commit", "-qm", "attributes")
+        self.base = self.git("rev-parse", "HEAD").decode().strip()
+        manifest = self.study_dir / "inputs.json"
+        self.reviewed_inputs(manifest)
+        trial = self.study_dir / "fresh"
+        digest = clock.freeze(trial, [self.assignment(manifest)])
+        xdg = self.study_dir / "xdg"
+        (xdg / "git").mkdir(parents=True)
+        (xdg / "git" / "attributes").write_text("*.py text eol=crlf\n")
+        with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(xdg)}):
+            arm = clock.stage_checkout(trial, "sample", digest, self.bundle, self.study_dir)
+        self.assertEqual((arm / "sample.py").read_bytes(), b"value = 1\n")
+        self.assertEqual((arm / "tracked.txt").read_bytes(), b"tracked\r\n")
+
+    def test_imported_frozen_study_requires_bundle_pin_before_recording(self):
+        manifest = self.study_dir / "sample.manifest.json"
+        manifest.write_text(json.dumps({"base_revision": self.base}))
+        task = {"id": "sample", "base_revision": self.base, "first_arm": "factory",
+                "manifest_sha256": hashlib.sha256(manifest.read_bytes()).hexdigest()}
+        plan = json.dumps({"version": 2, "tasks": [task]}).encode()
+        (self.study_dir / "study.json").write_bytes(plan)
+        pin = hashlib.sha256(plan).hexdigest()
+        with self.assertRaisesRegex(ValueError, "must pin base_bundle_sha256"):
+            clock.record(self.study_dir, "sample", "factory", io.BytesIO(b"start\n"),
+                         self.feedback, pin)
+        self.assertFalse(self.path.exists())
+        with self.assertRaisesRegex(ValueError, "must pin base_bundle_sha256"):
+            clock.REPORT["build_report"](self.study_dir, pin)
+
     def test_stage_refuses_changed_bundle_or_wrong_base_and_removes_partial_stage(self):
         manifest = self.study_dir / "inputs.json"
         self.reviewed_inputs(manifest)

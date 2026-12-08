@@ -152,7 +152,6 @@ def freeze(study_dir, assignments):
     for row, source in zip(tasks, sources):
         manifest = REPORT["read_file"](Path(source), REPORT["MAX_RECORD_BYTES"])
         REPORT["validate_manifest_assignment"](row, manifest)
-        bundle_pin(manifest)
         manifests[row["id"]] = manifest
     plan = json.dumps({"version": 2, "tasks": tasks}, indent=2).encode() + b"\n"
     parent_fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -177,14 +176,6 @@ def freeze(study_dir, assignments):
     finally:
         os.close(parent_fd)
     return load_study(study_dir, hashlib.sha256(plan).hexdigest())[0]
-
-
-def bundle_pin(manifest):
-    data = REPORT["decode"](manifest)
-    digest = data.get("base_bundle_sha256")
-    if not REPORT["matches"](REPORT["DIGEST"], digest):
-        raise ValueError("The reviewed manifest must pin base_bundle_sha256.")
-    return data["base_revision"], digest
 
 
 def copy_pinned_bundle(source, snapshot, expected):
@@ -256,10 +247,11 @@ def check_stage_tree(raw):
 def stage_checkout(study_dir, task, expected_study_sha256, bundle, staging_parent):
     """Create a private checkout from the base bundle named by the reviewed manifest."""
     manifest = verified_manifest(study_dir, task, expected_study_sha256)
-    base, digest = bundle_pin(manifest)
+    inputs = REPORT["decode"](manifest)
+    base, digest = inputs["base_revision"], inputs["base_bundle_sha256"]
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
-               GIT_CONFIG_SYSTEM=os.devnull, GIT_NO_REPLACE_OBJECTS="1",
+               GIT_CONFIG_SYSTEM=os.devnull, GIT_ATTR_NOSYSTEM="1", GIT_NO_REPLACE_OBJECTS="1",
                GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="file")
     stage = Path(tempfile.mkdtemp(prefix="comparison-", dir=Path(staging_parent).resolve(strict=True)))
     snapshot = stage / "base.bundle"
@@ -267,6 +259,7 @@ def stage_checkout(study_dir, task, expected_study_sha256, bundle, staging_paren
 
     def git_command(directory, *args):
         return ["git", "-c", "core.hooksPath=" + os.devnull, "-c", "core.autocrlf=false",
+                "-c", "core.attributesFile=" + os.devnull,
                 "-C", str(directory), *args]
 
     def git(directory, *args):

@@ -126,6 +126,8 @@ def validate_manifest_assignment(task, raw):
             f"Frozen manifest for {task['id']} must name the assigned base revision.")
     require("planned_first_arm" not in manifest or manifest["planned_first_arm"] == task["first_arm"],
             f"Frozen manifest for {task['id']} must name the assigned first arm.")
+    require(matches(DIGEST, manifest.get("base_bundle_sha256")),
+            f"Frozen manifest for {task['id']} must pin base_bundle_sha256.")
 
 
 def timestamp(value):
