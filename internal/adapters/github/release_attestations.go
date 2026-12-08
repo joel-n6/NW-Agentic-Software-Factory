@@ -45,6 +45,8 @@ type VerifiedCandidateArchive struct {
 	GitHubCLISHA256 string                           `json:"github_cli_sha256,omitempty"`
 }
 
+var errVerificationCleanup = errors.New("verifier staging cleanup failed")
+
 // VerifyCandidateArchive verifies a private snapshot of the downloaded files.
 // The GitHub CLI verifies the signatures; Factory binds them to numeric repo,
 // source, workflow attempt and the exact local archive and SPDX bytes.
@@ -98,7 +100,7 @@ func VerifyCandidateArchive(ctx context.Context, build ReleaseBuild, directory, 
 func reportVerificationCleanup(path string, verified *VerifiedCandidateArchive, resultErr *error) {
 	if err := os.RemoveAll(path); err != nil {
 		*verified = VerifiedCandidateArchive{}
-		*resultErr = contracts.WithCause(contracts.CodeUnknown, "verifier staging cleanup failed; inspect private verification directories before retrying", errors.Join(*resultErr, err))
+		*resultErr = contracts.WithCause(contracts.CodeUnknown, "verifier staging cleanup failed; inspect private verification directories before retrying", errors.Join(errVerificationCleanup, *resultErr, err))
 	}
 }
 
@@ -174,13 +176,19 @@ func verifyCandidateWithDeadline(ctx context.Context, work func(context.Context,
 		// deferred cleanup before the CLI exits, but do not hang on stalled
 		// filesystem I/O. An unconfirmed cleanup needs operator recovery.
 		select {
-		case <-done:
+		case finished := <-done:
+			if errors.Is(finished.err, errVerificationCleanup) {
+				return VerifiedCandidateArchive{}, finished.err
+			}
 		case <-time.After(3 * time.Second):
 			return VerifiedCandidateArchive{}, contracts.WithCause(contracts.CodeUnknown, "verifier staging cleanup is unconfirmed; inspect private verification directories before retrying", ctx.Err())
 		}
 		return VerifiedCandidateArchive{}, interruptedCandidateVerification(ctx.Err())
 	case finished := <-done:
 		if err := ctx.Err(); err != nil {
+			if errors.Is(finished.err, errVerificationCleanup) {
+				return VerifiedCandidateArchive{}, finished.err
+			}
 			return VerifiedCandidateArchive{}, interruptedCandidateVerification(err)
 		}
 		return finished.verified, finished.err

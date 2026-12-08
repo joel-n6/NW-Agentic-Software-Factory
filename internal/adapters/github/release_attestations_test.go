@@ -380,6 +380,36 @@ func TestFailedVerificationCleanupDiscardsReceipt(t *testing.T) {
 	}
 }
 
+func TestCanceledVerificationPreservesCleanupFailure(t *testing.T) {
+	parent := filepath.Join(t.TempDir(), "ordinary-file")
+	if err := os.WriteFile(parent, []byte("synthetic"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	entered := make(chan struct{})
+	result := make(chan error, 1)
+	go func() {
+		_, err := verifyCandidateWithDeadline(ctx, func(ctx context.Context, _ *verificationProcessGate) (verified VerifiedCandidateArchive, verifyErr error) {
+			close(entered)
+			<-ctx.Done()
+			reportVerificationCleanup(filepath.Join(parent, "child"), &verified, &verifyErr)
+			return verified, verifyErr
+		})
+		result <- err
+	}()
+	<-entered
+	cancel()
+	select {
+	case err := <-result:
+		var typed *contracts.Error
+		if !errors.As(err, &typed) || typed.Code != contracts.CodeUnknown || !errors.Is(err, errVerificationCleanup) {
+			t.Fatalf("canceled verification lost cleanup failure: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("canceled verification did not return")
+	}
+}
+
 type failedCandidateReader struct{ cause error }
 
 func (r failedCandidateReader) Read([]byte) (int, error) { return 0, r.cause }

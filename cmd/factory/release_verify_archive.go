@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"flag"
@@ -16,7 +17,8 @@ import (
 func releaseVerifyArchive(ctx context.Context, args []string, help io.Writer) (github.VerifiedCandidateArchive, error) {
 	var empty github.VerifiedCandidateArchive
 	flags := flag.NewFlagSet("release verify-archive", flag.ContinueOnError)
-	flags.SetOutput(help)
+	var flagOutput bytes.Buffer
+	flags.SetOutput(&flagOutput)
 	name := flags.String("repo", "", "Public GitHub repository in owner/name form")
 	repositoryID := flags.Uint64("repo-id", 0, "Independently reviewed numeric repository ID")
 	revision := flags.String("source-revision", "", "Independently reviewed protected main commit")
@@ -27,6 +29,11 @@ func releaseVerifyArchive(ctx context.Context, args []string, help io.Writer) (g
 	ghBinary := flags.String("gh-binary", "", "Independently reviewed absolute path to the GitHub CLI executable")
 	ghSHA256 := flags.String("gh-sha256", "", "Independently reviewed SHA-256 of the GitHub CLI executable")
 	if err := flags.Parse(args); err != nil {
+		if flagOutput.Len() != 0 {
+			if writeErr := writeBytesWithContext(ctx, help, flagOutput.Bytes()); writeErr != nil {
+				return empty, candidateReadbackInterrupted(writeErr)
+			}
+		}
 		return empty, err
 	}
 	owner, repository, _ := strings.Cut(*name, "/")
@@ -111,6 +118,26 @@ func encodeWithContext(ctx context.Context, encoder *json.Encoder, value any) er
 	select {
 	case writeErr := <-writeDone:
 		return writeErr
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func writeBytesWithContext(ctx context.Context, writer io.Writer, value []byte) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	done := make(chan error, 1)
+	go func() {
+		n, err := writer.Write(value)
+		if err == nil && n != len(value) {
+			err = io.ErrShortWrite
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		return err
 	case <-ctx.Done():
 		return ctx.Err()
 	}

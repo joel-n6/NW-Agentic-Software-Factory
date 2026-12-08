@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -83,10 +84,11 @@ func TestVerifiedArchiveReceiptPublicationChecksCancellation(t *testing.T) {
 type blockedReceiptWriter struct {
 	entered chan struct{}
 	release chan struct{}
+	once    sync.Once
 }
 
 func (w *blockedReceiptWriter) Write(p []byte) (int, error) {
-	close(w.entered)
+	w.once.Do(func() { close(w.entered) })
 	<-w.release
 	return len(p), nil
 }
@@ -134,8 +136,40 @@ func TestVerifyArchiveRunStopsOnBlockedCombinedOutput(t *testing.T) {
 		if code != 1 {
 			t.Fatalf("canceled command exited with %d", code)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(2 * time.Second):
 		t.Fatal("blocked combined output prevented cancellation")
 	}
 	close(combined.release)
+}
+
+func TestVerifyArchiveInvalidFlagsRespectBlockedHelpOutput(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	combined := &blockedReceiptWriter{entered: make(chan struct{}), release: make(chan struct{})}
+	result := make(chan int, 1)
+	go func() { result <- run(ctx, []string{"release", "verify-archive", "--bad-flag"}, combined, combined) }()
+	select {
+	case <-combined.entered:
+	case <-time.After(time.Second):
+		t.Fatal("flag diagnostic did not reach blocked output")
+	}
+	cancel()
+	select {
+	case code := <-result:
+		if code != 1 {
+			t.Fatalf("canceled command exited with %d", code)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("blocked flag diagnostic prevented cancellation")
+	}
+	close(combined.release)
+}
+
+func TestVerifyArchiveReportsErrorAfterCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	var diagnostic bytes.Buffer
+	if code := run(ctx, []string{"release", "verify-archive"}, &bytes.Buffer{}, &diagnostic); code != 1 || !bytes.Contains(diagnostic.Bytes(), []byte(`"code":"invalid"`)) {
+		t.Fatalf("canceled command lost diagnostic: code=%d, output=%s", code, diagnostic.String())
+	}
 }

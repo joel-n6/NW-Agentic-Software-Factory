@@ -88,8 +88,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}{coded.Code, coded.Message}
 		encoder := json.NewEncoder(stderr)
 		if verifyArchive {
-			// A stalled combined stdout/stderr pipe must not block cancellation.
-			_ = encodeWithContext(ctx, encoder, diagnostic)
+			// Give the outcome a short write window even after cancellation.
+			// A stalled combined pipe cannot hold process shutdown indefinitely.
+			diagnosticCtx, stopDiagnostic := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+			_ = encodeWithContext(diagnosticCtx, encoder, diagnostic)
+			stopDiagnostic()
 		} else {
 			_ = encoder.Encode(diagnostic)
 		}
