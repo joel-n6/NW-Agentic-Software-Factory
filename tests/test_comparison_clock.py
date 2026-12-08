@@ -264,6 +264,9 @@ class ComparisonClockTest(unittest.TestCase):
         script.chmod(script.stat().st_mode & ~stat.S_IXUSR)
         with self.assertRaisesRegex(ValueError, "Checkout has changes"):
             clock.verify_checkout(self.checkout, base)
+        script.chmod((script.stat().st_mode & ~0o111) | stat.S_IXGRP | stat.S_IXOTH)
+        with self.assertRaisesRegex(ValueError, "Checkout has changes"):
+            clock.verify_checkout(self.checkout, base)
 
     def test_checkout_rejects_submodules(self):
         subprocess.run(["git", "-C", str(self.checkout), "update-index", "--add", "--cacheinfo",
@@ -276,6 +279,21 @@ class ComparisonClockTest(unittest.TestCase):
                                        text=True, env=self.git_env).strip()
         with self.assertRaisesRegex(ValueError, "Checkout has submodules"):
             clock.verify_checkout(self.checkout, base)
+        subprocess.run(["git", "-C", str(self.checkout), "config", "diff.ignoreSubmodules", "all"],
+                       check=True, env=self.git_env)
+        subprocess.run(["git", "-C", str(self.checkout), "update-index", "--force-remove",
+                        "dependency"], check=True, env=self.git_env)
+        with self.assertRaisesRegex(ValueError, "Checkout has changes"):
+            clock.verify_checkout(self.checkout, base)
+
+    def test_checkout_rejects_fifo_without_blocking(self):
+        if not hasattr(os, "mkfifo"):
+            self.skipTest("FIFO unavailable")
+        tracked = self.checkout / "sample.py"
+        tracked.unlink()
+        os.mkfifo(tracked)
+        with self.assertRaisesRegex(ValueError, "tracked file type"):
+            clock.verify_checkout(self.checkout, self.base)
 
     def test_checkout_rejects_symlink_placeholder(self):
         link = self.checkout / "reference"

@@ -201,7 +201,8 @@ def verify_checkout(checkout, base):
         flags = git("ls-files", "-v", "-z").split(b"\0")
         if any(not entry.startswith(b"H ") for entry in flags if entry):
             raise ValueError("Checkout has hidden or unmerged index entries.")
-        if git("diff", "--cached", "--raw", "--no-ext-diff", "--no-textconv", "HEAD", "--"):
+        if git("diff", "--cached", "--raw", "--no-ext-diff", "--no-textconv",
+               "--ignore-submodules=none", "HEAD", "--"):
             raise ValueError("Checkout has changes; start from a clean base before staging inputs.")
         object_format = git("rev-parse", "--show-object-format").decode("ascii").strip()
         if object_format not in ("sha1", "sha256"):
@@ -222,10 +223,12 @@ def verify_checkout(checkout, base):
                 content = os.fsencode(os.readlink(path))
                 digest = hashlib.new(object_format, b"blob " + str(len(content)).encode() + b"\0" + content)
             elif mode in (b"100644", b"100755"):
-                descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+                descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK |
+                                     getattr(os, "O_NOFOLLOW", 0))
                 try:
                     found = os.fstat(descriptor)
-                    if not stat.S_ISREG(found.st_mode) or bool(found.st_mode & 0o111) != (mode == b"100755"):
+                    if not stat.S_ISREG(found.st_mode) or \
+                            bool(found.st_mode & stat.S_IXUSR) != (mode == b"100755"):
                         raise ValueError("Checkout has changes; a tracked file type or mode differs.")
                     digest = hashlib.new(object_format)
                     digest.update(b"blob " + str(found.st_size).encode() + b"\0")
