@@ -15,7 +15,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"sync"
 	"syscall"
@@ -291,16 +290,7 @@ func requireNativeGitHubCLI(path string) error {
 	if _, err := io.ReadFull(f, magic[:]); err != nil {
 		return contracts.WithCause(contracts.CodeInvalid, "reviewed GitHub CLI must be a native executable, not a launcher", err)
 	}
-	valid := false
-	switch runtime.GOOS {
-	case "darwin":
-		valid = magic == [4]byte{0xcf, 0xfa, 0xed, 0xfe} || magic == [4]byte{0xfe, 0xed, 0xfa, 0xcf} ||
-			magic == [4]byte{0xce, 0xfa, 0xed, 0xfe} || magic == [4]byte{0xfe, 0xed, 0xfa, 0xce} ||
-			magic == [4]byte{0xca, 0xfe, 0xba, 0xbe} || magic == [4]byte{0xbe, 0xba, 0xfe, 0xca}
-	case "linux":
-		valid = magic == [4]byte{0x7f, 'E', 'L', 'F'}
-	}
-	if !valid {
+	if !nativeExecutableMagic(magic) {
 		return contracts.Reject(contracts.CodeInvalid, "reviewed GitHub CLI must be a native executable, not a launcher")
 	}
 	return nil
