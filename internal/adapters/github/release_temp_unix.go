@@ -31,6 +31,9 @@ func privateVerificationDirIn(parent, prefix string) (string, error) {
 	}
 	if err := secureVerificationStaging(dir); err != nil {
 		cleanupErr := os.RemoveAll(dir)
+		if cleanupErr != nil {
+			cleanupErr = errors.Join(errVerificationCleanup, cleanupErr)
+		}
 		return "", contracts.WithCause(contracts.CodeUnknown, "trusted verification staging ACL or ownership is unsafe; inspect private verification directories before retrying", errors.Join(err, cleanupErr))
 	}
 	return dir, nil
