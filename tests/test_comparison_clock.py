@@ -354,16 +354,17 @@ class ComparisonClockTest(unittest.TestCase):
         files = {b"public.txt": 12}
 
         def attributes(**values):
-            return b"".join(b"public.txt\0" + name.encode() + b"\0" +
-                            values.get(name, "unspecified").encode() + b"\0"
-                            for name in clock.CHECKOUT_ATTRIBUTES)
+            return b"".join(b"public.txt\0" + name.encode() + b"\0" + value.encode() + b"\0"
+                            for name, value in values.items())
 
         with patch.object(clock, "MAX_CHECKOUT_BLOB_BYTES", 20):
             clock.check_checkout_conversions(files, attributes(eol="lf"))
             with self.assertRaisesRegex(ValueError, "converted Git checkout"):
                 clock.check_checkout_conversions(files, attributes(eol="crlf"))
-            with self.assertRaisesRegex(ValueError, "cannot use Git filters"):
+            with self.assertRaisesRegex(ValueError, "cannot declare Git filters"):
                 clock.check_checkout_conversions(files, attributes(ident="set"))
+            with self.assertRaisesRegex(ValueError, "cannot declare Git filters"):
+                clock.check_checkout_conversions(files, attributes(filter="unspecified"))
 
     def test_checkout_requires_distinct_materialized_entries(self):
         old, other = self.checkout / "old.txt", self.checkout / "other.txt"
@@ -397,6 +398,14 @@ class ComparisonClockTest(unittest.TestCase):
                 clock.terminate_git_group(process)
         process.wait.assert_called_once()
         self.assertLessEqual(process.wait.call_args.kwargs["timeout"], clock.GIT_CLEANUP_SECONDS)
+
+    def test_denied_group_signal_does_not_treat_exited_leader_as_cleanup(self):
+        process = Mock(pid=12345)
+        process.poll.return_value = 1
+        with patch.object(clock.os, "killpg", side_effect=PermissionError):
+            with self.assertRaisesRegex(clock.StageCleanupUnconfirmed, "verify Git process-group"):
+                clock.terminate_git_group(process)
+        process.wait.assert_called_once()
 
     def test_stage_rejects_large_tree_listing_and_expanded_blobs(self):
         manifest = self.study_dir / "inputs.json"

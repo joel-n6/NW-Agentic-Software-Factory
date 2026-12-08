@@ -114,8 +114,8 @@ staging checks the full pack for at most 4,096 objects and 192 MiB in total
 expanded history, including reconstructed delta sizes, with a 128 MiB cap
 per object. Staging limits the tree listing to 8 MiB and the tracked checkout
 to 128 MiB, including an allowance for paths marked for CRLF conversion.
-Use reviewed fixtures without symlinks, submodules, Git filters, ident
-expansion, or working-tree encoding. Git runs with private scratch, a wall-clock
+Use reviewed fixtures without symlinks, submodules, or declarations of Git
+filters, ident, or working-tree encoding. Git runs with private scratch, a wall-clock
 deadline, CPU and per-file limits, and a bounded delta cache. Linux also
 enforces a process address-space limit. Each staged repository defaults to LF
 and honors explicit tracked EOL attributes. Staging reads these attributes
@@ -145,10 +145,14 @@ match between arms and to the reviewed preimage. For a factory public-file
 task, compare the factory preparation receipt's preimage digest with a hash
 taken directly from the manual arm's staged file. Git attributes can produce
 different worktree bytes for the same commit, so a matching commit ID alone
-does not establish equivalent input. Disable system Git attributes in both arm
-environments with `GIT_ATTR_NOSYSTEM=1` for the entire run, including later Git
-operations. If a harness cannot preserve that setting or the bytes differ,
-hold the pair until both checkouts reproduce the reviewed conditions. If any referenced input cannot
+does not establish equivalent input. For both arms, disable system Git
+attributes for all Git operations with `GIT_ATTR_NOSYSTEM=1`, or verify that
+the Git binary in the pinned environment has no system attributes file or
+that the file is empty and cannot be changed by the harness. The latter is
+the check for factory launch profiles that construct their own environment.
+Record the Git identity and the chosen check with the input hashes. Use
+the pinned environment's clean Git configuration for both arms. If the
+conditions cannot be verified or the bytes differ, hold the pair. If any referenced input cannot
 be verified, record a blocked
 arm rather than substituting the original source manifest or a changed check.
 

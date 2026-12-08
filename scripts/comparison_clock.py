@@ -43,7 +43,7 @@ GIT_ADDRESS_SPACE_BYTES = 1536 * 1024 * 1024
 GIT_FILE_BYTES = 256 * 1024 * 1024
 STAGED_GIT_CONFIG = ("core.hooksPath=" + os.devnull, "core.autocrlf=false",
                      "core.eol=lf", "core.attributesFile=" + os.devnull)
-CHECKOUT_ATTRIBUTES = ("eol", "ident", "filter", "working-tree-encoding")
+UNSUPPORTED_CHECKOUT_ATTRIBUTES = (b"ident", b"filter", b"working-tree-encoding")
 TERMINAL = ("blocked", "finish")
 
 
@@ -268,13 +268,12 @@ def terminate_git_group(process):
         os.killpg(process.pid, signal.SIGKILL)
     except ProcessLookupError:
         pass
-    except PermissionError as err:
-        try:
-            process.wait(timeout=0.1)
-            return
-        except subprocess.TimeoutExpired:
-            process.kill()
-            raise StageCleanupUnconfirmed("Git process-group cleanup is unavailable.") from err
+    except PermissionError:
+        if process.poll() is None:
+            try:
+                process.kill()
+            except OSError as err:
+                raise StageCleanupUnconfirmed("Git process-group cleanup is unavailable.") from err
     try:
         process.wait(timeout=max(0, deadline - time.monotonic()))
     except subprocess.TimeoutExpired as err:
@@ -432,23 +431,20 @@ def check_stage_tree(raw):
 
 
 def check_checkout_conversions(files, raw):
-    if not raw.endswith(b"\0"):
-        raise ValueError("Git did not report the reviewed checkout attributes.")
-    fields = raw.split(b"\0")[:-1]
-    if len(fields) != len(files) * len(CHECKOUT_ATTRIBUTES) * 3:
-        raise ValueError("Git did not report the reviewed checkout attributes.")
+    fields = raw.split(b"\0")
+    if fields.pop() or len(fields) % 3:
+        raise ValueError("Git did not report complete checkout attributes.")
     seen = set()
     bytes_to_write = sum(files.values())
     for path, key, value in zip(fields[::3], fields[1::3], fields[2::3]):
-        name = key.decode("ascii")
-        entry = path, name
-        if path not in files or name not in CHECKOUT_ATTRIBUTES or entry in seen:
-            raise ValueError("Git did not report the reviewed checkout attributes.")
+        entry = path, key
+        if path not in files or not key or entry in seen:
+            raise ValueError("Git did not report complete checkout attributes.")
         seen.add(entry)
-        if name == "eol" and value == b"crlf":
+        if key == b"eol" and value == b"crlf":
             bytes_to_write += files[path]
-        elif name != "eol" and value not in (b"unset", b"unspecified"):
-            raise ValueError("Comparison fixtures cannot use Git filters, ident or working-tree encoding.")
+        elif key in UNSUPPORTED_CHECKOUT_ATTRIBUTES:
+            raise ValueError("Comparison fixtures cannot declare Git filters, ident or working-tree encoding.")
     if bytes_to_write > MAX_CHECKOUT_BLOB_BYTES:
         raise ValueError("The converted Git checkout exceeds the checkout size limit.")
 
@@ -531,8 +527,7 @@ def stage_checkout(study_dir, task, expected_study_sha256, bundle, staging_paren
             with tempfile.TemporaryFile(dir=stage) as paths:
                 paths.write(b"\0".join(files) + b"\0")
                 paths.seek(0)
-                attributes = git_output(worktree, ("check-attr", "--cached", "-z", "--stdin",
-                                                   *CHECKOUT_ATTRIBUTES), MAX_ATTRIBUTE_BYTES,
+                attributes = git_output(worktree, ("check-attr", "--cached", "-z", "--stdin", "--all"), MAX_ATTRIBUTE_BYTES,
                                         "The Git checkout attribute listing exceeds the output limit.",
                                         paths, git_env=attribute_env)
             index.unlink()
