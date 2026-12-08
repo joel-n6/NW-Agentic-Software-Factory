@@ -122,12 +122,12 @@ type stalledBranchReceiptWriter struct {
 
 func (writer stalledBranchReceiptWriter) Write(data []byte) (int, error) {
 	<-writer.release
-	close(writer.finished)
+	writer.finished <- struct{}{}
 	return len(data), nil
 }
 
 func TestFailedBranchCreationReportsStalledStdout(t *testing.T) {
-	writer := stalledBranchReceiptWriter{release: make(chan struct{}), finished: make(chan struct{})}
+	writer := stalledBranchReceiptWriter{release: make(chan struct{}), finished: make(chan struct{}, 1)}
 	defer func() {
 		close(writer.release)
 		<-writer.finished
@@ -144,6 +144,21 @@ func TestFailedBranchCreationReportsStalledStdout(t *testing.T) {
 	if err := json.Unmarshal(stderr.Bytes(), &coded); err != nil ||
 		!strings.Contains(coded.Message, "receipt could not be written") {
 		t.Fatalf("stalled stdout lost the cleanup diagnostic: %+v, %v", coded, err)
+	}
+}
+
+func TestBranchFailureReturnsWithSharedStalledOutput(t *testing.T) {
+	writer := stalledBranchReceiptWriter{release: make(chan struct{}), finished: make(chan struct{}, 2)}
+	defer func() {
+		close(writer.release)
+		<-writer.finished
+		<-writer.finished
+	}()
+	receipt := github.BranchCreation{SchemaVersion: contracts.Version, State: "blocked",
+		Reason: "public_recheck_rate_limited", RetryAt: time.Now().Add(time.Minute)}
+	if code := reportCommandFailure("branch-create", receipt,
+		contracts.Reject(contracts.CodeUnknown, "GitHub limited the public recheck"), writer, writer); code != 1 {
+		t.Fatal("shared stalled output returned success")
 	}
 }
 

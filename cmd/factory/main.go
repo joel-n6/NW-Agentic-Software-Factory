@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -28,6 +29,11 @@ const (
 	// followed by local diff rendering.
 	reviewSummaryTimeout = 42 * time.Second
 )
+
+var outputSignalGuard struct {
+	sync.Mutex
+	active int
+}
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -100,14 +106,30 @@ func writeBranchReceipt(stdout io.Writer, receipt github.BranchCreation) error {
 		return err
 	}
 	data = append(data, '\n')
-	signal.Ignore(syscall.SIGPIPE)
+	return writeBoundedOutput(stdout, data)
+}
+
+func writeBoundedOutput(output io.Writer, data []byte) error {
+	outputSignalGuard.Lock()
+	if outputSignalGuard.active == 0 {
+		signal.Ignore(syscall.SIGPIPE)
+	}
+	outputSignalGuard.active++
+	outputSignalGuard.Unlock()
 	done := make(chan error, 1)
 	go func() {
-		count, writeErr := stdout.Write(data)
+		defer func() {
+			outputSignalGuard.Lock()
+			outputSignalGuard.active--
+			if outputSignalGuard.active == 0 {
+				signal.Reset(syscall.SIGPIPE)
+			}
+			outputSignalGuard.Unlock()
+		}()
+		count, writeErr := output.Write(data)
 		if writeErr == nil && count != len(data) {
 			writeErr = io.ErrShortWrite
 		}
-		signal.Reset(syscall.SIGPIPE)
 		done <- writeErr
 	}()
 	timer := time.NewTimer(2 * time.Second)
@@ -118,7 +140,7 @@ func writeBranchReceipt(stdout io.Writer, receipt github.BranchCreation) error {
 	case <-timer.C:
 		// The CLI exits after reporting this failure. A blocked writer cannot be
 		// canceled, so keep SIGPIPE ignored until that write ends or the CLI exits.
-		return errors.New("stdout receipt write timed out")
+		return errors.New("output write timed out")
 	}
 }
 
@@ -138,10 +160,13 @@ func writeCommandFailure(failure error, result any, receiptWriteFailed bool, std
 			}
 		}
 	}
-	_ = json.NewEncoder(stderr).Encode(struct {
+	encoded, encodeErr := json.Marshal(struct {
 		Code    string `json:"code"`
 		Message string `json:"message"`
 	}{coded.Code, message})
+	if encodeErr == nil {
+		_ = writeBoundedOutput(stderr, append(encoded, '\n'))
+	}
 	return 1
 }
 
