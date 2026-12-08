@@ -62,6 +62,11 @@ Separate writable workspaces and Git metadata, homes, context, caches and creden
 The first real target is the factory's own repository. A pinned reviewed release evaluates an isolated candidate; candidate edits cannot redefine its active controller, policy, skills, required checks or publisher. Merge and release activation are separate effects. F27 records meaningful self-development plus compatible upgrade/rollback before the second application's first run. See [the full contract and proving order](repository-isolation.md). No runtime capability is claimed by these requirements.
 
 The [proposed installed release protocol](adr/0014-installed-release-generations.md) binds the selected CLI and daemon to one generation. A single-host switch requires drained pollers and an exact expected generation. Rollback selects retained code while preserving the installation's data.
+The manual candidate-archive verifier trusts an independently reviewed native
+GitHub CLI executable under [ADR-0019](adr/0019-trusted-release-verifier.md).
+Its bounded process-group cleanup does not prove termination of a helper that
+deliberately leaves that group; a receipt relies on the reviewed executable's
+behavior as well as the exact attempt and archive checks.
 
 
 ## Portable capability profiles

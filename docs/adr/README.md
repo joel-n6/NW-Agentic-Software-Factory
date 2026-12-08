@@ -26,3 +26,4 @@ Accepted means the project has chosen a direction, not that the implementation e
 | [0016](0016-reserve-one-draft-attempt.md) | Accepted | Durable reservation for one staged draft creation attempt |
 | [0017](0017-reserve-one-candidate-branch-push.md) | Proposed | Create one new branch from a verified Git bundle |
 | [0018](0018-unattended-provider-broker.md) | Proposed | Application-specific credential custody and unattended, preapproved spend |
+| [0019](0019-trusted-release-verifier.md) | Accepted | Trusted native GitHub CLI for manual release verification |

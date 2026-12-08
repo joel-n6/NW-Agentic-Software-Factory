@@ -60,6 +60,13 @@ path and digest before running it. Set `receipt_root` to an existing,
 owner-only evidence directory on a trusted local volume; verify its owner and
 permissions before this command.
 
+This command trusts the reviewed native `gh` executable. Its process-group
+cleanup does not contain a helper that deliberately starts in another group.
+Use a short-lived token limited to this verification and revoke it or let it
+expire after the command. If you cannot trust the pinned executable's process
+behavior, use the manual GitHub CLI procedure below and do not use a factory
+verification receipt. See [ADR-0019](adr/0019-trusted-release-verifier.md).
+
 ```sh
 gh_binary="$(realpath "$(command -v gh)")"
 gh_sha256="$(shasum -a 256 "$gh_binary" | cut -d ' ' -f 1)"
