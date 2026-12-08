@@ -17,6 +17,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
@@ -48,7 +50,7 @@ type VerifiedCandidateArchive struct {
 // The GitHub CLI verifies the signatures; Factory binds them to numeric repo,
 // source, workflow attempt and the exact local archive and SPDX bytes.
 func VerifyCandidateArchive(ctx context.Context, build ReleaseBuild, directory, ghBinary, ghSHA256 string) (VerifiedCandidateArchive, error) {
-	return verifyCandidateWithDeadline(ctx, func(ctx context.Context) (VerifiedCandidateArchive, error) {
+	return verifyCandidateWithDeadline(ctx, func(ctx context.Context, gate *verificationProcessGate) (VerifiedCandidateArchive, error) {
 		gh, cleanup, err := snapshotGitHubCLI(ghBinary, ghSHA256)
 		if err != nil {
 			return VerifiedCandidateArchive{}, err
@@ -58,6 +60,10 @@ func VerifyCandidateArchive(ctx context.Context, build ReleaseBuild, directory, 
 			return VerifiedCandidateArchive{}, interruptedCandidateVerification(err)
 		}
 		verified, err := verifyCandidateArchive(ctx, build, directory, func(ctx context.Context, dir string, args []string) ([]byte, error) {
+			if err := gate.begin(ctx); err != nil {
+				return nil, interruptedCandidateVerification(err)
+			}
+			defer gate.end()
 			cmd := exec.CommandContext(ctx, gh, args...)
 			cmd.Dir = dir
 			cmd.WaitDelay = 3 * time.Second
@@ -65,7 +71,11 @@ func VerifyCandidateArchive(ctx context.Context, build ReleaseBuild, directory, 
 			output := &boundedAttestationOutput{}
 			cmd.Stdout = output
 			if err := cmd.Run(); err != nil {
-				return nil, contracts.WithCause(contracts.CodeUnknown, "GitHub CLI attestation verification was unavailable", err)
+				message := "GitHub CLI attestation verification was unavailable"
+				if errors.Is(err, syscall.EACCES) {
+					message = "verified GitHub CLI could not execute from trusted staging; check for a noexec mount"
+				}
+				return nil, contracts.WithCause(contracts.CodeUnknown, message, err)
 			}
 			return output.data.Bytes(), nil
 		})
@@ -79,7 +89,39 @@ func VerifyCandidateArchive(ctx context.Context, build ReleaseBuild, directory, 
 // File I/O on a stalled filesystem may block inside the kernel. The public
 // CLI can still honor its deadline: its caller leaves this read-only worker
 // behind and exits, while the worker cleans up if the filesystem recovers.
-func verifyCandidateWithDeadline(ctx context.Context, work func(context.Context) (VerifiedCandidateArchive, error)) (VerifiedCandidateArchive, error) {
+type verificationProcessGate struct {
+	mu      sync.Mutex
+	closing bool
+	active  bool
+}
+
+func (g *verificationProcessGate) begin(ctx context.Context) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if g.closing {
+		return context.Canceled
+	}
+	g.active = true
+	return nil
+}
+
+func (g *verificationProcessGate) end() {
+	g.mu.Lock()
+	g.active = false
+	g.mu.Unlock()
+}
+
+func (g *verificationProcessGate) close() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.closing = true
+	return g.active
+}
+
+func verifyCandidateWithDeadline(ctx context.Context, work func(context.Context, *verificationProcessGate) (VerifiedCandidateArchive, error)) (VerifiedCandidateArchive, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	if err := ctx.Err(); err != nil {
@@ -90,12 +132,16 @@ func verifyCandidateWithDeadline(ctx context.Context, work func(context.Context)
 		err      error
 	}
 	done := make(chan result, 1)
+	gate := &verificationProcessGate{}
 	go func() {
-		verified, err := work(ctx)
+		verified, err := work(ctx, gate)
 		done <- result{verified, err}
 	}()
 	select {
 	case <-ctx.Done():
+		if gate.close() {
+			<-done // The authenticated child must be reaped before the CLI exits.
+		}
 		return VerifiedCandidateArchive{}, interruptedCandidateVerification(ctx.Err())
 	case finished := <-done:
 		if err := ctx.Err(); err != nil {
@@ -194,7 +240,8 @@ func verifyCandidateArchive(ctx context.Context, build ReleaseBuild, directory s
 	expectedRun := fmt.Sprintf("https://github.com/%s/actions/runs/%d/attempts/%d", repository, build.RunID, build.Attempt)
 	for _, predicate := range []string{provenancePredicate, spdxPredicate} {
 		verified, err := gh(ctx, private, []string{"attestation", "verify", snapshot, "--repo", repository,
-			"--signer-workflow", repository + "/" + candidateWorkflow, "--source-ref", "refs/heads/main",
+			"--source-ref", "refs/heads/main",
+			"--cert-identity", "https://github.com/" + repository + "/" + candidateWorkflow + "@refs/heads/main",
 			"--source-digest", build.Revision, "--signer-digest", build.Revision,
 			"--deny-self-hosted-runners", "--predicate-type", predicate, "--format", "json", "--limit", strconv.Itoa(maxAttestationSearch)})
 		if cause := ctx.Err(); cause != nil {
@@ -285,6 +332,7 @@ type candidateAttestation struct {
 	Result struct {
 		Signature struct {
 			Certificate struct {
+				Identity     string `json:"subjectAlternativeName"`
 				RepositoryID string `json:"sourceRepositoryIdentifier"`
 				Invocation   string `json:"runInvocationURI"`
 				SourceDigest string `json:"sourceRepositoryDigest"`
@@ -316,7 +364,8 @@ func matchCandidateAttestation(raw []byte, predicate string, repo contracts.Publ
 			continue
 		}
 		cert, stmt := entry.Result.Signature.Certificate, signed
-		if cert.RepositoryID != strconv.FormatUint(repo.ID, 10) || cert.Invocation != invocation ||
+		if cert.Identity != "https://github.com/"+repo.Owner+"/"+repo.Name+"/"+candidateWorkflow+"@refs/heads/main" ||
+			cert.RepositoryID != strconv.FormatUint(repo.ID, 10) || cert.Invocation != invocation ||
 			cert.SourceDigest != revision || cert.SignerDigest != revision || stmt.PredicateType != predicate ||
 			len(stmt.Subject) != 1 || stmt.Subject[0].Name != candidateArchive || stmt.Subject[0].Digest["sha256"] != digest {
 			continue

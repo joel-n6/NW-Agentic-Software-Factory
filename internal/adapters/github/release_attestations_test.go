@@ -32,6 +32,7 @@ func TestCandidateArchiveBindsBothAttestationsToExactAttempt(t *testing.T) {
 		{"wrong attested source", "source"},
 		{"wrong workflow attempt", "attempt"},
 		{"wrong repository ID", "repository"},
+		{"wrong signer identity", "signer"},
 		{"wrong subject hash", "digest"},
 		{"wrong provenance invocation", "provenance"},
 		{"bad checksum", "checksum"},
@@ -76,7 +77,8 @@ func TestCandidateArchiveBindsBothAttestationsToExactAttempt(t *testing.T) {
 					predicate = spdxPredicate
 				}
 				want := []string{"attestation", "verify", filepath.Join(temp, candidateArchive), "--repo", "fixture/example",
-					"--signer-workflow", "fixture/example/" + candidateWorkflow, "--source-ref", "refs/heads/main",
+					"--source-ref", "refs/heads/main",
+					"--cert-identity", "https://github.com/fixture/example/" + candidateWorkflow + "@refs/heads/main",
 					"--source-digest", headSHA, "--signer-digest", headSHA, "--deny-self-hosted-runners", "--predicate-type", predicate, "--format", "json", "--limit", "1000"}
 				if temp == dir || !slices.Equal(args, want) {
 					t.Fatalf("verification omitted a signer or source pin: %v", args)
@@ -88,13 +90,16 @@ func TestCandidateArchiveBindsBothAttestationsToExactAttempt(t *testing.T) {
 				if calls == 1 {
 					save(candidateArchive, "changed original file after staging")
 				}
-				cert := map[string]string{"sourceRepositoryIdentifier": strconv.FormatUint(build.Repository.ID, 10),
-					"runInvocationURI": attemptURL, "sourceRepositoryDigest": headSHA, "buildSignerDigest": headSHA}
+				cert := map[string]string{"subjectAlternativeName": "https://github.com/fixture/example/" + candidateWorkflow + "@refs/heads/main",
+					"sourceRepositoryIdentifier": strconv.FormatUint(build.Repository.ID, 10),
+					"runInvocationURI":           attemptURL, "sourceRepositoryDigest": headSHA, "buildSignerDigest": headSHA}
 				subject := map[string]any{"name": candidateArchive, "digest": map[string]string{"sha256": hash}}
 				invocation := attemptURL
 				switch tc.failure {
 				case "repository":
 					cert["sourceRepositoryIdentifier"] = "9007199254740992"
+				case "signer":
+					cert["subjectAlternativeName"] += "/delegate"
 				case "attempt":
 					cert["runInvocationURI"] = "https://github.com/fixture/example/actions/runs/99/attempts/2"
 				case "source":
@@ -224,7 +229,7 @@ func TestVerificationDeadlineReturnsWhileStagingIsBlocked(t *testing.T) {
 	workerDone := make(chan struct{})
 	result := make(chan error, 1)
 	go func() {
-		_, err := verifyCandidateWithDeadline(ctx, func(context.Context) (VerifiedCandidateArchive, error) {
+		_, err := verifyCandidateWithDeadline(ctx, func(context.Context, *verificationProcessGate) (VerifiedCandidateArchive, error) {
 			close(entered)
 			defer close(workerDone)
 			<-release
@@ -245,6 +250,57 @@ func TestVerificationDeadlineReturnsWhileStagingIsBlocked(t *testing.T) {
 	}
 	close(release)
 	<-workerDone
+}
+
+func TestVerificationCancellationWaitsForActiveChild(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	started := make(chan *verificationProcessGate, 1)
+	release := make(chan struct{})
+	result := make(chan error, 1)
+	go func() {
+		_, err := verifyCandidateWithDeadline(ctx, func(ctx context.Context, gate *verificationProcessGate) (VerifiedCandidateArchive, error) {
+			if err := gate.begin(ctx); err != nil {
+				return VerifiedCandidateArchive{}, err
+			}
+			started <- gate
+			<-release
+			gate.end()
+			return VerifiedCandidateArchive{}, nil
+		})
+		result <- err
+	}()
+	gate := <-started
+	cancel()
+	deadline := time.After(time.Second)
+	for {
+		gate.mu.Lock()
+		closing := gate.closing
+		gate.mu.Unlock()
+		if closing {
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatal("cancellation did not close the process gate")
+		default:
+			runtime.Gosched()
+		}
+	}
+	select {
+	case <-result:
+		t.Fatal("verification returned while the authenticated child was active")
+	default:
+	}
+	close(release)
+	select {
+	case err := <-result:
+		var typed *contracts.Error
+		if !errors.As(err, &typed) || typed.Code != contracts.CodeCanceled {
+			t.Fatalf("canceled verification returned %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("verification did not finish after child exit")
+	}
 }
 
 func TestVerificationStagingIgnoresCallerTempDirectory(t *testing.T) {
