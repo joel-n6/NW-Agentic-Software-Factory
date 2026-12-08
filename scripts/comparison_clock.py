@@ -474,10 +474,10 @@ def stage_checkout(study_dir, task, expected_study_sha256, bundle, staging_paren
     def git(directory, *args):
         run_stage_git(git_command(directory, *args), env, args[0], check_interrupted)
 
-    def git_output(directory, args, limit, message, input_stream=subprocess.DEVNULL):
+    def git_output(directory, args, limit, message, input_stream=subprocess.DEVNULL, *, git_env=env):
         phase = " ".join(args[:2]) if args[0] == "bundle" else args[0]
-        return run_stage_git(git_command(directory, *args), env, phase, check_interrupted, limit, message,
-                             input_stream)
+        return run_stage_git(git_command(directory, *args), git_env, phase, check_interrupted, limit,
+                             message, input_stream)
 
     try:
         copy_pinned_bundle(bundle, snapshot, digest, check_interrupted)
@@ -499,12 +499,18 @@ def stage_checkout(study_dir, task, expected_study_sha256, bundle, staging_paren
         entries = check_stage_tree(raw)
         files = {path: length for path, (mode, length) in entries.items() if mode != b"040000"}
         if files:
+            index = stage / "attribute-index"
+            attribute_env = {**env, "GIT_INDEX_FILE": str(index)}
+            run_stage_git(git_command(worktree, "read-tree", base), attribute_env, "read-tree",
+                          check_interrupted)
             with tempfile.TemporaryFile(dir=stage) as paths:
                 paths.write(b"\0".join(files) + b"\0")
                 paths.seek(0)
-                attributes = git_output(worktree, ("check-attr", "--source=" + base, "-z", "--stdin",
+                attributes = git_output(worktree, ("check-attr", "--cached", "-z", "--stdin",
                                                    *CHECKOUT_ATTRIBUTES), MAX_ATTRIBUTE_BYTES,
-                                        "The Git checkout attribute listing exceeds the output limit.", paths)
+                                        "The Git checkout attribute listing exceeds the output limit.",
+                                        paths, git_env=attribute_env)
+            index.unlink()
             check_checkout_conversions(files, attributes)
         git(worktree, "checkout", "--detach", base)
         verify_materialized_checkout(worktree, entries, check_interrupted)
