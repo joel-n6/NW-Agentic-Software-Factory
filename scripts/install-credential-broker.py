@@ -64,6 +64,12 @@ def stage_artifact(stream, path, pin, limit):
 
 
 def check_launch_agent(raw, system_keychain=False):
+    if not raw.startswith(b'<?xml version="1.0" encoding="UTF-8"?>'):
+        raise ValueError("launch service must use UTF-8 XML")
+    try:
+        raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError("launch service must use UTF-8 XML") from exc
     expected = {"Label": LABEL, "ProgramArguments": [str(BASE / BINARY), "serve"],
                 "RunAtLoad": True, "KeepAlive": {"SuccessfulExit": False}, "ThrottleInterval": 30}
     if system_keychain:

@@ -69,6 +69,16 @@ class BrokerInstallerInputs(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "approved service definition"):
                     INSTALL["check_launch_agent"](service, system_keychain=system_keychain)
 
+    def test_boot_service_rejects_encodings_the_broker_cannot_parse(self):
+        utf16 = DAEMON.decode("utf-8").replace('encoding="UTF-8"', 'encoding="UTF-16"').encode("utf-16")
+        self.assertEqual(plistlib.loads(utf16, fmt=plistlib.FMT_XML)["ProgramArguments"][-1],
+                         "serve-system")
+        for service in (utf16, b"\xef\xbb\xbf" + DAEMON,
+                        DAEMON.replace(b'encoding="UTF-8"', b'encoding="ISO-8859-1"')):
+            with self.subTest(service=service[:64]):
+                with self.assertRaisesRegex(ValueError, "UTF-8 XML"):
+                    INSTALL["check_launch_agent"](service, system_keychain=True)
+
     def test_missing_or_mismatched_digest_fails_before_artifact_use(self):
         with TemporaryDirectory() as temp:
             stage = Path(temp)
