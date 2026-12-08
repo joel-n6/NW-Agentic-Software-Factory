@@ -136,7 +136,7 @@ func verifyEnrollment(key []byte, status C.int, readKey func() ([]byte, error)) 
 	}
 	defer clear(stored)
 	if subtle.ConstantTimeCompare(stored, key) != 1 {
-		return errors.New("a different broker key is already enrolled; retire it before replacing it")
+		return ErrDifferentKey
 	}
 	return nil
 }

@@ -57,7 +57,7 @@ static bool writeFrame(int client, const char *key, size_t length) {
     return offset == length + 2 && shutdown(client, SHUT_WR) == 0;
 }
 
-typedef enum { HandoffNotSent, HandoffUnconfirmed, HandoffConfirmed } HandoffResult;
+typedef enum { HandoffNotSent, HandoffUnconfirmed, HandoffConfirmed, HandoffConflict } HandoffResult;
 
 static HandoffResult handoff(const char *key, size_t length) {
     char directory[] = "/private/tmp/nwfactory-connect-XXXXXXXXXXXX";
@@ -68,6 +68,7 @@ static HandoffResult handoff(const char *key, size_t length) {
     int listener = socket(AF_UNIX, SOCK_STREAM, 0);
     bool passed = false;
     bool handedOff = false;
+    bool conflict = false;
     if (listener >= 0 && bind(listener, (struct sockaddr *)&address, address.sun_len) == 0 &&
         chmod(address.sun_path, 0600) == 0 && listen(listener, 2) == 0) {
         NSTask *authorization = [[NSTask alloc] init];
@@ -98,17 +99,31 @@ static HandoffResult handoff(const char *key, size_t length) {
                 if (getpeereid(client, &uid, &gid) == 0 && uid == 0) {
                     handedOff = true;
                     sent = writeFrame(client, key, length);
+                    if (sent) {
+                        struct pollfd reply = { .fd = client, .events = POLLIN };
+                        if (poll(&reply, 1, 10000) > 0 && (reply.revents & POLLIN)) {
+                            unsigned char code = 1;
+                            if (read(client, &code, 1) == 1) {
+                                if (code == 2) conflict = true;
+                                else if (code == 0) passed = true;
+                            }
+                        }
+                    }
                 }
                 close(client);
             }
-            if (authorization.isRunning) [authorization terminate];
-            else passed = sent && authorization.terminationStatus == 0;
+            if (authorization.isRunning) {
+                [authorization terminate];
+                passed = false;
+            }
+            else passed = sent && passed && authorization.terminationStatus == 0;
         }
     }
     if (listener >= 0) close(listener);
     unlink(address.sun_path);
     rmdir(directory);
     if (passed) return HandoffConfirmed;
+    if (conflict) return HandoffConflict;
     return handedOff ? HandoffUnconfirmed : HandoffNotSent;
 }
 
@@ -162,7 +177,8 @@ int main(int argc, const char *argv[]) {
             if (converted && validKey(key, length)) {
                 HandoffResult saved = handoff(key, length);
                 memset_s(key, sizeof(key), 0, sizeof(key));
-                if (saved == HandoffUnconfirmed) showMessage(@"Save unconfirmed. Check credential status before trying again.");
+                if (saved == HandoffUnconfirmed) showMessage(@"Save unconfirmed. Retry the same key to verify it.");
+                else if (saved == HandoffConflict) showMessage(@"A different OpenAI key is already saved. Rotate it before retrying.");
                 else if (saved == HandoffNotSent) showMessage(@"OpenAI key was not sent");
                 return saved == HandoffConfirmed ? 0 : 1;
             }

@@ -112,12 +112,28 @@ factory credential-status
 
 The result is `keychain-readable`, `keychain-unavailable`, or
 `broker-unreachable`; it exposes no key material. Check it before funding and
-after rotation. If the prompt says the save is unconfirmed, check this status
-before trying again. The helper sends the credential through an authenticated
+after rotation. If the prompt says the save is unconfirmed, retry **the same
+key** for exact-match verification. Readiness alone can refer to an older key.
+If the prompt reports a different saved key, follow the rotation procedure
+below before trying a replacement. The helper sends the credential through an authenticated
 local socket. The broker stores it in System Keychain and reports only credential
-readiness on its control endpoint. A fresh installation still needs an
-installed reboot qualification. Gateway requests and spending controls stay
-closed until the approved ledger is initialized and the service restarts.
+readiness on its control endpoint.
+
+After independently approving a lifetime cap and reconciling any prior
+commitments, initialize the System-mode ledger as the dedicated broker account
+and restart the already bootstrapped system service:
+
+```sh
+broker='/Library/Application Support/NW Agentic Software Factory/Broker/factory-credential-broker'
+sudo -u nwfactorybroker "$broker" init "$approved_remaining_micro_usd"
+sudo launchctl kickstart -k system/org.nwagentic.software-factory.credential-broker
+factory credential-status
+```
+
+Do not run the login-account `enroll` or LaunchAgent commands from step 4 in
+System mode. Gateway requests and spending controls stay closed until the
+approved ledger is initialized and the service restarts. A fresh installation
+still needs an installed reboot qualification.
 Keep existing broker state and spending records for a separately reviewed
 migration.
 

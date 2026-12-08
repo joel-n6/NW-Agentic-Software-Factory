@@ -2,8 +2,19 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"testing"
+
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/brokervault"
 )
+
+func TestEnrollmentResultDistinguishesDifferentStoredKey(t *testing.T) {
+	if enrollmentResultCode(nil) != 0 ||
+		enrollmentResultCode(brokervault.ErrDifferentKey) != 2 ||
+		enrollmentResultCode(errors.New("Keychain readback unavailable")) != 1 {
+		t.Fatal("enrollment result failed to distinguish confirmed, conflict, and unknown")
+	}
+}
 
 func TestEnrollmentRequiresExactlyOneBoundedFrame(t *testing.T) {
 	for _, test := range []struct {

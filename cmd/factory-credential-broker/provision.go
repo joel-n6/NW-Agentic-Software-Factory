@@ -81,7 +81,21 @@ func provisionSystemKeychain(socket string) error {
 	if err != nil {
 		return err
 	}
-	return brokervault.EnrollSystem(key[:length])
+	result := brokervault.EnrollSystem(key[:length])
+	if conn.SetWriteDeadline(time.Now().Add(2*time.Second)) == nil {
+		_, _ = conn.Write([]byte{enrollmentResultCode(result)})
+	}
+	return result
+}
+
+func enrollmentResultCode(err error) byte {
+	if err == nil {
+		return 0
+	}
+	if errors.Is(err, brokervault.ErrDifferentKey) {
+		return 2
+	}
+	return 1
 }
 
 func validEnrollmentSocket(socket string, controller uint64) bool {
