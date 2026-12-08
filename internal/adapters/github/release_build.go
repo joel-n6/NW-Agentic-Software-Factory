@@ -132,7 +132,7 @@ func observeReleaseBuild(ctx context.Context, p *probe, t ReleaseBuildTarget, no
 	if _, why := p.get(ctx, attemptPath, &run); why != "" {
 		return hold(why)
 	}
-	if run.ID != t.RunID || run.Attempt != t.Attempt || run.WorkflowID == 0 || run.Path != candidateWorkflow ||
+	if run.ID != t.RunID || run.Attempt != t.Attempt || run.WorkflowID == 0 || !candidateWorkflowPath(run.Path) ||
 		run.Event != "workflow_dispatch" || run.Head != t.Revision || run.Branch != t.Branch || run.Repo.ID != t.Repository.ID ||
 		run.HeadRepo.ID != t.Repository.ID || !strings.EqualFold(run.Repo.FullName, fullName) ||
 		!strings.EqualFold(run.HeadRepo.FullName, fullName) || !run.CreatedAt.After(t.SelectedAt) ||
@@ -173,4 +173,12 @@ func observeReleaseBuild(ctx context.Context, p *probe, t ReleaseBuildTarget, no
 	}
 	out.State, out.ArtifactID, out.ArtifactName, out.ZipSHA256 = "artifact_observed", a.ID, a.Name, digest
 	return out, nil
+}
+
+func candidateWorkflowPath(path string) bool {
+	if path == candidateWorkflow {
+		return true
+	}
+	workflow, ref, found := strings.Cut(path, "@")
+	return found && workflow == candidateWorkflow && (ref == "main" || ref == "refs/heads/main")
 }

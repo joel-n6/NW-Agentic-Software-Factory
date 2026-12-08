@@ -50,12 +50,29 @@ func releaseVerifyArchive(ctx context.Context, args []string, help io.Writer) (g
 		return empty, err
 	}
 	current, err := github.ObserveReleaseBuild(ctx, target)
+	if cause := ctx.Err(); cause != nil {
+		code := contracts.CodeCanceled
+		if cause == context.DeadlineExceeded {
+			code = contracts.CodeExpired
+		}
+		return empty, contracts.WithCause(code, "candidate build readback interrupted", cause)
+	}
 	if err != nil {
 		return empty, err
 	}
-	current.ObservedAt = build.ObservedAt
-	if current != build {
-		return empty, contracts.Reject(contracts.CodeConflict, "candidate build changed during attestation verification")
+	if err := confirmCandidateBuildReadback(build, current); err != nil {
+		return empty, err
 	}
 	return verified, nil
+}
+
+func confirmCandidateBuildReadback(build, current github.ReleaseBuild) error {
+	if current.State != "artifact_observed" {
+		return contracts.Reject(contracts.CodeUnknown, "candidate build readback unconfirmed: "+current.Reason)
+	}
+	current.ObservedAt = build.ObservedAt
+	if current != build {
+		return contracts.Reject(contracts.CodeConflict, "candidate build changed during attestation verification")
+	}
+	return nil
 }

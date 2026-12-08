@@ -1,0 +1,36 @@
+package main
+
+import (
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/github"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+)
+
+func TestCandidateBuildReadbackDoesNotCallAnUnavailableObservationAChange(t *testing.T) {
+	first := github.ReleaseBuild{State: "artifact_observed", Revision: "reviewed", RunID: 7, Attempt: 1}
+	tests := []struct {
+		name     string
+		readback github.ReleaseBuild
+		code     string
+	}{
+		{"matching", first, ""},
+		{"rate limited", github.ReleaseBuild{State: "hold", Reason: "access_or_rate_limit"}, contracts.CodeUnknown},
+		{"changed artifact", github.ReleaseBuild{State: "artifact_observed", Revision: "reviewed", RunID: 7, Attempt: 1, ArtifactID: 8}, contracts.CodeConflict},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			first.ObservedAt = time.Now()
+			err := confirmCandidateBuildReadback(first, test.readback)
+			if test.code == "" && err == nil {
+				return
+			}
+			var typed *contracts.Error
+			if !errors.As(err, &typed) || typed.Code != test.code {
+				t.Fatalf("readback returned %v, want %s", err, test.code)
+			}
+		})
+	}
+}

@@ -185,7 +185,7 @@ func openCandidateFile(root *os.Root, name string, limit int64) (*os.File, error
 	if !before.Mode().IsRegular() || before.Size() <= 0 || before.Size() > limit {
 		return nil, contracts.Reject(contracts.CodeInvalid, "candidate input must be a regular file within its size limit")
 	}
-	f, err := root.Open(name)
+	f, err := openCandidateDescriptor(root, name)
 	if err != nil {
 		return nil, err
 	}

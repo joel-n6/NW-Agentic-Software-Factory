@@ -22,6 +22,9 @@ func TestReleaseBuildAttributesOneExactArtifact(t *testing.T) {
 		reason string
 	}{
 		{"exact completed attempt", nil, ""},
+		{"ref-qualified workflow", func(r *candidateRun, _ *[]candidateArtifact) { r.Path = candidateWorkflow + "@main" }, ""},
+		{"full branch ref workflow", func(r *candidateRun, _ *[]candidateArtifact) { r.Path = candidateWorkflow + "@refs/heads/main" }, ""},
+		{"different workflow ref", func(r *candidateRun, _ *[]candidateArtifact) { r.Path = candidateWorkflow + "@refs/tags/main" }, "candidate_run_identity_unconfirmed"},
 		{"historic workflow", func(r *candidateRun, _ *[]candidateArtifact) { r.WorkflowID = 17 }, ""},
 		{"missing workflow ID", func(r *candidateRun, _ *[]candidateArtifact) { r.WorkflowID = 0 }, "candidate_run_identity_unconfirmed"},
 		{"fork", func(r *candidateRun, _ *[]candidateArtifact) { r.HeadRepo.ID++ }, "candidate_run_identity_unconfirmed"},
