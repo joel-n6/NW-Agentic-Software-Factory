@@ -80,7 +80,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 func reportCommandFailure(command string, result any, failure error, stdout, stderr io.Writer) int {
 	receiptWriteFailed := false
 	if command == "branch-create" {
-		if receipt, ok := result.(github.BranchCreation); ok && !receipt.RetryAt.IsZero() {
+		if receipt, ok := result.(github.BranchCreation); ok &&
+			(!receipt.RetryAt.IsZero() || (receipt.AppScope != nil && receipt.AppScope.RevocationStatus == "unconfirmed")) {
+			// A closed stdout pipe must not suppress the failure diagnostic on stderr.
+			signal.Ignore(syscall.SIGPIPE)
+			defer signal.Reset(syscall.SIGPIPE)
 			encoder := json.NewEncoder(stdout)
 			encoder.SetIndent("", "  ")
 			if err := encoder.Encode(receipt); err != nil {

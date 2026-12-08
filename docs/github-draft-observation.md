@@ -322,8 +322,9 @@ public branch readback, and a branch creation receipt with a limited post-mint
 recheck include a `retry_at` field when an anonymous read supplies a usable
 reset time. The furthest deadline survives later responses without a hint and
 an unconfirmed token revocation. If the post-mint check fails with a known
-retry time, `branch-create` writes the structured receipt to stdout and still
-exits unsuccessfully. A retry time is for observation.
+retry time or unconfirmed token revocation, `branch-create` writes the
+structured receipt to stdout and still exits unsuccessfully. When stdout is
+closed, stderr reports that the receipt was lost. A retry time is for observation.
 Reconcile the exact branch and inspect the durable journal before deciding
 whether a fresh write approval is needed.
 

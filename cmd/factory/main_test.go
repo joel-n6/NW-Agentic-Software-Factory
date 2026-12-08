@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -47,6 +49,59 @@ func TestFailedBranchCreationKeepsStructuredRetryReceiptAndNonzeroExit(t *testin
 		if err := json.Unmarshal(stderr.Bytes(), &coded); err != nil || coded.Code != contracts.CodeUnknown {
 			t.Fatalf("branch failure lost its structured error: %+v, %v", coded, err)
 		}
+	}
+}
+
+func TestFailedBranchCreationReportsUnconfirmedRevocationWithoutRetry(t *testing.T) {
+	receipt := github.BranchCreation{SchemaVersion: contracts.Version, State: "unconfirmed",
+		Reason: "token_revocation_unconfirmed", DispatchStatus: "not_attempted",
+		AppScope: &github.AppScopeObservation{RevocationStatus: "unconfirmed"}}
+	var stdout, stderr bytes.Buffer
+	if code := reportCommandFailure("branch-create", receipt,
+		contracts.Reject(contracts.CodeUnknown, "GitHub limited the public recheck"),
+		&stdout, &stderr); code != 1 {
+		t.Fatal("branch failure returned successful exit")
+	}
+	var got github.BranchCreation
+	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil || got.Reason != "token_revocation_unconfirmed" {
+		t.Fatalf("unconfirmed revocation receipt missing: %+v, %v", got, err)
+	}
+}
+
+func TestBranchFailureSurvivesClosedStdoutPipe(t *testing.T) {
+	if os.Getenv("NWA_TEST_CLOSED_BRANCH_STDOUT") == "1" {
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		receipt := github.BranchCreation{SchemaVersion: contracts.Version, State: "blocked",
+			Reason: "public_recheck_rate_limited", DispatchStatus: "not_attempted",
+			RetryAt: time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)}
+		os.Exit(reportCommandFailure("branch-create", receipt,
+			contracts.Reject(contracts.CodeUnknown, "GitHub limited the public recheck"),
+			os.Stdout, os.Stderr))
+	}
+	child := exec.Command(os.Args[0], "-test.run=^TestBranchFailureSurvivesClosedStdoutPipe$")
+	child.Env = append(os.Environ(), "NWA_TEST_CLOSED_BRANCH_STDOUT=1")
+	stdin, err := child.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := child.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	child.Stderr = &stderr
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	_ = stdout.Close()
+	_ = stdin.Close()
+	if err := child.Wait(); err == nil || child.ProcessState.ExitCode() != 1 {
+		t.Fatalf("closed stdout lost the branch failure: %v; %s", err, stderr.String())
+	}
+	var coded contracts.Error
+	if err := json.Unmarshal(stderr.Bytes(), &coded); err != nil || coded.Code != contracts.CodeUnknown ||
+		!strings.Contains(coded.Message, "receipt could not be written") {
+		t.Fatalf("closed stdout lost the diagnostic: %+v, %v", coded, err)
 	}
 }
 
