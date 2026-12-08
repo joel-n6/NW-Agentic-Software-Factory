@@ -118,6 +118,9 @@ def record(study_dir, task, arm, commands, feedback, expected_study_sha256=None,
 
 def freeze(study_dir, assignments):
     """Retain the exact task manifests before either arm is assigned its log."""
+    study_dir = Path(study_dir)
+    parent = study_dir.parent.resolve(strict=True)
+    study_dir = parent / study_dir.name
     manifests = {}
     tasks = []
     for task, base, source, first_arm in assignments:
@@ -133,24 +136,25 @@ def freeze(study_dir, assignments):
     plan = json.dumps({"version": 2, "tasks": tasks}, indent=2).encode() + b"\n"
     if not tasks or len(plan) > REPORT["MAX_RECORD_BYTES"]:
         raise ValueError("The study needs a nonempty task list within the record limit.")
-    study_dir.mkdir(mode=0o700)
-    files = [(f"{task}.manifest.json", raw) for task, raw in manifests.items()]
-    # A failed freeze leaves no study declaration until its inputs are saved.
-    files.append(("study.json", plan))
-    for name, data in files:
-        fd = os.open(study_dir / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "wb") as output:
-            output.write(data)
-            output.flush()
-            os.fsync(output.fileno())
-    directory_fd = os.open(study_dir, os.O_RDONLY | os.O_DIRECTORY)
+    parent_fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        os.fsync(directory_fd)
-    finally:
-        os.close(directory_fd)
-    parent_fd = os.open(study_dir.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        os.fsync(parent_fd)
+        os.mkdir(study_dir.name, mode=0o700, dir_fd=parent_fd)
+        directory_fd = os.open(study_dir.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                               dir_fd=parent_fd)
+        try:
+            files = [(f"{task}.manifest.json", raw) for task, raw in manifests.items()]
+            # A failed freeze leaves no study declaration until its inputs are saved.
+            files.append(("study.json", plan))
+            for name, data in files:
+                fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory_fd)
+                with os.fdopen(fd, "wb") as output:
+                    output.write(data)
+                    output.flush()
+                    os.fsync(output.fileno())
+            os.fsync(directory_fd)
+            os.fsync(parent_fd)
+        finally:
+            os.close(directory_fd)
     finally:
         os.close(parent_fd)
     return load_study(study_dir, hashlib.sha256(plan).hexdigest())[0]

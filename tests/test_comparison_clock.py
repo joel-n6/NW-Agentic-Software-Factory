@@ -205,6 +205,16 @@ class ComparisonClockTest(unittest.TestCase):
                          [("sample", TASK["base_revision"], str(manifest), "manual")])
         self.assertEqual(observed_parent, [True])
 
+    def test_freeze_resolves_symlinked_parent_before_writing_study(self):
+        manifest = self.study_dir / "planned.json"
+        manifest.write_text(json.dumps({"base_revision": TASK["base_revision"]}))
+        alias = self.study_dir / "parent-alias"
+        alias.symlink_to(self.study_dir, target_is_directory=True)
+        trial = alias / "fresh"
+        digest = clock.freeze(trial, [("sample", TASK["base_revision"], str(manifest), "manual")])
+        self.assertEqual(clock.load_study(self.study_dir / "fresh", digest)[0], digest)
+        self.assertEqual(clock.load_study(trial, digest)[0], digest)
+
     def test_unknown_effort_preserves_open_interval(self):
         self.assertEqual(self.replay(b"start\nbegin actor review\nfinish abandoned unknown\n"), 0)
         _, _, begin, finish = self.events()
