@@ -49,16 +49,25 @@ type VerifiedCandidateArchive struct {
 // The GitHub CLI verifies the signatures; Factory binds them to numeric repo,
 // source, workflow attempt and the exact local archive and SPDX bytes.
 func VerifyCandidateArchive(ctx context.Context, build ReleaseBuild, directory, ghBinary, ghSHA256 string) (VerifiedCandidateArchive, error) {
+	cliStage, err := privateVerificationDir("factory-gh-verify-")
+	if err != nil {
+		return VerifiedCandidateArchive{}, err
+	}
+	defer os.RemoveAll(cliStage)
+	archiveStage, err := privateVerificationDir("factory-candidate-verify-")
+	if err != nil {
+		return VerifiedCandidateArchive{}, err
+	}
+	defer os.RemoveAll(archiveStage)
 	return verifyCandidateWithDeadline(ctx, func(ctx context.Context, gate *verificationProcessGate) (VerifiedCandidateArchive, error) {
-		gh, cleanup, err := snapshotGitHubCLI(ghBinary, ghSHA256)
+		gh, err := snapshotGitHubCLIIn(cliStage, ghBinary, ghSHA256)
 		if err != nil {
 			return VerifiedCandidateArchive{}, err
 		}
-		defer cleanup()
 		if err := ctx.Err(); err != nil {
 			return VerifiedCandidateArchive{}, interruptedCandidateVerification(err)
 		}
-		verified, err := verifyCandidateArchive(ctx, build, directory, func(ctx context.Context, dir string, args []string) ([]byte, error) {
+		verified, err := verifyCandidateArchiveIn(ctx, build, directory, archiveStage, func(ctx context.Context, dir string, args []string) ([]byte, error) {
 			if err := gate.begin(ctx); err != nil {
 				return nil, interruptedCandidateVerification(err)
 			}
@@ -144,7 +153,9 @@ func verifyCandidateWithDeadline(ctx context.Context, work func(context.Context,
 	select {
 	case <-ctx.Done():
 		if childDone := gate.close(); childDone != nil {
-			<-childDone // Do not wait for potentially stalled filesystem cleanup.
+			if err := waitForVerifierChild(childDone, ctx.Err(), 3*time.Second); err != nil {
+				return VerifiedCandidateArchive{}, err
+			}
 		}
 		return VerifiedCandidateArchive{}, interruptedCandidateVerification(ctx.Err())
 	case finished := <-done:
@@ -152,6 +163,15 @@ func verifyCandidateWithDeadline(ctx context.Context, work func(context.Context,
 			return VerifiedCandidateArchive{}, interruptedCandidateVerification(err)
 		}
 		return finished.verified, finished.err
+	}
+}
+
+func waitForVerifierChild(done <-chan struct{}, cause error, limit time.Duration) error {
+	select {
+	case <-done:
+		return nil
+	case <-time.After(limit):
+		return contracts.WithCause(contracts.CodeUnknown, "verifier child termination is unconfirmed", cause)
 	}
 }
 
@@ -167,27 +187,35 @@ func interruptedCandidateVerification(cause error) error {
 // check followed by executing the mutable original could substitute the
 // attestation verifier between review and use.
 func snapshotGitHubCLI(path, expectedSHA256 string) (string, func(), error) {
-	invalid := contracts.Reject(contracts.CodeInvalid, "supply an absolute GitHub CLI path and independently reviewed SHA-256")
-	if !filepath.IsAbs(path) || filepath.Clean(path) != path || !contracts.IsDigest(expectedSHA256) {
-		return "", nil, invalid
-	}
-	root, err := os.OpenRoot(filepath.Dir(path))
-	if err != nil {
-		return "", nil, contracts.Reject(contracts.CodeConflict, "reviewed GitHub CLI is unavailable")
-	}
-	defer root.Close()
 	private, err := privateVerificationDir("factory-gh-verify-")
 	if err != nil {
 		return "", nil, err
 	}
 	cleanup := func() { _ = os.RemoveAll(private) }
+	snapshot, err := snapshotGitHubCLIIn(private, path, expectedSHA256)
+	if err != nil {
+		cleanup()
+		return "", nil, err
+	}
+	return snapshot, cleanup, nil
+}
+
+func snapshotGitHubCLIIn(private, path, expectedSHA256 string) (string, error) {
+	invalid := contracts.Reject(contracts.CodeInvalid, "supply an absolute GitHub CLI path and independently reviewed SHA-256")
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path || !contracts.IsDigest(expectedSHA256) {
+		return "", invalid
+	}
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return "", contracts.Reject(contracts.CodeConflict, "reviewed GitHub CLI is unavailable")
+	}
+	defer root.Close()
 	snapshot := filepath.Join(private, "gh")
 	digest, _, err := snapshotCandidateFile(root, filepath.Base(path), snapshot, maxGitHubCLI)
 	if err != nil || digest != expectedSHA256 || os.Chmod(snapshot, 0500) != nil {
-		cleanup()
-		return "", nil, contracts.Reject(contracts.CodeConflict, "GitHub CLI differs from the reviewed executable")
+		return "", contracts.Reject(contracts.CodeConflict, "GitHub CLI differs from the reviewed executable")
 	}
-	return snapshot, cleanup, nil
+	return snapshot, nil
 }
 
 type boundedAttestationOutput struct{ data bytes.Buffer }
@@ -202,6 +230,17 @@ func (o *boundedAttestationOutput) Write(p []byte) (int, error) {
 func verifyCandidateArchive(ctx context.Context, build ReleaseBuild, directory string,
 	gh func(context.Context, string, []string) ([]byte, error),
 ) (out VerifiedCandidateArchive, err error) {
+	private, err := privateVerificationDir("factory-candidate-verify-")
+	if err != nil {
+		return out, err
+	}
+	defer os.RemoveAll(private)
+	return verifyCandidateArchiveIn(ctx, build, directory, private, gh)
+}
+
+func verifyCandidateArchiveIn(ctx context.Context, build ReleaseBuild, directory, private string,
+	gh func(context.Context, string, []string) ([]byte, error),
+) (out VerifiedCandidateArchive, err error) {
 	repo := build.Repository
 	if repo.Validate() != nil || build.State != "artifact_observed" || !revision.MatchString(build.Revision) ||
 		build.RunID == 0 || build.Attempt == 0 || build.ArtifactID == 0 ||
@@ -213,26 +252,21 @@ func verifyCandidateArchive(ctx context.Context, build ReleaseBuild, directory s
 		return out, err
 	}
 	defer source.Close()
-	private, err := privateVerificationDir("factory-candidate-verify-")
-	if err != nil {
-		return out, err
-	}
-	defer os.RemoveAll(private)
 	snapshot := filepath.Join(private, candidateArchive)
 	digest, _, err := snapshotCandidateFile(source, candidateArchive, snapshot, maxCandidateArchive)
 	if err != nil {
-		return out, err
+		return out, unavailableCandidateInput("archive", err)
 	}
 	checksum, err := readCandidateFile(source, candidateArchive+".sha256", 512)
 	if err != nil {
-		return out, contracts.WithCause(contracts.CodeUnknown, "downloaded checksum is unavailable", err)
+		return out, unavailableCandidateInput("checksum", err)
 	}
 	if string(checksum) != candidateChecksum(digest) {
 		return out, contracts.Reject(contracts.CodeConflict, "downloaded checksum does not match the candidate archive")
 	}
 	sbom, err := readCandidateFile(source, candidateArchive+".spdx.json", maxCandidateSPDX)
 	if err != nil {
-		return out, err
+		return out, unavailableCandidateInput("inventory", err)
 	}
 	inventory, err := preciseJSON(sbom)
 	document, ok := inventory.(map[string]any)
@@ -268,6 +302,14 @@ func verifyCandidateArchive(ctx context.Context, build ReleaseBuild, directory s
 	return VerifiedCandidateArchive{SchemaVersion: contracts.Version, Repository: repo, Revision: build.Revision,
 		RunID: build.RunID, Attempt: build.Attempt, ArchiveSHA256: digest,
 		SBOMSHA256: contracts.SHA256(sbom)}, nil
+}
+
+func unavailableCandidateInput(name string, err error) error {
+	var typed *contracts.Error
+	if errors.As(err, &typed) {
+		return err
+	}
+	return contracts.WithCause(contracts.CodeUnknown, "downloaded "+name+" is unavailable", err)
 }
 
 func candidateChecksum(digest string) string {
@@ -401,7 +443,7 @@ func matchCandidateAttestation(raw []byte, predicate string, repo contracts.Publ
 func verificationCLIEnvironment(staging string) []string {
 	env := []string{"PATH=/usr/bin:/bin", "GH_HOST=github.com", "GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1",
 		"NO_COLOR=1", "CLICOLOR=0", "CLICOLOR_FORCE=0", "FORCE_COLOR=0", "LC_ALL=C", "TMPDIR=" + staging}
-	for _, name := range []string{"HOME", "USER", "LOGNAME", "GH_TOKEN", "GITHUB_TOKEN", "GH_CONFIG_DIR", "XDG_CONFIG_HOME",
+	for _, name := range []string{"HOME", "USER", "LOGNAME", "GH_TOKEN", "GITHUB_TOKEN", "GH_CONFIG_DIR", "XDG_CONFIG_HOME", "DBUS_SESSION_BUS_ADDRESS",
 		"HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR"} {
 		if value, ok := os.LookupEnv(name); ok {
 			env = append(env, name+"="+value)

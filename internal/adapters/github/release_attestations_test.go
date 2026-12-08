@@ -37,6 +37,8 @@ func TestCandidateArchiveBindsBothAttestationsToExactAttempt(t *testing.T) {
 		{"wrong provenance invocation", "provenance"},
 		{"bad checksum", "checksum"},
 		{"missing checksum", "missing checksum"},
+		{"missing archive", "missing archive"},
+		{"missing inventory", "missing inventory"},
 		{"canceled verifier", "canceled"},
 		{"linked archive", "link"},
 	} {
@@ -61,6 +63,11 @@ func TestCandidateArchiveBindsBothAttestationsToExactAttempt(t *testing.T) {
 				}
 			}
 			save(candidateArchive+".spdx.json", sbom)
+			if tc.failure == "missing inventory" {
+				if err := os.Remove(filepath.Join(dir, candidateArchive+".spdx.json")); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if tc.failure == "link" {
 				save("linked-file", contents)
 				if err := os.Symlink("linked-file", filepath.Join(dir, candidateArchive)); err != nil {
@@ -68,6 +75,11 @@ func TestCandidateArchiveBindsBothAttestationsToExactAttempt(t *testing.T) {
 				}
 			} else {
 				save(candidateArchive, contents)
+			}
+			if tc.failure == "missing archive" {
+				if err := os.Remove(filepath.Join(dir, candidateArchive)); err != nil {
+					t.Fatal(err)
+				}
 			}
 			calls := 0
 			ctx, cancel := context.WithCancel(t.Context())
@@ -149,10 +161,10 @@ func TestCandidateArchiveBindsBothAttestationsToExactAttempt(t *testing.T) {
 				if err == nil || out.ArchiveSHA256 != "" {
 					t.Fatalf("mismatched evidence verified: %+v, %v", out, err)
 				}
-				if (tc.failure == "checksum" || tc.failure == "missing checksum" || tc.failure == "link") && calls != 0 {
+				if (tc.failure == "checksum" || tc.failure == "missing checksum" || tc.failure == "missing archive" || tc.failure == "missing inventory" || tc.failure == "link") && calls != 0 {
 					t.Fatal("invalid local files reached the verifier")
 				}
-				if tc.failure == "missing checksum" {
+				if tc.failure == "missing checksum" || tc.failure == "missing archive" || tc.failure == "missing inventory" {
 					var rejected *contracts.Error
 					if !errors.As(err, &rejected) || rejected.Code != contracts.CodeUnknown || !errors.Is(err, os.ErrNotExist) {
 						t.Fatalf("missing checksum returned %v", err)
@@ -228,8 +240,10 @@ func TestVerificationCLIEnvironmentDisablesForcedColor(t *testing.T) {
 	t.Setenv("GH_FORCE_TTY", "80")
 	t.Setenv("LD_PRELOAD", "/tmp/hostile.so")
 	t.Setenv("GH_TOKEN", "fixture-token")
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/bus")
 	env := verificationCLIEnvironment(t.TempDir())
 	authPresent := false
+	busPresent := false
 	for _, item := range env {
 		if item == "CLICOLOR_FORCE=1" || item == "GH_FORCE_TTY=80" || item == "LD_PRELOAD=/tmp/hostile.so" {
 			t.Fatal("untrusted process setting reached verifier")
@@ -237,9 +251,12 @@ func TestVerificationCLIEnvironmentDisablesForcedColor(t *testing.T) {
 		if item == "GH_TOKEN=fixture-token" {
 			authPresent = true
 		}
+		if item == "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus" {
+			busPresent = true
+		}
 	}
-	if !authPresent {
-		t.Fatal("supported GitHub authentication was removed")
+	if !authPresent || !busPresent {
+		t.Fatal("supported GitHub authentication context was removed")
 	}
 }
 
@@ -328,6 +345,15 @@ func TestVerificationCancellationWaitsForActiveChild(t *testing.T) {
 	}
 	close(cleanup)
 	<-workerDone
+}
+
+func TestUnconfirmedVerifierChildStopIsBounded(t *testing.T) {
+	childDone := make(chan struct{})
+	err := waitForVerifierChild(childDone, context.DeadlineExceeded, time.Millisecond)
+	var typed *contracts.Error
+	if !errors.As(err, &typed) || typed.Code != contracts.CodeUnknown || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("unconfirmed child stop returned %v", err)
+	}
 }
 
 func TestVerificationStagingIgnoresCallerTempDirectory(t *testing.T) {
