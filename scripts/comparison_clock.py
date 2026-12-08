@@ -126,8 +126,8 @@ def freeze(study_dir, assignments):
     tasks = []
     sources = []
     seen = set()
-    for task, base, source, first_arm, checkout in assignments:
-        row = {"id": task, "base_revision": base, "manifest_sha256": "0" * 64,
+    for task, base, source, reviewed_sha256, first_arm, checkout in assignments:
+        row = {"id": task, "base_revision": base, "manifest_sha256": reviewed_sha256,
                "first_arm": first_arm}
         REPORT["validate_assignment"](row)
         if task in seen:
@@ -147,8 +147,10 @@ def freeze(study_dir, assignments):
         try:
             checkout = Path(checkout).resolve(strict=True)
             root = subprocess.run(["git", "-C", str(checkout), "rev-parse", "--show-toplevel"],
-                                  capture_output=True, check=True, timeout=5, env=git_env).stdout.decode("utf-8").strip()
-            if Path(root).resolve(strict=True) != checkout:
+                                  capture_output=True, check=True, timeout=5, env=git_env).stdout.decode("utf-8")
+            if root.endswith("\n"):
+                root = root[:-1]
+            if not Path(root).samefile(checkout):
                 raise ValueError(f"Checkout for {row['id']} is not a Git worktree root.")
             revision = subprocess.run(["git", "-C", str(checkout), "rev-parse", "--verify", "HEAD^{commit}"],
                                       capture_output=True, check=True, timeout=5, env=git_env).stdout.decode("ascii").strip()
@@ -157,7 +159,6 @@ def freeze(study_dir, assignments):
         if row["base_revision"] != revision:
             raise ValueError(f"Assigned base revision for {row['id']} is not the checkout's full HEAD commit ID.")
         manifest = REPORT["read_file"](Path(source), REPORT["MAX_RECORD_BYTES"])
-        row["manifest_sha256"] = hashlib.sha256(manifest).hexdigest()
         REPORT["validate_manifest_assignment"](row, manifest)
         manifests[row["id"]] = manifest
     plan = json.dumps({"version": 2, "tasks": tasks}, indent=2).encode() + b"\n"
@@ -212,8 +213,8 @@ def main():
                                help="Record against a historical version 1 study without a retained digest")
     freeze_parser = commands.add_parser("freeze", help="create a study and retain its exact task inputs")
     freeze_parser.add_argument("study_dir", type=Path)
-    freeze_parser.add_argument("--task", action="append", nargs=5, required=True,
-                               metavar=("ID", "BASE", "MANIFEST", "FIRST_ARM", "CHECKOUT"))
+    freeze_parser.add_argument("--task", action="append", nargs=6, required=True,
+                               metavar=("ID", "BASE", "MANIFEST", "REVIEWED_SHA256", "FIRST_ARM", "CHECKOUT"))
     manifest_parser = commands.add_parser("manifest", help="emit a task manifest from the pinned study")
     manifest_parser.add_argument("study_dir", type=Path)
     manifest_parser.add_argument("task")

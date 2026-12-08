@@ -85,17 +85,17 @@ both measured arms are available.
 
 Use the research scripts from a checkout of the factory. One directory holds the assignments, clock records, and evidence for both arms. Keep it outside the repositories being compared. Use the same directory when collecting each session so the report can show which assignments never started.
 
-Freeze the task, checks, comparison rules and planned arm order before revealing the task. Give the reviewed manifest an exact `base_revision` for its pinned disposable checkout. Store the study outside those checkouts in a private persistent directory. The example assigns one task to both arms. Add another `--task` argument for each additional task.
+Freeze the task, checks, comparison rules and planned arm order before revealing the task. Give the reviewed manifest an exact `base_revision` for its pinned disposable checkout. At review, save the manifest's SHA-256 independently as `reviewed_manifest_sha256`; do not recalculate it from a changed source at freeze time. Store the study outside those checkouts in a private persistent directory. The example assigns one task to both arms. Add another `--task` argument for each additional task.
 
 ```sh
 umask 077
 study="$private_research_dir/f11-comparison"
 base=$(git -C "$disposable_repo" rev-parse --verify 'HEAD^{commit}')
 python3 -I scripts/comparison_clock.py freeze "$study" \
-  --task sample "$base" "$frozen_manifest" manual "$disposable_repo"
+  --task sample "$base" "$frozen_manifest" "$reviewed_manifest_sha256" manual "$disposable_repo"
 ```
 
-The command verifies that the supplied base is the checkout's full `HEAD` commit ID, creates a new study directory, copies the reviewed manifest bytes and prints the SHA-256 of `study.json`. Save that digest outside the study directory at preregistration. Set `study_sha256` from this independent record when recording or reporting. Both commands require the original digest and verify every retained task manifest against it. Historical version 1 study files remain readable with their original evidence scope only when `--allow-unpinned-legacy` is explicitly selected; use the retained digest when one exists. The report uses `study_pin` to indicate whether it checked a preregistration digest. Keep evaluator-only materials separate from the inputs given to operators. Run the clock on an awake host and use a separate terminal for the work itself. Run the recorder with the assigned task ID and arm.
+The command verifies that the supplied base is the checkout's full `HEAD` commit ID and the manifest still matches the independently reviewed SHA-256. It then creates a new study directory, copies the reviewed manifest bytes and prints the SHA-256 of `study.json`. Save that digest outside the study directory at preregistration. Set `study_sha256` from this independent record when recording or reporting. Both commands require the original digest and verify every retained task manifest against it. Historical version 1 studies remain readable with their original evidence scope only when `--allow-unpinned-legacy` is explicitly selected; use the retained digest when one exists. The report uses `study_pin` to indicate whether it checked a preregistration digest. Keep evaluator-only materials separate from the inputs given to operators. Run the clock on an awake host and use a separate terminal for the work itself. Run the recorder with the assigned task ID and arm.
 
 For **each** arm, export the retained manifest with the independently saved pin
 to a new staging path. This command verifies the study and manifest before

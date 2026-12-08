@@ -51,8 +51,9 @@ class ComparisonClockTest(unittest.TestCase):
             ["git", "-C", str(self.checkout), "rev-parse", "--verify", "HEAD^{commit}"],
             text=True, env=self.git_env).strip()
 
-    def assignment(self, manifest, first_arm="manual", base=None):
-        return ("sample", self.base if base is None else base, str(manifest), first_arm,
+    def assignment(self, manifest, first_arm="manual", base=None, reviewed_sha256=None):
+        reviewed_sha256 = reviewed_sha256 or hashlib.sha256(manifest.read_bytes()).hexdigest()
+        return ("sample", self.base if base is None else base, str(manifest), reviewed_sha256, first_arm,
                 str(self.checkout))
 
     def replay(self, commands, task="sample", arm="factory"):
@@ -151,6 +152,13 @@ class ComparisonClockTest(unittest.TestCase):
                                  "manifest", trial, "sample", "--study-sha256", digest],
                                 capture_output=True, check=True, timeout=5)
         self.assertEqual(export.stdout, raw)
+        cli_trial = self.study_dir / "cli-fresh"
+        cli_freeze = subprocess.run(
+            [sys.executable, "-I", SCRIPTS / "comparison_clock.py", "freeze", cli_trial,
+             "--task", "sample", self.base, manifest, hashlib.sha256(raw).hexdigest(),
+             "manual", self.checkout], capture_output=True, check=True, timeout=5)
+        self.assertEqual(clock.load_study(cli_trial, cli_freeze.stdout.decode().strip())[0],
+                         cli_freeze.stdout.decode().strip())
         with self.assertRaises(FileExistsError):
             clock.freeze(trial, assignment)
         self.assertEqual(clock.record(trial, "sample", "manual", io.BytesIO(b"blocked\n"), self.feedback, digest), 0)
@@ -179,7 +187,8 @@ class ComparisonClockTest(unittest.TestCase):
         nested.mkdir()
         trial = self.study_dir / "fresh"
         with self.assertRaisesRegex(ValueError, "not a Git worktree root"):
-            clock.freeze(trial, [("sample", self.base, str(manifest), "manual", str(nested))])
+            clock.freeze(trial, [("sample", self.base, str(manifest), hashlib.sha256(manifest.read_bytes()).hexdigest(),
+                                  "manual", str(nested))])
         self.assertFalse(trial.exists())
 
         outside = self.study_dir / "outside"
@@ -187,8 +196,30 @@ class ComparisonClockTest(unittest.TestCase):
         with patch.dict(os.environ, {"GIT_DIR": str(self.checkout / ".git"),
                                      "GIT_WORK_TREE": str(self.checkout)}):
             with self.assertRaisesRegex(ValueError, "Cannot verify the pinned checkout"):
-                clock.freeze(trial, [("sample", self.base, str(manifest), "manual", str(outside))])
+                clock.freeze(trial, [("sample", self.base, str(manifest), hashlib.sha256(manifest.read_bytes()).hexdigest(),
+                                      "manual", str(outside))])
         self.assertFalse(trial.exists())
+
+    def test_freeze_rejects_changes_since_manifest_review(self):
+        manifest = self.study_dir / "reviewed.json"
+        manifest.write_text(json.dumps({"base_revision": self.base, "checks": ["original"]}))
+        reviewed_sha256 = hashlib.sha256(manifest.read_bytes()).hexdigest()
+        manifest.write_text(json.dumps({"base_revision": self.base, "checks": ["changed"]}))
+        trial = self.study_dir / "fresh"
+        with self.assertRaisesRegex(ValueError, "frozen task manifest differs"):
+            clock.freeze(trial, [self.assignment(manifest, reviewed_sha256=reviewed_sha256)])
+        self.assertFalse(trial.exists())
+
+    def test_freeze_accepts_alternate_case_checkout_on_case_insensitive_volume(self):
+        alias = self.checkout.with_name(self.checkout.name.upper())
+        if not alias.exists() or not os.path.samefile(alias, self.checkout):
+            self.skipTest("checkout volume is case-sensitive")
+        manifest = self.study_dir / "reviewed.json"
+        manifest.write_text(json.dumps({"base_revision": self.base}))
+        task, base, source, digest, arm, _ = self.assignment(manifest)
+        trial = self.study_dir / "fresh"
+        clock.freeze(trial, [(task, base, source, digest, arm, str(alias))])
+        self.assertTrue(trial.exists())
 
     def test_frozen_study_requires_original_pin_at_record_and_report(self):
         manifest = self.study_dir / "inputs.json"
@@ -278,7 +309,8 @@ class ComparisonClockTest(unittest.TestCase):
             reads.append((source, limit))
             return b'{"base_revision":"synthetic"}'
 
-        assignments = ((f"task-{index}", self.base, "ignored.json", "manual", str(self.checkout))
+        assignments = ((f"task-{index}", self.base, "ignored.json", "0" * 64,
+                        "manual", str(self.checkout))
                        for index in range(2000))
         with patch.dict(clock.REPORT, {"read_file": read}):
             with self.assertRaisesRegex(ValueError, "record limit"):
