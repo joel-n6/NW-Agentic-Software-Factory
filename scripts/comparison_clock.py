@@ -33,13 +33,15 @@ load_study = REPORT["load_study"]
 MAX_COMMAND_BYTES = 256
 MAX_BUNDLE_BYTES = 64 * 1024 * 1024
 MAX_TREE_BYTES = 8 * 1024 * 1024
+MAX_ATTRIBUTE_BYTES = 32 * 1024 * 1024
 MAX_CHECKOUT_BLOB_BYTES = 128 * 1024 * 1024
 GIT_TIMEOUT_SECONDS = 60
 GIT_POLL_SECONDS = 0.2
 GIT_ADDRESS_SPACE_BYTES = 1536 * 1024 * 1024
 GIT_FILE_BYTES = 256 * 1024 * 1024
 STAGED_GIT_CONFIG = ("core.hooksPath=" + os.devnull, "core.autocrlf=false",
-                     "core.attributesFile=" + os.devnull)
+                     "core.eol=lf", "core.attributesFile=" + os.devnull)
+CHECKOUT_ATTRIBUTES = ("eol", "ident", "filter", "working-tree-encoding")
 TERMINAL = ("blocked", "finish")
 
 
@@ -322,12 +324,13 @@ def git_failure(phase, status, diagnostic):
     return ValueError(f"Git {phase} exited with status {status} during comparison staging{suffix}.")
 
 
-def run_stage_git(command, env, phase, check_interrupted, limit=None, message=None):
+def run_stage_git(command, env, phase, check_interrupted, limit=None, message=None,
+                  input_stream=subprocess.DEVNULL):
     deadline = time.monotonic() + GIT_TIMEOUT_SECONDS
     destination = subprocess.PIPE if limit is not None else subprocess.DEVNULL
     try:
         process = subprocess.Popen(command, stdout=destination, stderr=subprocess.PIPE,
-                                   stdin=subprocess.DEVNULL, env=env, start_new_session=True,
+                                   stdin=input_stream, env=env, start_new_session=True,
                                    preexec_fn=set_git_limits)
     except (OSError, subprocess.SubprocessError) as err:
         raise ValueError(f"Git {phase} could not start with staging limits.") from err
@@ -368,12 +371,13 @@ def run_stage_git(command, env, phase, check_interrupted, limit=None, message=No
         except BaseException:
             terminate_git_group(process)
             raise
-    return output
+    return bytes(output)
 
 
 def check_stage_tree(raw):
     # Reject paths that could alias on the supported macOS volumes.
     names = set()
+    entries = {}
     blob_bytes = 0
     if not raw.endswith(b"\0") and raw:
         raise ValueError("The pinned Git tree listing is incomplete.")
@@ -382,15 +386,62 @@ def check_stage_tree(raw):
         mode, _, _, size = metadata.split()
         if mode not in (b"040000", b"100644", b"100755"):
             raise ValueError("Comparison fixtures require regular files and directories.")
-        if mode != b"040000":
-            blob_bytes += int(size)
-            if blob_bytes > MAX_CHECKOUT_BLOB_BYTES:
-                raise ValueError("The pinned Git tree exceeds the checkout blob size limit.")
+        directory = mode == b"040000"
+        length = 0 if directory else int(size)
+        blob_bytes += length
+        if blob_bytes > MAX_CHECKOUT_BLOB_BYTES:
+            raise ValueError("The pinned Git tree exceeds the checkout blob size limit.")
+        if any(part in (b"", b".", b"..") for part in path.split(b"/")):
+            raise ValueError("The pinned Git tree contains an invalid path.")
         spelling = unicodedata.normalize("NFD", path.decode("utf-8"))
         name = unicodedata.normalize("NFD", spelling.casefold())
         if name in names:
             raise ValueError("The pinned Git tree contains colliding paths.")
         names.add(name)
+        entries[path] = (directory, length)
+    return entries
+
+
+def check_checkout_conversions(files, raw):
+    if not raw.endswith(b"\0"):
+        raise ValueError("Git did not report the reviewed checkout attributes.")
+    fields = raw.split(b"\0")[:-1]
+    if len(fields) != len(files) * len(CHECKOUT_ATTRIBUTES) * 3:
+        raise ValueError("Git did not report the reviewed checkout attributes.")
+    seen = set()
+    bytes_to_write = sum(files.values())
+    for path, key, value in zip(fields[::3], fields[1::3], fields[2::3]):
+        name = key.decode("ascii")
+        entry = path, name
+        if path not in files or name not in CHECKOUT_ATTRIBUTES or entry in seen:
+            raise ValueError("Git did not report the reviewed checkout attributes.")
+        seen.add(entry)
+        if name == "eol" and value == b"crlf":
+            bytes_to_write += files[path]
+        elif name != "eol" and value not in (b"unset", b"unspecified"):
+            raise ValueError("Comparison fixtures cannot use Git filters, ident or working-tree encoding.")
+    if bytes_to_write > MAX_CHECKOUT_BLOB_BYTES:
+        raise ValueError("The converted Git checkout exceeds the checkout size limit.")
+
+
+def verify_materialized_checkout(worktree, entries, check_interrupted):
+    identities = set()
+    size = 0
+    for path, (directory, _) in entries.items():
+        check_interrupted()
+        try:
+            info = (worktree / path.decode("utf-8")).lstat()
+        except FileNotFoundError as err:
+            raise ValueError("A reviewed Git path did not materialize in the checkout.") from err
+        expected_type = stat.S_IFDIR if directory else stat.S_IFREG
+        identity = info.st_dev, info.st_ino
+        if stat.S_IFMT(info.st_mode) != expected_type or identity in identities:
+            raise ValueError("The checkout has aliased or incompatible filesystem entries.")
+        identities.add(identity)
+        if not directory:
+            size += info.st_size
+    if size > MAX_CHECKOUT_BLOB_BYTES:
+        raise ValueError("The materialized Git checkout exceeds the checkout size limit.")
 
 
 def stage_checkout(study_dir, task, expected_study_sha256, bundle, staging_parent,
@@ -416,9 +467,10 @@ def stage_checkout(study_dir, task, expected_study_sha256, bundle, staging_paren
     def git(directory, *args):
         run_stage_git(git_command(directory, *args), env, args[0], check_interrupted)
 
-    def git_output(directory, args, limit, message):
+    def git_output(directory, args, limit, message, input_stream=subprocess.DEVNULL):
         phase = " ".join(args[:2]) if args[0] == "bundle" else args[0]
-        return run_stage_git(git_command(directory, *args), env, phase, check_interrupted, limit, message)
+        return run_stage_git(git_command(directory, *args), env, phase, check_interrupted, limit, message,
+                             input_stream)
 
     try:
         copy_pinned_bundle(bundle, snapshot, digest, check_interrupted)
@@ -437,8 +489,18 @@ def stage_checkout(study_dir, task, expected_study_sha256, bundle, staging_paren
             raise ValueError("The assigned base must be the full Git commit ID.")
         raw = git_output(worktree, ("ls-tree", "-lrtz", base), MAX_TREE_BYTES,
                          "The pinned Git tree listing exceeds the output limit.")
-        check_stage_tree(raw)
+        entries = check_stage_tree(raw)
+        files = {path: length for path, (directory, length) in entries.items() if not directory}
+        if files:
+            with tempfile.TemporaryFile(dir=stage) as paths:
+                paths.write(b"\0".join(files) + b"\0")
+                paths.seek(0)
+                attributes = git_output(worktree, ("check-attr", "--source=" + base, "-z", "--stdin",
+                                                   *CHECKOUT_ATTRIBUTES), MAX_ATTRIBUTE_BYTES,
+                                        "The Git checkout attribute listing exceeds the output limit.", paths)
+            check_checkout_conversions(files, attributes)
         git(worktree, "checkout", "--detach", base)
+        verify_materialized_checkout(worktree, entries, check_interrupted)
         git(worktree, "remote", "remove", "origin")
         snapshot.unlink()
         (stage / "manifest.json").write_bytes(manifest)

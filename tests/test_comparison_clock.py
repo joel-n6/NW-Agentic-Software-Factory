@@ -350,6 +350,29 @@ class ComparisonClockTest(unittest.TestCase):
                                              env=self.git_env, text=True)
             self.assertEqual(result.rstrip("\n"), expected)
 
+    def test_checkout_preflight_budgets_line_endings_and_rejects_filters(self):
+        files = {b"public.txt": 12}
+
+        def attributes(**values):
+            return b"".join(b"public.txt\0" + name.encode() + b"\0" +
+                            values.get(name, "unspecified").encode() + b"\0"
+                            for name in clock.CHECKOUT_ATTRIBUTES)
+
+        with patch.object(clock, "MAX_CHECKOUT_BLOB_BYTES", 20):
+            clock.check_checkout_conversions(files, attributes(eol="lf"))
+            with self.assertRaisesRegex(ValueError, "converted Git checkout"):
+                clock.check_checkout_conversions(files, attributes(eol="crlf"))
+            with self.assertRaisesRegex(ValueError, "cannot use Git filters"):
+                clock.check_checkout_conversions(files, attributes(ident="set"))
+
+    def test_checkout_requires_distinct_materialized_entries(self):
+        old, other = self.checkout / "old.txt", self.checkout / "other.txt"
+        old.write_bytes(b"one")
+        other.hardlink_to(old)
+        entries = {b"old.txt": (False, 3), b"other.txt": (False, 3)}
+        with self.assertRaisesRegex(ValueError, "aliased or incompatible"):
+            clock.verify_materialized_checkout(self.checkout, entries, lambda: None)
+
     def test_stage_rejects_large_tree_listing_and_expanded_blobs(self):
         manifest = self.study_dir / "inputs.json"
         self.reviewed_inputs(manifest)

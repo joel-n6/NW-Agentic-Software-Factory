@@ -112,11 +112,14 @@ the full assigned commit, and removes the source remote. The disposable
 fixture profile accepts reviewed bundles up to 64 MiB. Before invoking Git,
 staging checks the full pack for at most 4,096 objects and 192 MiB in total
 expanded history, including reconstructed delta sizes, with a 128 MiB cap
-per object. It separately limits the tree listing to 8 MiB and tracked Git
-blobs to 128 MiB before checkout. Git runs with private scratch, a wall-clock
+per object. Staging limits the tree listing to 8 MiB and the tracked checkout
+to 128 MiB, including an allowance for paths marked for CRLF conversion.
+Use reviewed fixtures without symlinks, submodules, Git filters, ident
+expansion, or working-tree encoding. Git runs with private scratch, a wall-clock
 deadline, CPU and per-file limits, and a bounded delta cache. Linux also
-enforces a process address-space limit. Use reviewed fixtures without
-symlinks, submodules or paths that collide by case or Unicode normalization.
+enforces a process address-space limit. Each staged repository defaults to LF
+and honors explicit tracked EOL attributes. Staging checks that the expected
+paths have distinct filesystem identities on the actual staging volume.
 Keep the two staging directories private until each arm starts.
 
 Before either operator sees the task, the evaluator must verify every check or
