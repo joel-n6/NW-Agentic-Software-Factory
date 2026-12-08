@@ -6,6 +6,8 @@
 static const char fixturePassword[] = "disposable-factory-keychain-fixture";
 static const unsigned char fixtureKey[] = "sk-synthetic-broker-key-abcdefghijklmnopqrstuvwxyz";
 
+static const unsigned char rotatedFixtureKey[] = "sk-rotated-disposable-key-abcdefghijklmnopqrstuvwxyz";
+
 static bool fixture_checks_owner_policy(void) {
     SecTrustedApplicationRef trusted = NULL;
     SecAccessRef proposed = NULL;
@@ -47,6 +49,8 @@ int main(int argc, char **argv) {
         if (SecKeychainDelete(keychain)) exitCode = 5;
     } else if (!strcmp(action, "enroll")) {
         if (broker_vault_enroll(keychain, fixtureKey, sizeof(fixtureKey) - 1) != BROKER_VAULT_OK) exitCode = 6;
+    } else if (!strcmp(action, "enroll-rotated")) {
+        if (broker_vault_enroll(keychain, rotatedFixtureKey, sizeof(rotatedFixtureKey) - 1) != BROKER_VAULT_OK) exitCode = 16;
     } else if (!strcmp(action, "duplicate")) {
         if (broker_vault_enroll(keychain, fixtureKey, sizeof(fixtureKey) - 1) != BROKER_VAULT_DUPLICATE) exitCode = 7;
     } else if (!strcmp(action, "wrong-policy-item")) {
@@ -70,6 +74,9 @@ int main(int argc, char **argv) {
                 fprintf(stderr, "fixture broker use failed with status %d\n", status);
                 exitCode = 11;
             }
+        } else if (!strcmp(action, "use-rotated")) {
+            if (status != BROKER_VAULT_OK || length != sizeof(rotatedFixtureKey) - 1 ||
+                memcmp(key, rotatedFixtureKey, length)) exitCode = 17;
         } else if (!strcmp(action, "blocked")) {
             if (status != BROKER_VAULT_POLICY || length != 0) exitCode = 12;
         } else if (!strcmp(action, "locked")) {

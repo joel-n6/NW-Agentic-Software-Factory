@@ -67,9 +67,24 @@ func vaultStatus(status C.int) error {
 // Read retrieves the provider key in broker memory. The caller clears the
 // returned byte slice once it has finished using it.
 func Read() ([]byte, error) {
+	return read(false)
+}
+
+// ReadSystem uses only macOS System Keychain. Its application ACL must
+// authorize the running broker's exact code identity.
+func ReadSystem() ([]byte, error) {
+	return read(true)
+}
+
+func read(system bool) ([]byte, error) {
 	var size C.UInt32
 	key := make([]byte, C.BROKER_KEY_MAX_BYTES)
-	status := C.broker_vault_read(0, (*C.uchar)(&key[0]), &size)
+	var status C.int
+	if system {
+		status = C.broker_vault_read_system((*C.uchar)(&key[0]), &size)
+	} else {
+		status = C.broker_vault_read(0, (*C.uchar)(&key[0]), &size)
+	}
 	if err := vaultStatus(status); err != nil {
 		clear(key)
 		return nil, err
@@ -96,13 +111,26 @@ func Enroll(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	status := C.broker_vault_enroll(0, (*C.uchar)(&key[0]), C.UInt32(len(key)))
+	return verifyEnrollment(key, C.broker_vault_enroll(0, (*C.uchar)(&key[0]), C.UInt32(len(key))), Read)
+}
+
+// EnrollSystem creates the broker's protected item or verifies an identical
+// existing item. Administrator elevation and local peer identity are checked
+// by the installed provisioner before it calls this function.
+func EnrollSystem(key []byte) error {
+	if os.Geteuid() != 0 || !validKey(key) {
+		return errors.New("System Keychain enrollment requires administrator approval and a valid OpenAI key")
+	}
+	return verifyEnrollment(key, C.broker_vault_enroll_system((*C.uchar)(&key[0]), C.UInt32(len(key))), ReadSystem)
+}
+
+func verifyEnrollment(key []byte, status C.int, readKey func() ([]byte, error)) error {
 	if status != C.BROKER_VAULT_DUPLICATE {
 		if err := vaultStatus(status); err != nil {
 			return err
 		}
 	}
-	stored, err := Read()
+	stored, err := readKey()
 	if err != nil {
 		return err
 	}

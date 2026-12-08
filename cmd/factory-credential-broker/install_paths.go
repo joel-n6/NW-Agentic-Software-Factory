@@ -95,6 +95,46 @@ func secureRegular(info os.FileInfo, uid int) bool {
 		info.Mode()&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky) == 0
 }
 
+func systemKeychainMode(installRoot string) (bool, error) {
+	file, err := os.OpenFile(filepath.Join(installRoot, "keychain.mode"), os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	invalid := errors.New("administrator-installed Keychain mode is invalid or unsafe")
+	if err != nil {
+		return false, invalid
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !secureRegular(info, 0) || info.Mode().Perm() != 0444 ||
+		!brokervault.CheckPrivateBrokerFileACL(file) {
+		return false, invalid
+	}
+	const systemMode = "system\n"
+	data, err := io.ReadAll(io.LimitReader(file, int64(len(systemMode)+1)))
+	if err != nil || string(data) != systemMode {
+		return false, invalid
+	}
+	return true, nil
+}
+
+// Both independently protected directories must still be empty. A partially
+// initialized or damaged budget must fail startup for operator recovery.
+func emptyPolicyDirectories(state, guard string) bool {
+	for _, path := range []string{state, guard} {
+		dir, err := os.OpenFile(path, os.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
+		if err != nil {
+			return false
+		}
+		names, err := dir.Readdirnames(1)
+		_ = dir.Close()
+		if !errors.Is(err, io.EOF) || len(names) != 0 {
+			return false
+		}
+	}
+	return true
+}
+
 // The installer publishes this single root-owned enrollment beside the binary.
 func enrolledController(installRoot string, brokerUID int) (uint32, error) {
 	invalid := errors.New("the administrator-installed controller UID is missing or unsafe")

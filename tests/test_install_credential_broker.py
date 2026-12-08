@@ -16,6 +16,7 @@ from textwrap import dedent
 REPO = Path(__file__).resolve().parents[1]
 INSTALL = runpy.run_path(str(REPO / "scripts/install-credential-broker.py"))
 AGENT = (REPO / "deploy/local" / INSTALL["AGENT"]).read_bytes()
+DAEMON = (REPO / "deploy/local" / (INSTALL["LABEL"] + ".system.plist")).read_bytes()
 
 
 def pin(data):
@@ -54,10 +55,18 @@ class BrokerInstallerInputs(unittest.TestCase):
         plist["EnvironmentVariables"] = {"EXTRA": "fixture"}
         with self.assertRaisesRegex(ValueError, "approved service definition"):
             INSTALL["check_launch_agent"](plistlib.dumps(plist))
-        with self.assertRaisesRegex(ValueError, "duplicate LaunchAgent property"):
+        with self.assertRaisesRegex(ValueError, "duplicate launch service property"):
             INSTALL["check_launch_agent"](AGENT.replace(b"<key>Label</key>", b"<key>Label</key><string>fixture</string><key>Label</key>"))
         with self.assertRaisesRegex(ValueError, "approved service definition"):
             INSTALL["check_launch_agent"](AGENT.replace(b"<true/>", b"<integer>1</integer>"))
+
+    def test_boot_service_requires_its_exact_unprivileged_account(self):
+        INSTALL["check_launch_agent"](DAEMON, system_keychain=True)
+        for service, system_keychain in ((AGENT, True), (DAEMON, False),
+                                         (DAEMON.replace(b"nwfactorybroker", b"root"), True)):
+            with self.subTest(system_keychain=system_keychain, service=service):
+                with self.assertRaisesRegex(ValueError, "approved service definition"):
+                    INSTALL["check_launch_agent"](service, system_keychain=system_keychain)
 
     def test_missing_or_mismatched_digest_fails_before_artifact_use(self):
         with TemporaryDirectory() as temp:
@@ -110,6 +119,40 @@ class MacBrokerInstaller(unittest.TestCase):
                 stage.mkdir()
                 with self.assertRaises(error):
                     INSTALL["stage_inputs"](frame(binary, agent), stage, pin(binary), pin(agent))
+
+    def test_boot_service_uses_the_exact_reviewed_artifacts(self):
+        helper = self.root / "synthetic-helper"
+        helper.write_bytes(self.approved)
+        subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", "--options", "runtime", "--identifier",
+                        INSTALL["CONNECT_LABEL"], str(helper)], capture_output=True, check=True)
+        approved_helper = helper.read_bytes()
+        stage = self.root / "boot"
+        stage.mkdir()
+        result = INSTALL["stage_inputs"](frame(self.approved, DAEMON, approved_helper), stage,
+                                         pin(self.approved), pin(DAEMON), pin(approved_helper))
+        self.assertEqual(result, (stage / INSTALL["AGENT"]).read_bytes())
+        self.assertEqual((stage / INSTALL["CONNECT"]).read_bytes(), approved_helper)
+        mismatch = self.root / "wrong-helper"
+        mismatch.mkdir()
+        with self.assertRaisesRegex(ValueError, "identifier and hardened runtime"):
+            INSTALL["stage_inputs"](frame(self.approved, DAEMON, self.approved), mismatch,
+                                     pin(self.approved), pin(DAEMON), pin(self.approved))
+
+    def test_boot_service_publication_preserves_an_incumbent(self):
+        publish = INSTALL["publish_boot_service"]
+        directory = self.root / "LaunchDaemons"
+        directory.mkdir()
+        target = directory / INSTALL["AGENT"]
+        target.write_bytes(b"incumbent service")
+        with patch.dict(publish.__globals__, {"DAEMONS": directory}):
+            with self.assertRaisesRegex(ValueError, "exclusive installation publication failed"):
+                publish(DAEMON)
+            self.assertEqual(target.read_bytes(), b"incumbent service")
+            target.unlink()
+            publish(DAEMON)
+        self.assertEqual(target.read_bytes(), DAEMON)
+        self.assertEqual(target.stat().st_mode & 0o777, 0o644)
+        self.assertEqual(list(directory.iterdir()), [target])
 
     @unittest.skipUnless(platform.machine() == "arm64", "native broker build targets Apple Silicon")
     def test_build_requires_output_ancestry_protected_from_other_accounts(self):

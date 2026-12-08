@@ -132,7 +132,9 @@ func TestControllerRevocationIsUnavailableOnDataSocket(t *testing.T) {
 		durable <- uid == uint32(os.Geteuid()) && ref.LaunchID == "launch"
 		return nil
 	}
-	control := revocations(operation, operation)
+	control := withCredentialStatus(revocations(operation, operation), func() ([]byte, error) {
+		return []byte("sk-synthetic-readiness"), nil
+	})
 	cancel, done := startBrokerEndpoints(t, dir, gateway, control)
 	for _, test := range []struct {
 		socket, path string
@@ -158,6 +160,18 @@ func TestControllerRevocationIsUnavailableOnDataSocket(t *testing.T) {
 		client.CloseIdleConnections()
 		if response.StatusCode != test.want {
 			t.Fatalf("%s: %s returned %d", test.socket, test.path, response.StatusCode)
+		}
+	}
+	for socket, want := range map[string]int{socketName: http.StatusNotFound, controlName: http.StatusNoContent} {
+		client := unixClient(filepath.Join(dir, socket))
+		response, err := client.Get("http://broker.invalid" + credentialStatusPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		client.CloseIdleConnections()
+		if response.StatusCode != want {
+			t.Fatalf("%s readiness status = %d, want %d", socket, response.StatusCode, want)
 		}
 	}
 	select {

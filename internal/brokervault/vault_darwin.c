@@ -146,9 +146,8 @@ done:
     return matches;
 }
 
-// Both production calls pass NULL to use the broker account's default
-// Keychain. Restrict lookup to that one Keychain, never its search list.
-static int open_vault(SecKeychainRef *keychain, SecTrustedApplicationRef *trusted) {
+// Restrict lookup to one Keychain rather than the account's search list.
+static int open_vault(SecKeychainRef *keychain, SecTrustedApplicationRef *trusted, bool requireUnlockStatus) {
     if (*keychain) CFRetain(*keychain);
     if (SecKeychainSetUserInteractionAllowed(false)) return BROKER_VAULT_UNAVAILABLE;
     int result = trusted_broker(trusted);
@@ -157,20 +156,21 @@ static int open_vault(SecKeychainRef *keychain, SecTrustedApplicationRef *truste
         return BROKER_VAULT_UNAVAILABLE;
     }
     SecKeychainStatus status = 0;
-    if (SecKeychainGetStatus(*keychain, &status) || !(status & kSecUnlockStateStatus)) {
+    if (requireUnlockStatus &&
+        (SecKeychainGetStatus(*keychain, &status) || !(status & kSecUnlockStateStatus))) {
         return BROKER_VAULT_UNAVAILABLE;
     }
     return BROKER_VAULT_OK;
 }
 
-int broker_vault_read(SecKeychainRef keychain, unsigned char *key, UInt32 *length) {
+static int read_vault(SecKeychainRef keychain, unsigned char *key, UInt32 *length, bool requireUnlockStatus) {
     SecKeychainRef selected = keychain;
     SecTrustedApplicationRef trusted = NULL;
     SecKeychainItemRef item = NULL;
     SecAccessRef access = NULL;
     void *data = NULL;
     UInt32 size = 0;
-    int result = open_vault(&selected, &trusted);
+    int result = open_vault(&selected, &trusted, requireUnlockStatus);
     if (result != BROKER_VAULT_OK) goto done;
     if (SecKeychainFindGenericPassword(selected,
             sizeof(BROKER_KEYCHAIN_SERVICE) - 1, BROKER_KEYCHAIN_SERVICE,
@@ -201,12 +201,37 @@ done:
     return result;
 }
 
-int broker_vault_enroll(SecKeychainRef keychain, const unsigned char *key, UInt32 length) {
+int broker_vault_read(SecKeychainRef keychain, unsigned char *key, UInt32 *length) {
+    return read_vault(keychain, key, length, true);
+}
+
+static SecKeychainRef open_system_keychain(void) {
+    SecKeychainRef keychain = NULL;
+    if (SecKeychainSetUserInteractionAllowed(false) ||
+        SecKeychainOpen("/Library/Keychains/System.keychain", &keychain)) {
+        if (keychain) CFRelease(keychain);
+        return NULL;
+    }
+    return keychain;
+}
+
+int broker_vault_read_system(unsigned char *key, UInt32 *length) {
+    SecKeychainRef system = open_system_keychain();
+    if (!system) return BROKER_VAULT_UNAVAILABLE;
+    // Use the item's actual ACL and non-interactive read as the readiness
+    // check. The system store's unlocked status is not a reliable signal
+    // from the dedicated daemon account.
+    int result = read_vault(system, key, length, false);
+    CFRelease(system);
+    return result;
+}
+
+static int enroll_vault(SecKeychainRef keychain, const unsigned char *key, UInt32 length, bool requireUnlockStatus) {
     SecKeychainRef selected = keychain;
     SecTrustedApplicationRef trusted = NULL;
     CFArrayRef applications = NULL;
     SecAccessRef access = NULL;
-    int result = open_vault(&selected, &trusted);
+    int result = open_vault(&selected, &trusted, requireUnlockStatus);
     if (result != BROKER_VAULT_OK) goto done;
     const void *onlyBroker[] = {trusted};
     applications = CFArrayCreate(kCFAllocatorDefault, onlyBroker, 1, &kCFTypeArrayCallBacks);
@@ -231,5 +256,17 @@ done:
     if (applications) CFRelease(applications);
     if (trusted) CFRelease(trusted);
     if (selected) CFRelease(selected);
+    return result;
+}
+
+int broker_vault_enroll(SecKeychainRef keychain, const unsigned char *key, UInt32 length) {
+    return enroll_vault(keychain, key, length, true);
+}
+
+int broker_vault_enroll_system(const unsigned char *key, UInt32 length) {
+    SecKeychainRef system = open_system_keychain();
+    if (!system) return BROKER_VAULT_UNAVAILABLE;
+    int result = enroll_vault(system, key, length, false);
+    CFRelease(system);
     return result;
 }

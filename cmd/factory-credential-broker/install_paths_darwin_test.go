@@ -3,7 +3,9 @@
 package main
 
 import (
+	"crypto/rand"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,6 +13,77 @@ import (
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/brokerpolicy"
 )
+
+func TestEnrollmentSocketRequiresPrivateControllerPath(t *testing.T) {
+	// Match the native helper's 12-character suffix.
+	safe := filepath.Join("/private/tmp", "nwfactory-connect-"+rand.Text()[:12])
+	if err := os.Mkdir(safe, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(safe) })
+	path := filepath.Join(safe, "credential.sock")
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	if err := os.Chmod(path, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if !validEnrollmentSocket(path, os.Geteuid()) || validEnrollmentSocket(path, os.Geteuid()+1) {
+		t.Fatal("the socket must belong to the enrolled controller")
+	}
+	if err := os.Chmod(path, 0666); err != nil {
+		t.Fatal(err)
+	}
+	if validEnrollmentSocket(path, os.Geteuid()) {
+		t.Fatal("a socket writable by other users must be rejected")
+	}
+}
+
+func TestSystemKeychainModeRejectsUnsafeMarkers(t *testing.T) {
+	root := t.TempDir()
+	if enabled, err := systemKeychainMode(root); enabled || err != nil {
+		t.Fatalf("missing marker should select the login Keychain: enabled=%t, err=%v", enabled, err)
+	}
+	marker := filepath.Join(root, "keychain.mode")
+	if err := os.Symlink(filepath.Join(root, "missing-mode"), marker); err != nil {
+		t.Fatal(err)
+	}
+	if enabled, err := systemKeychainMode(root); enabled || err == nil {
+		t.Fatalf("dangling symlink must fail closed: enabled=%t, err=%v", enabled, err)
+	}
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(marker, []byte("system\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if enabled, err := systemKeychainMode(root); enabled || err == nil {
+		t.Fatalf("writable marker must fail closed: enabled=%t, err=%v", enabled, err)
+	}
+	if err := os.Chmod(marker, 0444); err != nil {
+		t.Fatal(err)
+	}
+	if enabled, err := systemKeychainMode(root); os.Geteuid() != 0 && (enabled || err == nil) ||
+		os.Geteuid() == 0 && (!enabled || err != nil) {
+		t.Fatalf("expected an exact root-owned read-only marker: enabled=%t, err=%v", enabled, err)
+	}
+}
+
+func TestReadinessOnlyRequiresBothPolicyDirectoriesToBeEmpty(t *testing.T) {
+	state, guard := t.TempDir(), t.TempDir()
+	if !emptyPolicyDirectories(state, guard) {
+		t.Fatal("fresh protected directories should support readiness before funding")
+	}
+	link := filepath.Join(state, "guard-link")
+	if err := os.Symlink(guard, link); err != nil {
+		t.Fatal(err)
+	}
+	if emptyPolicyDirectories(guard, link) || emptyPolicyDirectories(guard, state) {
+		t.Fatal("a symlink and a partial setup must both fail the readiness-only precondition")
+	}
+}
 
 func TestGuardAllowsOnlyItsPrivateClosureDirectory(t *testing.T) {
 	root := t.TempDir()

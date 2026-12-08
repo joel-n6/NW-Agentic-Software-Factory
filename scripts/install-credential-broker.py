@@ -15,8 +15,11 @@ SUPPORT = Path("/Library/Application Support")
 PARENT = SUPPORT / "NW Agentic Software Factory"
 BASE = PARENT / "Broker"
 GUARD = Path("/private/var/db/nw-agentic-factory-broker")
+DAEMONS = Path("/Library/LaunchDaemons")
 LABEL = "org.nwagentic.software-factory.credential-broker"
 BINARY = "factory-credential-broker"
+CONNECT = "factory-openai-connect"
+CONNECT_LABEL = "org.nwagentic.software-factory.openai-connect"
 AGENT = LABEL + ".plist"
 RENAME_EXCL = 0x4
 
@@ -24,7 +27,7 @@ RENAME_EXCL = 0x4
 class UniqueKeys(dict):
     def __setitem__(self, key, value):
         if key in self:
-            raise ValueError("duplicate LaunchAgent property")
+            raise ValueError("duplicate launch service property")
         super().__setitem__(key, value)
 
 
@@ -60,26 +63,37 @@ def stage_artifact(stream, path, pin, limit):
     return data
 
 
-def check_launch_agent(raw):
+def check_launch_agent(raw, system_keychain=False):
     expected = {"Label": LABEL, "ProgramArguments": [str(BASE / BINARY), "serve"],
                 "RunAtLoad": True, "KeepAlive": {"SuccessfulExit": False}, "ThrottleInterval": 30}
+    if system_keychain:
+        expected["UserName"] = "nwfactorybroker"
     value = plistlib.loads(raw, fmt=plistlib.FMT_XML, dict_type=UniqueKeys)
     if plistlib.dumps(value) != plistlib.dumps(expected):
-        raise ValueError("LaunchAgent differs from the approved service definition")
+        raise ValueError("launch service differs from the approved service definition")
 
 
-def stage_inputs(stream, stage, binary_pin, agent_pin):
+def stage_inputs(stream, stage, binary_pin, agent_pin, helper_pin=None):
     stage_artifact(stream, stage / BINARY, binary_pin, 80 * 1024 * 1024)
     manifest = stage_artifact(stream, stage / AGENT, agent_pin, 4096)
+    if helper_pin is not None:
+        stage_artifact(stream, stage / CONNECT, helper_pin, 8 * 1024 * 1024)
     if stream.read(1):
         raise ValueError("unexpected bytes after staged artifacts")
-    check_launch_agent(manifest)
-    executable = str(stage / BINARY)
+    check_launch_agent(manifest, helper_pin is not None)
+    verify_signature(stage / BINARY, LABEL)
+    if helper_pin is not None:
+        verify_signature(stage / CONNECT, CONNECT_LABEL)
+    return manifest
+
+
+def verify_signature(path, identifier):
+    executable = str(path)
     subprocess.run(["/usr/bin/codesign", "--verify", "--strict", "--all-architectures", executable], check=True)
     signature = subprocess.run(["/usr/bin/codesign", "-d", "--verbose=4", executable],
                                capture_output=True, check=True).stderr
     match = re.search(rb"\bflags=0x([0-9a-f]+)\(", signature)
-    if ("Identifier=" + LABEL).encode() not in signature.splitlines() or not match or not int(match[1], 16) & 0x10000:
+    if ("Identifier=" + identifier).encode() not in signature.splitlines() or not match or not int(match[1], 16) & 0x10000:
         raise ValueError("staged executable needs the factory broker identifier and hardened runtime")
 
 
@@ -111,18 +125,43 @@ def controller_uid(login, broker_uid):
     return uid
 
 
+def write_install_file(path, data, mode):
+    with path.open("xb") as out:
+        out.write(data)
+        out.flush()
+        os.fchmod(out.fileno(), mode)
+        os.fsync(out.fileno())
+
+
+def publish_boot_service(manifest):
+    with tempfile.TemporaryDirectory(prefix=".factory-broker-", dir=DAEMONS) as scratch:
+        subprocess.run(["/bin/chmod", "-N", scratch], check=True)
+        staged = Path(scratch) / AGENT
+        write_install_file(staged, manifest, 0o644)
+        publish(staged, DAEMONS / AGENT)
+
+
 def main(argv):
-    if len(argv) != 3 or sys.platform != "darwin" or os.geteuid() != 0:
-        raise ValueError("the verified installer must run as the macOS administrator with two approved digests and one controller login")
+    system_keychain = argv[:1] == ["--system-keychain"]
+    if system_keychain:
+        argv = argv[1:]
+    if len(argv) != (4 if system_keychain else 3) or sys.platform != "darwin" or os.geteuid() != 0:
+        raise ValueError("the verified installer needs administrator approval, artifact digests and one controller login")
     account = pwd.getpwnam("nwfactorybroker")
-    binary_pin, agent_pin, controller_login = argv
+    if not 0 < account.pw_uid <= 0xFFFFFFFF:
+        raise ValueError("broker must run as a dedicated non-root account")
+    binary_pin, agent_pin, *rest = argv
+    helper_pin = rest[0] if system_keychain else None
+    controller_login = rest[-1]
     uid = controller_uid(controller_login, account.pw_uid)
     os.umask(0o077)
 
     check_ancestors(SUPPORT)
     check_ancestors(GUARD.parent)
-    if os.path.lexists(BASE) or os.path.lexists(GUARD):
-        raise ValueError("installation or spending guard already exists; preserve it and reconcile first")
+    if system_keychain:
+        check_ancestors(DAEMONS)
+    if os.path.lexists(BASE) or os.path.lexists(GUARD) or os.path.lexists(DAEMONS / AGENT):
+        raise ValueError("installation, spending guard or boot service already exists; preserve it and reconcile first")
     try:
         PARENT.mkdir()
     except FileExistsError:
@@ -136,24 +175,25 @@ def main(argv):
         stage = Path(scratch) / "Broker"
         stage.mkdir()
         subprocess.run(["/bin/chmod", "-N", scratch, str(stage)], check=True)
-        stage_inputs(sys.stdin.buffer, stage, binary_pin, agent_pin)
+        manifest = stage_inputs(sys.stdin.buffer, stage, binary_pin, agent_pin, helper_pin)
         (stage / BINARY).chmod(0o755)
         (stage / AGENT).chmod(0o644)
         stage.chmod(0o755)
         private_directory(stage / "state", account.pw_uid, account.pw_gid, 0o700)
         private_directory(stage / "run", 0, 0, 0o755)
         private_directory(stage / "run" / str(uid), account.pw_uid, account.pw_gid, 0o700)
-        with (stage / "controller.uid").open("xb") as pin:
-            pin.write(f"{uid}\n".encode("ascii"))
-            pin.flush()
-            os.fchmod(pin.fileno(), 0o444)
-            os.fsync(pin.fileno())
+        write_install_file(stage / "controller.uid", f"{uid}\n".encode("ascii"), 0o444)
+        if system_keychain:
+            (stage / CONNECT).chmod(0o755)
+            write_install_file(stage / "keychain.mode", b"system\n", 0o444)
         with tempfile.TemporaryDirectory(prefix=".broker-guard-", dir=GUARD.parent) as guard_stage:
             subprocess.run(["/bin/chmod", "-N", guard_stage], check=True)
             pending = Path(guard_stage) / "guard"
             private_directory(pending, account.pw_uid, account.pw_gid, 0o700)
             publish(pending, GUARD)
             publish(stage, BASE)
+    if system_keychain:
+        publish_boot_service(manifest)
 
 
 if __name__ == "__main__":

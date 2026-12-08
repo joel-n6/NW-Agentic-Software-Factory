@@ -56,6 +56,61 @@ The broker trusts OpenAI, the issuer of the key, to protect the Authorization he
 
    For a foreground session use `"$broker" serve` in place of the LaunchAgent. The broker checks its installed path, account and access controls. It listens on `$base/run/<controller-uid>/gateway.sock` and `control.sock`. The broker-owned directory admits only the enrolled controller through a macOS search ACL. The broker checks the kernel-reported UID again before processing any request. Credential reads disable Keychain interaction and validate the item's application-specific ACL. Operator sign-in after a reboot, a locked Keychain, and a new binary identity require attention. Repeated runs under the enrolled identity use the stored key without prompting.
 
+### System Keychain preview
+
+The source-built broker can enroll and read an OpenAI credential in System
+Keychain. It selects this path only on an installation with a
+protected administrator-owned `keychain.mode` marker. Readiness, approval and
+dispatch use the same selected vault and exact-broker ACL. A missing or
+unreadable item stays unavailable.
+
+For a fresh preview installation, the source installer accepts the reviewed
+[boot service definition](../deploy/local/org.nwagentic.software-factory.credential-broker.system.plist).
+Build and independently review the native enrollment prompt alongside the
+broker:
+
+```sh
+bash scripts/build-credential-broker.sh --connect "$PWD/factory-openai-connect"
+```
+
+In step 3, set `agent` to the boot service definition, append
+`"$PWD/factory-openai-connect"` to the streamed files and use this argument
+list after the verified inline Python:
+
+```sh
+"$approved_installer_sha" --system-keychain "$approved_binary_sha" "$approved_plist_sha" "$approved_helper_sha" "$controller_login"
+```
+
+The installer verifies both hardened binaries and the service definition,
+records the selected vault, and publishes the service under
+`/Library/LaunchDaemons`. It refuses to overwrite a broker, guard or service.
+Use a fresh installation for this preview.
+
+For this preview, use the system service in place of the login LaunchAgent in
+step 4. After independently verifying the installed service definition, start
+it as a macOS administrator:
+
+```sh
+sudo launchctl bootstrap system "/Library/LaunchDaemons/org.nwagentic.software-factory.credential-broker.plist"
+```
+
+The service runs under the dedicated standard account. A fresh installation
+can report local credential readiness before funding. Start the installed
+prompt from the enrolled controller's desktop:
+
+```sh
+"/Library/Application Support/NW Agentic Software Factory/Broker/factory-openai-connect"
+```
+
+Paste the key into the native prompt and confirm with macOS administrator
+approval. The helper sends the credential through an authenticated local
+socket. The broker stores it in System Keychain and reports only credential
+readiness on its control endpoint. A fresh installation still needs an
+installed reboot qualification. Gateway requests and spending controls stay
+closed until the approved ledger is initialized and the service restarts.
+Keep existing broker state and spending records for a separately reviewed
+migration.
+
 ## Connect the worker journal
 
 Use a dedicated worker journal for each enrolled worker configuration. The controller owns the journal, observes the isolated worker, and reports whether it is running. Before funding, decide whether you trust that controller account to report worker state accurately. Each funded grant must name its controller UID and explicitly select `"worker_liveness_authority": "controller-journal"`. An omitted or unsupported choice is refused.

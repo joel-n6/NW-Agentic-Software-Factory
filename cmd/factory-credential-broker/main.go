@@ -62,6 +62,9 @@ func run(ctx context.Context, args []string) error {
 	if args[0] == "unit" && len(args) == 1 {
 		return printWorkerUnit(os.Stdin, os.Stdout)
 	}
+	if args[0] == "provision-system" && len(args) == 2 {
+		return provisionSystemKeychain(args[1])
+	}
 	if args[0] == "route" && len(args) == 2 {
 		ip, err := netip.ParseAddr(args[1])
 		if err != nil || !brokerpolicy.PublicIPv4(ip) || ip.String() != args[1] {
@@ -82,6 +85,14 @@ func run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	systemKeychain, err := systemKeychainMode(base)
+	if err != nil {
+		return err
+	}
+	readKey := brokervault.Read
+	if systemKeychain {
+		readKey = brokervault.ReadSystem
+	}
 	state := filepath.Join(base, "state")
 	openPolicy := func() (*brokerpolicy.Policy, error) {
 		return brokerpolicy.OpenDedicated(ctx, state, guardPath, controllerUID, brokervault.CheckWorkerJournalACL, brokervault.CheckPrivateBrokerFileACL)
@@ -94,18 +105,24 @@ func run(ctx context.Context, args []string) error {
 		}
 		return brokerpolicy.Initialize(state, guardPath, cap)
 	case args[0] == "enroll" && len(args) == 1:
+		if systemKeychain {
+			return errors.New("System Keychain enrollment requires the administrator-approved native enrollment flow")
+		}
 		return brokervault.Enroll(ctx)
 	case args[0] == "serve" && len(args) == 1:
 		policy, err := openPolicy()
-		if err != nil {
+		if err != nil && (!systemKeychain || !emptyPolicyDirectories(state, guardPath)) {
 			return err
 		}
 		dir := filepath.Join(base, "run", strconv.FormatUint(uint64(controllerUID), 10))
 		if err := isolateControllerDirectory(dir, controllerUID); err != nil {
 			return err
 		}
-		return serve(ctx, dir, controllerUID, brokertransport.New(policy.Authorize, brokerPeerUID, brokervault.Read),
-			revocations(policy.RevokeForController, policy.CloseUndispatchedForController))
+		if policy == nil {
+			return serve(ctx, dir, controllerUID, noSpendingPolicy, withCredentialStatus(noSpendingPolicy, readKey))
+		}
+		return serve(ctx, dir, controllerUID, brokertransport.New(policy.Authorize, brokerPeerUID, readKey),
+			brokerControlHandler(policy.RevokeForController, policy.CloseUndispatchedForController, readKey))
 	case args[0] == "approve" && len(args) == 2:
 		grants, err := readPlan(os.Stdin, args[1])
 		if err != nil {
@@ -115,7 +132,7 @@ func run(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		key, err := brokervault.Read()
+		key, err := readKey()
 		if err != nil {
 			return err
 		}
