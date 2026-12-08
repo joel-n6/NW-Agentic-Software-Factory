@@ -6,13 +6,15 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 )
 
 type appScopeHTTP struct {
 	client          *http.Client
 	origin, version string
 	count           int
-	rateLimit       http.Header
+	rateLimitAt     time.Time
+	now             func() time.Time
 }
 
 // Only call with adapter-generated paths and a known TLS origin. Response
@@ -46,7 +48,13 @@ func (p *appScopeHTTP) request(ctx context.Context, method, path, bearer, body s
 	defer res.Body.Close()
 	if res.StatusCode != expected {
 		if method == http.MethodGet && bearer == "" && isGitHubRateLimit(res.StatusCode, res.Header) {
-			p.rateLimit = res.Header
+			when := time.Now()
+			if p.now != nil {
+				when = p.now()
+			}
+			if retry := githubRetryAt(res.Header, when); retry.After(p.rateLimitAt) {
+				p.rateLimitAt = retry
+			}
 		}
 		switch res.StatusCode {
 		case http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests:

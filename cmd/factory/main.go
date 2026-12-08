@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/github"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/candidate"
 	factorycontext "github.com/joel-n6/NW-Agentic-Software-Factory/internal/context"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
@@ -71,17 +72,30 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	if err != nil {
-		var coded *contracts.Error
-		if !errors.As(err, &coded) {
-			coded = &contracts.Error{Code: "error", Message: err.Error()}
-		}
-		_ = json.NewEncoder(stderr).Encode(struct {
-			Code    string `json:"code"`
-			Message string `json:"message"`
-		}{coded.Code, coded.Message})
-		return 1
+		return reportCommandFailure(args[0], result, err, stdout, stderr)
 	}
 	return 0
+}
+
+func reportCommandFailure(command string, result any, failure error, stdout, stderr io.Writer) int {
+	if command == "branch-create" {
+		if receipt, ok := result.(github.BranchCreation); ok && !receipt.RetryAt.IsZero() {
+			encoder := json.NewEncoder(stdout)
+			encoder.SetIndent("", "  ")
+			if err := encoder.Encode(receipt); err != nil {
+				failure = errors.Join(failure, err)
+			}
+		}
+	}
+	var coded *contracts.Error
+	if !errors.As(failure, &coded) {
+		coded = &contracts.Error{Code: "error", Message: failure.Error()}
+	}
+	_ = json.NewEncoder(stderr).Encode(struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	}{coded.Code, coded.Message})
+	return 1
 }
 
 func execute(ctx context.Context, args []string, help io.Writer) (any, error) {

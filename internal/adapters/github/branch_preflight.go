@@ -54,7 +54,7 @@ func checkBranchPush(ctx context.Context, e contracts.Enrollment, t Target, app 
 	}
 	ctx, cancel := context.WithTimeout(ctx, window)
 	defer cancel()
-	requests := probe{client: client, origin: origin}
+	requests := probe{client: client, origin: origin, now: now}
 	defer func() {
 		if failure == nil || len(requests.rateLimits) == 0 {
 			return
@@ -182,7 +182,7 @@ func observeBranchPush(ctx context.Context, e contracts.Enrollment, t Target, ap
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	requests := probe{client: client, origin: origin}
+	requests := probe{client: client, origin: origin, now: now}
 	root := "/repos/" + t.Owner + "/" + t.Repository
 	out = BranchPushObservation{SchemaVersion: contracts.Version, Target: t, State: "unconfirmed"}
 	defer func() {

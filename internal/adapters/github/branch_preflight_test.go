@@ -233,6 +233,37 @@ func TestObserveBranchPushRetainsEarlierRateLimitDeadline(t *testing.T) {
 	}
 }
 
+func TestObserveBranchPushDoesNotExtendElapsedRetryAfter(t *testing.T) {
+	e, intent := stagedTestIntent(t)
+	app := AppInstallationTarget{SchemaVersion: contracts.Version, AccountID: 142}
+	replies := branchPushTestReplies()
+	var elapsed atomic.Int64
+	peer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.RequestURI() {
+		case fixtureExactBase:
+			w.Header().Set("Retry-After", "2")
+			w.WriteHeader(http.StatusTooManyRequests)
+		case fixtureExactHead:
+			elapsed.Store(3)
+			w.WriteHeader(http.StatusTooManyRequests)
+		default:
+			reply, ok := replies[r.URL.RequestURI()]
+			if !ok {
+				t.Errorf("unexpected branch observation path %s", r.URL.RequestURI())
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_, _ = w.Write([]byte(reply.body))
+		}
+	}))
+	t.Cleanup(peer.Close)
+	now := func() time.Time { return observedTime.Add(time.Duration(elapsed.Load()) * time.Second) }
+	got, err := observeBranchPush(t.Context(), e, intent.Target, app, peer.Client(), peer.URL, now)
+	if err != nil || got.State != "unconfirmed" || !got.RetryAt.IsZero() {
+		t.Fatalf("elapsed Retry-After was extended by later reads: %+v, %v", got, err)
+	}
+}
+
 func branchReadFixture(t *testing.T, replies map[string]testReply, movedRepo bool) *httptest.Server {
 	t.Helper()
 	repoReads := 0

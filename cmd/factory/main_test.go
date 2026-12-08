@@ -7,10 +7,46 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/github"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/fixture"
 )
+
+func TestFailedBranchCreationKeepsStructuredRetryReceiptAndNonzeroExit(t *testing.T) {
+	retry := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	failure := contracts.Reject(contracts.CodeUnknown, "GitHub limited the public recheck")
+	for _, test := range []struct {
+		command string
+		retry   time.Time
+		written bool
+	}{
+		{"branch-create", retry, true},
+		{"branch-create", time.Time{}, false},
+		{"draft-create", retry, false},
+	} {
+		var stdout, stderr bytes.Buffer
+		receipt := github.BranchCreation{SchemaVersion: contracts.Version, State: "blocked",
+			Reason: "public_recheck_limited", DispatchStatus: "not_attempted", RetryAt: test.retry}
+		if code := reportCommandFailure(test.command, receipt, failure, &stdout, &stderr); code != 1 {
+			t.Fatalf("%s returned successful exit", test.command)
+		}
+		if (stdout.Len() != 0) != test.written {
+			t.Fatalf("%s emitted unexpected failure receipt: %s", test.command, stdout.String())
+		}
+		if test.written {
+			var got github.BranchCreation
+			if err := json.Unmarshal(stdout.Bytes(), &got); err != nil || !got.RetryAt.Equal(retry) {
+				t.Fatalf("branch failure lost structured retry time: %+v, %v", got, err)
+			}
+		}
+		var coded contracts.Error
+		if err := json.Unmarshal(stderr.Bytes(), &coded); err != nil || coded.Code != contracts.CodeUnknown {
+			t.Fatalf("branch failure lost its structured error: %+v, %v", coded, err)
+		}
+	}
+}
 
 func TestValidateFromFixtureWithoutTemporal(t *testing.T) {
 	var out, stderr bytes.Buffer

@@ -178,7 +178,8 @@ type probe struct {
 	client     *http.Client
 	origin     string
 	count      int
-	rateLimits []http.Header
+	now        func() time.Time
+	rateLimits []time.Time
 }
 
 // Response hyperlinks only indicate that another page exists. Each next
@@ -202,7 +203,11 @@ func (p *probe) get(ctx context.Context, path string, out any) (http.Header, str
 	case http.StatusOK:
 	case http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests:
 		if isGitHubRateLimit(response.StatusCode, response.Header) {
-			p.rateLimits = append(p.rateLimits, response.Header.Clone())
+			when := time.Now()
+			if p.now != nil {
+				when = p.now()
+			}
+			p.rateLimits = append(p.rateLimits, githubRetryAt(response.Header, when))
 		}
 		return nil, "access_or_rate_limit"
 	case http.StatusNotFound:
@@ -226,8 +231,8 @@ func isGitHubRateLimit(status int, headers http.Header) bool {
 
 func (p *probe) retryAt(now time.Time) time.Time {
 	var retry time.Time
-	for _, headers := range p.rateLimits {
-		if next := githubRetryAt(headers, now); next.After(retry) {
+	for _, next := range p.rateLimits {
+		if next.After(now) && next.After(retry) {
 			retry = next
 		}
 	}
