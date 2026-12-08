@@ -122,7 +122,18 @@ and honors explicit tracked EOL attributes. Staging reads these attributes
 from a temporary index of the pinned commit before checkout, then checks that the expected
 paths have at most 24 components, resolve to distinct filesystem entries,
 and preserve tracked executable bits on the staging volume.
-Keep the two staging directories private until each arm starts.
+Run staging as the evaluator, outside both agents' execution environments.
+Give each agent only its assigned checkout and approved inputs. Use separate
+disposable guests with only the assigned checkout mounted, or separate OS
+accounts with access limited to their own checkout. Two private directories
+owned by a shared agent account do not isolate the arms. Keep the original
+staging directories, study logs, evaluator-only tests and the other arm's
+work outside the agent's mounts or filesystem permissions for the full run.
+Before either arm starts, record the execution identity and verify from each
+arm that it can read its own inputs and cannot read the counterpart's
+checkout, logs, or evaluator-only material. Keep the isolation observations
+with the study checkpoints. If either check fails, hold the comparison until
+the evaluator can establish isolation.
 
 Before either operator sees the task, the evaluator must verify every check or
 other input referenced by the retained manifest against its recorded SHA-256
