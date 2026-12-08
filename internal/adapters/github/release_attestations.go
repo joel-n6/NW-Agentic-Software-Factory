@@ -204,7 +204,7 @@ func waitForVerifierChild(done <-chan struct{}, cause error, limit time.Duration
 	case <-done:
 		return nil
 	case <-time.After(limit):
-		return contracts.WithCause(contracts.CodeUnknown, "verifier child termination is unconfirmed", cause)
+		return contracts.WithCause(contracts.CodeUnknown, "verifier child termination and staging cleanup are unconfirmed; stop using the scoped token and inspect private verification directories before retrying", errors.Join(cause, errVerifierShutdownUnconfirmed))
 	}
 }
 

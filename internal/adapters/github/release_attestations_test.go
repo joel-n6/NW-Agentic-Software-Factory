@@ -529,7 +529,9 @@ func TestUnconfirmedVerifierChildStopIsBounded(t *testing.T) {
 	childDone := make(chan struct{})
 	err := waitForVerifierChild(childDone, context.DeadlineExceeded, time.Millisecond)
 	var typed *contracts.Error
-	if !errors.As(err, &typed) || typed.Code != contracts.CodeUnknown || !errors.Is(err, context.DeadlineExceeded) {
+	if !errors.As(err, &typed) || typed.Code != contracts.CodeUnknown || !errors.Is(err, context.DeadlineExceeded) ||
+		!errors.Is(err, errVerifierShutdownUnconfirmed) || !strings.Contains(err.Error(), "stop using the scoped token") ||
+		!strings.Contains(err.Error(), "inspect private verification directories") {
 		t.Fatalf("unconfirmed child stop returned %v", err)
 	}
 }

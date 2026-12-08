@@ -40,7 +40,9 @@ the same verification procedure with those identities.
 
 If the installed factory includes `release verify-archive`, identify the
 numeric repository ID, reviewed source commit, and workflow attempt
-independently. Retain the UTC source review time from before dispatch.
+independently. Retain the UTC source review time from before dispatch. GitHub
+reports run creation to the second, so dispatch in a later UTC clock second
+than the recorded review time; a run recorded in the same second is rejected.
 Download the named artifact and extract it into a fresh directory. Run the
 command with an authenticated GitHub CLI whose actual executable bytes you
 have independently reviewed. Resolve any Homebrew symlink before pinning the
