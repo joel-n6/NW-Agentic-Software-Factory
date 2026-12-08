@@ -116,3 +116,26 @@ func TestVerifiedArchiveReceiptPublicationStopsOnBlockedStdout(t *testing.T) {
 	}
 	close(writer.release)
 }
+
+func TestVerifyArchiveRunStopsOnBlockedCombinedOutput(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	combined := &blockedReceiptWriter{entered: make(chan struct{}), release: make(chan struct{})}
+	result := make(chan int, 1)
+	go func() { result <- run(ctx, []string{"release", "verify-archive"}, combined, combined) }()
+	select {
+	case <-combined.entered:
+	case <-time.After(time.Second):
+		t.Fatal("diagnostic did not reach blocked combined output")
+	}
+	cancel()
+	select {
+	case code := <-result:
+		if code != 1 {
+			t.Fatalf("canceled command exited with %d", code)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("blocked combined output prevented cancellation")
+	}
+	close(combined.release)
+}

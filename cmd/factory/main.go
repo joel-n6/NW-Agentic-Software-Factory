@@ -42,7 +42,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	limit := commandTimeout
-	if len(args) > 1 && args[0] == "release" && args[1] == "verify-archive" {
+	verifyArchive := len(args) > 1 && args[0] == "release" && args[1] == "verify-archive"
+	if verifyArchive {
 		limit = 3 * time.Minute
 	}
 	if len(args) > 1 && args[0] == "operator" {
@@ -81,10 +82,17 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		if !errors.As(err, &coded) {
 			coded = &contracts.Error{Code: "error", Message: err.Error()}
 		}
-		_ = json.NewEncoder(stderr).Encode(struct {
+		diagnostic := struct {
 			Code    string `json:"code"`
 			Message string `json:"message"`
-		}{coded.Code, coded.Message})
+		}{coded.Code, coded.Message}
+		encoder := json.NewEncoder(stderr)
+		if verifyArchive {
+			// A stalled combined stdout/stderr pipe must not block cancellation.
+			_ = encodeWithContext(ctx, encoder, diagnostic)
+		} else {
+			_ = encoder.Encode(diagnostic)
+		}
 		return 1
 	}
 	return 0

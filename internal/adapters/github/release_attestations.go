@@ -49,17 +49,17 @@ type VerifiedCandidateArchive struct {
 // The GitHub CLI verifies the signatures; Factory binds them to numeric repo,
 // source, workflow attempt and the exact local archive and SPDX bytes.
 func VerifyCandidateArchive(ctx context.Context, build ReleaseBuild, directory, ghBinary, ghSHA256 string) (VerifiedCandidateArchive, error) {
-	return verifyCandidateWithDeadline(ctx, func(ctx context.Context, gate *verificationProcessGate) (VerifiedCandidateArchive, error) {
+	return verifyCandidateWithDeadline(ctx, func(ctx context.Context, gate *verificationProcessGate) (verified VerifiedCandidateArchive, verifyErr error) {
 		cliStage, err := privateVerificationDir("factory-gh-verify-")
 		if err != nil {
 			return VerifiedCandidateArchive{}, err
 		}
-		defer os.RemoveAll(cliStage)
+		defer reportVerificationCleanup(cliStage, &verified, &verifyErr)
 		archiveStage, err := privateVerificationDir("factory-candidate-verify-")
 		if err != nil {
 			return VerifiedCandidateArchive{}, err
 		}
-		defer os.RemoveAll(archiveStage)
+		defer reportVerificationCleanup(archiveStage, &verified, &verifyErr)
 		gh, err := snapshotGitHubCLIIn(cliStage, ghBinary, ghSHA256)
 		if err != nil {
 			return VerifiedCandidateArchive{}, err
@@ -67,7 +67,7 @@ func VerifyCandidateArchive(ctx context.Context, build ReleaseBuild, directory, 
 		if err := ctx.Err(); err != nil {
 			return VerifiedCandidateArchive{}, interruptedCandidateVerification(err)
 		}
-		verified, err := verifyCandidateArchiveIn(ctx, build, directory, archiveStage, func(ctx context.Context, dir string, args []string) ([]byte, error) {
+		verified, err = verifyCandidateArchiveIn(ctx, build, directory, archiveStage, func(ctx context.Context, dir string, args []string) ([]byte, error) {
 			if err := gate.begin(ctx); err != nil {
 				return nil, interruptedCandidateVerification(err)
 			}
@@ -93,6 +93,13 @@ func VerifyCandidateArchive(ctx context.Context, build ReleaseBuild, directory, 
 		}
 		return verified, err
 	})
+}
+
+func reportVerificationCleanup(path string, verified *VerifiedCandidateArchive, resultErr *error) {
+	if err := os.RemoveAll(path); err != nil {
+		*verified = VerifiedCandidateArchive{}
+		*resultErr = contracts.WithCause(contracts.CodeUnknown, "verifier staging cleanup failed; inspect private verification directories before retrying", errors.Join(*resultErr, err))
+	}
 }
 
 func runVerifierCommand(cmd *exec.Cmd) error {
@@ -383,8 +390,15 @@ func readCandidateFile(source *os.Root, name string, limit int64) ([]byte, error
 		return nil, err
 	}
 	defer f.Close()
-	raw, err := io.ReadAll(io.LimitReader(f, limit+1))
-	if err != nil || int64(len(raw)) > limit {
+	return readBoundedCandidate(f, limit)
+}
+
+func readBoundedCandidate(input io.Reader, limit int64) ([]byte, error) {
+	raw, err := io.ReadAll(io.LimitReader(input, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(raw)) > limit {
 		return nil, contracts.Reject(contracts.CodeInvalid, "candidate input exceeded its supported size")
 	}
 	return raw, nil

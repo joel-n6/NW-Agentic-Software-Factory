@@ -366,6 +366,36 @@ func TestMissingCandidateDownloadDirectoryIsUnknown(t *testing.T) {
 	}
 }
 
+func TestFailedVerificationCleanupDiscardsReceipt(t *testing.T) {
+	parent := filepath.Join(t.TempDir(), "ordinary-file")
+	if err := os.WriteFile(parent, []byte("synthetic"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	verified := VerifiedCandidateArchive{SchemaVersion: contracts.Version}
+	var resultErr error
+	reportVerificationCleanup(filepath.Join(parent, "child"), &verified, &resultErr)
+	var typed *contracts.Error
+	if !errors.As(resultErr, &typed) || typed.Code != contracts.CodeUnknown || verified != (VerifiedCandidateArchive{}) {
+		t.Fatalf("failed cleanup retained receipt or lost uncertainty: %v, %+v", resultErr, verified)
+	}
+}
+
+type failedCandidateReader struct{ cause error }
+
+func (r failedCandidateReader) Read([]byte) (int, error) { return 0, r.cause }
+
+func TestCandidateReadFailureIsNotOversize(t *testing.T) {
+	cause := errors.New("synthetic read failure")
+	_, err := readBoundedCandidate(failedCandidateReader{cause}, 512)
+	if !errors.Is(err, cause) {
+		t.Fatalf("candidate read lost filesystem failure: %v", err)
+	}
+	var typed *contracts.Error
+	if errors.As(err, &typed) && typed.Code == contracts.CodeInvalid {
+		t.Fatalf("candidate read failure was classified as oversized: %v", err)
+	}
+}
+
 func TestUnconfirmedVerifierChildStopIsBounded(t *testing.T) {
 	childDone := make(chan struct{})
 	err := waitForVerifierChild(childDone, context.DeadlineExceeded, time.Millisecond)

@@ -66,8 +66,8 @@ retain GitHub's separate artifact download record. Measure the files again
 before using them for a separately approved installation or release.
 
 If verification is interrupted, the factory waits briefly for the verifier
-and its private staging cleanup. An `unknown` result reporting unconfirmed
-staging cleanup means no receipt is usable. After the factory process has
+and its private staging cleanup. An `unknown` result reporting failed or
+unconfirmed staging cleanup means no receipt is usable. After the factory process has
 exited (or after a reboot if disk I/O was stalled), inspect the owner and
 contents of `/tmp/factory-gh-verify-*` and
 `/tmp/factory-candidate-verify-*`. Remove only directories owned by the
