@@ -313,6 +313,38 @@ class ComparisonClockTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Checkout has changes"):
             clock.verify_checkout(self.checkout, base)
 
+    def test_checkout_rejects_tracked_symlink_outside_tree(self):
+        outside = self.study_dir / "shared.py"
+        outside.write_text("value = 1\n")
+        link = self.checkout / "shared.py"
+        link.symlink_to("../shared.py")
+        subprocess.run(["git", "-C", str(self.checkout), "add", "shared.py"],
+                       check=True, env=self.git_env)
+        subprocess.run(["git", "-C", str(self.checkout), "-c", "user.name=Fixture",
+                        "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
+                        "-c", "core.hooksPath=" + os.devnull, "commit", "-qm", "add external link"],
+                       check=True, env=self.git_env)
+        base = subprocess.check_output(["git", "-C", str(self.checkout), "rev-parse", "HEAD"],
+                                       text=True, env=self.git_env).strip()
+        with self.assertRaisesRegex(ValueError, "symlink outside"):
+            clock.verify_checkout(self.checkout, base)
+
+    def test_checkout_rejects_nested_git_metadata(self):
+        package = self.checkout / "package"
+        package.mkdir()
+        (package / "module.py").write_text("value = 1\n")
+        subprocess.run(["git", "-C", str(self.checkout), "add", "package/module.py"],
+                       check=True, env=self.git_env)
+        subprocess.run(["git", "-C", str(self.checkout), "-c", "user.name=Fixture",
+                        "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
+                        "-c", "core.hooksPath=" + os.devnull, "commit", "-qm", "add package"],
+                       check=True, env=self.git_env)
+        base = subprocess.check_output(["git", "-C", str(self.checkout), "rev-parse", "HEAD"],
+                                       text=True, env=self.git_env).strip()
+        (package / ".git").write_text("gitdir: ../elsewhere\n")
+        with self.assertRaisesRegex(ValueError, "nested Git metadata"):
+            clock.verify_checkout(self.checkout, base)
+
     def test_checkout_rejects_git_scan_warning(self):
         original = subprocess.run
 

@@ -247,6 +247,8 @@ def verify_checkout(checkout, base):
             if mode == b"120000":
                 if not path.is_symlink():
                     raise ValueError("Checkout has changes; a tracked symlink is not materialized.")
+                if not path.resolve(strict=True).is_relative_to(checkout):
+                    raise ValueError("Checkout has a tracked symlink outside the pinned tree.")
                 content = os.fsencode(os.readlink(path))
                 digest = hashlib.new(object_format, b"blob " + str(len(content)).encode() + b"\0" + content)
             elif mode in (b"100644", b"100755"):
@@ -274,6 +276,18 @@ def verify_checkout(checkout, base):
                 raise ValueError("Checkout has an unsupported tracked file mode.")
             if digest.hexdigest().encode("ascii") != expected:
                 raise ValueError("Checkout has changes; tracked bytes differ from the pinned commit.")
+
+        def reject_unreadable_directory(err):
+            raise ValueError("Checkout has unreadable directories.") from err
+
+        for directory, children, files in os.walk(checkout, followlinks=False,
+                                                  onerror=reject_unreadable_directory):
+            names = children + files
+            if Path(directory) == checkout:
+                children[:] = [name for name in children if name != ".git"]
+                names = [name for name in names if name != ".git"]
+            if any(name.casefold() == ".git" for name in names):
+                raise ValueError("Checkout has nested Git metadata.")
         if git("ls-files", "--others", "--exclude-standard", "-z") or \
                 git("ls-files", "--others", "--ignored", "--exclude-standard", "-z"):
             raise ValueError("Checkout has changes; start from a clean base before staging inputs.")
