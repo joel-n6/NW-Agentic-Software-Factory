@@ -109,7 +109,14 @@ python3 -I scripts/comparison_clock.py manifest "$study" sample \
 ```
 
 For each arm, start a fresh disposable checkout at the staged manifest's exact
-`base_revision`; independently compare `git rev-parse HEAD` with that revision.
+`base_revision`. Before staging any checks or other inputs, verify the clean
+worktree with the script below. It rejects Git replacement refs, a changed
+worktree, a moving base and a checkout path that points into a different repo.
+Keep `$arm_stage` outside the checkout until this check passes.
+
+```sh
+python3 -I scripts/comparison_clock.py verify-checkout "$arm_repo" "$base"
+```
 Before either operator sees the task, the evaluator must verify every check or
 other input referenced by the retained manifest against its recorded SHA-256
 and stage those verified bytes for that arm. Keep evaluator-only tests separate

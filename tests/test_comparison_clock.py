@@ -210,6 +210,24 @@ class ComparisonClockTest(unittest.TestCase):
             clock.freeze(trial, [self.assignment(manifest, reviewed_sha256=reviewed_sha256)])
         self.assertFalse(trial.exists())
 
+    def test_checkout_rejects_replacement_refs_and_changed_tree(self):
+        self.assertEqual(clock.verify_checkout(self.checkout, self.base), self.base)
+        observed = subprocess.run([sys.executable, "-I", SCRIPTS / "comparison_clock.py",
+                                   "verify-checkout", self.checkout, self.base],
+                                  capture_output=True, check=True, timeout=5)
+        self.assertEqual(observed.stdout.decode().strip(), self.base)
+
+        subprocess.run(["git", "-C", str(self.checkout), "update-ref",
+                        "refs/replace/" + self.base, self.base], check=True, env=self.git_env)
+        with self.assertRaisesRegex(ValueError, "replacement refs"):
+            clock.verify_checkout(self.checkout, self.base)
+        subprocess.run(["git", "-C", str(self.checkout), "update-ref", "-d",
+                        "refs/replace/" + self.base], check=True, env=self.git_env)
+
+        (self.checkout / "sample.py").write_text("value = 2\n")
+        with self.assertRaisesRegex(ValueError, "Checkout has changes"):
+            clock.verify_checkout(self.checkout, self.base)
+
     def test_freeze_accepts_alternate_case_checkout_on_case_insensitive_volume(self):
         alias = self.checkout.with_name(self.checkout.name.upper())
         if not alias.exists() or not os.path.samefile(alias, self.checkout):

@@ -141,23 +141,7 @@ def freeze(study_dir, assignments):
     if not tasks:
         raise ValueError("The study needs a nonempty task list within the record limit.")
     for row, (source, checkout) in zip(tasks, sources):
-        # Inherited GIT_DIR/GIT_WORK_TREE and related overrides must not select
-        # a repository other than the reviewed checkout.
-        git_env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
-        try:
-            checkout = Path(checkout).resolve(strict=True)
-            root = subprocess.run(["git", "-C", str(checkout), "rev-parse", "--show-toplevel"],
-                                  capture_output=True, check=True, timeout=5, env=git_env).stdout.decode("utf-8")
-            if root.endswith("\n"):
-                root = root[:-1]
-            if not Path(root).samefile(checkout):
-                raise ValueError(f"Checkout for {row['id']} is not a Git worktree root.")
-            revision = subprocess.run(["git", "-C", str(checkout), "rev-parse", "--verify", "HEAD^{commit}"],
-                                      capture_output=True, check=True, timeout=5, env=git_env).stdout.decode("ascii").strip()
-        except (OSError, UnicodeError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as err:
-            raise ValueError(f"Cannot verify the pinned checkout for {row['id']}.") from err
-        if row["base_revision"] != revision:
-            raise ValueError(f"Assigned base revision for {row['id']} is not the checkout's full HEAD commit ID.")
+        verify_checkout(checkout, row["base_revision"])
         manifest = REPORT["read_file"](Path(source), REPORT["MAX_RECORD_BYTES"])
         REPORT["validate_manifest_assignment"](row, manifest)
         manifests[row["id"]] = manifest
@@ -184,6 +168,36 @@ def freeze(study_dir, assignments):
     finally:
         os.close(parent_fd)
     return load_study(study_dir, hashlib.sha256(plan).hexdigest())[0]
+
+
+def verify_checkout(checkout, base):
+    """Check one clean worktree against the original Git commit, without replacements."""
+    git_env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    git_env.update(GIT_NO_REPLACE_OBJECTS="1", GIT_OPTIONAL_LOCKS="0",
+                   GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    try:
+        checkout = Path(checkout).resolve(strict=True)
+
+        def git(*args):
+            command = ["git", "-c", "core.fsmonitor=false", "-C", str(checkout), *args]
+            return subprocess.run(command, capture_output=True, check=True, timeout=5,
+                                  env=git_env).stdout
+
+        root = os.fsdecode(git("rev-parse", "--show-toplevel"))
+        if root.endswith("\n"):
+            root = root[:-1]
+        if not Path(root).samefile(checkout):
+            raise ValueError("Checkout is not a Git worktree root.")
+        if git("for-each-ref", "--format=%(refname)", "refs/replace"):
+            raise ValueError("Checkout has Git replacement refs; use an original commit worktree.")
+        revision = git("rev-parse", "--verify", "HEAD^{commit}").decode("ascii").strip()
+        if revision != base:
+            raise ValueError("Assigned base revision is not the checkout's full HEAD commit ID.")
+        if git("status", "--porcelain", "--untracked-files=all"):
+            raise ValueError("Checkout has changes; start from a clean base before staging inputs.")
+        return revision
+    except (OSError, UnicodeError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as err:
+        raise ValueError("Cannot verify the pinned checkout.") from err
 
 
 def verified_manifest(study_dir, task, expected_study_sha256):
@@ -219,6 +233,9 @@ def main():
     manifest_parser.add_argument("study_dir", type=Path)
     manifest_parser.add_argument("task")
     manifest_parser.add_argument("--study-sha256", required=True)
+    checkout_parser = commands.add_parser("verify-checkout", help="verify an arm's clean pinned Git worktree")
+    checkout_parser.add_argument("checkout", type=Path)
+    checkout_parser.add_argument("base")
     args = parser.parse_args()
     try:
         if args.command == "freeze":
@@ -226,6 +243,9 @@ def main():
             return 0
         if args.command == "manifest":
             sys.stdout.buffer.write(verified_manifest(args.study_dir, args.task, args.study_sha256))
+            return 0
+        if args.command == "verify-checkout":
+            print(verify_checkout(args.checkout, args.base))
             return 0
         return record(args.study_dir, args.task, args.arm, sys.stdin.buffer, sys.stderr,
                       args.study_sha256, allow_unpinned_legacy=args.allow_unpinned_legacy)
