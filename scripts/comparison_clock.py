@@ -88,9 +88,9 @@ def read_commands(commands, feedback, recording, started_ns, session):
                   file=feedback, flush=True)
 
 
-def record(study_dir, task, arm, commands, feedback):
+def record(study_dir, task, arm, commands, feedback, expected_study_sha256=None):
     study_dir = Path(study_dir).resolve(strict=True)
-    study_sha256, tasks = load_study(study_dir)
+    study_sha256, tasks = load_study(study_dir, expected_study_sha256)
     if not SLUG.fullmatch(task) or task not in tasks or arm not in ARMS:
         raise ValueError("Select a registered task and the manual or factory arm.")
     name = f"{task}.{arm}.jsonl"
@@ -148,7 +148,7 @@ def freeze(study_dir, assignments):
         os.fsync(directory_fd)
     finally:
         os.close(directory_fd)
-    return load_study(study_dir)[0]
+    return load_study(study_dir, hashlib.sha256(plan).hexdigest())[0]
 
 
 def main():
@@ -162,6 +162,7 @@ def main():
     record_parser.add_argument("study_dir", type=Path)
     record_parser.add_argument("task")
     record_parser.add_argument("arm", choices=ARMS)
+    record_parser.add_argument("--study-sha256", help="Preregistration digest retained outside the study directory")
     freeze_parser = commands.add_parser("freeze", help="create a study and retain its exact task inputs")
     freeze_parser.add_argument("study_dir", type=Path)
     freeze_parser.add_argument("--task", action="append", nargs=4, required=True,
@@ -171,7 +172,7 @@ def main():
         if args.command == "freeze":
             print(freeze(args.study_dir, args.task))
             return 0
-        return record(args.study_dir, args.task, args.arm, sys.stdin.buffer, sys.stderr)
+        return record(args.study_dir, args.task, args.arm, sys.stdin.buffer, sys.stderr, args.study_sha256)
     except KeyboardInterrupt:
         print("Recording interrupted. Any saved events remain available.", file=sys.stderr)
         return 130

@@ -95,10 +95,10 @@ python3 -I scripts/comparison_clock.py freeze "$study" \
   --task sample "$base" "$frozen_manifest" manual
 ```
 
-The command creates a new study directory, copies the reviewed manifest bytes and prints the SHA-256 of `study.json`. Keep that digest with the research record. Both the recorder and the report verify every retained manifest against the declared digest before proceeding. The report marks those task manifests as verified. Earlier study files remain readable and retain their original evidence scope. Keep evaluator-only materials separate from the inputs given to operators. Run the clock on an awake host and use a separate terminal for the work itself. Run the recorder with the assigned task ID and arm.
+The command creates a new study directory, copies the reviewed manifest bytes and prints the SHA-256 of `study.json`. Save that digest outside the study directory at preregistration. Set `study_sha256` from this independent record when recording or reporting. Both commands require the original digest for frozen studies and verify every retained task manifest against it. Historical study files remain readable and retain their original evidence scope. The report uses `study_pin` to indicate whether it checked a preregistration digest. Keep evaluator-only materials separate from the inputs given to operators. Run the clock on an awake host and use a separate terminal for the work itself. Run the recorder with the assigned task ID and arm.
 
 ```sh
-python3 scripts/comparison_clock.py record "$study" sample manual
+python3 scripts/comparison_clock.py record "$study" sample manual --study-sha256 "$study_sha256"
 ```
 
 Enter `start` when the operator receives the task. Mark work as it happens with `begin PERSON ACTIVITY` and `end PERSON ACTIVITY`. For example, `begin p1 review` and `end p1 review` record a review interval for one person. Use the same pseudonym for their prompting, review and repair work in that arm. The report counts concurrent activities by one person once and adds the time contributed by separate people. Time spent waiting for a model contributes to elapsed time.
@@ -108,7 +108,7 @@ At the endpoint, enter `finish accepted complete` if the handoff was accepted an
 Collect the other arm with the same command and `factory` as the final argument. Independently verify each accepted candidate and handoff using the frozen checks. Keep a verification receipt and a handoff receipt that identify the exact candidate and bundle. Each receipt can contain up to 64 KiB. Store a larger Git bundle separately and include its digest in the handoff receipt. Copy their bytes into the study under `sample.manual.verification` and `sample.manual.handoff` for this example. Add their SHA-256 values and any measured accounting in `sample.manual.observations.json`. Use the corresponding arm name for each run.
 
 ```sh
-python3 - "$study" <<'PY'
+python3 - "$study" "$study_sha256" <<'PY'
 import hashlib
 import json
 from pathlib import Path
@@ -119,7 +119,7 @@ def digest(name):
     return hashlib.sha256((directory / name).read_bytes()).hexdigest()
 
 observed = {
-    "study_sha256": digest("study.json"),
+    "study_sha256": sys.argv[2],
     "task": "sample",
     "arm": "manual",
     "verification_sha256": digest("sample.manual.verification"),
@@ -127,7 +127,7 @@ observed = {
 }
 (directory / "sample.manual.observations.json").write_text(json.dumps(observed) + "\n")
 PY
-python3 scripts/comparison_report.py "$study"
+python3 scripts/comparison_report.py "$study" --study-sha256 "$study_sha256"
 ```
 
 The report checks the two receipt digests for each claimed acceptance. The independent reviewer establishes what the receipt proves. Keep the original task, model and harness identities, check results, run IDs, and provider usage records with the study. Optional numeric observations are `dispatches`, `repairs`, `input_tokens`, `output_tokens`, `billed_microusd`, `estimated_microusd`, and `reserved_microusd`. A micro-USD is one millionth of a US dollar. Enter zero only when the source establishes zero. Omit an unknown value. When billing settles, update the observations from the invoice and regenerate the report.

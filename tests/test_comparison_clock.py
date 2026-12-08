@@ -110,18 +110,40 @@ class ComparisonClockTest(unittest.TestCase):
         frozen = trial / "sample.manifest.json"
         self.assertEqual(frozen.read_bytes(), raw)
         self.assertEqual(stat.S_IMODE(frozen.stat().st_mode), 0o600)
-        self.assertEqual(clock.load_study(trial)[0], digest)
-        report = clock.REPORT["build_report"](trial)
+        self.assertEqual(clock.load_study(trial, digest)[0], digest)
+        report = clock.REPORT["build_report"](trial, digest)
         self.assertEqual(report["tasks"][0]["frozen_manifest"], "verified")
+        self.assertEqual(report["study_pin"], "verified")
         with self.assertRaises(FileExistsError):
             clock.freeze(trial, assignment)
-        self.assertEqual(clock.record(trial, "sample", "manual", io.BytesIO(b"blocked\n"), self.feedback), 0)
+        self.assertEqual(clock.record(trial, "sample", "manual", io.BytesIO(b"blocked\n"), self.feedback, digest), 0)
         manifest.write_bytes(b"edited source no longer used")
-        self.assertEqual(clock.load_study(trial)[0], digest)
+        self.assertEqual(clock.load_study(trial, digest)[0], digest)
         frozen.write_bytes(raw + b"\n")
         with self.assertRaisesRegex(ValueError, "frozen task manifest differs"):
-            clock.record(trial, "sample", "factory", io.BytesIO(b"start\n"), self.feedback)
+            clock.record(trial, "sample", "factory", io.BytesIO(b"start\n"), self.feedback, digest)
         self.assertFalse((trial / "sample.factory.jsonl").exists())
+
+    def test_frozen_study_requires_original_pin_at_record_and_report(self):
+        manifest = self.study_dir / "inputs.json"
+        manifest.write_text(json.dumps({"base_revision": TASK["base_revision"], "task": "synthetic"}))
+        trial = self.study_dir / "fresh"
+        digest = clock.freeze(trial, [("sample", TASK["base_revision"], str(manifest), "manual")])
+
+        with self.assertRaisesRegex(ValueError, "independently retained"):
+            clock.record(trial, "sample", "manual", io.BytesIO(b"blocked\n"), self.feedback)
+        with self.assertRaisesRegex(ValueError, "independently retained"):
+            clock.REPORT["build_report"](trial)
+
+        plan_file = trial / "study.json"
+        plan = json.loads(plan_file.read_bytes())
+        plan["tasks"][0]["first_arm"] = "factory"
+        plan_file.write_text(json.dumps(plan))
+        with self.assertRaisesRegex(ValueError, "differs from the retained"):
+            clock.record(trial, "sample", "manual", io.BytesIO(b"blocked\n"), self.feedback, digest)
+        with self.assertRaisesRegex(ValueError, "differs from the retained"):
+            clock.REPORT["build_report"](trial, digest)
+        self.assertFalse((trial / "sample.manual.jsonl").exists())
 
     def test_freeze_rejects_a_manifest_from_another_base_before_writing(self):
         manifest = self.study_dir / "wrong-base.json"

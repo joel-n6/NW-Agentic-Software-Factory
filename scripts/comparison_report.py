@@ -83,13 +83,19 @@ def decode(data):
     return value
 
 
-def load_study(directory):
-    """Return the digest of the actual study.json bytes and its task table."""
+def load_study(directory, expected_study_sha256=None):
+    """Verify the retained study pin and return the digest and task table."""
     data = read_file(directory / "study.json", MAX_RECORD_BYTES)
+    digest = hashlib.sha256(data).hexdigest()
+    if expected_study_sha256 is not None:
+        require(matches(DIGEST, expected_study_sha256), "study pin must be a SHA-256 digest")
+        require(digest == expected_study_sha256, "study differs from the retained preregistration digest")
     plan = decode(data)
     require(plan.keys() == {"version", "tasks"} and type(plan["version"]) is int
             and plan["version"] in (1, 2) and isinstance(plan["tasks"], list) and plan["tasks"],
             "study must declare a nonempty supported task list")
+    require(plan["version"] == 1 or expected_study_sha256 is not None,
+            "a frozen study requires its independently retained --study-sha256")
     by_id = {}
     for task in plan["tasks"]:
         validate_assignment(task)
@@ -103,7 +109,7 @@ def load_study(directory):
                     decode(raw).get("base_revision") == task["base_revision"],
                     f"frozen task manifest differs for {task['id']}")
         by_id[task["id"]] = {**task, "frozen_manifest": "verified"} if plan["version"] == 2 else task
-    return hashlib.sha256(data).hexdigest(), by_id
+    return digest, by_id
 
 
 def validate_assignment(task):
@@ -360,8 +366,8 @@ def pairing_status(arms):
     return "both_terminal"
 
 
-def build_report(directory):
-    digest, tasks = load_study(directory)
+def build_report(directory, expected_study_sha256=None):
+    digest, tasks = load_study(directory, expected_study_sha256)
     assigned = {arm: [] for arm in ARMS}
     rows = []
     for task, definition in tasks.items():
@@ -384,6 +390,7 @@ def build_report(directory):
     pairs = Counter(row["pairing_status"] for row in rows)
     order = Counter(row["observed_order_matches_plan"] for row in rows)
     return {"version": 1, "study_sha256": digest, "tasks": rows,
+            "study_pin": "verified" if expected_study_sha256 is not None else "not_supplied",
             "evidence_check": "local_digest_matching_only",
             "order_basis": "recorded UTC start times when both are distinguishable and neither clock moved backward",
             "pairing": {
@@ -399,9 +406,10 @@ def build_report(directory):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("study_dir", type=Path)
+    parser.add_argument("--study-sha256", help="Preregistration digest retained outside the study directory")
     args = parser.parse_args()
     try:
-        report = build_report(args.study_dir)
+        report = build_report(args.study_dir, args.study_sha256)
     except (OSError, Invalid) as error:
         parser.exit(1, f"cannot report study: {error}\n")
     print(json.dumps(report, indent=2, sort_keys=True))
