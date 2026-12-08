@@ -72,6 +72,7 @@ class GitHubDraftWorkflowTest(unittest.TestCase):
             "candidate checkout": lambda data: data + b"      - uses: actions/checkout@main\n",
             "different event": lambda data: data.replace(b"pull_request:", b"pull_request_target:"),
             "required check renamed": lambda data: data.replace(b"Factory fixture draft", b"Other check"),
+            "trigger action removed": lambda data: data.replace(b"${{ github.event.action }}", b"missing-action"),
         }
         for name, mutate in mutations.items():
             with self.subTest(name=name), tempfile.TemporaryDirectory() as temp:

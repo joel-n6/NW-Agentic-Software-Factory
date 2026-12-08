@@ -235,13 +235,22 @@ open, synchronize and reopen events for pull requests to `main` produce
 `Factory fixture draft`. The single job selects its name from the event type,
 so a branch push cannot supply the PR check. When the owner marks the same
 revision ready for review, the existing PR check remains the event signal.
-Its conclusion shows that a workflow ran. Candidate correctness comes from
-the independent verifier and owner review.
+Its conclusion shows that a workflow ran. The revised fixed step also prints
+GitHub's event name, action, run ID, attempt, numeric repository ID and PR ID
+to the hosted job log. Read that log for the exact run and attempt while the
+draft is open: `opened` is distinct from `synchronize` and `reopened`. This
+metadata does not prove candidate correctness, which comes from the
+independent verifier and owner review. The factory's `draft-workflow` receipt
+verifies run, job and check identity but does not parse the log action.
 
-The workflow runs a literal command on the standard `ubuntu-24.04` GitHub-hosted
+The workflow runs a fixed command on the standard `ubuntu-24.04` GitHub-hosted
 runner. It requests no token permissions and does not check out a repository,
 call an action or a reusable workflow, read secrets, access an environment,
-or use candidate-controlled input in the shell. No fixture workflow runs on
+or use candidate-controlled input in the shell. The publisher pins the exact
+new workflow digest; an older signed writer rejects these bytes. Before a
+new live trial, update both disposable targets' protected base and candidate
+trees through their normal review paths, then verify a signed factory build
+containing the new pin. No fixture workflow runs on
 the factory repository. [Workflow syntax and permissions](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax)
 · [Actions event behavior](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows)
 
