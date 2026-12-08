@@ -199,7 +199,10 @@ func TestSnapshotGitHubCLIPinsExecutableBytes(t *testing.T) {
 	requireCandidateVerificationPlatform(t)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "gh")
-	original := []byte("reviewed executable bytes")
+	original := append([]byte{0x7f, 'E', 'L', 'F'}, []byte("reviewed executable bytes")...)
+	if runtime.GOOS == "darwin" {
+		original = append([]byte{0xcf, 0xfa, 0xed, 0xfe}, []byte("reviewed executable bytes")...)
+	}
 	if err := os.WriteFile(path, original, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -227,6 +230,20 @@ func TestSnapshotGitHubCLIPinsExecutableBytes(t *testing.T) {
 	}
 	if _, cleanup, err := snapshotGitHubCLI(link, contracts.SHA256(original)); err == nil || cleanup != nil {
 		t.Fatal("symlinked executable was accepted")
+	}
+}
+
+func TestSnapshotGitHubCLIRejectsLauncherScript(t *testing.T) {
+	requireCandidateVerificationPlatform(t)
+	path := filepath.Join(t.TempDir(), "gh")
+	script := []byte("#!/bin/sh\nexec /mutable/gh \"$@\"\n")
+	if err := os.WriteFile(path, script, 0700); err != nil {
+		t.Fatal(err)
+	}
+	_, cleanup, err := snapshotGitHubCLI(path, contracts.SHA256(script))
+	var typed *contracts.Error
+	if cleanup != nil || !errors.As(err, &typed) || typed.Code != contracts.CodeInvalid {
+		t.Fatalf("launcher script was accepted as pinned verifier: %v", err)
 	}
 }
 

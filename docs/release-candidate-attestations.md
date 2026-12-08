@@ -46,7 +46,8 @@ than the recorded review time; a run recorded in the same second is rejected.
 Download the named artifact and extract it into a fresh directory. Run the
 command with an authenticated GitHub CLI whose actual executable bytes you
 have independently reviewed. Resolve any Homebrew symlink before pinning the
-path and digest. The factory copies those bytes into a private executable
+path and digest. A launcher script is rejected; pin the native `gh` executable
+itself. The factory copies those bytes into a private executable
 snapshot and never executes a later `PATH` match. The verifier ignores your
 normal GitHub CLI configuration and requires a temporary `GH_TOKEN` or
 `GITHUB_TOKEN` environment value. Obtain a scoped token through a separately
