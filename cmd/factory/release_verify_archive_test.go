@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -40,5 +41,18 @@ func TestInitialCandidateObservationPreservesUncertainty(t *testing.T) {
 	var typed *contracts.Error
 	if !errors.As(err, &typed) || typed.Code != contracts.CodeUnknown {
 		t.Fatalf("initial observation returned %v, want unknown", err)
+	}
+}
+
+func TestCandidateObservationPreservesCancellation(t *testing.T) {
+	for _, tc := range []struct {
+		cause error
+		code  string
+	}{{context.Canceled, contracts.CodeCanceled}, {context.DeadlineExceeded, contracts.CodeExpired}} {
+		err := candidateReadbackInterrupted(tc.cause)
+		var typed *contracts.Error
+		if !errors.As(err, &typed) || typed.Code != tc.code || !errors.Is(err, tc.cause) {
+			t.Fatalf("observation returned %v, want %s", err, tc.code)
+		}
 	}
 }

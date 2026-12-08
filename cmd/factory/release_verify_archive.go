@@ -39,6 +39,9 @@ func releaseVerifyArchive(ctx context.Context, args []string, help io.Writer) (g
 		Repository: pin, Branch: "main", Revision: *revision, SelectedAt: reviewedAt, RunID: *run, Attempt: *attempt,
 	}
 	build, err := github.ObserveReleaseBuild(ctx, target)
+	if cause := ctx.Err(); cause != nil {
+		return empty, candidateReadbackInterrupted(cause)
+	}
 	if err != nil {
 		return empty, err
 	}
@@ -51,11 +54,7 @@ func releaseVerifyArchive(ctx context.Context, args []string, help io.Writer) (g
 	}
 	current, err := github.ObserveReleaseBuild(ctx, target)
 	if cause := ctx.Err(); cause != nil {
-		code := contracts.CodeCanceled
-		if cause == context.DeadlineExceeded {
-			code = contracts.CodeExpired
-		}
-		return empty, contracts.WithCause(code, "candidate build readback interrupted", cause)
+		return empty, candidateReadbackInterrupted(cause)
 	}
 	if err != nil {
 		return empty, err
@@ -64,6 +63,14 @@ func releaseVerifyArchive(ctx context.Context, args []string, help io.Writer) (g
 		return empty, err
 	}
 	return verified, nil
+}
+
+func candidateReadbackInterrupted(cause error) error {
+	code := contracts.CodeCanceled
+	if cause == context.DeadlineExceeded {
+		code = contracts.CodeExpired
+	}
+	return contracts.WithCause(code, "candidate build observation interrupted", cause)
 }
 
 func confirmCandidateBuildReadback(build, current github.ReleaseBuild) error {

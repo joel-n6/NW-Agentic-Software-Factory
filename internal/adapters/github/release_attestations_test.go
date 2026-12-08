@@ -3,6 +3,7 @@ package github
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 )
@@ -25,6 +27,7 @@ func TestCandidateArchiveBindsBothAttestationsToExactAttempt(t *testing.T) {
 		name, failure string
 	}{
 		{"verified archive and SPDX", ""},
+		{"rounded CLI statement does not alter signed SPDX", "rounded statement"},
 		{"mismatched SPDX bytes", "inventory"},
 		{"wrong attested source", "source"},
 		{"wrong workflow attempt", "attempt"},
@@ -109,9 +112,19 @@ func TestCandidateArchiveBindsBothAttestationsToExactAttempt(t *testing.T) {
 						statement["predicate"] = json.RawMessage(`{"spdxVersion":"SPDX-2.3","files":[{"fixture":9007199254740992}]}`)
 					}
 				}
-				return json.Marshal([]any{map[string]any{"verificationResult": map[string]any{
-					"signature": map[string]any{"certificate": cert}, "statement": statement,
-				}}})
+				payload, err := json.Marshal(statement)
+				if err != nil {
+					return nil, err
+				}
+				reportedStatement := any(statement)
+				if tc.failure == "rounded statement" && predicate == spdxPredicate {
+					reportedStatement = map[string]any{"predicateType": predicate, "subject": []any{subject},
+						"predicate": json.RawMessage(`{"spdxVersion":"SPDX-2.3","files":[{"fixture":9007199254740992}]}`)}
+				}
+				return json.Marshal([]any{map[string]any{
+					"attestation":        map[string]any{"bundle": map[string]any{"dsseEnvelope": map[string]string{"payload": base64.StdEncoding.EncodeToString(payload)}}},
+					"verificationResult": map[string]any{"signature": map[string]any{"certificate": cert}, "statement": reportedStatement},
+				}})
 			})
 			if tc.failure == "canceled" {
 				var rejected *contracts.Error
@@ -121,7 +134,7 @@ func TestCandidateArchiveBindsBothAttestationsToExactAttempt(t *testing.T) {
 				}
 				return
 			}
-			if tc.failure != "" {
+			if tc.failure != "" && tc.failure != "rounded statement" {
 				if err == nil || out.ArchiveSHA256 != "" {
 					t.Fatalf("mismatched evidence verified: %+v, %v", out, err)
 				}
@@ -172,7 +185,7 @@ func TestSnapshotGitHubCLIPinsExecutableBytes(t *testing.T) {
 	}
 }
 
-func TestAttestationSearchLimitIsNotAnEvidenceMismatch(t *testing.T) {
+func TestMissingAttestationIsNotAnEvidenceMismatch(t *testing.T) {
 	entries := make([]map[string]any, maxAttestationSearch)
 	for i := range entries {
 		entries[i] = map[string]any{"verificationResult": map[string]any{}}
@@ -181,16 +194,57 @@ func TestAttestationSearchLimitIsNotAnEvidenceMismatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	matched, exhausted := matchCandidateAttestation(raw, provenancePredicate,
+	matched := matchCandidateAttestation(raw, provenancePredicate,
 		contracts.PublicGitHubRepository{Owner: "fixture", Name: "example", ID: 1}, headSHA, "attempt", headSHA, nil)
-	if matched || !exhausted {
-		t.Fatal("bounded search was misclassified as a definite mismatch")
+	if matched {
+		t.Fatal("bounded search matched missing evidence")
 	}
-	matched, exhausted = matchCandidateAttestation([]byte(`[]`), provenancePredicate,
+	matched = matchCandidateAttestation([]byte(`[]`), provenancePredicate,
 		contracts.PublicGitHubRepository{Owner: "fixture", Name: "example", ID: 1}, headSHA, "attempt", headSHA, nil)
-	if matched || exhausted {
-		t.Fatal("complete empty search was misclassified as bounded")
+	if matched {
+		t.Fatal("empty search matched missing evidence")
 	}
+}
+
+func TestVerificationCLIEnvironmentDisablesForcedColor(t *testing.T) {
+	t.Setenv("CLICOLOR_FORCE", "1")
+	t.Setenv("GH_FORCE_TTY", "80")
+	env := verificationCLIEnvironment()
+	for _, item := range env {
+		if item == "CLICOLOR_FORCE=1" || item == "GH_FORCE_TTY=80" {
+			t.Fatalf("forced terminal setting reached verifier: %s", item)
+		}
+	}
+}
+
+func TestVerificationDeadlineReturnsWhileStagingIsBlocked(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	workerDone := make(chan struct{})
+	result := make(chan error, 1)
+	go func() {
+		_, err := verifyCandidateWithDeadline(ctx, func(context.Context) (VerifiedCandidateArchive, error) {
+			close(entered)
+			defer close(workerDone)
+			<-release
+			return VerifiedCandidateArchive{}, nil
+		})
+		result <- err
+	}()
+	<-entered
+	cancel()
+	select {
+	case err := <-result:
+		var typed *contracts.Error
+		if !errors.As(err, &typed) || typed.Code != contracts.CodeCanceled {
+			t.Fatalf("blocked staging returned %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("blocked staging prevented cancellation")
+	}
+	close(release)
+	<-workerDone
 }
 
 func TestVerificationStagingIgnoresCallerTempDirectory(t *testing.T) {

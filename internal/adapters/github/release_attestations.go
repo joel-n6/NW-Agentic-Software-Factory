@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	stdjson "encoding/json"
 	"encoding/json/jsontext"
@@ -15,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
@@ -46,29 +48,69 @@ type VerifiedCandidateArchive struct {
 // The GitHub CLI verifies the signatures; Factory binds them to numeric repo,
 // source, workflow attempt and the exact local archive and SPDX bytes.
 func VerifyCandidateArchive(ctx context.Context, build ReleaseBuild, directory, ghBinary, ghSHA256 string) (VerifiedCandidateArchive, error) {
-	gh, cleanup, err := snapshotGitHubCLI(ghBinary, ghSHA256)
-	if err != nil {
-		return VerifiedCandidateArchive{}, err
-	}
-	defer cleanup()
+	return verifyCandidateWithDeadline(ctx, func(ctx context.Context) (VerifiedCandidateArchive, error) {
+		gh, cleanup, err := snapshotGitHubCLI(ghBinary, ghSHA256)
+		if err != nil {
+			return VerifiedCandidateArchive{}, err
+		}
+		defer cleanup()
+		if err := ctx.Err(); err != nil {
+			return VerifiedCandidateArchive{}, interruptedCandidateVerification(err)
+		}
+		verified, err := verifyCandidateArchive(ctx, build, directory, func(ctx context.Context, dir string, args []string) ([]byte, error) {
+			cmd := exec.CommandContext(ctx, gh, args...)
+			cmd.Dir = dir
+			cmd.WaitDelay = 3 * time.Second
+			cmd.Env = verificationCLIEnvironment()
+			output := &boundedAttestationOutput{}
+			cmd.Stdout = output
+			if err := cmd.Run(); err != nil {
+				return nil, contracts.WithCause(contracts.CodeUnknown, "GitHub CLI attestation verification was unavailable", err)
+			}
+			return output.data.Bytes(), nil
+		})
+		if err == nil {
+			verified.GitHubCLISHA256 = ghSHA256
+		}
+		return verified, err
+	})
+}
+
+// File I/O on a stalled filesystem may block inside the kernel. The public
+// CLI can still honor its deadline: its caller leaves this read-only worker
+// behind and exits, while the worker cleans up if the filesystem recovers.
+func verifyCandidateWithDeadline(ctx context.Context, work func(context.Context) (VerifiedCandidateArchive, error)) (VerifiedCandidateArchive, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	verified, err := verifyCandidateArchive(ctx, build, directory, func(ctx context.Context, dir string, args []string) ([]byte, error) {
-		cmd := exec.CommandContext(ctx, gh, args...)
-		cmd.Dir = dir
-		cmd.WaitDelay = 3 * time.Second
-		cmd.Env = append(os.Environ(), "GH_HOST=github.com", "GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1")
-		output := &boundedAttestationOutput{}
-		cmd.Stdout = output
-		if err := cmd.Run(); err != nil {
-			return nil, contracts.WithCause(contracts.CodeUnknown, "GitHub CLI attestation verification was unavailable", err)
-		}
-		return output.data.Bytes(), nil
-	})
-	if err == nil {
-		verified.GitHubCLISHA256 = ghSHA256
+	if err := ctx.Err(); err != nil {
+		return VerifiedCandidateArchive{}, interruptedCandidateVerification(err)
 	}
-	return verified, err
+	type result struct {
+		verified VerifiedCandidateArchive
+		err      error
+	}
+	done := make(chan result, 1)
+	go func() {
+		verified, err := work(ctx)
+		done <- result{verified, err}
+	}()
+	select {
+	case <-ctx.Done():
+		return VerifiedCandidateArchive{}, interruptedCandidateVerification(ctx.Err())
+	case finished := <-done:
+		if err := ctx.Err(); err != nil {
+			return VerifiedCandidateArchive{}, interruptedCandidateVerification(err)
+		}
+		return finished.verified, finished.err
+	}
+}
+
+func interruptedCandidateVerification(cause error) error {
+	code := contracts.CodeCanceled
+	if errors.Is(cause, context.DeadlineExceeded) {
+		code = contracts.CodeExpired
+	}
+	return contracts.WithCause(code, "candidate verification interrupted", cause)
 }
 
 // Pin and snapshot the verifier before executing it. PATH lookup or a digest
@@ -165,12 +207,8 @@ func verifyCandidateArchive(ctx context.Context, build ReleaseBuild, directory s
 		if err != nil {
 			return out, err
 		}
-		matched, exhausted := matchCandidateAttestation(verified, predicate, repo, build.Revision, expectedRun, digest, expectedInventory)
-		if !matched && exhausted {
-			return out, contracts.Reject(contracts.CodeUnknown, "attestation search reached its limit before confirming the selected attempt")
-		}
-		if !matched {
-			return out, contracts.Reject(contracts.CodeConflict, "verified "+predicate+" attestation does not match the selected attempt and files")
+		if !matchCandidateAttestation(verified, predicate, repo, build.Revision, expectedRun, digest, expectedInventory) {
+			return out, contracts.Reject(contracts.CodeUnknown, "verified "+predicate+" attestation did not confirm the selected attempt and files within the bounded search")
 		}
 	}
 	return VerifiedCandidateArchive{SchemaVersion: contracts.Version, Repository: repo, Revision: build.Revision,
@@ -237,6 +275,13 @@ func readCandidateFile(source *os.Root, name string, limit int64) ([]byte, error
 }
 
 type candidateAttestation struct {
+	Attestation struct {
+		Bundle struct {
+			DSSEEnvelope struct {
+				Payload string `json:"payload"`
+			} `json:"dsseEnvelope"`
+		} `json:"bundle"`
+	} `json:"attestation"`
 	Result struct {
 		Signature struct {
 			Certificate struct {
@@ -246,24 +291,31 @@ type candidateAttestation struct {
 				SignerDigest string `json:"buildSignerDigest"`
 			} `json:"certificate"`
 		} `json:"signature"`
-		Statement struct {
+	} `json:"verificationResult"`
+}
+
+func matchCandidateAttestation(raw []byte, predicate string, repo contracts.PublicGitHubRepository, revision, invocation, digest string, inventory []byte) bool {
+	var entries []candidateAttestation
+	if len(raw) > maxGHAttestation || json.Unmarshal(raw, &entries) != nil {
+		return false
+	}
+	for _, entry := range entries {
+		payload, err := base64.StdEncoding.DecodeString(entry.Attestation.Bundle.DSSEEnvelope.Payload)
+		if err != nil {
+			continue
+		}
+		var signed struct {
 			PredicateType string `json:"predicateType"`
 			Subject       []struct {
 				Name   string            `json:"name"`
 				Digest map[string]string `json:"digest"`
 			} `json:"subject"`
 			Predicate jsontext.Value `json:"predicate"`
-		} `json:"statement"`
-	} `json:"verificationResult"`
-}
-
-func matchCandidateAttestation(raw []byte, predicate string, repo contracts.PublicGitHubRepository, revision, invocation, digest string, inventory []byte) (bool, bool) {
-	var entries []candidateAttestation
-	if len(raw) > maxGHAttestation || json.Unmarshal(raw, &entries) != nil {
-		return false, false
-	}
-	for _, entry := range entries {
-		cert, stmt := entry.Result.Signature.Certificate, entry.Result.Statement
+		}
+		if json.Unmarshal(payload, &signed) != nil {
+			continue
+		}
+		cert, stmt := entry.Result.Signature.Certificate, signed
 		if cert.RepositoryID != strconv.FormatUint(repo.ID, 10) || cert.Invocation != invocation ||
 			cert.SourceDigest != revision || cert.SignerDigest != revision || stmt.PredicateType != predicate ||
 			len(stmt.Subject) != 1 || stmt.Subject[0].Name != candidateArchive || stmt.Subject[0].Digest["sha256"] != digest {
@@ -278,16 +330,29 @@ func matchCandidateAttestation(raw []byte, predicate string, repo contracts.Publ
 				} `json:"runDetails"`
 			}
 			if json.Unmarshal(stmt.Predicate, &provenance) == nil && provenance.RunDetails.Metadata.Invocation == invocation {
-				return true, false
+				return true
 			}
 		} else if signed, err := preciseJSON(stmt.Predicate); err == nil {
 			normalized, err := stdjson.Marshal(signed)
 			if err == nil && bytes.Equal(normalized, inventory) {
-				return true, false
+				return true
 			}
 		}
 	}
-	return false, len(entries) >= maxAttestationSearch
+	return false
+}
+
+func verificationCLIEnvironment() []string {
+	var env []string
+	for _, item := range os.Environ() {
+		name, _, _ := strings.Cut(item, "=")
+		switch name {
+		case "GH_FORCE_TTY", "CLICOLOR_FORCE", "CLICOLOR", "FORCE_COLOR", "NO_COLOR":
+			continue
+		}
+		env = append(env, item)
+	}
+	return append(env, "GH_HOST=github.com", "GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1", "NO_COLOR=1", "CLICOLOR=0", "CLICOLOR_FORCE=0", "FORCE_COLOR=0")
 }
 
 func preciseJSON(data []byte) (any, error) {
