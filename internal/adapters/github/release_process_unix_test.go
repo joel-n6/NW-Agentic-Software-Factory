@@ -82,18 +82,25 @@ func TestVerifierCancellationAfterLeaderExitStopsPipeHelper(t *testing.T) {
 	default:
 	}
 	cancel()
+	stopDeadline := time.Now().Add(2 * time.Second)
+	for {
+		state, err := exec.Command("/bin/ps", "-o", "state=", "-p", pid).Output()
+		var gone *exec.ExitError
+		if (errors.As(err, &gone) && gone.ExitCode() == 1) || strings.HasPrefix(strings.TrimSpace(string(state)), "Z") {
+			break
+		}
+		if err != nil || time.Now().After(stopDeadline) {
+			t.Fatalf("credential helper remained live after cancellation: state %q, error %v", state, err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	select {
 	case err := <-done:
 		if err == nil {
 			t.Fatal("canceled verification succeeded")
 		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("cancellation did not stop the pipe-holding helper promptly")
-	}
-	state, err := exec.Command("/bin/ps", "-o", "state=", "-p", pid).Output()
-	var gone *exec.ExitError
-	if !((errors.As(err, &gone) && gone.ExitCode() == 1) || strings.HasPrefix(strings.TrimSpace(string(state)), "Z")) {
-		t.Fatalf("credential helper remained live after cancellation: state %q, error %v", state, err)
+	case <-time.After(4 * time.Second):
+		t.Fatal("verifier did not finish its bounded group cleanup")
 	}
 }
 
