@@ -46,6 +46,7 @@ type VerifiedCandidateArchive struct {
 }
 
 var errVerificationCleanup = errors.New("verifier staging cleanup failed")
+var errVerifierShutdownUnconfirmed = errors.New("verifier process group termination unconfirmed")
 
 // VerifyCandidateArchive verifies a private snapshot of the downloaded files.
 // The GitHub CLI verifies the signatures; Factory binds them to numeric repo,
@@ -182,7 +183,7 @@ func verifyCandidateWithDeadline(ctx context.Context, work func(context.Context,
 		// filesystem I/O. An unconfirmed cleanup needs operator recovery.
 		select {
 		case finished := <-done:
-			if errors.Is(finished.err, errVerificationCleanup) {
+			if errors.Is(finished.err, errVerificationCleanup) || errors.Is(finished.err, errVerifierShutdownUnconfirmed) {
 				return VerifiedCandidateArchive{}, finished.err
 			}
 		case <-time.After(3 * time.Second):
@@ -191,7 +192,7 @@ func verifyCandidateWithDeadline(ctx context.Context, work func(context.Context,
 		return VerifiedCandidateArchive{}, interruptedCandidateVerification(ctx.Err())
 	case finished := <-done:
 		if err := ctx.Err(); err != nil {
-			if errors.Is(finished.err, errVerificationCleanup) {
+			if errors.Is(finished.err, errVerificationCleanup) || errors.Is(finished.err, errVerifierShutdownUnconfirmed) {
 				return VerifiedCandidateArchive{}, finished.err
 			}
 			return VerifiedCandidateArchive{}, interruptedCandidateVerification(err)
@@ -319,12 +320,21 @@ func verifyCandidateArchiveIn(ctx context.Context, build ReleaseBuild, directory
 	}
 	repository := repo.Owner + "/" + repo.Name
 	expectedRun := fmt.Sprintf("https://github.com/%s/actions/runs/%d/attempts/%d", repository, build.RunID, build.Attempt)
+	runLiteral, err := stdjson.Marshal(expectedRun)
+	if err != nil {
+		return out, contracts.Reject(contracts.CodeInvalid, "workflow attempt could not be encoded for verifier filtering")
+	}
+	runFilter := fmt.Sprintf("[.[] | select(.verificationResult.signature.certificate.runInvocationURI == %s)]", runLiteral)
 	for _, predicate := range []string{provenancePredicate, spdxPredicate} {
 		verified, err := gh(ctx, private, []string{"attestation", "verify", snapshot, "--repo", repository,
 			"--source-ref", "refs/heads/main",
 			"--cert-identity", "https://github.com/" + repository + "/" + candidateWorkflow + "@refs/heads/main",
 			"--source-digest", build.Revision, "--signer-digest", build.Revision,
-			"--deny-self-hosted-runners", "--predicate-type", predicate, "--format", "json", "--limit", strconv.Itoa(maxAttestationSearch)})
+			"--deny-self-hosted-runners", "--predicate-type", predicate, "--format", "json", "--limit", strconv.Itoa(maxAttestationSearch),
+			"--jq", runFilter})
+		if errors.Is(err, errVerifierShutdownUnconfirmed) {
+			return out, contracts.WithCause(contracts.CodeUnknown, "verifier process termination is unconfirmed; do not reuse the scoped token", err)
+		}
 		if cause := ctx.Err(); cause != nil {
 			code := contracts.CodeCanceled
 			if errors.Is(cause, context.DeadlineExceeded) {

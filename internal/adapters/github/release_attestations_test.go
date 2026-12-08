@@ -41,6 +41,7 @@ func TestCandidateArchiveBindsBothAttestationsToExactAttempt(t *testing.T) {
 		{"missing archive", "missing archive"},
 		{"missing inventory", "missing inventory"},
 		{"canceled verifier", "canceled"},
+		{"unconfirmed helper stop", "unconfirmed stop"},
 		{"linked archive", "link"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -91,6 +92,10 @@ func TestCandidateArchiveBindsBothAttestationsToExactAttempt(t *testing.T) {
 					cancel()
 					return nil, contracts.Reject(contracts.CodeConflict, "GitHub CLI attestation verification failed")
 				}
+				if tc.failure == "unconfirmed stop" {
+					cancel()
+					return nil, contracts.WithCause(contracts.CodeUnknown, "verifier process termination is unconfirmed", errVerifierShutdownUnconfirmed)
+				}
 				predicate := provenancePredicate
 				if calls == 2 {
 					predicate = spdxPredicate
@@ -98,7 +103,8 @@ func TestCandidateArchiveBindsBothAttestationsToExactAttempt(t *testing.T) {
 				want := []string{"attestation", "verify", filepath.Join(temp, candidateArchive), "--repo", "fixture/example",
 					"--source-ref", "refs/heads/main",
 					"--cert-identity", "https://github.com/fixture/example/" + candidateWorkflow + "@refs/heads/main",
-					"--source-digest", headSHA, "--signer-digest", headSHA, "--deny-self-hosted-runners", "--predicate-type", predicate, "--format", "json", "--limit", "1000"}
+					"--source-digest", headSHA, "--signer-digest", headSHA, "--deny-self-hosted-runners", "--predicate-type", predicate, "--format", "json", "--limit", "1000",
+					"--jq", `[.[] | select(.verificationResult.signature.certificate.runInvocationURI == "https://github.com/fixture/example/actions/runs/99/attempts/3")]`}
 				if temp == dir || !slices.Equal(args, want) {
 					t.Fatalf("verification omitted a signer or source pin: %v", args)
 				}
@@ -155,6 +161,14 @@ func TestCandidateArchiveBindsBothAttestationsToExactAttempt(t *testing.T) {
 				if calls != 1 || !errors.As(err, &rejected) || rejected.Code != contracts.CodeCanceled ||
 					!errors.Is(err, context.Canceled) || out.ArchiveSHA256 != "" {
 					t.Fatalf("canceled verification was not preserved: %+v, %v", out, err)
+				}
+				return
+			}
+			if tc.failure == "unconfirmed stop" {
+				var rejected *contracts.Error
+				if calls != 1 || !errors.As(err, &rejected) || rejected.Code != contracts.CodeUnknown ||
+					!errors.Is(err, errVerifierShutdownUnconfirmed) || out.ArchiveSHA256 != "" {
+					t.Fatalf("unconfirmed helper stop was lost: %+v, %v", out, err)
 				}
 				return
 			}
@@ -425,6 +439,32 @@ func TestCanceledVerificationPreservesCleanupFailure(t *testing.T) {
 		var typed *contracts.Error
 		if !errors.As(err, &typed) || typed.Code != contracts.CodeUnknown || !errors.Is(err, errVerificationCleanup) {
 			t.Fatalf("canceled verification lost cleanup failure: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("canceled verification did not return")
+	}
+}
+
+func TestCanceledVerificationPreservesUnconfirmedHelperStop(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	entered := make(chan struct{})
+	result := make(chan error, 1)
+	go func() {
+		_, err := verifyCandidateWithDeadline(ctx, func(ctx context.Context, _ *verificationProcessGate) (VerifiedCandidateArchive, error) {
+			close(entered)
+			<-ctx.Done()
+			return VerifiedCandidateArchive{}, contracts.WithCause(contracts.CodeUnknown,
+				"verifier process termination is unconfirmed", errVerifierShutdownUnconfirmed)
+		})
+		result <- err
+	}()
+	<-entered
+	cancel()
+	select {
+	case err := <-result:
+		var typed *contracts.Error
+		if !errors.As(err, &typed) || typed.Code != contracts.CodeUnknown || !errors.Is(err, errVerifierShutdownUnconfirmed) {
+			t.Fatalf("canceled verification lost unconfirmed helper stop: %v", err)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("canceled verification did not return")
