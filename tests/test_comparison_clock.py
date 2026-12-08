@@ -248,6 +248,35 @@ class ComparisonClockTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "hidden or unmerged index"):
             clock.verify_checkout(self.checkout, self.base)
 
+    def test_checkout_checks_file_mode_even_when_local_config_disables_it(self):
+        script = self.checkout / "sample.py"
+        script.chmod(script.stat().st_mode | stat.S_IXUSR)
+        subprocess.run(["git", "-C", str(self.checkout), "add", "sample.py"],
+                       check=True, env=self.git_env)
+        subprocess.run(["git", "-C", str(self.checkout), "-c", "user.name=Fixture",
+                        "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
+                        "-c", "core.hooksPath=" + os.devnull, "commit", "-qm", "make executable"],
+                       check=True, env=self.git_env)
+        base = subprocess.check_output(["git", "-C", str(self.checkout), "rev-parse", "HEAD"],
+                                       text=True, env=self.git_env).strip()
+        subprocess.run(["git", "-C", str(self.checkout), "config", "core.fileMode", "false"],
+                       check=True, env=self.git_env)
+        script.chmod(script.stat().st_mode & ~stat.S_IXUSR)
+        with self.assertRaisesRegex(ValueError, "Checkout has changes"):
+            clock.verify_checkout(self.checkout, base)
+
+    def test_checkout_rejects_submodules(self):
+        subprocess.run(["git", "-C", str(self.checkout), "update-index", "--add", "--cacheinfo",
+                        "160000," + self.base + ",dependency"], check=True, env=self.git_env)
+        subprocess.run(["git", "-C", str(self.checkout), "-c", "user.name=Fixture",
+                        "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
+                        "-c", "core.hooksPath=" + os.devnull, "commit", "-qm", "add gitlink"],
+                       check=True, env=self.git_env)
+        base = subprocess.check_output(["git", "-C", str(self.checkout), "rev-parse", "HEAD"],
+                                       text=True, env=self.git_env).strip()
+        with self.assertRaisesRegex(ValueError, "Checkout has submodules"):
+            clock.verify_checkout(self.checkout, base)
+
     def test_freeze_accepts_alternate_case_checkout_on_case_insensitive_volume(self):
         alias = self.checkout.with_name(self.checkout.name.upper())
         if not alias.exists() or not os.path.samefile(alias, self.checkout):

@@ -179,7 +179,8 @@ def verify_checkout(checkout, base):
         checkout = Path(checkout).resolve(strict=True)
 
         def git(*args):
-            command = ["git", "-c", "core.fsmonitor=false", "-C", str(checkout), *args]
+            command = ["git", "-c", "core.fsmonitor=false", "-c", "core.fileMode=true",
+                       "-C", str(checkout), *args]
             return subprocess.run(command, capture_output=True, check=True, timeout=5,
                                   env=git_env).stdout
 
@@ -196,6 +197,9 @@ def verify_checkout(checkout, base):
         flags = git("ls-files", "-v", "-z").split(b"\0")
         if any(not entry.startswith(b"H ") for entry in flags if entry):
             raise ValueError("Checkout has hidden or unmerged index entries.")
+        if any(entry.startswith(b"160000 ") for entry in
+               git("ls-files", "--stage", "-z").split(b"\0") if entry):
+            raise ValueError("Checkout has submodules; use a task repository without submodules.")
         if git("status", "--porcelain=v1", "--untracked-files=all",
                "--ignored=matching", "--ignore-submodules=none"):
             raise ValueError("Checkout has changes; start from a clean base before staging inputs.")
