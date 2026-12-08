@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"testing"
@@ -15,6 +16,7 @@ import (
 )
 
 func TestCandidateArchiveBindsBothAttestationsToExactAttempt(t *testing.T) {
+	requireCandidateVerificationPlatform(t)
 	const contents = "synthetic archive fixture"
 	const sbom = `{"spdxVersion":"SPDX-2.3","files":[{"fixture":9007199254740993}]}`
 	const attemptURL = "https://github.com/fixture/example/actions/runs/99/attempts/3"
@@ -72,7 +74,7 @@ func TestCandidateArchiveBindsBothAttestationsToExactAttempt(t *testing.T) {
 				}
 				want := []string{"attestation", "verify", filepath.Join(temp, candidateArchive), "--repo", "fixture/example",
 					"--signer-workflow", "fixture/example/" + candidateWorkflow, "--source-ref", "refs/heads/main",
-					"--source-digest", headSHA, "--signer-digest", headSHA, "--deny-self-hosted-runners", "--predicate-type", predicate, "--format", "json"}
+					"--source-digest", headSHA, "--signer-digest", headSHA, "--deny-self-hosted-runners", "--predicate-type", predicate, "--format", "json", "--limit", "1000"}
 				if temp == dir || !slices.Equal(args, want) {
 					t.Fatalf("verification omitted a signer or source pin: %v", args)
 				}
@@ -136,6 +138,7 @@ func TestCandidateArchiveBindsBothAttestationsToExactAttempt(t *testing.T) {
 }
 
 func TestSnapshotGitHubCLIPinsExecutableBytes(t *testing.T) {
+	requireCandidateVerificationPlatform(t)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "gh")
 	original := []byte("reviewed executable bytes")
@@ -166,5 +169,54 @@ func TestSnapshotGitHubCLIPinsExecutableBytes(t *testing.T) {
 	}
 	if _, cleanup, err := snapshotGitHubCLI(link, contracts.SHA256(original)); err == nil || cleanup != nil {
 		t.Fatal("symlinked executable was accepted")
+	}
+}
+
+func TestAttestationSearchLimitIsNotAnEvidenceMismatch(t *testing.T) {
+	entries := make([]map[string]any, maxAttestationSearch)
+	for i := range entries {
+		entries[i] = map[string]any{"verificationResult": map[string]any{}}
+	}
+	raw, err := json.Marshal(entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	matched, exhausted := matchCandidateAttestation(raw, provenancePredicate,
+		contracts.PublicGitHubRepository{Owner: "fixture", Name: "example", ID: 1}, headSHA, "attempt", headSHA, nil)
+	if matched || !exhausted {
+		t.Fatal("bounded search was misclassified as a definite mismatch")
+	}
+	matched, exhausted = matchCandidateAttestation([]byte(`[]`), provenancePredicate,
+		contracts.PublicGitHubRepository{Owner: "fixture", Name: "example", ID: 1}, headSHA, "attempt", headSHA, nil)
+	if matched || exhausted {
+		t.Fatal("complete empty search was misclassified as bounded")
+	}
+}
+
+func TestVerificationStagingIgnoresCallerTempDirectory(t *testing.T) {
+	requireCandidateVerificationPlatform(t)
+	hostile := t.TempDir()
+	if err := os.Chmod(hostile, 0777); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", hostile)
+	staged, err := privateVerificationDir("factory-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(staged)
+	if filepath.Dir(staged) == hostile {
+		t.Fatal("staging used caller-controlled TMPDIR")
+	}
+	info, err := os.Stat(staged)
+	if err != nil || info.Mode().Perm() != 0700 {
+		t.Fatalf("staging is not owner-only: %v, %v", info, err)
+	}
+}
+
+func requireCandidateVerificationPlatform(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("release archive verification staging is qualified on macOS and Linux")
 	}
 }

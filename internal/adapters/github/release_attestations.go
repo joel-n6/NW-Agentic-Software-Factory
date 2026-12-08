@@ -21,13 +21,14 @@ import (
 )
 
 const (
-	candidateArchive    = "nw-agentic-software-factory-darwin-arm64.tar.gz"
-	provenancePredicate = "https://slsa.dev/provenance/v1"
-	spdxPredicate       = "https://spdx.dev/Document/v2.3"
-	maxCandidateArchive = 256 << 20
-	maxCandidateSPDX    = 8 << 20
-	maxGHAttestation    = 32 << 20
-	maxGitHubCLI        = 128 << 20
+	candidateArchive     = "nw-agentic-software-factory-darwin-arm64.tar.gz"
+	provenancePredicate  = "https://slsa.dev/provenance/v1"
+	spdxPredicate        = "https://spdx.dev/Document/v2.3"
+	maxCandidateArchive  = 256 << 20
+	maxCandidateSPDX     = 8 << 20
+	maxGHAttestation     = 32 << 20
+	maxGitHubCLI         = 128 << 20
+	maxAttestationSearch = 1000
 )
 
 type VerifiedCandidateArchive struct {
@@ -60,7 +61,7 @@ func VerifyCandidateArchive(ctx context.Context, build ReleaseBuild, directory, 
 		output := &boundedAttestationOutput{}
 		cmd.Stdout = output
 		if err := cmd.Run(); err != nil {
-			return nil, contracts.Reject(contracts.CodeConflict, "GitHub CLI attestation verification failed")
+			return nil, contracts.WithCause(contracts.CodeUnknown, "GitHub CLI attestation verification was unavailable", err)
 		}
 		return output.data.Bytes(), nil
 	})
@@ -83,7 +84,7 @@ func snapshotGitHubCLI(path, expectedSHA256 string) (string, func(), error) {
 		return "", nil, contracts.Reject(contracts.CodeConflict, "reviewed GitHub CLI is unavailable")
 	}
 	defer root.Close()
-	private, err := os.MkdirTemp("", "factory-gh-verify-")
+	private, err := privateVerificationDir("factory-gh-verify-")
 	if err != nil {
 		return "", nil, err
 	}
@@ -120,7 +121,7 @@ func verifyCandidateArchive(ctx context.Context, build ReleaseBuild, directory s
 		return out, err
 	}
 	defer source.Close()
-	private, err := os.MkdirTemp("", "factory-candidate-verify-")
+	private, err := privateVerificationDir("factory-candidate-verify-")
 	if err != nil {
 		return out, err
 	}
@@ -153,7 +154,7 @@ func verifyCandidateArchive(ctx context.Context, build ReleaseBuild, directory s
 		verified, err := gh(ctx, private, []string{"attestation", "verify", snapshot, "--repo", repository,
 			"--signer-workflow", repository + "/" + candidateWorkflow, "--source-ref", "refs/heads/main",
 			"--source-digest", build.Revision, "--signer-digest", build.Revision,
-			"--deny-self-hosted-runners", "--predicate-type", predicate, "--format", "json"})
+			"--deny-self-hosted-runners", "--predicate-type", predicate, "--format", "json", "--limit", strconv.Itoa(maxAttestationSearch)})
 		if cause := ctx.Err(); cause != nil {
 			code := contracts.CodeCanceled
 			if errors.Is(cause, context.DeadlineExceeded) {
@@ -164,7 +165,11 @@ func verifyCandidateArchive(ctx context.Context, build ReleaseBuild, directory s
 		if err != nil {
 			return out, err
 		}
-		if !matchCandidateAttestation(verified, predicate, repo, build.Revision, expectedRun, digest, expectedInventory) {
+		matched, exhausted := matchCandidateAttestation(verified, predicate, repo, build.Revision, expectedRun, digest, expectedInventory)
+		if !matched && exhausted {
+			return out, contracts.Reject(contracts.CodeUnknown, "attestation search reached its limit before confirming the selected attempt")
+		}
+		if !matched {
 			return out, contracts.Reject(contracts.CodeConflict, "verified "+predicate+" attestation does not match the selected attempt and files")
 		}
 	}
@@ -252,10 +257,10 @@ type candidateAttestation struct {
 	} `json:"verificationResult"`
 }
 
-func matchCandidateAttestation(raw []byte, predicate string, repo contracts.PublicGitHubRepository, revision, invocation, digest string, inventory []byte) bool {
+func matchCandidateAttestation(raw []byte, predicate string, repo contracts.PublicGitHubRepository, revision, invocation, digest string, inventory []byte) (bool, bool) {
 	var entries []candidateAttestation
 	if len(raw) > maxGHAttestation || json.Unmarshal(raw, &entries) != nil {
-		return false
+		return false, false
 	}
 	for _, entry := range entries {
 		cert, stmt := entry.Result.Signature.Certificate, entry.Result.Statement
@@ -273,16 +278,16 @@ func matchCandidateAttestation(raw []byte, predicate string, repo contracts.Publ
 				} `json:"runDetails"`
 			}
 			if json.Unmarshal(stmt.Predicate, &provenance) == nil && provenance.RunDetails.Metadata.Invocation == invocation {
-				return true
+				return true, false
 			}
 		} else if signed, err := preciseJSON(stmt.Predicate); err == nil {
 			normalized, err := stdjson.Marshal(signed)
 			if err == nil && bytes.Equal(normalized, inventory) {
-				return true
+				return true, false
 			}
 		}
 	}
-	return false
+	return false, len(entries) >= maxAttestationSearch
 }
 
 func preciseJSON(data []byte) (any, error) {

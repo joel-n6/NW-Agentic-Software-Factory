@@ -43,7 +43,7 @@ func releaseVerifyArchive(ctx context.Context, args []string, help io.Writer) (g
 		return empty, err
 	}
 	if build.State != "artifact_observed" {
-		return empty, contracts.Reject(contracts.CodeConflict, "candidate build not confirmed: "+build.Reason)
+		return empty, unconfirmedCandidateBuild(build, "candidate build not confirmed: ")
 	}
 	verified, err := github.VerifyCandidateArchive(ctx, build, *directory, *ghBinary, *ghSHA256)
 	if err != nil {
@@ -68,11 +68,15 @@ func releaseVerifyArchive(ctx context.Context, args []string, help io.Writer) (g
 
 func confirmCandidateBuildReadback(build, current github.ReleaseBuild) error {
 	if current.State != "artifact_observed" {
-		return contracts.Reject(contracts.CodeUnknown, "candidate build readback unconfirmed: "+current.Reason)
+		return unconfirmedCandidateBuild(current, "candidate build readback unconfirmed: ")
 	}
 	current.ObservedAt = build.ObservedAt
 	if current != build {
 		return contracts.Reject(contracts.CodeConflict, "candidate build changed during attestation verification")
 	}
 	return nil
+}
+
+func unconfirmedCandidateBuild(build github.ReleaseBuild, message string) error {
+	return contracts.Reject(contracts.CodeUnknown, message+build.Reason)
 }

@@ -34,3 +34,11 @@ func TestCandidateBuildReadbackDoesNotCallAnUnavailableObservationAChange(t *tes
 		})
 	}
 }
+
+func TestInitialCandidateObservationPreservesUncertainty(t *testing.T) {
+	err := unconfirmedCandidateBuild(github.ReleaseBuild{State: "hold", Reason: "access_or_rate_limit"}, "candidate build not confirmed: ")
+	var typed *contracts.Error
+	if !errors.As(err, &typed) || typed.Code != contracts.CodeUnknown {
+		t.Fatalf("initial observation returned %v, want unknown", err)
+	}
+}
