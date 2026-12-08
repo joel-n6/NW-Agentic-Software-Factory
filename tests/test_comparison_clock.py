@@ -345,15 +345,48 @@ class ComparisonClockTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "nested Git metadata"):
             clock.verify_checkout(self.checkout, base)
 
+    def test_checkout_rejects_empty_directory(self):
+        (self.checkout / "extra").mkdir()
+        with self.assertRaisesRegex(ValueError, "unexpected directories"):
+            clock.verify_checkout(self.checkout, self.base)
+
+    def test_checkout_rejects_symlink_to_git_metadata(self):
+        link = self.checkout / "metadata"
+        link.symlink_to(".git/config")
+        subprocess.run(["git", "-C", str(self.checkout), "add", "metadata"],
+                       check=True, env=self.git_env)
+        subprocess.run(["git", "-C", str(self.checkout), "-c", "user.name=Fixture",
+                        "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
+                        "-c", "core.hooksPath=" + os.devnull, "commit", "-qm", "add metadata link"],
+                       check=True, env=self.git_env)
+        base = subprocess.check_output(["git", "-C", str(self.checkout), "rev-parse", "HEAD"],
+                                       text=True, env=self.git_env).strip()
+        with self.assertRaisesRegex(ValueError, "outside the pinned tree"):
+            clock.verify_checkout(self.checkout, base)
+
+    def test_checkout_rejects_shared_hard_link(self):
+        outside = self.study_dir / "shared.py"
+        outside.write_bytes((self.checkout / "sample.py").read_bytes())
+        (self.checkout / "sample.py").unlink()
+        os.link(outside, self.checkout / "sample.py")
+        with self.assertRaisesRegex(ValueError, "shared hard links"):
+            clock.verify_checkout(self.checkout, self.base)
+
+    def test_git_scan_output_limit(self):
+        command = [sys.executable, "-c", "import sys; sys.stdout.write('x' * 4096)"]
+        with patch.object(clock, "MAX_GIT_OUTPUT_BYTES", 1024):
+            with self.assertRaisesRegex(ValueError, "size limit"):
+                clock.run_git_bounded(command, os.environ.copy())
+
     def test_checkout_rejects_git_scan_warning(self):
-        original = subprocess.run
+        original = clock.run_git_bounded
 
-        def warn_on_untracked_scan(command, **kwargs):
+        def warn_on_untracked_scan(command, env):
             if "--others" in command:
-                return subprocess.CompletedProcess(command, 0, b"", b"warning: unable to access path")
-            return original(command, **kwargs)
+                return b"", b"warning: unable to access path"
+            return original(command, env)
 
-        with patch.object(clock.subprocess, "run", side_effect=warn_on_untracked_scan):
+        with patch.object(clock, "run_git_bounded", side_effect=warn_on_untracked_scan):
             with self.assertRaisesRegex(ValueError, "could not fully scan"):
                 clock.verify_checkout(self.checkout, self.base)
 
@@ -365,18 +398,18 @@ class ComparisonClockTest(unittest.TestCase):
             clock.verify_checkout(self.checkout, self.base)
 
     def test_checkout_rechecks_head_after_file_scan(self):
-        original = subprocess.run
+        original = clock.run_git_bounded
         head_reads = 0
 
-        def move_head_on_second_read(command, **kwargs):
+        def move_head_on_second_read(command, env):
             nonlocal head_reads
             if "HEAD^{commit}" in command:
                 head_reads += 1
                 if head_reads == 2:
-                    return subprocess.CompletedProcess(command, 0, b"f" * len(self.base) + b"\n", b"")
-            return original(command, **kwargs)
+                    return b"f" * len(self.base) + b"\n", b""
+            return original(command, env)
 
-        with patch.object(clock.subprocess, "run", side_effect=move_head_on_second_read):
+        with patch.object(clock, "run_git_bounded", side_effect=move_head_on_second_read):
             with self.assertRaisesRegex(ValueError, "HEAD changed"):
                 clock.verify_checkout(self.checkout, self.base)
 
@@ -386,19 +419,19 @@ class ComparisonClockTest(unittest.TestCase):
             clock.verify_checkout(self.checkout, self.base)
 
     def test_checkout_rejects_index_change_after_initial_diff(self):
-        original = subprocess.run
+        original = clock.run_git_bounded
         staged = False
 
-        def stage_before_index_read(command, **kwargs):
+        def stage_before_index_read(command, env):
             nonlocal staged
             if "--stage" in command and not staged:
                 staged = True
                 (self.checkout / "sample.py").write_text("value = 2\n")
-                original(["git", "-C", str(self.checkout), "add", "sample.py"],
-                         check=True, env=self.git_env)
-            return original(command, **kwargs)
+                subprocess.run(["git", "-C", str(self.checkout), "add", "sample.py"],
+                               check=True, env=self.git_env)
+            return original(command, env)
 
-        with patch.object(clock.subprocess, "run", side_effect=stage_before_index_read):
+        with patch.object(clock, "run_git_bounded", side_effect=stage_before_index_read):
             with self.assertRaisesRegex(ValueError, "index differs"):
                 clock.verify_checkout(self.checkout, self.base)
 

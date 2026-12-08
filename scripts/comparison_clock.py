@@ -10,6 +10,7 @@ import runpy
 import stat
 import subprocess
 import sys
+import threading
 import time
 
 
@@ -21,7 +22,56 @@ SLUG = REPORT["SLUG"]
 Session = REPORT["Session"]
 load_study = REPORT["load_study"]
 MAX_COMMAND_BYTES = 256
+MAX_GIT_OUTPUT_BYTES = 8 * 1024 * 1024
 TERMINAL = ("blocked", "finish")
+
+
+def run_git_bounded(command, env):
+    """Capture Git output with a per-stream memory limit and a deadline."""
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+    output = [bytearray(), bytearray()]
+    oversized = threading.Event()
+    errors = []
+
+    def collect(stream, result):
+        try:
+            while True:
+                chunk = stream.read(64 * 1024)
+                if not chunk:
+                    break
+                if len(result) + len(chunk) > MAX_GIT_OUTPUT_BYTES:
+                    oversized.set()
+                    try:
+                        process.kill()
+                    except ProcessLookupError:
+                        pass
+                    break
+                result.extend(chunk)
+        except OSError as err:
+            errors.append(err)
+        finally:
+            stream.close()
+
+    threads = [threading.Thread(target=collect, args=(stream, result), daemon=True)
+               for stream, result in zip((process.stdout, process.stderr), output)]
+    for thread in threads:
+        thread.start()
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+        raise
+    finally:
+        for thread in threads:
+            thread.join()
+    if oversized.is_set():
+        raise ValueError("Git scan output exceeds the size limit.")
+    if errors:
+        raise ValueError("Git scan output could not be read.") from errors[0]
+    if process.returncode:
+        raise subprocess.CalledProcessError(process.returncode, command)
+    return bytes(output[0]), bytes(output[1])
 
 
 def describe_command(line):
@@ -182,11 +232,10 @@ def verify_checkout(checkout, base):
         def git(*args):
             command = ["git", "-c", "core.fsmonitor=false", "-c", "core.fileMode=true",
                        "-c", "core.symlinks=true", "-C", str(checkout), *args]
-            completed = subprocess.run(command, capture_output=True, check=True, timeout=5,
-                                       env=git_env)
-            if completed.stderr:
+            stdout, stderr = run_git_bounded(command, git_env)
+            if stderr:
                 raise ValueError("Git could not fully scan the checkout.")
-            return completed.stdout
+            return stdout
 
         root = os.fsdecode(git("rev-parse", "--show-toplevel"))
         if root.endswith("\n"):
@@ -235,9 +284,11 @@ def verify_checkout(checkout, base):
         if index_entries() != pinned:
             raise ValueError("Checkout index differs from the pinned commit.")
         directory_entries = {}
+        expected_directories = {checkout}
         for relative, (mode, expected) in pinned.items():
             parent = checkout
             for component in os.fsdecode(relative).split("/"):
+                expected_directories.add(parent)
                 if parent not in directory_entries:
                     directory_entries[parent] = set(os.listdir(parent))
                 if component not in directory_entries[parent]:
@@ -247,7 +298,9 @@ def verify_checkout(checkout, base):
             if mode == b"120000":
                 if not path.is_symlink():
                     raise ValueError("Checkout has changes; a tracked symlink is not materialized.")
-                if not path.resolve(strict=True).is_relative_to(checkout):
+                target = path.resolve(strict=True)
+                if not target.is_relative_to(checkout) or \
+                        os.fsencode(target.relative_to(checkout).as_posix()) not in pinned:
                     raise ValueError("Checkout has a tracked symlink outside the pinned tree.")
                 content = os.fsencode(os.readlink(path))
                 digest = hashlib.new(object_format, b"blob " + str(len(content)).encode() + b"\0" + content)
@@ -259,6 +312,8 @@ def verify_checkout(checkout, base):
                     if not stat.S_ISREG(found.st_mode) or \
                             bool(found.st_mode & stat.S_IXUSR) != (mode == b"100755"):
                         raise ValueError("Checkout has changes; a tracked file type or mode differs.")
+                    if found.st_nlink != 1:
+                        raise ValueError("Checkout has a tracked file with shared hard links.")
                     digest = hashlib.new(object_format)
                     digest.update(b"blob " + str(found.st_size).encode() + b"\0")
                     read_bytes = 0
@@ -282,6 +337,8 @@ def verify_checkout(checkout, base):
 
         for directory, children, files in os.walk(checkout, followlinks=False,
                                                   onerror=reject_unreadable_directory):
+            if Path(directory) not in expected_directories:
+                raise ValueError("Checkout has unexpected directories.")
             names = children + files
             if Path(directory) == checkout:
                 children[:] = [name for name in children if name != ".git"]
