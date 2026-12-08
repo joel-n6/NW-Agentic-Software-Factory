@@ -78,12 +78,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 }
 
 func reportCommandFailure(command string, result any, failure error, stdout, stderr io.Writer) int {
+	receiptWriteFailed := false
 	if command == "branch-create" {
 		if receipt, ok := result.(github.BranchCreation); ok && !receipt.RetryAt.IsZero() {
 			encoder := json.NewEncoder(stdout)
 			encoder.SetIndent("", "  ")
 			if err := encoder.Encode(receipt); err != nil {
-				failure = errors.Join(failure, err)
+				receiptWriteFailed = true
 			}
 		}
 	}
@@ -91,10 +92,14 @@ func reportCommandFailure(command string, result any, failure error, stdout, std
 	if !errors.As(failure, &coded) {
 		coded = &contracts.Error{Code: "error", Message: failure.Error()}
 	}
+	message := coded.Message
+	if receiptWriteFailed {
+		message += "; branch retry receipt could not be written to stdout"
+	}
 	_ = json.NewEncoder(stderr).Encode(struct {
 		Code    string `json:"code"`
 		Message string `json:"message"`
-	}{coded.Code, coded.Message})
+	}{coded.Code, message})
 	return 1
 }
 

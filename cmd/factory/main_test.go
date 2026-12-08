@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -45,6 +47,29 @@ func TestFailedBranchCreationKeepsStructuredRetryReceiptAndNonzeroExit(t *testin
 		if err := json.Unmarshal(stderr.Bytes(), &coded); err != nil || coded.Code != contracts.CodeUnknown {
 			t.Fatalf("branch failure lost its structured error: %+v, %v", coded, err)
 		}
+	}
+}
+
+type failingBranchReceiptWriter struct{}
+
+func (failingBranchReceiptWriter) Write([]byte) (int, error) {
+	return 0, errors.New("synthetic stdout failure")
+}
+
+func TestFailedBranchReceiptWriteIsReported(t *testing.T) {
+	retry := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	receipt := github.BranchCreation{SchemaVersion: contracts.Version, State: "blocked",
+		Reason: "public_recheck_rate_limited", DispatchStatus: "not_attempted", RetryAt: retry}
+	var stderr bytes.Buffer
+	if code := reportCommandFailure("branch-create", receipt,
+		contracts.Reject(contracts.CodeUnknown, "GitHub limited the public recheck"),
+		failingBranchReceiptWriter{}, &stderr); code != 1 {
+		t.Fatal("branch failure returned successful exit")
+	}
+	var coded contracts.Error
+	if err := json.Unmarshal(stderr.Bytes(), &coded); err != nil || coded.Code != contracts.CodeUnknown ||
+		!strings.Contains(coded.Message, "branch retry receipt could not be written to stdout") {
+		t.Fatalf("receipt write failure was not reported: %+v, %v", coded, err)
 	}
 }
 
