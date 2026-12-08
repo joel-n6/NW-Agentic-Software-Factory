@@ -253,8 +253,10 @@ new workflow digest; an older signed writer rejects these bytes. Before a
 new live trial, stop new dispatches, drain old publishers and reconcile every
 pending branch or draft write under the old enrollment to a confirmed outcome
 while its original base is still current. Finish or explicitly retire every
-active repair lineage, including a running corrective build or a verified
-successor still awaiting publication. Quarantine alone does not make an
+open draft and active repair lineage, including a draft awaiting first review,
+a running corrective build or a verified successor awaiting publication. If
+an open draft must remain active, keep its target on the old base. Quarantine
+alone does not make an
 in-flight GitHub write safe to retarget. If an old effect remains uncertain,
 keep that target's base fixed and use a different disposable repository for
 the new trial only after separately authorizing its App scope and enrollment.
