@@ -50,6 +50,21 @@ func TestProbeReadsSecondaryLimitBodyOnlyWhenRequested(t *testing.T) {
 	}
 }
 
+func TestAppScopeAnonymousLimitDoesNotReadAmbiguousBody(t *testing.T) {
+	reads := 0
+	client := &http.Client{Transport: rateLimitTransport(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusForbidden, Header: make(http.Header),
+			Body: countingRateLimitBody{Reader: strings.NewReader(`{"message":"secondary rate limit"}`),
+				reads: &reads}}, nil
+	})}
+	requests := appScopeHTTP{client: client, origin: "https://fixture.invalid"}
+	_, status, reason := requests.request(context.Background(), http.MethodGet, "/test", "", "",
+		http.StatusOK, nil)
+	if status != http.StatusForbidden || reason != "access_or_rate_limit" || reads != 0 {
+		t.Fatalf("unexpected App-scope 403: status=%d reason=%s body_reads=%d", status, reason, reads)
+	}
+}
+
 const (
 	testRepo = "/repos/fixture/example"
 	baseSHA  = "1111111111111111111111111111111111111111"

@@ -115,6 +115,38 @@ func (failingBranchReceiptWriter) Write([]byte) (int, error) {
 	return 0, errors.New("synthetic stdout failure")
 }
 
+type stalledBranchReceiptWriter struct {
+	release  chan struct{}
+	finished chan struct{}
+}
+
+func (writer stalledBranchReceiptWriter) Write(data []byte) (int, error) {
+	<-writer.release
+	close(writer.finished)
+	return len(data), nil
+}
+
+func TestFailedBranchCreationReportsStalledStdout(t *testing.T) {
+	writer := stalledBranchReceiptWriter{release: make(chan struct{}), finished: make(chan struct{})}
+	defer func() {
+		close(writer.release)
+		<-writer.finished
+	}()
+	var stderr bytes.Buffer
+	receipt := github.BranchCreation{SchemaVersion: contracts.Version, State: "blocked",
+		Reason: "public_recheck_rate_limited", RetryAt: time.Now().Add(time.Minute)}
+	if code := reportCommandFailure("branch-create", receipt,
+		contracts.Reject(contracts.CodeUnknown, "GitHub limited the public recheck"),
+		writer, &stderr); code != 1 {
+		t.Fatal("stalled stdout returned success")
+	}
+	var coded contracts.Error
+	if err := json.Unmarshal(stderr.Bytes(), &coded); err != nil ||
+		!strings.Contains(coded.Message, "receipt could not be written") {
+		t.Fatalf("stalled stdout lost the cleanup diagnostic: %+v, %v", coded, err)
+	}
+}
+
 type partialBranchReceiptWriter struct {
 	calls int
 	bytes.Buffer

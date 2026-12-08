@@ -94,12 +94,32 @@ func reportCommandFailure(command string, result any, failure error, stdout, std
 }
 
 func writeBranchReceipt(stdout io.Writer, receipt github.BranchCreation) error {
-	// A closed stdout pipe must not suppress the cleanup diagnostic on stderr.
+	// A closed or stalled stdout pipe must not suppress the cleanup diagnostic.
+	data, err := json.MarshalIndent(receipt, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
 	signal.Ignore(syscall.SIGPIPE)
-	defer signal.Reset(syscall.SIGPIPE)
-	encoder := json.NewEncoder(stdout)
-	encoder.SetIndent("", "  ")
-	return encoder.Encode(receipt)
+	done := make(chan error, 1)
+	go func() {
+		count, writeErr := stdout.Write(data)
+		if writeErr == nil && count != len(data) {
+			writeErr = io.ErrShortWrite
+		}
+		signal.Reset(syscall.SIGPIPE)
+		done <- writeErr
+	}()
+	timer := time.NewTimer(2 * time.Second)
+	defer timer.Stop()
+	select {
+	case err := <-done:
+		return err
+	case <-timer.C:
+		// The CLI exits after reporting this failure. A blocked writer cannot be
+		// canceled, so keep SIGPIPE ignored until that write ends or the CLI exits.
+		return errors.New("stdout receipt write timed out")
+	}
 }
 
 func writeCommandFailure(failure error, result any, receiptWriteFailed bool, stderr io.Writer) int {
