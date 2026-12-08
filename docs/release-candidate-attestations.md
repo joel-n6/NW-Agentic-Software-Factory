@@ -29,6 +29,69 @@ matched the download and all five binary hashes. An independent installation
 from the downloaded archive completed and verified a task in each of two
 separately enrolled projects. [Hosted build and signatures](https://github.com/joel-n6/NW-Agentic-Software-Factory/actions/runs/47027277796/attempts/1) · [Qualification record](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/43#issuecomment-7366594127)
 
+## Signed candidate at `5c0e68a`
+
+GitHub Actions built and attested macOS arm64 binaries from protected revision
+`5c0e68adadf728beb3c4ca311dad4a8aef415e94e3f204037a1ed7a4a63b0a4d`.
+The archive SHA-256 is
+`00925d11b1794f1fd2deefa7b33f49bcee70da81bcbe4e9fe04c5ac9e68bc095`.
+An operator reported verifying both attestations against that hosted attempt
+and matching the signed SPDX inventory to all five downloaded binary hashes.
+The public record links the signed workflow but does not retain the operator's
+verification transcript. During the hosted artifact's 14-day retention,
+another reviewer can download [artifact `16127916019`](https://github.com/joel-n6/NW-Agentic-Software-Factory/actions/runs/47969935272/artifacts/16127916019)
+and repeat those checks: verify the archive and SPDX attestations, then
+compare each extracted binary's SHA-256 with its entry in the verified SPDX
+inventory. Without a retained copy after expiry, the original
+verification remains operator-reported rather than durably reviewable.
+An operator observed a byte-for-byte
+match with an independent local build, but its source, inputs and digest record
+are not retained here, so that match is not independently reviewable. The hosted
+clean
+install passed its two-repository smoke test. [Build and attestations](https://github.com/joel-n6/NW-Agentic-Software-Factory/actions/runs/47969935272/attempts/1)
+
+The following rows are historical operator observations. Except where a
+redacted per-drill executable inventory and result are linked, they do not
+independently qualify the signed `5c0e68a` build. The uninstall, native-harness
+and pre-run preview reports lack that retained per-drill binding; their linked
+procedures explain the behavior but are not result records.
+
+| Local observation | Observed scope and evidence limit |
+| --- | --- |
+| Uninstall, reinstall, and recovery | Parking a stopped, self-contained SQLite evaluation removed its two launchers from their installed paths. A fresh install at the same path created a different installation ID and completed tasks in two projects. Restoring the parked evaluation recovered the original installation ID, both exact successful runs, both Git common directory identities, and test review files stored inside the evaluation; external review files remained in place and unchanged. [Uninstall and recovery procedure](distribution.md#uninstall-and-keep-your-data) |
+| Installed repository isolation | Source-built executables from the same protected revision passed the installed synthetic delivery test both within one project and across two projects. A single installation used colliding task IDs across two repositories. Both produced independently restorable Git bundles and refused the other repository's verifier and review evidence. The fixture used one Temporal installation and did not publish to GitHub. [Paired delivery procedure](delivery-fixture.md#reproduce-repository-isolation) |
+| PostgreSQL cold recovery | An installed pending review was reported to resume after restoring the database and both projects' evidence and candidate stores; the completed peer and reservations were reported unchanged. This local observation remains provisional without a retained per-drill executable and workflow inventory. A separate completed-delivery restore was also reported, but its seed revision and CLI binding were not retained, so it cannot qualify the signed archive. [Pending-review procedure](postgres-recovery.md#rehearse-an-installed-delivery-waiting-for-owner-review) · [Completed-delivery procedure](postgres-recovery.md#rehearse-physical-recovery-of-a-completed-delivery) |
+| Installed upgrade and rollback | The attested `e7b3757b` and `5c0e68a` CLI/daemon pairs completed the generation transition in a disposable two-project installation. Both transitions preserved existing histories and evidence, and new synthetic tasks completed after each switch. In a separate native-verifier drill, `5c0e68a` refused to serve an enrollment pinned to the older verifier recipe. Rollback restored service for that enrollment without changing its history, evidence or configuration. Keep native enrollments on a release that can serve their recipe. [Earlier attested build](https://github.com/joel-n6/NW-Agentic-Software-Factory/actions/runs/47556153513/attempts/1) · [Generation procedure](fixture.md#switch-the-installed-release) |
+| Isolated worker recovery | Source-built tests at the same revision passed on the pinned Lima guest. They covered the operator flow, detached-child cleanup, a lost Temporal completion, and slot retention after a guest reboot. [Worker recovery procedure](worker-fixture.md#validation-and-remaining-qualification) |
+| Factory test verification | The signed CLI and worker ran four operator-prepared versions of the factory's retry-configuration test on the isolated Lima guest. The corrected test passed; the base behavior, a partial correction, and an unconditional pass failed the independent checks. All four runs confirmed worker cleanup. The retained signed-drill record does not identify the target repository revision that supplied the test and native configuration, so this is an observational, credential-free rehearsal rather than an exact-target qualification. The earlier source-built exercise separately pins its target revision. [Factory test procedure](candidate-worktree.md#exercise-a-module-or-test-with-a-python-driver) |
+| Native harnesses | Using the shipped factory and worker binaries with synthetic loopback responses, Codex 0.173.0 passed profile rollout and rollback. Claude Code 2.1.332 ran both reviewed skills in one project while a peer run was canceled. [Harness procedures](native-profiles.md) |
+| Pre-run preview | The signed CLI showed the saved quote for the exact waiting builder, reported a missing quote and refused foreign request and approval records. It inspected no dispatch readiness, wrote no launch plan, and contacted no provider. The preview left synthetic spending reservations unchanged. [Preview procedure](managed-launch.md#inspect-the-next-delivery-before-authorizing-it) |
+
+The pending-review recovery and generation-switch rows summarize local drills;
+the linked procedures show their intended repeat paths. The completed-delivery
+procedure does not establish the reported signed-archive path. The current
+public record does
+not retain a redacted, per-drill inventory of executable digests, original and
+restored workflow histories, and evidence digests for those `5c0e68a` runs.
+Treat those observations as provisional until a repeat drill retains and links
+that inventory. The [earlier signed recovery record](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/43#issuecomment-7386910546)
+documents a different candidate and does not close this evidence gap.
+
+This is a workflow artifact for evaluation. Standalone alpha qualification
+still requires a live task from a pinned installation, the remaining
+GitHub publication evidence, the measured manual comparison, and retained
+signed-candidate recovery evidence described above. The
+[hosted two-account check](https://github.com/joel-n6/NW-Agentic-Software-Factory/actions/runs/47969935272/job/147153175227)
+verified owner socket isolation for this archive: the second account received
+`EACCES` at both project sockets while owner readback was unchanged. Retain
+signed-candidate evidence for the remaining operator controls across restart
+and restore, including clarification, continuation, cancellation,
+reconciliation and evidence export. Real
+factory self-development and activation of the resulting artifact gate
+Cruuvo adoption separately. [Alpha tracker](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/43) · [Factory-first requirements](repository-isolation.md#proving-order)
+
+## Verify an archive
+
 A public fork can run the workflow on its own protected default `main` after
 enabling Actions for that fork. Its attestations identify the fork and its
 workflow. The GitHub CLI example below accepts only the canonical

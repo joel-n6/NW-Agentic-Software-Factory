@@ -450,8 +450,8 @@ against an independently retained checkpoint before enabling writes.
 Retain these files if you switch back to an older factory release. [Recovery set](postgres-recovery.md#keep-a-complete-recovery-set)
 
 Local TLS tests exercise draft creation and reconciliation with synthetic
-credentials. Live App publication and observation of both event receipts on
-the two disposable repositories are still qualification work. The operator
+credentials. The live App published branches and drafts in two disposable
+repositories, but the evidence below does not yet qualify F09. The operator
 uses GitHub for readiness, review and protected merge.
 
 ## Read the two actual workflow receipts
@@ -507,6 +507,34 @@ independent candidate verification and protected human approval.
 [Workflow runs](https://docs.github.com/en/rest/actions/workflow-runs)
 · [Jobs in an exact run attempt](https://docs.github.com/en/rest/actions/workflow-jobs#list-jobs-for-a-workflow-run-attempt)
 · [GitHub check runs](https://docs.github.com/en/rest/checks/runs)
+
+## Live two-repository publication trial
+
+On December 7, 2026, the dedicated App pushed a reviewed candidate and opened
+a draft in each disposable repository. The owner later approved and merged
+both. GitHub shows the PR-associated fixture jobs succeeded before readiness:
+[test-a #1](https://github.com/joel-n6/factory-publish-test-a/pull/1) at
+`febaf7fd42c8536266d09a29dc1852d614af3d5c`
+([attempt 1 job](https://github.com/joel-n6/factory-publish-test-a/actions/runs/47895631533/job/146897300527)),
+and [test-b #1](https://github.com/joel-n6/factory-publish-test-b/pull/1) at
+`cd09ec1aea29f971eec235b7fdc89bb92ff632e5`
+([attempt 1 job](https://github.com/joel-n6/factory-publish-test-b/actions/runs/47895792733/job/146897864999)).
+The public push runs also show the App actor, branch and candidate:
+[test-a push attempt 1](https://github.com/joel-n6/factory-publish-test-a/actions/runs/47877338535/attempts/1)
+and [test-b push attempt 1](https://github.com/joel-n6/factory-publish-test-b/actions/runs/47883772806/attempts/1).
+
+This is evidence of GitHub effects, not qualification of the factory writer or
+protected merge policy. The public record lacks the writer's exact executable
+digest, redacted push and PR observation receipts, and policy snapshots proving
+required review and no bypass. The factory retained push receipts locally; the
+PR receipts were not captured while the drafts were open. After merge, the
+Actions and Checks APIs no longer returned the PR association needed by the
+observer. The December 7 fixture printed only a fixed line, so its job log
+cannot prove whether a PR run was triggered by `opened`, `synchronize` or
+`reopened`. A separate byte-pinned fixture change will emit that metadata.
+F09 remains unqualified; a future trial must retain exact writer, workflow,
+policy and merge evidence under a reviewed acceptance protocol. This
+historical record does not define that protocol.
 
 ## Read back a previously requested draft
 
