@@ -252,7 +252,9 @@ or use candidate-controlled input in the shell. The publisher pins the exact
 new workflow digest; an older signed writer rejects these bytes. Before a
 new live trial, stop new dispatches, drain old publishers and reconcile every
 pending branch or draft write under the old enrollment to a confirmed outcome
-while its original base is still current. Quarantine alone does not make an
+while its original base is still current. Finish or explicitly retire every
+active repair lineage, including a running corrective build or a verified
+successor still awaiting publication. Quarantine alone does not make an
 in-flight GitHub write safe to retarget. If an old effect remains uncertain,
 keep that target's base fixed and use a different disposable repository for
 the new trial only after separately authorizing its App scope and enrollment.
