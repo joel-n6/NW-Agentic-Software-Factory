@@ -60,6 +60,9 @@ func runVerifierProcess(ctx context.Context, cmd *exec.Cmd) error {
 	runErr := cmd.Run()
 	close(stopWatch)
 	watchErr := <-watchDone
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		runErr = errors.Join(runErr, ctxErr)
+	}
 	stopErr := syscall.Kill(group, syscall.SIGKILL)
 	if errors.Is(stopErr, syscall.ESRCH) {
 		stopErr = nil

@@ -26,6 +26,16 @@ func TestUnusableVerificationStagingHasTypedCause(t *testing.T) {
 	}
 }
 
+func TestVerificationStagingRejectsPreexistingContents(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "substituted-gh"), []byte("synthetic"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := secureVerificationStaging(dir); err == nil {
+		t.Fatal("populated staging directory was accepted")
+	}
+}
+
 func TestCandidateDescriptorRejectsLinkReplacedAfterLstat(t *testing.T) {
 	directory := t.TempDir()
 	path := filepath.Join(directory, "candidate")

@@ -59,6 +59,9 @@ command line. Select the signed factory executable by its reviewed absolute
 path and digest before running it. Set `receipt_root` to an existing,
 owner-only evidence directory on a trusted local volume; verify its owner and
 permissions before this command.
+On macOS, the factory clears inherited ACLs on each empty private staging
+directory before copying the reviewed executable or candidate bytes. If it
+cannot establish owner-only staging, verification returns `unknown`.
 
 This command trusts the reviewed native `gh` executable. Its process-group
 cleanup does not contain a helper that deliberately starts in another group.

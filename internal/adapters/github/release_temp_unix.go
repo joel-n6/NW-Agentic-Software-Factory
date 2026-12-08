@@ -3,6 +3,7 @@
 package github
 
 import (
+	"errors"
 	"os"
 	"syscall"
 
@@ -27,6 +28,10 @@ func privateVerificationDirIn(parent, prefix string) (string, error) {
 	dir, err := os.MkdirTemp(parent, prefix)
 	if err != nil {
 		return "", contracts.WithCause(contracts.CodeUnknown, "trusted verification staging could not be created", err)
+	}
+	if err := secureVerificationStaging(dir); err != nil {
+		cleanupErr := os.RemoveAll(dir)
+		return "", contracts.WithCause(contracts.CodeUnknown, "trusted verification staging ACL or ownership is unsafe; inspect private verification directories before retrying", errors.Join(err, cleanupErr))
 	}
 	return dir, nil
 }
