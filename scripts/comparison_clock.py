@@ -327,6 +327,16 @@ def git_wait(process, command, deadline, check_interrupted):
             pass
 
 
+def confirm_git_group_exit(process):
+    try:
+        os.killpg(process.pid, 0)
+    except ProcessLookupError:
+        return
+    except PermissionError as err:
+        raise StageCleanupUnconfirmed("Could not verify Git process-group exit.") from err
+    raise ValueError("Git exited while staging helpers were still running.")
+
+
 def git_failure(phase, status, diagnostic):
     operating_system_errors = {
         b"No space left on device": "scratch storage is full",
@@ -387,6 +397,7 @@ def run_stage_git(command, env, phase, check_interrupted, limit=None, message=No
             code = git_wait(process, command, deadline, check_interrupted)
             if code:
                 raise git_failure(phase, code, diagnostic)
+            confirm_git_group_exit(process)
         except subprocess.TimeoutExpired as err:
             terminate_git_group(process)
             raise ValueError(f"Git {phase} timed out during comparison staging.") from err

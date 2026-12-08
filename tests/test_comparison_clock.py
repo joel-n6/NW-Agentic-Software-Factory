@@ -424,6 +424,15 @@ class ComparisonClockTest(unittest.TestCase):
         with patch.object(clock, "MAX_CHECKOUT_ENTRIES", 2):
             self.assertEqual(len(clock.check_stage_tree(listing)), 2)
 
+    def test_successful_git_phase_requires_an_exited_process_group(self):
+        process = Mock(pid=12345, returncode=0)
+        with patch.object(clock.os, "killpg") as signal_group:
+            with self.assertRaisesRegex(ValueError, "helpers were still running"):
+                clock.confirm_git_group_exit(process)
+            signal_group.assert_called_once_with(process.pid, 0)
+        with patch.object(clock.os, "killpg", side_effect=ProcessLookupError):
+            clock.confirm_git_group_exit(process)
+
     def test_stage_rejects_large_tree_listing_and_expanded_blobs(self):
         manifest = self.study_dir / "inputs.json"
         self.reviewed_inputs(manifest)
