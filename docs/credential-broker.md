@@ -54,7 +54,101 @@ The broker trusts OpenAI, the issuer of the key, to protect the Authorization he
    launchctl bootstrap "gui/$(id -u)" "$base/org.nwagentic.software-factory.credential-broker.plist"
    ```
 
-   For a foreground session use `"$broker" serve` in place of the LaunchAgent. The broker checks its installed path, account and access controls. It listens on `$base/run/<controller-uid>/gateway.sock` and `control.sock`. The broker-owned directory admits only the enrolled controller through a macOS search ACL. The broker checks the kernel-reported UID again before processing any request. Credential reads disable Keychain interaction and validate the item's application-specific ACL. Operator sign-in after a reboot, a locked Keychain, and a new binary identity require attention. Repeated runs under the enrolled identity use the stored key without prompting.
+   For a foreground session use `"$broker" serve` in place of the LaunchAgent. The broker checks its installed path, account and access controls. It listens on `$base/run/<controller-uid>/gateway.sock`, `control.sock`, and `readiness.sock`. The broker-owned directory admits only the enrolled controller through a macOS search ACL. The broker checks the kernel-reported UID again before processing any request. Credential reads disable Keychain interaction and validate the item's application-specific ACL. Operator sign-in after a reboot, a locked Keychain, and a new binary identity require attention. Repeated runs under the enrolled identity use the stored key without prompting.
+
+### System Keychain preview
+
+The source-built broker can enroll and read an OpenAI credential in System
+Keychain. It selects this path only on an installation with a
+protected administrator-owned `keychain.mode` marker. Readiness, approval and
+dispatch use the same selected vault and exact-broker ACL. A missing or
+unreadable item stays unavailable.
+
+For a fresh preview installation, the source installer accepts the reviewed
+[boot service definition](../deploy/local/org.nwagentic.software-factory.credential-broker.system.plist).
+Build and independently review the native enrollment prompt alongside the
+broker, and build the matching controller CLI from this same reviewed source:
+
+```sh
+bash scripts/build-credential-broker.sh --connect "$PWD/factory-openai-connect"
+go build -trimpath -o "$PWD/factory-preview" ./cmd/factory
+```
+
+In step 3, set `agent` to the boot service definition, append
+`"$PWD/factory-openai-connect"` to the streamed files and use this argument
+list after the verified inline Python:
+
+```sh
+"$approved_installer_sha" --system-keychain "$approved_binary_sha" "$approved_plist_sha" "$approved_helper_sha" "$controller_login"
+```
+
+The installer verifies both hardened binaries and the service definition,
+records the selected vault, and publishes the service under
+`/Library/LaunchDaemons`. It refuses to overwrite a broker, guard or service.
+The System service invokes `serve-system` and refuses to start if its protected
+vault marker is missing. Broker operator commands, including grant approval,
+also refuse to fall back to the login vault while the System service is
+installed. Use a fresh installation for this preview.
+Once System mode is validated, the unprivileged broker does not need to read
+the administrator-owned LaunchDaemon directory to start or approve grants.
+
+For this preview, use the system service in place of the login LaunchAgent in
+step 4. After independently verifying the installed service definition, start
+it as a macOS administrator:
+
+```sh
+sudo launchctl enable system/org.nwagentic.software-factory.credential-broker
+sudo launchctl bootstrap system "/Library/LaunchDaemons/org.nwagentic.software-factory.credential-broker.plist"
+```
+
+The service runs under the dedicated standard account. A fresh installation
+can report local credential readiness before funding. Start the installed
+prompt from the enrolled controller's desktop:
+
+```sh
+"/Library/Application Support/NW Agentic Software Factory/Broker/factory-openai-connect"
+```
+
+Paste the key into the native prompt and confirm with macOS administrator
+approval. Then, from the enrolled controller account, run:
+
+```sh
+"$PWD/factory-preview" credential-status
+```
+
+The result is `keychain-readable`, `keychain-unavailable`, `probe-busy` (retry), or
+`broker-unreachable`; it exposes no key material. Check it before funding and
+after rotation. If the prompt says the save is unconfirmed, retry **the same
+key** for exact-match verification. Readiness alone can refer to an older key.
+If the prompt reports a different saved key, follow the rotation procedure
+below before trying a replacement. The helper sends the credential through an authenticated
+local socket. The elevated broker runs the Keychain write in a child process with
+an eight-second deadline. A timeout is unconfirmed because the item may already
+have been committed; retry the same key for exact-match reconciliation. The
+broker reports only credential readiness on its separate readiness endpoint.
+An inspected incompatible Keychain access policy is a confirmed rejection;
+follow the rotation procedure before reconnecting. An ACL inspection failure
+is unconfirmed and calls for exact-match reconciliation.
+A readable but malformed existing key is a confirmed conflict and also requires
+rotation; repeating the same enrollment cannot replace it.
+
+After independently approving a lifetime cap and reconciling any prior
+commitments, initialize the System-mode ledger as the dedicated broker account
+and restart the already bootstrapped system service:
+
+```sh
+broker='/Library/Application Support/NW Agentic Software Factory/Broker/factory-credential-broker'
+sudo -u nwfactorybroker "$broker" init "$approved_remaining_micro_usd"
+sudo launchctl kickstart -k system/org.nwagentic.software-factory.credential-broker
+"$PWD/factory-preview" credential-status
+```
+
+Do not run the login-account `enroll` or LaunchAgent commands from step 4 in
+System mode. Gateway requests and spending controls stay closed until the
+approved ledger is initialized and the service restarts. A fresh installation
+still needs an installed reboot qualification.
+Keep existing broker state and spending records for a separately reviewed
+migration.
 
 ## Connect the worker journal
 
@@ -98,9 +192,9 @@ worker_key_sha=$(jq -er --arg enrollment "$reviewed_builder_sha" --arg request "
 "${relay[@]}" relay
 ```
 
-Use the independently reviewed digest of the exact launch **file bytes** for `reviewed_request_file_sha`. The separately recorded worker journal digest identifies the parsed request. Run the relay in its own process. It forwards the builder socket to the broker. The reusable provider credential stays in the broker account. The macOS directory ACL restricts both sockets to the enrolled controller. The data and control sockets have independent limits. Each accepts up to 32 connection attempts per second with a burst of 16, including attempts that fail authentication. Each allows up to four simultaneous connections from the controller and a burst of four HTTP requests replenished at two per second. Workers under this controller share the gateway quota. The guest relay never opens the controller’s cancellation socket.
+Use the independently reviewed digest of the exact launch **file bytes** for `reviewed_request_file_sha`. The separately recorded worker journal digest identifies the parsed request. Run the relay in its own process. It forwards the builder socket to the broker. The reusable provider credential stays in the broker account. The macOS directory ACL restricts all three sockets to the enrolled controller. Gateway dispatch, durable cancellation, and Keychain readiness each have an independent Unix listener and quota. Each accepts up to 32 connection attempts per second with a burst of 16, including attempts that fail authentication. Each allows four simultaneous connections from the controller and a burst of four HTTP requests replenished at two per second. A stalled Keychain read runs in a child process with a two-second deadline on the readiness socket, so it cannot use a cancellation connection. Workers under this controller share the gateway quota. The guest relay never opens the controller’s cancellation socket.
 
-The gateway and control sockets have separate limits. Each accepts connections using a burst of 16 permits replenished at 32 per second, including connections it subsequently rejects. A listener can reserve one permit while waiting for a connection. Each socket allows up to 16 admitted connections and a burst of 16 HTTP requests replenished at eight per second. Per socket, each account gets up to four admitted connections and a burst of four HTTP requests replenished at two per second. Multiple workers using the same controller account share its quota. These limits apply before grant authorization or spending. Clients allowed to connect to the same socket share its operating-system listen queue and can still delay each other before broker admission. The relay reaches the gateway socket only.
+The gateway, control, and readiness sockets have separate limits. Each accepts connections using a burst of 16 permits replenished at 32 per second, including connections it subsequently rejects. A listener can reserve one permit while waiting for a connection. Each socket allows up to 16 admitted connections and a burst of 16 HTTP requests replenished at eight per second. Each account gets up to four admitted connections and a burst of four HTTP requests replenished at two per second. Revocation and close-undispatched use the control socket; readiness uses its own socket and admits at most one in-flight Keychain probe. Multiple workers using the same controller account share its quota. These limits apply before grant authorization or spending. Clients allowed to connect to the same socket share its operating-system listen queue and can still delay each other before broker admission. The relay reaches the gateway socket only.
 
 The fixed Sol clamp profile and the initial funded Luna public-file profile can use the paid route. Synthetic worker profiles have separate permissions. For each funded public-file launch, use the reviewed worker request, the bearer digest for **that unit**, the approved public IPv4 address of `api.openai.com`, the expected response model and current tariff evidence. Pin the independent evidence document and supply conservative integer micro-USD rates per million tokens covering the actual provider project, context band, cache write and output charges. The broker fixes the projection and service tier, reserves **1,050,000 input tokens** and **512 output tokens**, and rounds up to a whole micro-USD. A small task can therefore require a substantial reservation. The operator verifies the tariff, its scope and its validity through the end of the grant window. [Provider pricing](https://developers.openai.com/api/docs/pricing)
 
@@ -154,13 +248,82 @@ jq -e '.ref' "$worker_request" > "$launch_ref"
 "$broker" revoke "$reviewed_ref_sha" < "$launch_ref"
 ```
 
+The operator revocation reads the independent broker policy records without
+opening either Keychain vault. If the vault-mode marker is missing or damaged,
+new funding remains unavailable, but an already approved launch can still be
+revoked from its verified reference.
+
 ## Stop, reconcile and recover
 
-- Stop the LaunchAgent with `launchctl bootout "gui/$(id -u)/org.nwagentic.software-factory.credential-broker"` in the broker account. Stop the worker relay and retire its launch tokens. Stop the broker before moving its state or replacing its binary.
+Before moving state, replacing a binary, rotating the key, or uninstalling,
+stop accepting new work, drain or reconcile funded launches, stop the relay,
+and retire its launch credentials. Stop the service for the mode you
+installed and verify it has stopped. Preserve all uncertain reservations.
+
 - Preserve the complete fixed state directory and its file metadata, including lock files, approvals, configuration and reservations. Preserve the separate guard at `/private/var/db/nw-agentic-factory-broker` independently of ordinary worker and state backups. It pins the installation, approvals and ledger. Restoring older state in the original directory, losing the guard, or interrupting an update can leave the two records inconsistent. Dispatch then stops. Keep both records for reconciliation. Restoring the entire Mac, including that guard, to an older time also requires reconciliation with the provider before starting the service. Reconcile held amounts against the independent provider record before explicitly funding a successor installation. The alpha retains at most 96 grants and 96 reservations and has no automatic refund or pool-reset command.
-- To rotate, revoke the old key at the provider. In the broker account's Keychain Access remove the generic password with service `org.nwagentic.software-factory.credential-broker` and account `openai-api-key`, then enroll the replacement. Existing grants remain pinned to the previous connection. Review new launches against the remaining cap. A changed local ad hoc binary identity may require reenrollment; keep the ledger and reconcile uncertainty before upgrading.
-- To uninstall, stop the agent, remove its LaunchAgent link and the administrator-installed executable. Keep the entire state directory and its separate guard for audit. Remove the Keychain item and revoke its provider credential when retiring the connection. Older Python enrollment or file-backed release approvals cannot activate the broker. Retire any old provider key and remove its legacy item or plaintext file after reconciliation.
+### Login Keychain recovery
+
+In the broker account, stop its LaunchAgent and confirm the job is absent
+before working on its state:
+
+```sh
+launchctl bootout "gui/$(id -u)/org.nwagentic.software-factory.credential-broker"
+```
+
+To rotate, revoke the old key at the provider. Remove only the
+`openai-api-key` generic password for service
+`org.nwagentic.software-factory.credential-broker` from the broker account's
+login Keychain. Run `"$broker" enroll` for the replacement and start the
+LaunchAgent again. To uninstall, remove the LaunchAgent link and the
+administrator-installed broker executable after shutdown. Keep the state
+and independent guard. Revoke and remove the login Keychain item when
+retiring the connection.
+
+An existing item with empty, oversized or invalid key content is a rotation
+conflict. Enrollment leaves it in place; remove it only after reviewing the
+provider-side key and the broker's retained state.
+
+### System Keychain recovery
+
+Use the `system` launchd domain as a macOS administrator. Disable automatic
+starts while the service or its state is under maintenance:
+
+```sh
+job=system/org.nwagentic.software-factory.credential-broker
+sudo launchctl disable "$job"
+sudo launchctl bootout "$job"
+sudo launchctl print "$job"
+```
+
+Confirm that the last command reports the service is absent and that its
+broker process has stopped before moving state. If you cannot confirm
+shutdown, keep the state and guard in place and reconcile the service.
+
+To rotate, revoke the old key at the provider. In Keychain Access, select
+**System** and remove only the `openai-api-key` generic password for service
+`org.nwagentic.software-factory.credential-broker`. From the enrolled
+controller's desktop, use the installed native prompt to save the replacement
+with macOS administrator approval. Resume using the independently verified
+service definition:
+
+```sh
+sudo launchctl enable "$job"
+sudo launchctl bootstrap system "/Library/LaunchDaemons/org.nwagentic.software-factory.credential-broker.plist"
+```
+
+Verify local credential readiness under the enrolled controller before
+approving work. Existing grants remain bound to the old connection. Review
+fresh launches against the remaining cap. A rebuilt ad hoc broker can
+require Keychain reenrollment when its executable identity changes.
+
+To uninstall, leave the service disabled and remove its definition from
+`/Library/LaunchDaemons`. Remove the administrator-installed
+`factory-credential-broker` and `factory-openai-connect` executables from the
+Broker directory. Keep the complete state directory and independent guard
+with their original metadata for audit and recovery. If you are retiring the
+connection, revoke its provider key and remove the same item from System
+Keychain. Reconcile and retire any legacy credentials separately.
 
 ## Verify without provider spend
 
-On macOS run `bash internal/brokervault/testdata/check_keychain.sh` to verify two unattended uses, refusal of a different signed executable and locked-store handling with a disposable Keychain. Run `go test -race ./cmd/factory-credential-broker ./internal/broker... ./internal/spend` for the spending, transport, native response and listener tests. Synthetic tests use a local TLS peer. No credentials from the user's login Keychain are required.
+On macOS run `bash internal/brokervault/testdata/check_keychain.sh` to verify two unattended uses, oversized stored-item detection, refusal of a different signed executable and locked-store handling with a disposable Keychain. Run `go test -race ./cmd/factory-credential-broker ./internal/broker... ./internal/spend` for the spending, transport, native response and listener tests. Synthetic tests use a local TLS peer. No credentials from the user's login Keychain are required.
