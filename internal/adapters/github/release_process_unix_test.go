@@ -35,7 +35,7 @@ func TestVerifierPipeHoldingHelperProcess(t *testing.T) {
 	if err := child.Start(); err != nil {
 		t.Fatal(err)
 	}
-	fmt.Fprintln(os.Stdout, child.Process.Pid)
+	fmt.Fprintf(os.Stdout, "%d %d\n", os.Getpid(), child.Process.Pid)
 	os.Exit(0) // Leave the child alive for the parent verifier to stop.
 }
 
@@ -50,25 +50,44 @@ func TestVerifierCancellationAfterLeaderExitStopsPipeHelper(t *testing.T) {
 	cmd.Stdout = pids
 	done := make(chan error, 1)
 	go func() { done <- runVerifierCommand(ctx, cmd) }()
-	var pid string
+	var leaderPID, pid string
 	select {
 	case raw := <-pids:
-		pid = strings.TrimSpace(raw)
+		fields := strings.Fields(raw)
+		if len(fields) != 2 {
+			t.Fatalf("invalid verifier/helper PIDs %q", raw)
+		}
+		leaderPID, pid = fields[0], fields[1]
 	case <-time.After(2 * time.Second):
 		t.Fatal("verifier never started helper")
 	}
 	if _, err := strconv.Atoi(pid); err != nil {
 		t.Fatalf("invalid helper PID %q", pid)
 	}
-	// Give the shell time to exit while the helper still holds its stdout.
-	time.Sleep(100 * time.Millisecond)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		state, err := exec.Command("/bin/ps", "-o", "state=", "-p", leaderPID).Output()
+		var gone *exec.ExitError
+		if (errors.As(err, &gone) && gone.ExitCode() == 1) || strings.HasPrefix(strings.TrimSpace(string(state)), "Z") {
+			break
+		}
+		if err != nil || time.Now().After(deadline) {
+			t.Fatalf("verifier leader did not exit before cancellation: state %q, error %v", state, err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("verifier finished before cancellation while helper held stdout: %v", err)
+	default:
+	}
 	cancel()
 	select {
 	case err := <-done:
 		if err == nil {
 			t.Fatal("canceled verification succeeded")
 		}
-	case <-time.After(4 * time.Second):
+	case <-time.After(2 * time.Second):
 		t.Fatal("cancellation did not stop the pipe-holding helper promptly")
 	}
 	state, err := exec.Command("/bin/ps", "-o", "state=", "-p", pid).Output()
