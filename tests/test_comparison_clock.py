@@ -215,6 +215,22 @@ class ComparisonClockTest(unittest.TestCase):
         self.assertEqual(clock.load_study(self.study_dir / "fresh", digest)[0], digest)
         self.assertEqual(clock.load_study(trial, digest)[0], digest)
 
+    def test_oversized_study_is_rejected_before_reading_manifests(self):
+        trial = self.study_dir / "too-large"
+        reads = []
+
+        def read(source, limit):
+            reads.append((source, limit))
+            return b'{"base_revision":"synthetic"}'
+
+        assignments = ((f"task-{index}", TASK["base_revision"], "ignored.json", "manual")
+                       for index in range(2000))
+        with patch.dict(clock.REPORT, {"read_file": read}):
+            with self.assertRaisesRegex(ValueError, "record limit"):
+                clock.freeze(trial, assignments)
+        self.assertEqual(reads, [])
+        self.assertFalse(trial.exists())
+
     def test_unknown_effort_preserves_open_interval(self):
         self.assertEqual(self.replay(b"start\nbegin actor review\nfinish abandoned unknown\n"), 0)
         _, _, begin, finish = self.events()

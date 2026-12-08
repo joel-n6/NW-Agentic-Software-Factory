@@ -123,19 +123,28 @@ def freeze(study_dir, assignments):
     study_dir = parent / study_dir.name
     manifests = {}
     tasks = []
+    sources = []
+    seen = set()
     for task, base, source, first_arm in assignments:
-        manifest = REPORT["read_file"](Path(source), REPORT["MAX_RECORD_BYTES"])
-        pin = hashlib.sha256(manifest).hexdigest()
-        row = {"id": task, "base_revision": base, "manifest_sha256": pin, "first_arm": first_arm}
+        row = {"id": task, "base_revision": base, "manifest_sha256": "0" * 64,
+               "first_arm": first_arm}
         REPORT["validate_assignment"](row)
-        if task in manifests:
+        if task in seen:
             raise ValueError("Duplicate task assignment.")
-        REPORT["validate_manifest_assignment"](row, manifest)
-        manifests[task] = manifest
+        seen.add(task)
         tasks.append(row)
-    plan = json.dumps({"version": 2, "tasks": tasks}, indent=2).encode() + b"\n"
-    if not tasks or len(plan) > REPORT["MAX_RECORD_BYTES"]:
+        sources.append(source)
+        projected = json.dumps({"version": 2, "tasks": tasks}, indent=2).encode() + b"\n"
+        if len(projected) > REPORT["MAX_RECORD_BYTES"]:
+            raise ValueError("The study needs a nonempty task list within the record limit.")
+    if not tasks:
         raise ValueError("The study needs a nonempty task list within the record limit.")
+    for row, source in zip(tasks, sources, strict=True):
+        manifest = REPORT["read_file"](Path(source), REPORT["MAX_RECORD_BYTES"])
+        row["manifest_sha256"] = hashlib.sha256(manifest).hexdigest()
+        REPORT["validate_manifest_assignment"](row, manifest)
+        manifests[row["id"]] = manifest
+    plan = json.dumps({"version": 2, "tasks": tasks}, indent=2).encode() + b"\n"
     parent_fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         os.mkdir(study_dir.name, mode=0o700, dir_fd=parent_fd)

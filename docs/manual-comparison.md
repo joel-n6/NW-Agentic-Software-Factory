@@ -97,6 +97,16 @@ python3 -I scripts/comparison_clock.py freeze "$study" \
 
 The command creates a new study directory, copies the reviewed manifest bytes and prints the SHA-256 of `study.json`. Save that digest outside the study directory at preregistration. Set `study_sha256` from this independent record when recording or reporting. Both commands require the original digest and verify every retained task manifest against it. Historical version 1 study files remain readable with their original evidence scope only when `--allow-unpinned-legacy` is explicitly selected; use the retained digest when one exists. The report uses `study_pin` to indicate whether it checked a preregistration digest. Keep evaluator-only materials separate from the inputs given to operators. Run the clock on an awake host and use a separate terminal for the work itself. Run the recorder with the assigned task ID and arm.
 
+Use `$study/sample.manifest.json`, the retained copy, as the input for **both**
+arms. For each arm, start a fresh disposable checkout at the manifest's exact
+`base_revision`; independently compare `git rev-parse HEAD` with that revision.
+Before either operator sees the task, the evaluator must verify every check or
+other input referenced by the retained manifest against its recorded SHA-256
+and stage those verified bytes for that arm. Keep evaluator-only tests separate
+until both arms finish. Record the actual base and staged input hashes with the
+arm's evidence. If any referenced input cannot be verified, record a blocked
+arm rather than substituting the original source manifest or a changed check.
+
 ```sh
 python3 scripts/comparison_clock.py record "$study" sample manual --study-sha256 "$study_sha256"
 ```
