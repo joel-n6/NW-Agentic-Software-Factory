@@ -55,6 +55,10 @@ func requestControl(ctx context.Context, operation string, ref contracts.LaunchR
 }
 
 func controlEndpoint() (string, uint32) {
+	return brokerEndpoint("control.sock")
+}
+
+func brokerEndpoint(name string) (string, uint32) {
 	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
 		return "", 0
 	}
@@ -67,7 +71,7 @@ func controlEndpoint() (string, uint32) {
 	if err != nil || uid == 0 || callerUID < 0 || uid == uint64(callerUID) {
 		return "", 0
 	}
-	path := filepath.Join(brokerRunPath, strconv.Itoa(callerUID), "control.sock")
+	path := filepath.Join(brokerRunPath, strconv.Itoa(callerUID), name)
 	if callerUID == 0 || !protectedControlSocket(path, uint32(uid)) {
 		return "", 0
 	}
@@ -130,13 +134,17 @@ func sendControlRequest(ctx context.Context, path string, expectedUID uint32, op
 // CredentialStatus returns a local observation from a kernel-authenticated
 // broker. It is neither provider reachability nor a funding decision.
 func CredentialStatus(ctx context.Context) string {
-	path, uid := controlEndpoint()
+	path, uid := readinessEndpoint()
 	if path == "" {
 		return "broker-unreachable"
 	}
 	ctx, cancel := context.WithTimeout(ctx, brokerRevokeWindow)
 	defer cancel()
 	return credentialStatus(ctx, path, uid)
+}
+
+func readinessEndpoint() (string, uint32) {
+	return brokerEndpoint("readiness.sock")
 }
 
 func credentialStatus(ctx context.Context, path string, uid uint32) string {

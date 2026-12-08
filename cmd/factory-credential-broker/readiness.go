@@ -49,7 +49,3 @@ func withCredentialStatus(next http.Handler, readKey func() ([]byte, error)) htt
 		w.WriteHeader(http.StatusNoContent)
 	})
 }
-
-func brokerControlHandler(revoke, closeUnstarted controllerClosure, readKey func() ([]byte, error)) http.Handler {
-	return withCredentialStatus(revocations(revoke, closeUnstarted), readKey)
-}

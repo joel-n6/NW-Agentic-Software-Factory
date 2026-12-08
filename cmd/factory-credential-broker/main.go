@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/netip"
 	"os"
 	"os/signal"
@@ -27,13 +28,14 @@ import (
 )
 
 const (
-	account      = "nwfactorybroker"
-	base         = "/Library/Application Support/NW Agentic Software Factory/Broker"
-	guardPath    = "/private/var/db/nw-agentic-factory-broker"
-	socketName   = "gateway.sock"
-	controlName  = "control.sock"
-	maxPlanBytes = 1 << 20
-	usage        = "usage: factory-credential-broker enroll | init LIMIT_MICRO_USD | unit < request.json | route PEER_IPV4 | approve PLAN_SHA256 < plan.json | revoke REF_SHA256 < ref.json | serve"
+	account       = "nwfactorybroker"
+	base          = "/Library/Application Support/NW Agentic Software Factory/Broker"
+	guardPath     = "/private/var/db/nw-agentic-factory-broker"
+	socketName    = "gateway.sock"
+	controlName   = "control.sock"
+	readinessName = "readiness.sock"
+	maxPlanBytes  = 1 << 20
+	usage         = "usage: factory-credential-broker enroll | init LIMIT_MICRO_USD | unit < request.json | route PEER_IPV4 | approve PLAN_SHA256 < plan.json | revoke REF_SHA256 < ref.json | serve"
 )
 
 func main() {
@@ -96,6 +98,17 @@ func run(ctx context.Context, args []string) error {
 	if systemKeychain {
 		readKey = brokervault.ReadSystem
 	}
+	if args[0] == "readiness-worker" && len(args) == 1 {
+		key, err := readKey()
+		readable := err == nil && len(key) > 0
+		clear(key)
+		if !readable {
+			return errors.New("Keychain item is unavailable")
+		}
+		_, err = os.Stdout.Write([]byte{1})
+		return err
+	}
+	readinessRead := func() ([]byte, error) { return boundedReadinessWorker(ctx) }
 	state := filepath.Join(base, "state")
 	openPolicy := func() (*brokerpolicy.Policy, error) {
 		return brokerpolicy.OpenDedicated(ctx, state, guardPath, controllerUID, brokervault.CheckWorkerJournalACL, brokervault.CheckPrivateBrokerFileACL)
@@ -122,10 +135,12 @@ func run(ctx context.Context, args []string) error {
 			return err
 		}
 		if policy == nil {
-			return serve(ctx, dir, controllerUID, noSpendingPolicy, withCredentialStatus(noSpendingPolicy, readKey))
+			return serve(ctx, dir, controllerUID, noSpendingPolicy, noSpendingPolicy,
+				withCredentialStatus(http.NotFoundHandler(), readinessRead))
 		}
 		return serve(ctx, dir, controllerUID, brokertransport.New(policy.Authorize, brokerPeerUID, readKey),
-			brokerControlHandler(policy.RevokeForController, policy.CloseUndispatchedForController, readKey))
+			revocations(policy.RevokeForController, policy.CloseUndispatchedForController),
+			withCredentialStatus(http.NotFoundHandler(), readinessRead))
 	case args[0] == "approve" && len(args) == 2:
 		grants, err := readPlan(os.Stdin, args[1])
 		if err != nil {

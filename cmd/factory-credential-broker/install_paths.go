@@ -35,7 +35,7 @@ func checkProtectedBrokerPaths(installRoot string, uid int) error {
 	if err := protectedInstallDirectory(filepath.Join(installRoot, "run")); err != nil {
 		return err
 	}
-	for _, name := range []string{socketName, controlName} {
+	for _, name := range []string{socketName, controlName, readinessName} {
 		if _, err := os.Lstat(filepath.Join(installRoot, "run", name)); !errors.Is(err, os.ErrNotExist) {
 			return errors.New("legacy shared broker endpoint must be retired before serving")
 		}

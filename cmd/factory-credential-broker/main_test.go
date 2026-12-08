@@ -207,7 +207,7 @@ func TestUnixListenerRecoversStaleSocketAndFencesConcurrentStart(t *testing.T) {
 	}
 	timer, stop := context.WithTimeout(t.Context(), time.Second)
 	defer stop()
-	if err := serve(timer, dir, uint32(os.Geteuid()), handler, http.NotFoundHandler()); err == nil || !strings.Contains(err.Error(), "another broker") {
+	if err := serve(timer, dir, uint32(os.Geteuid()), handler, http.NotFoundHandler(), http.NotFoundHandler()); err == nil || !strings.Contains(err.Error(), "another broker") {
 		t.Fatalf("second listener changed active endpoint: %v", err)
 	}
 	client := unixClient(path)
@@ -262,7 +262,7 @@ func TestUnixListenerKeepsNonSocketAndCancelsHandlerOnShutdown(t *testing.T) {
 	if err := os.WriteFile(path, []byte(fixture), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := serve(t.Context(), dir, uint32(os.Geteuid()), http.NotFoundHandler(), http.NotFoundHandler()); err == nil {
+	if err := serve(t.Context(), dir, uint32(os.Geteuid()), http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler()); err == nil {
 		t.Fatal("occupied non-socket path accepted")
 	}
 	got, err := os.ReadFile(path)
@@ -306,15 +306,15 @@ func TestUnixListenerKeepsNonSocketAndCancelsHandlerOnShutdown(t *testing.T) {
 
 func startBrokerListener(t *testing.T, dir string, handler http.Handler) (context.CancelFunc, <-chan error) {
 	t.Helper()
-	return startBrokerEndpoints(t, dir, handler, http.NotFoundHandler())
+	return startBrokerEndpoints(t, dir, handler, http.NotFoundHandler(), http.NotFoundHandler())
 }
 
-func startBrokerEndpoints(t *testing.T, dir string, gateway, control http.Handler) (context.CancelFunc, <-chan error) {
+func startBrokerEndpoints(t *testing.T, dir string, gateway, control, readiness http.Handler) (context.CancelFunc, <-chan error) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 	done := make(chan error, 1)
-	go func() { done <- serve(ctx, dir, uint32(os.Geteuid()), gateway, control) }()
+	go func() { done <- serve(ctx, dir, uint32(os.Geteuid()), gateway, control, readiness) }()
 	path := filepath.Join(dir, controlName)
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {

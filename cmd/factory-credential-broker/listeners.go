@@ -20,9 +20,9 @@ type brokerEndpoint struct {
 	previous os.FileInfo
 }
 
-// One process lock protects startup, recovery, and shutdown of both sockets.
+// One process lock protects startup, recovery, and shutdown of all sockets.
 // The SSH relay forwards only the data socket.
-func serve(ctx context.Context, dir string, controllerUID uint32, gateway, control http.Handler) error {
+func serve(ctx context.Context, dir string, controllerUID uint32, gateway, control, readiness http.Handler) error {
 	lock, err := os.OpenFile(filepath.Join(dir, "serve.lock"), os.O_CREATE|os.O_RDWR|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0600)
 	if err != nil {
 		return errors.New("cannot open the broker listener lock")
@@ -37,6 +37,7 @@ func serve(ctx context.Context, dir string, controllerUID uint32, gateway, contr
 	endpoints := []brokerEndpoint{
 		{path: filepath.Join(dir, socketName), handler: gateway},
 		{path: filepath.Join(dir, controlName), handler: control},
+		{path: filepath.Join(dir, readinessName), handler: readiness},
 	}
 	for i := range endpoints {
 		p := &endpoints[i]
@@ -61,7 +62,6 @@ func serve(ctx context.Context, dir string, controllerUID uint32, gateway, contr
 		// Guest activity on the data socket cannot use the control socket's
 		// accept budget, connection slots, or request-rate allowances.
 		quotas := newPeerQuotas()
-		quotas.control = filepath.Base(p.path) == controlName
 		server := &http.Server{Handler: quotas.limitRequests(p.handler), ConnContext: brokerConnContext,
 			ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 12 * time.Second,
 			WriteTimeout: contracts.MaxLaunchWindow + 10*time.Second, IdleTimeout: 5 * time.Second, MaxHeaderBytes: 8192}

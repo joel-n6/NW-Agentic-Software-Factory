@@ -83,35 +83,6 @@ func TestBrokerQuotaPreservesSlotsAndRequestsForOtherPeer(t *testing.T) {
 	}
 }
 
-func TestReadinessBurstCannotSpendRevocationQuota(t *testing.T) {
-	q := newPeerQuotas()
-	q.control = true
-	const uid uint32 = 502
-	if !q.admit(uid, time.Now()) {
-		t.Fatal("controller was not admitted")
-	}
-	defer q.release(uid)
-	h := q.limitRequests(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	check := func(method, path string, want int) {
-		t.Helper()
-		r := httptest.NewRequest(method, path, nil)
-		r = r.WithContext(context.WithValue(r.Context(), brokerPeerKey{}, uid))
-		w := httptest.NewRecorder()
-		h.ServeHTTP(w, r)
-		if w.Code != want {
-			t.Fatalf("%s %s: got %d, want %d", method, path, w.Code, want)
-		}
-	}
-	for range 4 {
-		check(http.MethodGet, credentialStatusPath, http.StatusNoContent)
-	}
-	check(http.MethodGet, credentialStatusPath, http.StatusTooManyRequests)
-	check(http.MethodPost, revokePath, http.StatusNoContent)
-	check(http.MethodPost, closeUnstartedPath, http.StatusNoContent)
-}
-
 func TestBrokerQuotaBoundsPeerTableAndNeverEvictsAnActivePeer(t *testing.T) {
 	q := newPeerQuotas()
 	now := time.Now()

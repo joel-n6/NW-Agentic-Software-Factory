@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -93,13 +94,11 @@ func TestStalledCredentialProbeLeavesControlAvailable(t *testing.T) {
 	}
 }
 
-func TestStalledProbeLeavesFourUnixCancellationConnections(t *testing.T) {
-	quotas := newPeerQuotas()
-	quotas.control = true
-	listener := testQuotaListener(t, controlName, quotas)
-	listener.controllerUID = new(uint32)
-	*listener.controllerUID = uint32(os.Geteuid())
-	path := filepath.Join(filepath.Dir(listener.Addr().String()), controlName)
+func TestStalledReadinessSocketLeavesCancellationConnections(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("readiness requires a non-root controller")
+	}
+	dir := unixRuntime(t)
 	entered := make(chan struct{})
 	statusRelease := make(chan struct{})
 	closuresStarted := make(chan struct{}, 4)
@@ -109,23 +108,22 @@ func TestStalledProbeLeavesFourUnixCancellationConnections(t *testing.T) {
 	finishClosures := func() { closureOnce.Do(func() { close(closuresRelease) }) }
 	defer finishStatus()
 	defer finishClosures()
-	handler := withCredentialStatus(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		closuresStarted <- struct{}{}
-		<-closuresRelease
-		w.WriteHeader(http.StatusNoContent)
-	}), func() ([]byte, error) {
+	readiness := withCredentialStatus(http.NotFoundHandler(), func() ([]byte, error) {
 		close(entered)
 		<-statusRelease
 		return []byte("synthetic fixture"), nil
 	})
-	server := &http.Server{Handler: quotas.limitRequests(handler), ConnContext: brokerConnContext}
-	server.SetKeepAlivesEnabled(false)
-	done := make(chan error, 1)
-	go func() { done <- server.Serve(listener) }()
-	defer func() { _ = server.Close(); <-done }()
+	control := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		closuresStarted <- struct{}{}
+		<-closuresRelease
+		w.WriteHeader(http.StatusNoContent)
+	})
+	cancel, done := startBrokerEndpoints(t, dir, http.NotFoundHandler(), control, readiness)
+	defer func() { cancel(); waitStopped(t, done) }()
+	readinessPath := filepath.Join(dir, readinessName)
 	status := make(chan error, 1)
 	go func() {
-		client := unixClient(path)
+		client := unixClient(readinessPath)
 		defer client.CloseIdleConnections()
 		response, err := client.Get("http://broker.invalid" + credentialStatusPath)
 		if err == nil {
@@ -136,12 +134,23 @@ func TestStalledProbeLeavesFourUnixCancellationConnections(t *testing.T) {
 	select {
 	case <-entered:
 	case <-time.After(2 * time.Second):
-		t.Fatal("Keychain probe did not enter the Unix listener")
+		t.Fatal("Keychain probe did not enter the readiness socket")
+	}
+	// These clients occupy the remainder of the readiness listener's slots.
+	for i := 0; i < 3; i++ {
+		conn, err := net.Dial("unix", readinessPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		if _, err := conn.Write([]byte("GET / HTTP/1.1\r\nHost: broker.invalid\r\n")); err != nil {
+			t.Fatal(err)
+		}
 	}
 	results := make(chan int, 4)
 	for i := 0; i < 4; i++ {
 		go func() {
-			client := unixClient(path)
+			client := unixClient(filepath.Join(dir, controlName))
 			defer client.CloseIdleConnections()
 			response, err := client.Post("http://broker.invalid"+revokePath, "application/json", nil)
 			if err != nil {
@@ -156,18 +165,18 @@ func TestStalledProbeLeavesFourUnixCancellationConnections(t *testing.T) {
 		select {
 		case <-closuresStarted:
 		case <-time.After(2 * time.Second):
-			t.Fatal("four cancellation requests could not enter while Keychain stalled")
+			t.Fatal("four cancellation requests could not enter while readiness stalled")
 		}
 	}
 	finishClosures()
 	for i := 0; i < 4; i++ {
 		if code := <-results; code != http.StatusNoContent {
-			t.Fatalf("cancellation request returned %d", code)
+			t.Fatalf("cancellation returned %d", code)
 		}
 	}
 	finishStatus()
 	if err := <-status; err != nil {
-		t.Fatalf("Keychain probe did not finish: %v", err)
+		t.Fatalf("readiness did not finish: %v", err)
 	}
 }
 

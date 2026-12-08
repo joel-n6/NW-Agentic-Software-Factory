@@ -16,6 +16,14 @@ Each funded grant explicitly delegates worker-liveness reporting to its named co
 
 Canceling an approved launch records permanent revocation in the broker's independent checkpoint. Restoring the worker journal cannot reopen that grant. The authenticated controller can revoke its own approvals through a separate control socket on the host. The broker operator can recover a lost acknowledgement. Before worker start, cancellation requires both a local no-dispatch record and a durable broker record that closes this launch for this controller, even if approval has yet to arrive. A reservation already committed retains its original spending and recovery rules.
 
+Credential readiness uses a third, controller-only local socket, independent
+of the gateway and cancellation listeners. A deadline-bound child of the
+installed broker reads the selected Keychain item and returns only one status
+byte. A stalled read cannot occupy a cancellation connection or the long-lived
+broker process. Administrator-approved enrollment similarly performs its
+Keychain write in a bounded child; a timeout remains unconfirmed and requires
+an exact-match retry before the operator relies on the saved key.
+
 The proposed logged-out profile uses the same broker account and access
 boundary. An administrator selects System Keychain on initial installation
 and approves both the hardened binary and the exact system launchd service.
