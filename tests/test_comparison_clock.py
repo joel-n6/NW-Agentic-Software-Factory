@@ -348,6 +348,28 @@ class ComparisonClockTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "HEAD changed"):
                 clock.verify_checkout(self.checkout, self.base)
 
+    def test_checkout_rejects_case_only_path_change(self):
+        (self.checkout / "sample.py").rename(self.checkout / "SAMPLE.py")
+        with self.assertRaisesRegex(ValueError, "path spelling"):
+            clock.verify_checkout(self.checkout, self.base)
+
+    def test_checkout_rejects_index_change_after_initial_diff(self):
+        original = subprocess.run
+        staged = False
+
+        def stage_before_index_read(command, **kwargs):
+            nonlocal staged
+            if "--stage" in command and not staged:
+                staged = True
+                (self.checkout / "sample.py").write_text("value = 2\n")
+                original(["git", "-C", str(self.checkout), "add", "sample.py"],
+                         check=True, env=self.git_env)
+            return original(command, **kwargs)
+
+        with patch.object(clock.subprocess, "run", side_effect=stage_before_index_read):
+            with self.assertRaisesRegex(ValueError, "index differs"):
+                clock.verify_checkout(self.checkout, self.base)
+
     def test_freeze_accepts_alternate_case_checkout_on_case_insensitive_volume(self):
         alias = self.checkout.with_name(self.checkout.name.upper())
         if not alias.exists() or not os.path.samefile(alias, self.checkout):

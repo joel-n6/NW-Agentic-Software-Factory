@@ -207,15 +207,42 @@ def verify_checkout(checkout, base):
         object_format = git("rev-parse", "--show-object-format").decode("ascii").strip()
         if object_format not in ("sha1", "sha256"):
             raise ValueError("Checkout uses an unsupported Git object format.")
-        for entry in git("ls-files", "--stage", "-z").split(b"\0"):
+
+        pinned = {}
+        for entry in git("ls-tree", "-r", "-z", revision).split(b"\0"):
             if not entry:
                 continue
             metadata, relative = entry.split(b"\t", 1)
-            mode, expected, stage = metadata.split()
-            if stage != b"0":
-                raise ValueError("Checkout has unmerged index entries.")
+            mode, kind, expected = metadata.split()
             if mode == b"160000":
                 raise ValueError("Checkout has submodules; use a task repository without submodules.")
+            if kind != b"blob":
+                raise ValueError("Checkout has an unsupported tracked object type.")
+            pinned[relative] = (mode, expected)
+
+        def index_entries():
+            entries = {}
+            for entry in git("ls-files", "--stage", "-z").split(b"\0"):
+                if not entry:
+                    continue
+                metadata, relative = entry.split(b"\t", 1)
+                mode, oid, stage = metadata.split()
+                if stage != b"0":
+                    raise ValueError("Checkout has unmerged index entries.")
+                entries[relative] = (mode, oid)
+            return entries
+
+        if index_entries() != pinned:
+            raise ValueError("Checkout index differs from the pinned commit.")
+        directory_entries = {}
+        for relative, (mode, expected) in pinned.items():
+            parent = checkout
+            for component in os.fsdecode(relative).split("/"):
+                if parent not in directory_entries:
+                    directory_entries[parent] = set(os.listdir(parent))
+                if component not in directory_entries[parent]:
+                    raise ValueError("Checkout path spelling differs from the pinned commit.")
+                parent = parent / component
             path = checkout / os.fsdecode(relative)
             if mode == b"120000":
                 if not path.is_symlink():
@@ -250,6 +277,8 @@ def verify_checkout(checkout, base):
         if git("ls-files", "--others", "--exclude-standard", "-z") or \
                 git("ls-files", "--others", "--ignored", "--exclude-standard", "-z"):
             raise ValueError("Checkout has changes; start from a clean base before staging inputs.")
+        if index_entries() != pinned:
+            raise ValueError("Checkout index changed during verification.")
         if git("rev-parse", "--verify", "HEAD^{commit}").decode("ascii").strip() != revision:
             raise ValueError("Checkout HEAD changed during verification.")
         return revision
