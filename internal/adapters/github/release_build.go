@@ -98,7 +98,10 @@ func observeReleaseBuild(ctx context.Context, p *probe, t ReleaseBuildTarget, no
 	defer cancel()
 	fullName := t.Repository.Owner + "/" + t.Repository.Name
 	root := "/repos/" + fullName
-	var repo appRepository
+	var repo struct {
+		appRepository
+		DefaultBranch string `json:"default_branch"`
+	}
 	if _, why := p.get(ctx, root, &repo); why != "" {
 		return hold(why)
 	}
@@ -109,6 +112,19 @@ func observeReleaseBuild(ctx context.Context, p *probe, t ReleaseBuildTarget, no
 	out.Repository.Owner, out.Repository.Name, _ = strings.Cut(repo.FullName, "/")
 	fullName = repo.FullName
 	root = "/repos/" + fullName
+	if repo.DefaultBranch != t.Branch {
+		return hold("candidate_default_branch_unconfirmed")
+	}
+	var branch struct {
+		Name      string `json:"name"`
+		Protected *bool  `json:"protected"`
+	}
+	if _, why := p.get(ctx, root+"/branches/"+t.Branch, &branch); why != "" {
+		return hold(why)
+	}
+	if branch.Name != t.Branch || branch.Protected == nil || !*branch.Protected {
+		return hold("candidate_branch_protection_unconfirmed")
+	}
 	runID, attempt := strconv.FormatUint(t.RunID, 10), strconv.FormatUint(t.Attempt, 10)
 	runPath := root + "/actions/runs/" + runID
 	attemptPath := runPath + "/attempts/" + attempt

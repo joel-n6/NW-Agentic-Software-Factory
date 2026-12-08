@@ -65,7 +65,9 @@ func TestReleaseBuildAttributesOneExactArtifact(t *testing.T) {
 				switch req.URL.Path {
 				case "/repos/" + pin.Owner + "/" + pin.Name:
 					_, _ = w.Write([]byte(`{"id":9007199254740993,"full_name":"fixture/example","archived":false,
-						"disabled":false,"private":false,"visibility":"public"}`))
+						"disabled":false,"private":false,"visibility":"public","default_branch":"main"}`))
+				case testRepo + "/branches/main":
+					_, _ = w.Write([]byte(`{"name":"main","protected":true}`))
 				case testRepo + "/actions/runs/50/attempts/2":
 					_ = json.NewEncoder(w).Encode(r)
 				case testRepo + "/actions/runs/50/artifacts":
@@ -93,6 +95,43 @@ func TestReleaseBuildAttributesOneExactArtifact(t *testing.T) {
 			}
 			if tc.reason != "" && (out.State != "hold" || out.ArtifactID != 0 || out.ZipSHA256 != "") {
 				t.Fatalf("held build leaked an accepted artifact: %+v", out)
+			}
+		})
+	}
+}
+
+func TestReleaseBuildRequiresProtectedDefaultMain(t *testing.T) {
+	target := ReleaseBuildTarget{
+		Repository: contracts.PublicGitHubRepository{Owner: "fixture", Name: "example", ID: 42},
+		Branch:     "main", Revision: headSHA, RunID: 50, Attempt: 2, SelectedAt: observedTime.Add(-time.Hour),
+	}
+	for _, tc := range []struct {
+		name, defaultBranch, branch, reason string
+	}{
+		{"different default branch", "develop", "", "candidate_default_branch_unconfirmed"},
+		{"unprotected main", "main", `{"name":"main","protected":false}`, "candidate_branch_protection_unconfirmed"},
+		{"missing protection state", "main", `{"name":"main"}`, "candidate_branch_protection_unconfirmed"},
+		{"unrelated protected branch", "main", `{"name":"develop","protected":true}`, "candidate_branch_protection_unconfirmed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				switch {
+				case req.URL.Path == testRepo:
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"id": 42, "full_name": "fixture/example", "archived": false,
+						"disabled": false, "private": false, "visibility": "public", "default_branch": tc.defaultBranch,
+					})
+				case req.URL.Path == testRepo+"/branches/main" && tc.branch != "":
+					_, _ = w.Write([]byte(tc.branch))
+				default:
+					t.Errorf("unexpected request: %s", req.URL.Path)
+					http.NotFound(w, req)
+				}
+			}))
+			defer s.Close()
+			out, err := observeReleaseBuild(t.Context(), &probe{client: s.Client(), origin: s.URL}, target, func() time.Time { return observedTime })
+			if err != nil || out.State != "hold" || out.Reason != tc.reason || out.ArtifactID != 0 {
+				t.Fatalf("invalid branch state reached release verification: %+v, %v", out, err)
 			}
 		})
 	}

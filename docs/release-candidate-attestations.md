@@ -50,11 +50,13 @@ factory release verify-archive --repo "$repository" --repo-id "$repository_id" \
   --run-id "$run_id" --attempt "$attempt" --download-dir "$candidate_dir"
 ```
 
-The factory reads the public workflow and unique artifact by the pinned
-identities, verifies both signatures against one private archive snapshot,
-and checks the public metadata again. Retain the archive and inventory
-digests in the resulting receipt. Measure the files again before using them
-for a separately approved installation or release.
+The factory checks that `main` is currently protected and is the default
+branch. It observes the pinned workflow attempt and its unique named artifact,
+verifies both signatures against one private archive snapshot, and checks the
+public metadata again. The receipt binds the local archive and inventory
+digests to the signed attempt. To establish which ZIP carried those files,
+retain GitHub's separate artifact download record. Measure the files again
+before using them for a separately approved installation or release.
 
 ## Verify with GitHub CLI
 

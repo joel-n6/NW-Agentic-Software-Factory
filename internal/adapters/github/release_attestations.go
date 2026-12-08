@@ -35,7 +35,6 @@ type VerifiedCandidateArchive struct {
 	Revision      string                           `json:"revision"`
 	RunID         uint64                           `json:"run_id,string"`
 	Attempt       uint64                           `json:"attempt,string"`
-	ArtifactID    uint64                           `json:"artifact_id,string"`
 	ArchiveSHA256 string                           `json:"archive_sha256"`
 	SBOMSHA256    string                           `json:"sbom_sha256"`
 }
@@ -136,7 +135,7 @@ func verifyCandidateArchive(ctx context.Context, build ReleaseBuild, directory s
 		}
 	}
 	return VerifiedCandidateArchive{SchemaVersion: contracts.Version, Repository: repo, Revision: build.Revision,
-		RunID: build.RunID, Attempt: build.Attempt, ArtifactID: build.ArtifactID, ArchiveSHA256: digest,
+		RunID: build.RunID, Attempt: build.Attempt, ArchiveSHA256: digest,
 		SBOMSHA256: contracts.SHA256(sbom)}, nil
 }
 
