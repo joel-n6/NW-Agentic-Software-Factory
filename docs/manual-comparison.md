@@ -92,13 +92,23 @@ umask 077
 study="$private_research_dir/f11-comparison"
 base=$(git -C "$disposable_repo" rev-parse --verify 'HEAD^{commit}')
 python3 -I scripts/comparison_clock.py freeze "$study" \
-  --task sample "$base" "$frozen_manifest" manual
+  --task sample "$base" "$frozen_manifest" manual "$disposable_repo"
 ```
 
-The command creates a new study directory, copies the reviewed manifest bytes and prints the SHA-256 of `study.json`. Save that digest outside the study directory at preregistration. Set `study_sha256` from this independent record when recording or reporting. Both commands require the original digest and verify every retained task manifest against it. Historical version 1 study files remain readable with their original evidence scope only when `--allow-unpinned-legacy` is explicitly selected; use the retained digest when one exists. The report uses `study_pin` to indicate whether it checked a preregistration digest. Keep evaluator-only materials separate from the inputs given to operators. Run the clock on an awake host and use a separate terminal for the work itself. Run the recorder with the assigned task ID and arm.
+The command verifies that the supplied base is the checkout's full `HEAD` commit ID, creates a new study directory, copies the reviewed manifest bytes and prints the SHA-256 of `study.json`. Save that digest outside the study directory at preregistration. Set `study_sha256` from this independent record when recording or reporting. Both commands require the original digest and verify every retained task manifest against it. Historical version 1 study files remain readable with their original evidence scope only when `--allow-unpinned-legacy` is explicitly selected; use the retained digest when one exists. The report uses `study_pin` to indicate whether it checked a preregistration digest. Keep evaluator-only materials separate from the inputs given to operators. Run the clock on an awake host and use a separate terminal for the work itself. Run the recorder with the assigned task ID and arm.
 
-Use `$study/sample.manifest.json`, the retained copy, as the input for **both**
-arms. For each arm, start a fresh disposable checkout at the manifest's exact
+For **each** arm, export the retained manifest with the independently saved pin
+to a new staging path. This command verifies the study and manifest before
+emitting the exact bytes. Use that staged snapshot to select the checkout and
+its check inputs; do not reread the original source manifest. Record its SHA-256
+with the arm evidence.
+
+```sh
+python3 -I scripts/comparison_clock.py manifest "$study" sample \
+  --study-sha256 "$study_sha256" > "$arm_stage/manifest.json"
+```
+
+For each arm, start a fresh disposable checkout at the staged manifest's exact
 `base_revision`; independently compare `git rev-parse HEAD` with that revision.
 Before either operator sees the task, the evaluator must verify every check or
 other input referenced by the retained manifest against its recorded SHA-256

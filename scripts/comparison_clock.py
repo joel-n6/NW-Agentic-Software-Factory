@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import subprocess
 import sys
 import time
 
@@ -125,7 +126,7 @@ def freeze(study_dir, assignments):
     tasks = []
     sources = []
     seen = set()
-    for task, base, source, first_arm in assignments:
+    for task, base, source, first_arm, checkout in assignments:
         row = {"id": task, "base_revision": base, "manifest_sha256": "0" * 64,
                "first_arm": first_arm}
         REPORT["validate_assignment"](row)
@@ -133,13 +134,21 @@ def freeze(study_dir, assignments):
             raise ValueError("Duplicate task assignment.")
         seen.add(task)
         tasks.append(row)
-        sources.append(source)
+        sources.append((source, checkout))
         projected = json.dumps({"version": 2, "tasks": tasks}, indent=2).encode() + b"\n"
         if len(projected) > REPORT["MAX_RECORD_BYTES"]:
             raise ValueError("The study needs a nonempty task list within the record limit.")
     if not tasks:
         raise ValueError("The study needs a nonempty task list within the record limit.")
-    for row, source in zip(tasks, sources):
+    for row, (source, checkout) in zip(tasks, sources):
+        try:
+            revision = subprocess.run(
+                ["git", "-C", str(checkout), "rev-parse", "--verify", "HEAD^{commit}"],
+                capture_output=True, check=True, timeout=5).stdout.decode("ascii").strip()
+        except (OSError, UnicodeError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as err:
+            raise ValueError(f"Cannot verify the pinned checkout for {row['id']}.") from err
+        if row["base_revision"] != revision:
+            raise ValueError(f"Assigned base revision for {row['id']} is not the checkout's full HEAD commit ID.")
         manifest = REPORT["read_file"](Path(source), REPORT["MAX_RECORD_BYTES"])
         row["manifest_sha256"] = hashlib.sha256(manifest).hexdigest()
         REPORT["validate_manifest_assignment"](row, manifest)
@@ -169,6 +178,17 @@ def freeze(study_dir, assignments):
     return load_study(study_dir, hashlib.sha256(plan).hexdigest())[0]
 
 
+def verified_manifest(study_dir, task, expected_study_sha256):
+    """Return one retained manifest after checking the independent study pin."""
+    study_dir = Path(study_dir).resolve(strict=True)
+    _, tasks = load_study(study_dir, expected_study_sha256)
+    if not SLUG.fullmatch(task) or task not in tasks or tasks[task].get("frozen_manifest") != "verified":
+        raise ValueError("Select a frozen task manifest.")
+    raw = REPORT["read_file"](study_dir / (task + ".manifest.json"), REPORT["MAX_RECORD_BYTES"])
+    REPORT["validate_manifest_assignment"](tasks[task], raw)
+    return raw
+
+
 def main():
     parser = argparse.ArgumentParser(
         description=__doc__,
@@ -185,12 +205,19 @@ def main():
                                help="Record against a historical version 1 study without a retained digest")
     freeze_parser = commands.add_parser("freeze", help="create a study and retain its exact task inputs")
     freeze_parser.add_argument("study_dir", type=Path)
-    freeze_parser.add_argument("--task", action="append", nargs=4, required=True,
-                               metavar=("ID", "BASE", "MANIFEST", "FIRST_ARM"))
+    freeze_parser.add_argument("--task", action="append", nargs=5, required=True,
+                               metavar=("ID", "BASE", "MANIFEST", "FIRST_ARM", "CHECKOUT"))
+    manifest_parser = commands.add_parser("manifest", help="emit a task manifest from the pinned study")
+    manifest_parser.add_argument("study_dir", type=Path)
+    manifest_parser.add_argument("task")
+    manifest_parser.add_argument("--study-sha256", required=True)
     args = parser.parse_args()
     try:
         if args.command == "freeze":
             print(freeze(args.study_dir, args.task))
+            return 0
+        if args.command == "manifest":
+            sys.stdout.buffer.write(verified_manifest(args.study_dir, args.task, args.study_sha256))
             return 0
         return record(args.study_dir, args.task, args.arm, sys.stdin.buffer, sys.stderr,
                       args.study_sha256, allow_unpinned_legacy=args.allow_unpinned_legacy)

@@ -32,6 +32,20 @@ class ComparisonClockTest(unittest.TestCase):
         study_bytes = (json.dumps({"version": 1, "tasks": [TASK]}) + "\n").encode()
         (self.study_dir / "study.json").write_bytes(study_bytes)
         self.study_sha = hashlib.sha256(study_bytes).hexdigest()
+        self.checkout = self.study_dir / "checkout"
+        self.checkout.mkdir()
+        subprocess.run(["git", "-C", str(self.checkout), "init", "-q"], check=True)
+        (self.checkout / "sample.py").write_text("value = 1\n")
+        subprocess.run(["git", "-C", str(self.checkout), "add", "sample.py"], check=True)
+        subprocess.run(["git", "-C", str(self.checkout), "-c", "user.name=Fixture",
+                        "-c", "user.email=fixture@example.invalid", "commit", "-qm", "initial"], check=True)
+        self.base = subprocess.check_output(
+            ["git", "-C", str(self.checkout), "rev-parse", "--verify", "HEAD^{commit}"],
+            text=True).strip()
+
+    def assignment(self, manifest, first_arm="manual", base=None):
+        return ("sample", self.base if base is None else base, str(manifest), first_arm,
+                str(self.checkout))
 
     def replay(self, commands, task="sample", arm="factory"):
         return clock.record(self.study_dir, task, arm, io.BytesIO(commands), self.feedback,
@@ -112,10 +126,10 @@ class ComparisonClockTest(unittest.TestCase):
 
     def test_freeze_binds_both_arms_to_the_retained_manifest_bytes(self):
         manifest = self.study_dir / "inputs.json"
-        raw = json.dumps({"base_revision": TASK["base_revision"], "task": "synthetic"}).encode()
+        raw = json.dumps({"base_revision": self.base, "task": "synthetic"}).encode()
         manifest.write_bytes(raw)
         trial = self.study_dir / "fresh"
-        assignment = [("sample", TASK["base_revision"], str(manifest), "manual")]
+        assignment = [self.assignment(manifest)]
         digest = clock.freeze(trial, assignment)
         frozen = trial / "sample.manifest.json"
         self.assertEqual(frozen.read_bytes(), raw)
@@ -124,6 +138,11 @@ class ComparisonClockTest(unittest.TestCase):
         report = clock.REPORT["build_report"](trial, digest)
         self.assertEqual(report["tasks"][0]["frozen_manifest"], "verified")
         self.assertEqual(report["study_pin"], "verified")
+        self.assertEqual(clock.verified_manifest(trial, "sample", digest), raw)
+        export = subprocess.run([sys.executable, "-I", SCRIPTS / "comparison_clock.py",
+                                 "manifest", trial, "sample", "--study-sha256", digest],
+                                capture_output=True, check=True, timeout=5)
+        self.assertEqual(export.stdout, raw)
         with self.assertRaises(FileExistsError):
             clock.freeze(trial, assignment)
         self.assertEqual(clock.record(trial, "sample", "manual", io.BytesIO(b"blocked\n"), self.feedback, digest), 0)
@@ -132,13 +151,24 @@ class ComparisonClockTest(unittest.TestCase):
         frozen.write_bytes(raw + b"\n")
         with self.assertRaisesRegex(ValueError, "frozen task manifest differs"):
             clock.record(trial, "sample", "factory", io.BytesIO(b"start\n"), self.feedback, digest)
+        with self.assertRaisesRegex(ValueError, "frozen task manifest differs"):
+            clock.verified_manifest(trial, "sample", digest)
         self.assertFalse((trial / "sample.factory.jsonl").exists())
+
+    def test_freeze_rejects_moving_or_short_base_before_writing(self):
+        manifest = self.study_dir / "moving.json"
+        trial = self.study_dir / "fresh"
+        for base in ("main", self.base[:12]):
+            manifest.write_text(json.dumps({"base_revision": base}))
+            with self.assertRaisesRegex(ValueError, "full HEAD commit ID"):
+                clock.freeze(trial, [self.assignment(manifest, base=base)])
+            self.assertFalse(trial.exists())
 
     def test_frozen_study_requires_original_pin_at_record_and_report(self):
         manifest = self.study_dir / "inputs.json"
-        manifest.write_text(json.dumps({"base_revision": TASK["base_revision"], "task": "synthetic"}))
+        manifest.write_text(json.dumps({"base_revision": self.base, "task": "synthetic"}))
         trial = self.study_dir / "fresh"
-        digest = clock.freeze(trial, [("sample", TASK["base_revision"], str(manifest), "manual")])
+        digest = clock.freeze(trial, [self.assignment(manifest)])
 
         with self.assertRaisesRegex(ValueError, "independently retained"):
             clock.record(trial, "sample", "manual", io.BytesIO(b"blocked\n"), self.feedback)
@@ -163,22 +193,22 @@ class ComparisonClockTest(unittest.TestCase):
         manifest.write_text(json.dumps({"base_revision": "different-base"}))
         trial = self.study_dir / "fresh"
         with self.assertRaisesRegex(ValueError, "assigned base revision"):
-            clock.freeze(trial, [("sample", TASK["base_revision"], str(manifest), "manual")])
+            clock.freeze(trial, [self.assignment(manifest)])
         self.assertFalse(trial.exists())
 
     def test_freeze_rejects_a_manifest_with_a_different_arm_order(self):
         manifest = self.study_dir / "wrong-order.json"
-        manifest.write_text(json.dumps({"base_revision": TASK["base_revision"], "planned_first_arm": "factory"}))
+        manifest.write_text(json.dumps({"base_revision": self.base, "planned_first_arm": "factory"}))
         trial = self.study_dir / "fresh"
         with self.assertRaisesRegex(ValueError, "assigned first arm"):
-            clock.freeze(trial, [("sample", TASK["base_revision"], str(manifest), "manual")])
+            clock.freeze(trial, [self.assignment(manifest)])
         self.assertFalse(trial.exists())
 
     def test_load_rejects_a_frozen_manifest_with_conflicting_arm_order(self):
         manifest = self.study_dir / "planned.json"
-        manifest.write_text(json.dumps({"base_revision": TASK["base_revision"], "planned_first_arm": "manual"}))
+        manifest.write_text(json.dumps({"base_revision": self.base, "planned_first_arm": "manual"}))
         trial = self.study_dir / "fresh"
-        clock.freeze(trial, [("sample", TASK["base_revision"], str(manifest), "manual")])
+        clock.freeze(trial, [self.assignment(manifest)])
         plan_file = trial / "study.json"
         plan = json.loads(plan_file.read_bytes())
         plan["tasks"][0]["first_arm"] = "factory"
@@ -189,7 +219,7 @@ class ComparisonClockTest(unittest.TestCase):
 
     def test_freeze_syncs_parent_before_returning_digest(self):
         manifest = self.study_dir / "planned.json"
-        manifest.write_text(json.dumps({"base_revision": TASK["base_revision"]}))
+        manifest.write_text(json.dumps({"base_revision": self.base}))
         parent = self.study_dir.stat()
         observed_parent = []
         original_fsync = os.fsync
@@ -201,17 +231,16 @@ class ComparisonClockTest(unittest.TestCase):
             return original_fsync(fd)
 
         with patch.object(clock.os, "fsync", side_effect=sync):
-            clock.freeze(self.study_dir / "fresh",
-                         [("sample", TASK["base_revision"], str(manifest), "manual")])
+            clock.freeze(self.study_dir / "fresh", [self.assignment(manifest)])
         self.assertEqual(observed_parent, [True])
 
     def test_freeze_resolves_symlinked_parent_before_writing_study(self):
         manifest = self.study_dir / "planned.json"
-        manifest.write_text(json.dumps({"base_revision": TASK["base_revision"]}))
+        manifest.write_text(json.dumps({"base_revision": self.base}))
         alias = self.study_dir / "parent-alias"
         alias.symlink_to(self.study_dir, target_is_directory=True)
         trial = alias / "fresh"
-        digest = clock.freeze(trial, [("sample", TASK["base_revision"], str(manifest), "manual")])
+        digest = clock.freeze(trial, [self.assignment(manifest)])
         self.assertEqual(clock.load_study(self.study_dir / "fresh", digest)[0], digest)
         self.assertEqual(clock.load_study(trial, digest)[0], digest)
 
@@ -223,7 +252,7 @@ class ComparisonClockTest(unittest.TestCase):
             reads.append((source, limit))
             return b'{"base_revision":"synthetic"}'
 
-        assignments = ((f"task-{index}", TASK["base_revision"], "ignored.json", "manual")
+        assignments = ((f"task-{index}", self.base, "ignored.json", "manual", str(self.checkout))
                        for index in range(2000))
         with patch.dict(clock.REPORT, {"read_file": read}):
             with self.assertRaisesRegex(ValueError, "record limit"):
