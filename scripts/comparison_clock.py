@@ -41,6 +41,7 @@ GIT_FILE_BYTES = 256 * 1024 * 1024
 STAGED_GIT_CONFIG = ("core.hooksPath=" + os.devnull, "core.autocrlf=false",
                      "core.attributesFile=" + os.devnull)
 TERMINAL = ("blocked", "finish")
+GIT_OBJECT_FORMATS = ("sha1", "sha256")
 
 
 def describe_command(line):
@@ -155,6 +156,12 @@ def publish_study_directory(parent_fd, staged_name, study_name):
         raise OSError(code, os.strerror(code), study_name)
 
 
+def require_full_git_base(revision):
+    widths = {hashlib.new(name, usedforsecurity=False).digest_size * 2 for name in GIT_OBJECT_FORMATS}
+    if len(revision) not in widths or any(digit not in "0123456789abcdef" for digit in revision):
+        raise ValueError("A new study requires a full lowercase Git commit ID for the base.")
+
+
 def freeze(study_dir, assignments):
     """Retain the exact task manifests before either arm is assigned its log."""
     study_dir = Path(study_dir)
@@ -168,6 +175,7 @@ def freeze(study_dir, assignments):
         row = {"id": task, "base_revision": base, "manifest_sha256": reviewed_sha256,
                "first_arm": first_arm}
         REPORT["validate_assignment"](row)
+        require_full_git_base(base)
         if task in seen:
             raise ValueError("Duplicate task assignment.")
         seen.add(task)
@@ -421,9 +429,9 @@ def stage_checkout(study_dir, task, expected_study_sha256, bundle, staging_paren
         check_stage_tree(raw)
         git(worktree, "checkout", "--detach", base)
         git(worktree, "remote", "remove", "origin")
-        check_interrupted()
         snapshot.unlink()
         (stage / "manifest.json").write_bytes(manifest)
+        check_interrupted()
         return worktree
     except BaseException as err:
         shutil.rmtree(stage)

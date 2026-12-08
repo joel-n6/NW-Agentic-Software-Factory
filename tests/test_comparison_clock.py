@@ -200,9 +200,10 @@ class ComparisonClockTest(unittest.TestCase):
         self.assertEqual((first / "sample.py").read_bytes(), b"value = 1\n")
         (first / "sample.py").write_bytes(b"edited\n")
         self.assertEqual((second / "sample.py").read_bytes(), b"value = 1\n")
-        self.assertEqual(subprocess.check_output(["git", "-C", second, "rev-parse", "HEAD"]).decode().strip(),
+        self.assertEqual(subprocess.check_output(["git", "-C", second, "rev-parse", "HEAD"],
+                                                      env=self.git_env).decode().strip(),
                          self.base)
-        self.assertEqual(subprocess.check_output(["git", "-C", second, "remote"]), b"")
+        self.assertEqual(subprocess.check_output(["git", "-C", second, "remote"], env=self.git_env), b"")
         self.assertFalse((second.parent / "base.bundle").exists())
 
     def test_stage_ignores_host_attributes_and_keeps_tracked_attributes(self):
@@ -374,6 +375,16 @@ class ComparisonClockTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "regular files and directories"):
             clock.stage_checkout(trial, "sample", digest, self.bundle, self.study_dir)
         self.assertEqual(list(self.study_dir.glob("comparison-*")), [])
+
+    def test_freeze_refuses_bases_that_are_not_full_git_commit_ids(self):
+        manifest = self.study_dir / "inputs.json"
+        trial = self.study_dir / "fresh"
+        for base in ("HEAD", self.base[:8], self.base.upper()):
+            with self.subTest(base=base):
+                self.reviewed_inputs(manifest, base_revision=base)
+                with self.assertRaisesRegex(ValueError, "full lowercase Git commit ID"):
+                    clock.freeze(trial, [self.assignment(manifest, base=base)])
+                self.assertFalse(trial.exists())
 
     def test_freeze_rejects_changes_since_manifest_review(self):
         manifest = self.study_dir / "reviewed.json"
