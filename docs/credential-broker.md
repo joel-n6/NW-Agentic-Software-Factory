@@ -211,10 +211,70 @@ jq -e '.ref' "$worker_request" > "$launch_ref"
 
 ## Stop, reconcile and recover
 
-- Stop the LaunchAgent with `launchctl bootout "gui/$(id -u)/org.nwagentic.software-factory.credential-broker"` in the broker account. Stop the worker relay and retire its launch tokens. Stop the broker before moving its state or replacing its binary.
+Before moving state, replacing a binary, rotating the key, or uninstalling,
+stop accepting new work, drain or reconcile funded launches, stop the relay,
+and retire its launch credentials. Stop the service for the mode you
+installed and verify it has stopped. Preserve all uncertain reservations.
+
 - Preserve the complete fixed state directory and its file metadata, including lock files, approvals, configuration and reservations. Preserve the separate guard at `/private/var/db/nw-agentic-factory-broker` independently of ordinary worker and state backups. It pins the installation, approvals and ledger. Restoring older state in the original directory, losing the guard, or interrupting an update can leave the two records inconsistent. Dispatch then stops. Keep both records for reconciliation. Restoring the entire Mac, including that guard, to an older time also requires reconciliation with the provider before starting the service. Reconcile held amounts against the independent provider record before explicitly funding a successor installation. The alpha retains at most 96 grants and 96 reservations and has no automatic refund or pool-reset command.
-- To rotate, revoke the old key at the provider. In the broker account's Keychain Access remove the generic password with service `org.nwagentic.software-factory.credential-broker` and account `openai-api-key`, then enroll the replacement. Existing grants remain pinned to the previous connection. Review new launches against the remaining cap. A changed local ad hoc binary identity may require reenrollment; keep the ledger and reconcile uncertainty before upgrading.
-- To uninstall, stop the agent, remove its LaunchAgent link and the administrator-installed executable. Keep the entire state directory and its separate guard for audit. Remove the Keychain item and revoke its provider credential when retiring the connection. Older Python enrollment or file-backed release approvals cannot activate the broker. Retire any old provider key and remove its legacy item or plaintext file after reconciliation.
+### Login Keychain recovery
+
+In the broker account, stop its LaunchAgent and confirm the job is absent
+before working on its state:
+
+```sh
+launchctl bootout "gui/$(id -u)/org.nwagentic.software-factory.credential-broker"
+```
+
+To rotate, revoke the old key at the provider. Remove only the
+`openai-api-key` generic password for service
+`org.nwagentic.software-factory.credential-broker` from the broker account's
+login Keychain. Run `"$broker" enroll` for the replacement and start the
+LaunchAgent again. To uninstall, remove the LaunchAgent link and the
+administrator-installed broker executable after shutdown. Keep the state
+and independent guard. Revoke and remove the login Keychain item when
+retiring the connection.
+
+### System Keychain recovery
+
+Use the `system` launchd domain as a macOS administrator. Disable automatic
+starts while the service or its state is under maintenance:
+
+```sh
+job=system/org.nwagentic.software-factory.credential-broker
+sudo launchctl disable "$job"
+sudo launchctl bootout "$job"
+sudo launchctl print "$job"
+```
+
+Confirm that the last command reports the service is absent and that its
+broker process has stopped before moving state. If you cannot confirm
+shutdown, keep the state and guard in place and reconcile the service.
+
+To rotate, revoke the old key at the provider. In Keychain Access, select
+**System** and remove only the `openai-api-key` generic password for service
+`org.nwagentic.software-factory.credential-broker`. From the enrolled
+controller's desktop, use the installed native prompt to save the replacement
+with macOS administrator approval. Resume using the independently verified
+service definition:
+
+```sh
+sudo launchctl enable "$job"
+sudo launchctl bootstrap system "/Library/LaunchDaemons/org.nwagentic.software-factory.credential-broker.plist"
+```
+
+Verify local credential readiness under the enrolled controller before
+approving work. Existing grants remain bound to the old connection. Review
+fresh launches against the remaining cap. A rebuilt ad hoc broker can
+require Keychain reenrollment when its executable identity changes.
+
+To uninstall, leave the service disabled and remove its definition from
+`/Library/LaunchDaemons`. Remove the administrator-installed
+`factory-credential-broker` and `factory-openai-connect` executables from the
+Broker directory. Keep the complete state directory and independent guard
+with their original metadata for audit and recovery. If you are retiring the
+connection, revoke its provider key and remove the same item from System
+Keychain. Reconcile and retire any legacy credentials separately.
 
 ## Verify without provider spend
 
