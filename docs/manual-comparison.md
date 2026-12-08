@@ -113,7 +113,8 @@ fixture profile accepts reviewed bundles up to 64 MiB. Before invoking Git,
 staging checks the full pack for at most 4,096 objects and 192 MiB in total
 expanded history, including reconstructed delta sizes, with a 128 MiB cap
 per object. Staging limits the tree listing to 8 MiB and the tracked checkout
-to 128 MiB, including an allowance for paths marked for CRLF conversion.
+to 4,096 files and directories and 128 MiB, including an allowance for paths
+marked for CRLF conversion.
 Use reviewed fixtures without symlinks, submodules, or declarations of Git
 filters, ident, or working-tree encoding. Git runs with private scratch, a wall-clock
 deadline, CPU and per-file limits, and a bounded delta cache. Linux also
@@ -122,7 +123,9 @@ and honors explicit tracked EOL attributes. Staging reads these attributes
 from a temporary index of the pinned commit before checkout, then checks that the expected
 paths have at most 24 components, resolve to distinct filesystem entries,
 and preserve tracked executable bits on the staging volume.
-Run staging as the evaluator, outside both agents' execution environments.
+Run staging as the evaluator on disposable, size-limited storage outside
+both agents' execution environments. Keep that storage dedicated to the
+study and supervise staging through cleanup before reusing it.
 Give each agent only its assigned checkout and approved inputs. Use separate
 disposable guests with only the assigned checkout mounted, or separate OS
 accounts with access limited to their own checkout. Two private directories

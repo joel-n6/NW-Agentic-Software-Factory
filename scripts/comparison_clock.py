@@ -35,6 +35,7 @@ MAX_BUNDLE_BYTES = 64 * 1024 * 1024
 MAX_TREE_BYTES = 8 * 1024 * 1024
 MAX_ATTRIBUTE_BYTES = 32 * 1024 * 1024
 MAX_CHECKOUT_PATH_COMPONENTS = 24
+MAX_CHECKOUT_ENTRIES = 4096
 MAX_CHECKOUT_BLOB_BYTES = 128 * 1024 * 1024
 GIT_TIMEOUT_SECONDS = 60
 GIT_POLL_SECONDS = 0.2
@@ -306,7 +307,7 @@ def staging_signals():
         if interrupted is not None:
             raise StageInterrupted(interrupted)
 
-    previous = {signum: signal.signal(signum, notify) for signum in (signal.SIGINT, signal.SIGTERM)}
+    previous = {signum: signal.signal(signum, notify) for signum in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)}
     try:
         yield check
     finally:
@@ -407,6 +408,8 @@ def check_stage_tree(raw):
     if not raw.endswith(b"\0") and raw:
         raise ValueError("The pinned Git tree listing is incomplete.")
     for entry in raw.split(b"\0")[:-1]:
+        if len(entries) >= MAX_CHECKOUT_ENTRIES:
+            raise ValueError("The pinned Git tree exceeds the checkout entry count limit.")
         metadata, path = entry.split(b"\t", 1)
         mode, _, _, size = metadata.split()
         if mode not in (b"040000", b"100644", b"100755"):

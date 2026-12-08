@@ -40,8 +40,9 @@ class ComparisonClockTest(unittest.TestCase):
         template.mkdir()
         self.git_env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
         self.git_env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
-                            GIT_TEMPLATE_DIR=str(template))
+                            GIT_ATTR_NOSYSTEM="1", GIT_TEMPLATE_DIR=str(template))
         subprocess.run(["git", "-C", str(self.checkout), "init", "-q"], check=True, env=self.git_env)
+        self.git("config", "--local", "core.attributesFile", os.devnull)
         (self.checkout / "sample.py").write_text("value = 1\n")
         subprocess.run(["git", "-C", str(self.checkout), "add", "sample.py"], check=True,
                        env=self.git_env)
@@ -300,6 +301,12 @@ class ComparisonClockTest(unittest.TestCase):
             popen.assert_not_called()
 
     def test_stage_sigterm_cancels_active_child_and_cleans_up(self):
+        self.check_stage_cancellation(signal.SIGTERM)
+
+    def test_stage_sighup_cancels_active_child_and_cleans_up(self):
+        self.check_stage_cancellation(signal.SIGHUP)
+
+    def check_stage_cancellation(self, signum):
         manifest = self.study_dir / "inputs.json"
         self.reviewed_inputs(manifest)
         trial = self.study_dir / "fresh"
@@ -320,9 +327,9 @@ class ComparisonClockTest(unittest.TestCase):
                 while (not pid_file.exists() or not pid_file.stat().st_size) and time.monotonic() < deadline:
                     time.sleep(0.02)
                 pid = int(pid_file.read_text())
-                stage.send_signal(signal.SIGTERM)
+                stage.send_signal(signum)
                 _, errors = stage.communicate(timeout=4)
-                self.assertEqual(stage.returncode, 128 + signal.SIGTERM, errors)
+                self.assertEqual(stage.returncode, 128 + signum, errors)
                 with self.assertRaises(ProcessLookupError):
                     os.kill(pid, 0)
                 self.assertEqual(list(self.study_dir.glob("comparison-*")), [])
@@ -406,6 +413,16 @@ class ComparisonClockTest(unittest.TestCase):
             with self.assertRaisesRegex(clock.StageCleanupUnconfirmed, "verify Git process-group"):
                 clock.terminate_git_group(process)
         process.wait.assert_called_once()
+
+    def test_stage_bounds_checkout_file_and_directory_count(self):
+        revision = self.base.encode()
+        listing = (b"040000 tree " + revision + b" -\tsource\0" +
+                   b"100644 blob " + revision + b" 0\tsource/sample.py\0")
+        with patch.object(clock, "MAX_CHECKOUT_ENTRIES", 1):
+            with self.assertRaisesRegex(ValueError, "checkout entry count limit"):
+                clock.check_stage_tree(listing)
+        with patch.object(clock, "MAX_CHECKOUT_ENTRIES", 2):
+            self.assertEqual(len(clock.check_stage_tree(listing)), 2)
 
     def test_stage_rejects_large_tree_listing_and_expanded_blobs(self):
         manifest = self.study_dir / "inputs.json"
