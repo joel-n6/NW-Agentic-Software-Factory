@@ -78,6 +78,7 @@ jobs:
         shell: bash
         run: |
           bash scripts/build-credential-broker.sh "$RUNNER_TEMP/factory-credential-broker"
+          bash scripts/build-credential-broker.sh --connect "$RUNNER_TEMP/factory-openai-connect"
           bash internal/brokervault/testdata/check_keychain.sh
           go test -race ./cmd/factory-credential-broker ./internal/brokerpolicy ./internal/brokertransport ./internal/brokervault
           FACTORY_TEST_MACOS_JOURNAL_ACL=1 go test -count=1 -run '^TestCrossAccountBrokerJournal$' ./internal/worker

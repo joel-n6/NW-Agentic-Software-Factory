@@ -6,6 +6,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -88,6 +90,84 @@ func TestStalledCredentialProbeLeavesControlAvailable(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("first probe did not finish")
+	}
+}
+
+func TestStalledProbeLeavesFourUnixCancellationConnections(t *testing.T) {
+	quotas := newPeerQuotas()
+	quotas.control = true
+	listener := testQuotaListener(t, controlName, quotas)
+	listener.controllerUID = new(uint32)
+	*listener.controllerUID = uint32(os.Geteuid())
+	path := filepath.Join(filepath.Dir(listener.Addr().String()), controlName)
+	entered := make(chan struct{})
+	statusRelease := make(chan struct{})
+	closuresStarted := make(chan struct{}, 4)
+	closuresRelease := make(chan struct{})
+	var statusOnce, closureOnce sync.Once
+	finishStatus := func() { statusOnce.Do(func() { close(statusRelease) }) }
+	finishClosures := func() { closureOnce.Do(func() { close(closuresRelease) }) }
+	defer finishStatus()
+	defer finishClosures()
+	handler := withCredentialStatus(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		closuresStarted <- struct{}{}
+		<-closuresRelease
+		w.WriteHeader(http.StatusNoContent)
+	}), func() ([]byte, error) {
+		close(entered)
+		<-statusRelease
+		return []byte("synthetic fixture"), nil
+	})
+	server := &http.Server{Handler: quotas.limitRequests(handler), ConnContext: brokerConnContext}
+	server.SetKeepAlivesEnabled(false)
+	done := make(chan error, 1)
+	go func() { done <- server.Serve(listener) }()
+	defer func() { _ = server.Close(); <-done }()
+	status := make(chan error, 1)
+	go func() {
+		client := unixClient(path)
+		defer client.CloseIdleConnections()
+		response, err := client.Get("http://broker.invalid" + credentialStatusPath)
+		if err == nil {
+			response.Body.Close()
+		}
+		status <- err
+	}()
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Keychain probe did not enter the Unix listener")
+	}
+	results := make(chan int, 4)
+	for i := 0; i < 4; i++ {
+		go func() {
+			client := unixClient(path)
+			defer client.CloseIdleConnections()
+			response, err := client.Post("http://broker.invalid"+revokePath, "application/json", nil)
+			if err != nil {
+				results <- 0
+				return
+			}
+			response.Body.Close()
+			results <- response.StatusCode
+		}()
+	}
+	for i := 0; i < 4; i++ {
+		select {
+		case <-closuresStarted:
+		case <-time.After(2 * time.Second):
+			t.Fatal("four cancellation requests could not enter while Keychain stalled")
+		}
+	}
+	finishClosures()
+	for i := 0; i < 4; i++ {
+		if code := <-results; code != http.StatusNoContent {
+			t.Fatalf("cancellation request returned %d", code)
+		}
+	}
+	finishStatus()
+	if err := <-status; err != nil {
+		t.Fatalf("Keychain probe did not finish: %v", err)
 	}
 }
 

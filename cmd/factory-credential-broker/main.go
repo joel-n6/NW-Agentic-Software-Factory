@@ -65,6 +65,9 @@ func run(ctx context.Context, args []string) error {
 	if args[0] == "provision-system" && len(args) == 2 {
 		return provisionSystemKeychain(args[1])
 	}
+	if args[0] == "provision-system-worker" && len(args) == 2 {
+		return provisionSystemWorker(args[1], os.Stdin, os.Stdout)
+	}
 	if args[0] == "route" && len(args) == 2 {
 		ip, err := netip.ParseAddr(args[1])
 		if err != nil || !brokerpolicy.PublicIPv4(ip) || ip.String() != args[1] {

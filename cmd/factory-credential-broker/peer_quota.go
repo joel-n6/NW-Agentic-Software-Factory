@@ -14,9 +14,12 @@ import (
 const (
 	maxBrokerConnections = 16
 	maxPeerConnections   = 4
-	maxTrackedPeers      = 64
-	acceptsPerSecond     = 32
-	acceptBurst          = 16
+	// One status probe may outlive its client while Keychain is stalled.
+	// The control socket keeps the four cancellation slots separate.
+	maxControlConnections = maxPeerConnections + 1
+	maxTrackedPeers       = 64
+	acceptsPerSecond      = 32
+	acceptBurst           = 16
 	// Let a peer's request bucket refill before idle eviction can reset it.
 	peerIdle = 15 * time.Second
 )
@@ -62,7 +65,11 @@ func (q *peerQuotas) admit(uid uint32, now time.Time) bool {
 		p = &peerQuota{requests: rate.NewLimiter(2, 4), closures: rate.NewLimiter(2, 4)}
 		q.peers[uid] = p
 	}
-	if p.connections >= maxPeerConnections {
+	perPeerLimit := maxPeerConnections
+	if q.control {
+		perPeerLimit = maxControlConnections
+	}
+	if p.connections >= perPeerLimit {
 		return false
 	}
 	p.connections++

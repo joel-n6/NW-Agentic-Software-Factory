@@ -1,12 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"os/user"
 	"path/filepath"
 	"regexp"
@@ -20,6 +22,7 @@ import (
 )
 
 const maxEnrollmentKeyBytes = 500
+const enrollmentWriteWindow = 8 * time.Second
 
 var (
 	enrollmentDirectory = regexp.MustCompile(`^nwfactory-connect-[A-Za-z0-9]{12}$`)
@@ -28,22 +31,9 @@ var (
 )
 
 func provisionSystemKeychain(socket string) error {
-	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" || os.Getuid() != 0 || os.Geteuid() != 0 {
-		return errors.New("System Keychain enrollment requires macOS administrator approval")
-	}
-	executable, err := os.Executable()
-	if err != nil || executable != filepath.Join(base, "factory-credential-broker") ||
-		protectedInstallDirectory(base) != nil {
-		return errors.New("use the administrator-installed credential broker")
-	}
-	info, err := os.Lstat(executable)
-	if err != nil || !secureRegular(info, 0) || info.Mode().Perm() != 0755 ||
-		brokervault.CheckFilesystemACL(executable, false) != nil {
-		return errors.New("the installed credential broker has unsafe permissions")
-	}
-	system, err := systemKeychainMode(base)
-	if err != nil || !system {
-		return errors.New("the installed broker must be configured for System Keychain")
+	executable, err := verifiedRootSystemBroker()
+	if err != nil {
+		return err
 	}
 	broker, err := user.Lookup(account)
 	if err != nil {
@@ -81,11 +71,82 @@ func provisionSystemKeychain(socket string) error {
 	if err != nil {
 		return err
 	}
-	result := brokervault.EnrollSystem(key[:length])
+	result := boundedSystemEnrollment(executable, key[:length], enrollmentWriteWindow)
 	if conn.SetWriteDeadline(time.Now().Add(2*time.Second)) == nil {
 		_, _ = conn.Write([]byte{enrollmentResultCode(result)})
 	}
 	return result
+}
+
+func verifiedRootSystemBroker() (string, error) {
+	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" || os.Getuid() != 0 || os.Geteuid() != 0 {
+		return "", errors.New("System Keychain enrollment requires macOS administrator approval")
+	}
+	executable, err := os.Executable()
+	if err != nil || executable != filepath.Join(base, "factory-credential-broker") ||
+		protectedInstallDirectory(base) != nil {
+		return "", errors.New("use the administrator-installed credential broker")
+	}
+	info, err := os.Lstat(executable)
+	if err != nil || !secureRegular(info, 0) || info.Mode().Perm() != 0755 ||
+		brokervault.CheckFilesystemACL(executable, false) != nil {
+		return "", errors.New("the installed credential broker has unsafe permissions")
+	}
+	system, err := systemKeychainMode(base)
+	if err != nil || !system {
+		return "", errors.New("the installed broker must be configured for System Keychain")
+	}
+	return executable, nil
+}
+
+func boundedSystemEnrollment(executable string, key []byte, window time.Duration) error {
+	return runBoundedEnrollmentCommand(executable, []string{"provision-system-worker", strconv.Itoa(len(key))}, key, window)
+}
+
+func runBoundedEnrollmentCommand(executable string, args []string, key []byte, window time.Duration) error {
+	ctx, cancel := context.WithTimeout(context.Background(), window)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, executable, args...)
+	cmd.Stdin = bytes.NewReader(key)
+	cmd.Stderr = io.Discard
+	cmd.WaitDelay = time.Second
+	var response bytes.Buffer
+	cmd.Stdout = &response
+	if err := cmd.Run(); err != nil || ctx.Err() != nil || response.Len() != 1 {
+		return errors.New("System Keychain save unconfirmed; retry the same key")
+	}
+	switch response.Bytes()[0] {
+	case 0:
+		return nil
+	case 2:
+		return brokervault.ErrDifferentKey
+	default:
+		return errors.New("System Keychain save unconfirmed; retry the same key")
+	}
+}
+
+func provisionSystemWorker(lengthText string, input io.Reader, output io.Writer) error {
+	if _, err := verifiedRootSystemBroker(); err != nil {
+		return err
+	}
+	if err := unix.Setrlimit(unix.RLIMIT_CORE, &unix.Rlimit{}); err != nil {
+		return errors.New("cannot disable credential enrollment core dumps")
+	}
+	length, err := strconv.Atoi(lengthText)
+	if err != nil || length < 1 || length > maxEnrollmentKeyBytes {
+		return errEnrollmentFrame
+	}
+	var key [maxEnrollmentKeyBytes]byte
+	defer clear(key[:])
+	if _, err := io.ReadFull(input, key[:length]); err != nil {
+		return errEnrollmentFrame
+	}
+	var extra [1]byte
+	if _, err := input.Read(extra[:]); !errors.Is(err, io.EOF) {
+		return errEnrollmentFrame
+	}
+	_, err = output.Write([]byte{enrollmentResultCode(brokervault.EnrollSystem(key[:length]))})
+	return err
 }
 
 func enrollmentResultCode(err error) byte {
