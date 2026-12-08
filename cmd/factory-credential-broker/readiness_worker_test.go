@@ -3,6 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"net/http"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -24,5 +27,48 @@ func TestReadinessChildIsBoundedAndReturnsNoKey(t *testing.T) {
 		if (err == nil) != row.want || row.want && !bytes.Equal(key, []byte{1}) || !row.want && len(key) != 0 {
 			t.Fatalf("unexpected readiness child response for %q", row.command)
 		}
+	}
+}
+
+func TestBrokerShutdownReapsActiveReadinessHandler(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("readiness requires a non-root controller")
+	}
+	entered := make(chan struct{})
+	exited := make(chan struct{})
+	readiness := newReadinessHandler(t.Context(), func(ctx context.Context) ([]byte, error) {
+		close(entered)
+		<-ctx.Done()
+		close(exited)
+		return nil, ctx.Err()
+	})
+	dir := unixRuntime(t)
+	cancel, done := startBrokerEndpoints(t, dir, http.NotFoundHandler(), http.NotFoundHandler(), readiness)
+	requestDone := make(chan struct{})
+	go func() {
+		defer close(requestDone)
+		client := unixClient(filepath.Join(dir, readinessName))
+		defer client.CloseIdleConnections()
+		response, err := client.Get("http://broker.invalid" + credentialStatusPath)
+		if err == nil {
+			response.Body.Close()
+		}
+	}()
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("readiness handler did not start")
+	}
+	cancel()
+	waitStopped(t, done)
+	select {
+	case <-exited:
+	case <-time.After(time.Second):
+		t.Fatal("broker exited before stopping the readiness child")
+	}
+	select {
+	case <-requestDone:
+	case <-time.After(time.Second):
+		t.Fatal("readiness request did not end after shutdown")
 	}
 }

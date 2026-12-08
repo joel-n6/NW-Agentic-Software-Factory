@@ -82,6 +82,9 @@ func serve(ctx context.Context, dir string, controllerUID uint32, gateway, contr
 	for _, server := range servers {
 		_ = server.Close()
 	}
+	if managed, ok := readiness.(interface{ Close() }); ok {
+		managed.Close()
+	}
 	for range left {
 		if next := <-results; !errors.Is(next, http.ErrServerClosed) && next != nil {
 			err = next

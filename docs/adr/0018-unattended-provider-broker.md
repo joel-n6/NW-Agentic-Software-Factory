@@ -23,6 +23,9 @@ byte. A stalled read cannot occupy a cancellation connection or the long-lived
 broker process. Administrator-approved enrollment similarly performs its
 Keychain write in a bounded child; a timeout remains unconfirmed and requires
 an exact-match retry before the operator relies on the saved key.
+The readiness child verifies its installed account, executable and vault mode
+without scanning mutable spending files. Broker shutdown cancels and reaps an
+active readiness child before the service exits.
 
 The proposed logged-out profile uses the same broker account and access
 boundary. An administrator selects System Keychain on initial installation

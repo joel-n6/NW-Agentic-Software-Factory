@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"net/netip"
 	"os"
 	"os/signal"
@@ -79,6 +78,27 @@ func run(ctx context.Context, args []string) error {
 			"host_route_sha256": brokerpolicy.RouteSHA256(args[1]), "tls_peer_policy_sha256": brokerpolicy.TLSPolicySHA256(),
 		})
 	}
+	if args[0] == "readiness-worker" && len(args) == 1 {
+		if err := installedReadinessAccount(); err != nil {
+			return err
+		}
+		system, err := systemKeychainMode(base)
+		if err != nil {
+			return err
+		}
+		read := brokervault.Read
+		if system {
+			read = brokervault.ReadSystem
+		}
+		key, err := read()
+		readable := err == nil && len(key) > 0
+		clear(key)
+		if !readable {
+			return errors.New("Keychain item is unavailable")
+		}
+		_, err = os.Stdout.Write([]byte{1})
+		return err
+	}
 	if err := installedAccount(); err != nil {
 		return err
 	}
@@ -98,17 +118,7 @@ func run(ctx context.Context, args []string) error {
 	if systemKeychain {
 		readKey = brokervault.ReadSystem
 	}
-	if args[0] == "readiness-worker" && len(args) == 1 {
-		key, err := readKey()
-		readable := err == nil && len(key) > 0
-		clear(key)
-		if !readable {
-			return errors.New("Keychain item is unavailable")
-		}
-		_, err = os.Stdout.Write([]byte{1})
-		return err
-	}
-	readinessRead := func() ([]byte, error) { return boundedReadinessWorker(ctx) }
+	readiness := newBoundedReadinessHandler(ctx)
 	state := filepath.Join(base, "state")
 	openPolicy := func() (*brokerpolicy.Policy, error) {
 		return brokerpolicy.OpenDedicated(ctx, state, guardPath, controllerUID, brokervault.CheckWorkerJournalACL, brokervault.CheckPrivateBrokerFileACL)
@@ -135,12 +145,11 @@ func run(ctx context.Context, args []string) error {
 			return err
 		}
 		if policy == nil {
-			return serve(ctx, dir, controllerUID, noSpendingPolicy, noSpendingPolicy,
-				withCredentialStatus(http.NotFoundHandler(), readinessRead))
+			return serve(ctx, dir, controllerUID, noSpendingPolicy, noSpendingPolicy, readiness)
 		}
 		return serve(ctx, dir, controllerUID, brokertransport.New(policy.Authorize, brokerPeerUID, readKey),
 			revocations(policy.RevokeForController, policy.CloseUndispatchedForController),
-			withCredentialStatus(http.NotFoundHandler(), readinessRead))
+			readiness)
 	case args[0] == "approve" && len(args) == 2:
 		grants, err := readPlan(os.Stdin, args[1])
 		if err != nil {
@@ -243,6 +252,30 @@ func installedAccount() error {
 		if os.Getenv(name) != "" {
 			return errors.New("remove transport debug or trust overrides from the broker environment")
 		}
+	}
+	return nil
+}
+
+// Readiness is a credential observation. Mutable spend-state scans are kept
+// out of this child so a concurrent ledger rename cannot mimic a locked key.
+func installedReadinessAccount() error {
+	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
+		return errors.New("the credential broker requires macOS arm64")
+	}
+	uid := os.Geteuid()
+	u, err := user.Lookup(account)
+	if err != nil || uid == 0 || uid != os.Getuid() || strconv.Itoa(uid) != u.Uid {
+		return errors.New("use the dedicated nwfactorybroker login account")
+	}
+	binary := filepath.Join(base, "factory-credential-broker")
+	exe, err := os.Executable()
+	if err != nil || exe != binary || protectedInstallDirectory(base) != nil {
+		return errors.New("use the administrator-installed credential broker")
+	}
+	info, err := os.Lstat(binary)
+	if err != nil || !secureRegular(info, 0) || info.Mode().Perm() != 0755 ||
+		brokervault.CheckFilesystemACL(binary, false) != nil {
+		return errors.New("the installed credential broker has unsafe permissions")
 	}
 	return nil
 }
