@@ -20,4 +20,7 @@ func TestBootServiceCannotFallBackToLoginVault(t *testing.T) {
 	if err := requireSystemModeForBootService(path, true); err != nil {
 		t.Fatalf("System service rejected its selected vault: %v", err)
 	}
+	if err := requireSystemModeForBootService("/dev/null/child", true); err != nil {
+		t.Fatalf("validated System mode depended on LaunchDaemons access: %v", err)
+	}
 }

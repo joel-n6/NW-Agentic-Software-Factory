@@ -8,3 +8,6 @@ var ErrDifferentKey = errors.New("a different broker key is already enrolled; re
 
 // ErrAccessPolicy means an existing item cannot be used by this broker build.
 var ErrAccessPolicy = errors.New("provider Keychain access policy differs from the broker identity; retire the old item and enroll again")
+
+// ErrInvalidStoredKey means a readable item is not a usable provider key.
+var ErrInvalidStoredKey = errors.New("Keychain item is not an OpenAI-issued key")

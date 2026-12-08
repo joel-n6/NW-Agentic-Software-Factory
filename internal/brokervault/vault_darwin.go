@@ -92,7 +92,7 @@ func read(system bool) ([]byte, error) {
 	key = key[:int(size)]
 	if !validKey(key) {
 		clear(key)
-		return nil, errors.New("Keychain item is not an OpenAI-issued key")
+		return nil, ErrInvalidStoredKey
 	}
 	return key, nil
 }
@@ -132,6 +132,9 @@ func verifyEnrollment(key []byte, status C.int, readKey func() ([]byte, error)) 
 	}
 	stored, err := readKey()
 	if err != nil {
+		if status == C.BROKER_VAULT_DUPLICATE && errors.Is(err, ErrInvalidStoredKey) {
+			return ErrDifferentKey
+		}
 		return err
 	}
 	defer clear(stored)

@@ -89,6 +89,8 @@ The System service invokes `serve-system` and refuses to start if its protected
 vault marker is missing. Broker operator commands, including grant approval,
 also refuse to fall back to the login vault while the System service is
 installed. Use a fresh installation for this preview.
+Once System mode is validated, the unprivileged broker does not need to read
+the administrator-owned LaunchDaemon directory to start or approve grants.
 
 For this preview, use the system service in place of the login LaunchAgent in
 step 4. After independently verifying the installed service definition, start
@@ -127,6 +129,8 @@ broker reports only credential readiness on its separate readiness endpoint.
 An inspected incompatible Keychain access policy is a confirmed rejection;
 follow the rotation procedure before reconnecting. An ACL inspection failure
 is unconfirmed and calls for exact-match reconciliation.
+A readable but malformed existing key is a confirmed conflict and also requires
+rotation; repeating the same enrollment cannot replace it.
 
 After independently approving a lifetime cap and reconciling any prior
 commitments, initialize the System-mode ledger as the dedicated broker account

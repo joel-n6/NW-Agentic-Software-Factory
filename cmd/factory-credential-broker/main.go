@@ -202,6 +202,9 @@ func run(ctx context.Context, args []string) error {
 }
 
 func requireSystemModeForBootService(servicePath string, system bool) error {
+	if system {
+		return nil
+	}
 	_, err := os.Lstat(servicePath)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -298,7 +301,7 @@ func installedReadinessAccount() error {
 		return errors.New("use the administrator-installed credential broker")
 	}
 	info, err := os.Lstat(binary)
-	if err != nil || !secureRegular(info, 0) || info.Mode().Perm() != 0755 ||
+	if err != nil || !secureRegular(info, 0) || info.Mode().Perm()&0022 != 0 ||
 		brokervault.CheckFilesystemACL(binary, false) != nil {
 		return errors.New("the installed credential broker has unsafe permissions")
 	}
