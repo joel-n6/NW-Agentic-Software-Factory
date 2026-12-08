@@ -85,44 +85,34 @@ both measured arms are available.
 
 Use the research scripts from a checkout of the factory. One directory holds the assignments, clock records, and evidence for both arms. Keep it outside the repositories being compared. Use the same directory when collecting each session so the report can show which assignments never started.
 
-Freeze the task, checks, comparison rules and planned arm order before revealing the task. Give the reviewed manifest an exact `base_revision` for its pinned disposable checkout. At review, save the manifest's SHA-256 independently as `reviewed_manifest_sha256`; do not recalculate it from a changed source at freeze time. Keep the source manifest and study outside those checkouts in a private persistent directory. The example assigns one task to both arms. Add another `--task` argument for each additional task.
+Freeze the task, checks, comparison rules and planned arm order before revealing the task. Create a self-contained Git bundle from the reviewed public fixture using `git bundle create /absolute/path/to/base.bundle HEAD`. Record its full commit ID as `base_revision` and its SHA-256 as `base_bundle_sha256` in the reviewed manifest. Keep the reviewed bundle with the evaluator's retained inputs. At review, save the manifest's SHA-256 independently as `reviewed_manifest_sha256`; do not recalculate it from a changed source at freeze time. Keep the source manifest and study outside those checkouts in a private persistent directory. The example assigns one task to both arms. Add another `--task` argument for each additional task.
 
 ```sh
 umask 077
 study="$private_research_dir/f11-comparison"
 base=$(git -C "$disposable_repo" rev-parse --verify 'HEAD^{commit}')
 python3 -I scripts/comparison_clock.py freeze "$study" \
-  --task sample "$base" "$frozen_manifest" "$reviewed_manifest_sha256" manual "$disposable_repo"
+  --task sample "$base" "$frozen_manifest" "$reviewed_manifest_sha256" manual
 ```
 
-The command verifies that the supplied base is the checkout's full `HEAD` commit ID and the manifest still matches the independently reviewed SHA-256. It then creates a new study directory, copies the reviewed manifest bytes and prints the SHA-256 of `study.json`. Save that digest outside the study directory at preregistration. Set `study_sha256` from this independent record when recording or reporting. Both commands require the original digest and verify every retained task manifest against it. Historical version 1 studies remain readable with their original evidence scope only when `--allow-unpinned-legacy` is explicitly selected; use the retained digest when one exists. The report uses `study_pin` to indicate whether it checked a preregistration digest. Keep evaluator-only materials separate from the inputs given to operators. Run the clock on an awake host and use a separate terminal for the work itself. Run the recorder with the assigned task ID and arm.
+The command checks that the reviewed manifest names the assigned base and pins a bundle digest. Staging checks the bundle bytes and resolves the full Git commit. It then creates a new study directory, copies the reviewed manifest bytes and prints the SHA-256 of `study.json`. Save that digest outside the study directory at preregistration. Set `study_sha256` from this independent record when recording or reporting. Both commands require the original digest and verify every retained task manifest against it. Historical version 1 studies remain readable with their original evidence scope only when `--allow-unpinned-legacy` is explicitly selected; use the retained digest when one exists. The report uses `study_pin` to indicate whether it checked a preregistration digest. Keep evaluator-only materials separate from the inputs given to operators. Run the clock on an awake host and use a separate terminal for the work itself. Run the recorder with the assigned task ID and arm.
 
-For **each** arm, export the retained manifest with the independently saved pin
-to a new staging path. This command verifies the study and manifest before
-emitting the exact bytes. Use that staged snapshot to select the checkout and
-its check inputs; do not reread the original source manifest. Record its SHA-256
-with the arm evidence.
+For each arm, use the same retained bundle and preregistration digest to
+create an independent checkout in an evaluator-controlled staging directory.
+Use the same platform and Git version for both arms. The command prints
+the checkout path and saves the verified manifest in its parent directory.
 
 ```sh
-python3 -I scripts/comparison_clock.py manifest "$study" sample \
-  --study-sha256 "$study_sha256" > "$arm_stage/manifest.json"
+arm_repo=$(python3 -I scripts/comparison_clock.py stage "$study" sample \
+  "$base_bundle" "$private_research_dir" --study-sha256 "$study_sha256")
 ```
 
-For each arm, start a fresh disposable checkout at the staged manifest's exact
-`base_revision`. Before staging any checks or other inputs, verify the clean
-worktree with the script below. It rejects Git replacement refs, a changed
-worktree (including ignored files, hidden index entries, symlinks and executable modes),
-submodules, a moving base and
-a checkout path that points into a different repo.
-Tracked files must match the pinned Git object bytes exactly. Repositories whose
-checkout filters or line-ending conversion change those bytes need a separately
-qualified comparison procedure.
-Keep `$arm_stage` outside the checkout until this check passes.
+Staging verifies a private copy of the bundle before Git reads it, checks out
+the full assigned commit, and removes the source remote. The disposable fixture profile supports bundles up to 64 MiB and
+trees with regular files and directories. Use fixtures without symlinks,
+submodules or paths that collide by case or Unicode normalization.
+Keep the two staging directories private until each arm starts.
 
-```sh
-base=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["base_revision"])' "$arm_stage/manifest.json")
-python3 -I scripts/comparison_clock.py verify-checkout "$arm_repo" "$base"
-```
 Before either operator sees the task, the evaluator must verify every check or
 other input referenced by the retained manifest against its recorded SHA-256
 and stage those verified bytes for that arm. Keep evaluator-only tests separate

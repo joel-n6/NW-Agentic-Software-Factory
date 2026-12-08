@@ -7,11 +7,13 @@ import json
 import os
 from pathlib import Path
 import runpy
+import shutil
 import stat
 import subprocess
 import sys
-import threading
+import tempfile
 import time
+import unicodedata
 
 
 # Load only the adjacent research script, including under Python -I.
@@ -22,56 +24,9 @@ SLUG = REPORT["SLUG"]
 Session = REPORT["Session"]
 load_study = REPORT["load_study"]
 MAX_COMMAND_BYTES = 256
-MAX_GIT_OUTPUT_BYTES = 8 * 1024 * 1024
+MAX_BUNDLE_BYTES = 64 * 1024 * 1024
+MAX_TREE_BYTES = 8 * 1024 * 1024
 TERMINAL = ("blocked", "finish")
-
-
-def run_git_bounded(command, env):
-    """Capture Git output with a per-stream memory limit and a deadline."""
-    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
-    output = [bytearray(), bytearray()]
-    oversized = threading.Event()
-    errors = []
-
-    def collect(stream, result):
-        try:
-            while True:
-                chunk = stream.read(64 * 1024)
-                if not chunk:
-                    break
-                if len(result) + len(chunk) > MAX_GIT_OUTPUT_BYTES:
-                    oversized.set()
-                    try:
-                        process.kill()
-                    except ProcessLookupError:
-                        pass
-                    break
-                result.extend(chunk)
-        except OSError as err:
-            errors.append(err)
-        finally:
-            stream.close()
-
-    threads = [threading.Thread(target=collect, args=(stream, result), daemon=True)
-               for stream, result in zip((process.stdout, process.stderr), output)]
-    for thread in threads:
-        thread.start()
-    try:
-        process.wait(timeout=5)
-    except subprocess.TimeoutExpired:
-        process.kill()
-        process.wait()
-        raise
-    finally:
-        for thread in threads:
-            thread.join()
-    if oversized.is_set():
-        raise ValueError("Git scan output exceeds the size limit.")
-    if errors:
-        raise ValueError("Git scan output could not be read.") from errors[0]
-    if process.returncode:
-        raise subprocess.CalledProcessError(process.returncode, command)
-    return bytes(output[0]), bytes(output[1])
 
 
 def describe_command(line):
@@ -177,7 +132,7 @@ def freeze(study_dir, assignments):
     tasks = []
     sources = []
     seen = set()
-    for task, base, source, reviewed_sha256, first_arm, checkout in assignments:
+    for task, base, source, reviewed_sha256, first_arm in assignments:
         row = {"id": task, "base_revision": base, "manifest_sha256": reviewed_sha256,
                "first_arm": first_arm}
         REPORT["validate_assignment"](row)
@@ -185,16 +140,16 @@ def freeze(study_dir, assignments):
             raise ValueError("Duplicate task assignment.")
         seen.add(task)
         tasks.append(row)
-        sources.append((source, checkout))
+        sources.append(source)
         projected = json.dumps({"version": 2, "tasks": tasks}, indent=2).encode() + b"\n"
         if len(projected) > REPORT["MAX_RECORD_BYTES"]:
             raise ValueError("The study needs a nonempty task list within the record limit.")
     if not tasks:
         raise ValueError("The study needs a nonempty task list within the record limit.")
-    for row, (source, checkout) in zip(tasks, sources):
-        verify_checkout(checkout, row["base_revision"])
+    for row, source in zip(tasks, sources):
         manifest = REPORT["read_file"](Path(source), REPORT["MAX_RECORD_BYTES"])
         REPORT["validate_manifest_assignment"](row, manifest)
+        bundle_pin(manifest)
         manifests[row["id"]] = manifest
     plan = json.dumps({"version": 2, "tasks": tasks}, indent=2).encode() + b"\n"
     parent_fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -221,140 +176,95 @@ def freeze(study_dir, assignments):
     return load_study(study_dir, hashlib.sha256(plan).hexdigest())[0]
 
 
-def verify_checkout(checkout, base):
-    """Check one clean worktree against the original Git commit, without replacements."""
-    git_env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
-    git_env.update(GIT_NO_REPLACE_OBJECTS="1", GIT_OPTIONAL_LOCKS="0",
-                   GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+def bundle_pin(manifest):
+    data = REPORT["decode"](manifest)
+    digest = data.get("base_bundle_sha256")
+    if not REPORT["matches"](REPORT["DIGEST"], digest):
+        raise ValueError("The reviewed manifest must pin base_bundle_sha256.")
+    return data["base_revision"], digest
+
+
+def copy_pinned_bundle(source, snapshot, expected):
+    digest = hashlib.sha256()
+    size = 0
+    fd = os.open(source, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    with os.fdopen(fd, "rb") as original, snapshot.open("xb") as output:
+        if not stat.S_ISREG(os.fstat(original.fileno()).st_mode):
+            raise ValueError("The base bundle must be a regular file.")
+        while chunk := original.read(1024 * 1024):
+            size += len(chunk)
+            if size > MAX_BUNDLE_BYTES:
+                raise ValueError("The base bundle exceeds 64 MiB.")
+            digest.update(chunk)
+            output.write(chunk)
+    if digest.hexdigest() != expected:
+        raise ValueError("The base bundle differs from the reviewed manifest.")
+
+
+def check_stage_tree(raw):
+    # Reject paths that could alias on the supported macOS volumes.
+    names = set()
+    if not raw.endswith(b"\0") and raw:
+        raise ValueError("The pinned Git tree listing is incomplete.")
+    for entry in raw.split(b"\0")[:-1]:
+        metadata, path = entry.split(b"\t", 1)
+        mode, _, _ = metadata.split()
+        if mode not in (b"040000", b"100644", b"100755"):
+            raise ValueError("Comparison fixtures require regular files and directories.")
+        name = unicodedata.normalize("NFD", path.decode("utf-8").casefold())
+        if name in names:
+            raise ValueError("The pinned Git tree contains colliding paths.")
+        names.add(name)
+
+
+def stage_checkout(study_dir, task, expected_study_sha256, bundle, staging_parent):
+    """Create a private checkout from the base bundle named by the reviewed manifest."""
+    manifest = verified_manifest(study_dir, task, expected_study_sha256)
+    base, digest = bundle_pin(manifest)
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+               GIT_CONFIG_SYSTEM=os.devnull, GIT_NO_REPLACE_OBJECTS="1",
+               GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="file")
+    stage = Path(tempfile.mkdtemp(prefix="comparison-", dir=Path(staging_parent).resolve(strict=True)))
+    snapshot = stage / "base.bundle"
+    worktree = stage / "checkout"
+
+    def git(directory, *args, stdout=subprocess.DEVNULL):
+        command = ["git", "-c", "core.hooksPath=" + os.devnull, "-c", "core.autocrlf=false",
+                   "-C", str(directory), *args]
+        subprocess.run(command, check=True, stdout=stdout, stderr=subprocess.DEVNULL,
+                       stdin=subprocess.DEVNULL, env=env, timeout=60)
+
     try:
-        checkout = Path(checkout).resolve(strict=True)
-
-        def git(*args):
-            command = ["git", "-c", "core.fsmonitor=false", "-c", "core.fileMode=true",
-                       "-c", "core.symlinks=true", "-C", str(checkout), *args]
-            stdout, stderr = run_git_bounded(command, git_env)
-            if stderr:
-                raise ValueError("Git could not fully scan the checkout.")
-            return stdout
-
-        root = os.fsdecode(git("rev-parse", "--show-toplevel"))
-        if root.endswith("\n"):
-            root = root[:-1]
-        if not Path(root).samefile(checkout):
-            raise ValueError("Checkout is not a Git worktree root.")
-        if git("for-each-ref", "--format=%(refname)", "refs/replace"):
-            raise ValueError("Checkout has Git replacement refs; use an original commit worktree.")
-        revision = git("rev-parse", "--verify", "HEAD^{commit}").decode("ascii").strip()
-        if revision != base:
-            raise ValueError("Assigned base revision is not the checkout's full HEAD commit ID.")
-        flags = git("ls-files", "-v", "-z").split(b"\0")
-        if any(not entry.startswith(b"H ") for entry in flags if entry):
-            raise ValueError("Checkout has hidden or unmerged index entries.")
-        if git("diff", "--cached", "--raw", "--no-ext-diff", "--no-textconv",
-               "--ignore-submodules=none", "HEAD", "--"):
-            raise ValueError("Checkout has changes; start from a clean base before staging inputs.")
-        object_format = git("rev-parse", "--show-object-format").decode("ascii").strip()
-        if object_format not in ("sha1", "sha256"):
-            raise ValueError("Checkout uses an unsupported Git object format.")
-
-        pinned = {}
-        for entry in git("ls-tree", "-r", "-z", revision).split(b"\0"):
-            if not entry:
-                continue
-            metadata, relative = entry.split(b"\t", 1)
-            mode, kind, expected = metadata.split()
-            if mode == b"160000":
-                raise ValueError("Checkout has submodules; use a task repository without submodules.")
-            if kind != b"blob":
-                raise ValueError("Checkout has an unsupported tracked object type.")
-            pinned[relative] = (mode, expected)
-
-        def index_entries():
-            entries = {}
-            for entry in git("ls-files", "--stage", "-z").split(b"\0"):
-                if not entry:
-                    continue
-                metadata, relative = entry.split(b"\t", 1)
-                mode, oid, stage = metadata.split()
-                if stage != b"0":
-                    raise ValueError("Checkout has unmerged index entries.")
-                entries[relative] = (mode, oid)
-            return entries
-
-        if index_entries() != pinned:
-            raise ValueError("Checkout index differs from the pinned commit.")
-        directory_entries = {}
-        expected_directories = {checkout}
-        for relative, (mode, expected) in pinned.items():
-            parent = checkout
-            for component in os.fsdecode(relative).split("/"):
-                expected_directories.add(parent)
-                if parent not in directory_entries:
-                    directory_entries[parent] = set(os.listdir(parent))
-                if component not in directory_entries[parent]:
-                    raise ValueError("Checkout path spelling differs from the pinned commit.")
-                parent = parent / component
-            path = checkout / os.fsdecode(relative)
-            if mode == b"120000":
-                if not path.is_symlink():
-                    raise ValueError("Checkout has changes; a tracked symlink is not materialized.")
-                target = path.resolve(strict=True)
-                if not target.is_relative_to(checkout) or \
-                        os.fsencode(target.relative_to(checkout).as_posix()) not in pinned:
-                    raise ValueError("Checkout has a tracked symlink outside the pinned tree.")
-                content = os.fsencode(os.readlink(path))
-                digest = hashlib.new(object_format, b"blob " + str(len(content)).encode() + b"\0" + content)
-            elif mode in (b"100644", b"100755"):
-                descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK |
-                                     getattr(os, "O_NOFOLLOW", 0))
-                try:
-                    found = os.fstat(descriptor)
-                    if not stat.S_ISREG(found.st_mode) or \
-                            bool(found.st_mode & stat.S_IXUSR) != (mode == b"100755"):
-                        raise ValueError("Checkout has changes; a tracked file type or mode differs.")
-                    if found.st_nlink != 1:
-                        raise ValueError("Checkout has a tracked file with shared hard links.")
-                    digest = hashlib.new(object_format)
-                    digest.update(b"blob " + str(found.st_size).encode() + b"\0")
-                    read_bytes = 0
-                    while True:
-                        chunk = os.read(descriptor, 1024 * 1024)
-                        if not chunk:
-                            break
-                        read_bytes += len(chunk)
-                        digest.update(chunk)
-                    if read_bytes != found.st_size:
-                        raise ValueError("Checkout changed during the tracked-file scan.")
-                finally:
-                    os.close(descriptor)
-            else:
-                raise ValueError("Checkout has an unsupported tracked file mode.")
-            if digest.hexdigest().encode("ascii") != expected:
-                raise ValueError("Checkout has changes; tracked bytes differ from the pinned commit.")
-
-        def reject_unreadable_directory(err):
-            raise ValueError("Checkout has unreadable directories.") from err
-
-        for directory, children, files in os.walk(checkout, followlinks=False,
-                                                  onerror=reject_unreadable_directory):
-            if Path(directory) not in expected_directories:
-                raise ValueError("Checkout has unexpected directories.")
-            names = children + files
-            if Path(directory) == checkout:
-                children[:] = [name for name in children if name != ".git"]
-                names = [name for name in names if name != ".git"]
-            if any(name.casefold() == ".git" for name in names):
-                raise ValueError("Checkout has nested Git metadata.")
-        if git("ls-files", "--others", "--exclude-standard", "-z") or \
-                git("ls-files", "--others", "--ignored", "--exclude-standard", "-z"):
-            raise ValueError("Checkout has changes; start from a clean base before staging inputs.")
-        if index_entries() != pinned:
-            raise ValueError("Checkout index changed during verification.")
-        if git("rev-parse", "--verify", "HEAD^{commit}").decode("ascii").strip() != revision:
-            raise ValueError("Checkout HEAD changed during verification.")
-        return revision
-    except (OSError, UnicodeError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as err:
-        raise ValueError("Cannot verify the pinned checkout.") from err
+        copy_pinned_bundle(bundle, snapshot, digest)
+        with tempfile.TemporaryFile(dir=stage) as output:
+            git(stage, "bundle", "list-heads", str(snapshot), stdout=output)
+            output.seek(0)
+            if output.read(512) != (base + " HEAD\n").encode("ascii"):
+                raise ValueError("The base bundle must advertise only the assigned commit as HEAD.")
+        git(stage, "clone", "--no-checkout", "--template=", "--", str(snapshot), str(worktree))
+        with tempfile.TemporaryFile(dir=stage) as output:
+            git(worktree, "rev-parse", "--verify", "--end-of-options", base + "^{commit}", stdout=output)
+            output.seek(0)
+            if output.read(256).decode("ascii").strip() != base:
+                raise ValueError("The assigned base must be the full Git commit ID.")
+        with tempfile.TemporaryFile(dir=stage) as output:
+            git(worktree, "ls-tree", "-rtz", base, stdout=output)
+            output.seek(0)
+            raw = output.read(MAX_TREE_BYTES + 1)
+            if len(raw) > MAX_TREE_BYTES:
+                raise ValueError("The pinned Git tree listing exceeds 8 MiB.")
+            check_stage_tree(raw)
+        git(worktree, "checkout", "--detach", base)
+        git(worktree, "remote", "remove", "origin")
+        snapshot.unlink()
+        (stage / "manifest.json").write_bytes(manifest)
+        return worktree
+    except BaseException as err:
+        shutil.rmtree(stage)
+        if isinstance(err, (subprocess.CalledProcessError, subprocess.TimeoutExpired, UnicodeError)):
+            raise ValueError("Git could not stage the pinned base bundle.") from err
+        raise
 
 
 def verified_manifest(study_dir, task, expected_study_sha256):
@@ -384,15 +294,18 @@ def main():
                                help="Record against a historical version 1 study without a retained digest")
     freeze_parser = commands.add_parser("freeze", help="create a study and retain its exact task inputs")
     freeze_parser.add_argument("study_dir", type=Path)
-    freeze_parser.add_argument("--task", action="append", nargs=6, required=True,
-                               metavar=("ID", "BASE", "MANIFEST", "REVIEWED_SHA256", "FIRST_ARM", "CHECKOUT"))
+    freeze_parser.add_argument("--task", action="append", nargs=5, required=True,
+                               metavar=("ID", "BASE", "MANIFEST", "REVIEWED_SHA256", "FIRST_ARM"))
     manifest_parser = commands.add_parser("manifest", help="emit a task manifest from the pinned study")
     manifest_parser.add_argument("study_dir", type=Path)
     manifest_parser.add_argument("task")
     manifest_parser.add_argument("--study-sha256", required=True)
-    checkout_parser = commands.add_parser("verify-checkout", help="verify an arm's clean pinned Git worktree")
-    checkout_parser.add_argument("checkout", type=Path)
-    checkout_parser.add_argument("base")
+    stage_parser = commands.add_parser("stage", help="create a fresh checkout from the reviewed base bundle")
+    stage_parser.add_argument("study_dir", type=Path)
+    stage_parser.add_argument("task")
+    stage_parser.add_argument("bundle", type=Path)
+    stage_parser.add_argument("staging_parent", type=Path)
+    stage_parser.add_argument("--study-sha256", required=True)
     args = parser.parse_args()
     try:
         if args.command == "freeze":
@@ -401,8 +314,9 @@ def main():
         if args.command == "manifest":
             sys.stdout.buffer.write(verified_manifest(args.study_dir, args.task, args.study_sha256))
             return 0
-        if args.command == "verify-checkout":
-            print(verify_checkout(args.checkout, args.base))
+        if args.command == "stage":
+            print(stage_checkout(args.study_dir, args.task, args.study_sha256,
+                                 args.bundle, args.staging_parent))
             return 0
         return record(args.study_dir, args.task, args.arm, sys.stdin.buffer, sys.stderr,
                       args.study_sha256, allow_unpinned_legacy=args.allow_unpinned_legacy)

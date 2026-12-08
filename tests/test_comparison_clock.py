@@ -51,10 +51,22 @@ class ComparisonClockTest(unittest.TestCase):
             ["git", "-C", str(self.checkout), "rev-parse", "--verify", "HEAD^{commit}"],
             text=True, env=self.git_env).strip()
 
+    def make_bundle(self):
+        self.bundle = self.study_dir / "base.bundle"
+        self.git("bundle", "create", str(self.bundle), "HEAD")
+        return hashlib.sha256(self.bundle.read_bytes()).hexdigest()
+
+    def git(self, *args):
+        return subprocess.check_output(["git", "-C", str(self.checkout), *args], env=self.git_env)
+
     def assignment(self, manifest, first_arm="manual", base=None, reviewed_sha256=None):
         reviewed_sha256 = reviewed_sha256 or hashlib.sha256(manifest.read_bytes()).hexdigest()
-        return ("sample", self.base if base is None else base, str(manifest), reviewed_sha256, first_arm,
-                str(self.checkout))
+        return ("sample", self.base if base is None else base, str(manifest), reviewed_sha256, first_arm)
+
+    def reviewed_inputs(self, manifest, **extra):
+        manifest.write_text(json.dumps({"base_revision": self.base,
+                                        "base_bundle_sha256": self.make_bundle(), **extra}))
+        return manifest.read_bytes()
 
     def replay(self, commands, task="sample", arm="factory"):
         return clock.record(self.study_dir, task, arm, io.BytesIO(commands), self.feedback,
@@ -135,8 +147,7 @@ class ComparisonClockTest(unittest.TestCase):
 
     def test_freeze_binds_both_arms_to_the_retained_manifest_bytes(self):
         manifest = self.study_dir / "inputs.json"
-        raw = json.dumps({"base_revision": self.base, "task": "synthetic"}).encode()
-        manifest.write_bytes(raw)
+        raw = self.reviewed_inputs(manifest, task="synthetic")
         trial = self.study_dir / "fresh"
         assignment = [self.assignment(manifest)]
         digest = clock.freeze(trial, assignment)
@@ -156,7 +167,7 @@ class ComparisonClockTest(unittest.TestCase):
         cli_freeze = subprocess.run(
             [sys.executable, "-I", SCRIPTS / "comparison_clock.py", "freeze", cli_trial,
              "--task", "sample", self.base, manifest, hashlib.sha256(raw).hexdigest(),
-             "manual", self.checkout], capture_output=True, check=True, timeout=5)
+             "manual"], capture_output=True, check=True, timeout=5)
         self.assertEqual(clock.load_study(cli_trial, cli_freeze.stdout.decode().strip())[0],
                          cli_freeze.stdout.decode().strip())
         with self.assertRaises(FileExistsError):
@@ -171,34 +182,58 @@ class ComparisonClockTest(unittest.TestCase):
             clock.verified_manifest(trial, "sample", digest)
         self.assertFalse((trial / "sample.factory.jsonl").exists())
 
-    def test_freeze_rejects_moving_or_short_base_before_writing(self):
-        manifest = self.study_dir / "moving.json"
+    def test_stage_uses_frozen_bundle_and_creates_independent_checkouts(self):
+        manifest = self.study_dir / "inputs.json"
+        raw = self.reviewed_inputs(manifest)
         trial = self.study_dir / "fresh"
-        for base in ("main", self.base[:12]):
-            manifest.write_text(json.dumps({"base_revision": base}))
-            with self.assertRaisesRegex(ValueError, "full HEAD commit ID"):
-                clock.freeze(trial, [self.assignment(manifest, base=base)])
-            self.assertFalse(trial.exists())
+        digest = clock.freeze(trial, [self.assignment(manifest)])
+        (self.checkout / "sample.py").write_text("value = 99\n")
+        manual = subprocess.run(
+            [sys.executable, "-I", SCRIPTS / "comparison_clock.py", "stage", trial, "sample",
+             self.bundle, self.study_dir, "--study-sha256", digest],
+            capture_output=True, check=True, timeout=10)
+        first = Path(os.fsdecode(manual.stdout).strip())
+        second = clock.stage_checkout(trial, "sample", digest, self.bundle, self.study_dir)
+        self.assertNotEqual(first, second)
+        self.assertEqual((first.parent / "manifest.json").read_bytes(), raw)
+        self.assertEqual((first / "sample.py").read_bytes(), b"value = 1\n")
+        (first / "sample.py").write_bytes(b"edited\n")
+        self.assertEqual((second / "sample.py").read_bytes(), b"value = 1\n")
+        self.assertEqual(subprocess.check_output(["git", "-C", second, "rev-parse", "HEAD"]).decode().strip(),
+                         self.base)
+        self.assertEqual(subprocess.check_output(["git", "-C", second, "remote"]), b"")
+        self.assertFalse((second.parent / "base.bundle").exists())
 
-    def test_freeze_requires_the_supplied_worktree_root(self):
-        manifest = self.study_dir / "input.json"
-        manifest.write_text(json.dumps({"base_revision": self.base}))
-        nested = self.checkout / "uninitialized-child"
-        nested.mkdir()
+    def test_stage_refuses_changed_bundle_or_wrong_base_and_removes_partial_stage(self):
+        manifest = self.study_dir / "inputs.json"
+        self.reviewed_inputs(manifest)
         trial = self.study_dir / "fresh"
-        with self.assertRaisesRegex(ValueError, "not a Git worktree root"):
-            clock.freeze(trial, [("sample", self.base, str(manifest), hashlib.sha256(manifest.read_bytes()).hexdigest(),
-                                  "manual", str(nested))])
-        self.assertFalse(trial.exists())
+        digest = clock.freeze(trial, [self.assignment(manifest)])
+        changed = self.study_dir / "changed.bundle"
+        changed.write_bytes(self.bundle.read_bytes() + b"changed")
+        with self.assertRaisesRegex(ValueError, "differs from the reviewed manifest"):
+            clock.stage_checkout(trial, "sample", digest, changed, self.study_dir)
+        wrong_base = "1" * len(self.base)
+        self.reviewed_inputs(manifest, base_revision=wrong_base)
+        bad = self.study_dir / "wrong-base"
+        digest = clock.freeze(bad, [self.assignment(manifest, base=wrong_base)])
+        with self.assertRaisesRegex(ValueError, "only the assigned commit"):
+            clock.stage_checkout(bad, "sample", digest, self.bundle, self.study_dir)
+        self.assertEqual(list(self.study_dir.glob("comparison-*")), [])
 
-        outside = self.study_dir / "outside"
-        outside.mkdir()
-        with patch.dict(os.environ, {"GIT_DIR": str(self.checkout / ".git"),
-                                     "GIT_WORK_TREE": str(self.checkout)}):
-            with self.assertRaisesRegex(ValueError, "Cannot verify the pinned checkout"):
-                clock.freeze(trial, [("sample", self.base, str(manifest), hashlib.sha256(manifest.read_bytes()).hexdigest(),
-                                      "manual", str(outside))])
-        self.assertFalse(trial.exists())
+    def test_stage_refuses_a_tracked_symlink(self):
+        (self.checkout / "outside").symlink_to("../inputs.json")
+        self.git("add", "outside")
+        self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                 "-c", "core.hooksPath=" + os.devnull, "commit", "-qm", "link")
+        self.base = self.git("rev-parse", "HEAD").decode().strip()
+        manifest = self.study_dir / "inputs.json"
+        self.reviewed_inputs(manifest)
+        trial = self.study_dir / "fresh"
+        digest = clock.freeze(trial, [self.assignment(manifest)])
+        with self.assertRaisesRegex(ValueError, "regular files and directories"):
+            clock.stage_checkout(trial, "sample", digest, self.bundle, self.study_dir)
+        self.assertEqual(list(self.study_dir.glob("comparison-*")), [])
 
     def test_freeze_rejects_changes_since_manifest_review(self):
         manifest = self.study_dir / "reviewed.json"
@@ -210,245 +245,9 @@ class ComparisonClockTest(unittest.TestCase):
             clock.freeze(trial, [self.assignment(manifest, reviewed_sha256=reviewed_sha256)])
         self.assertFalse(trial.exists())
 
-    def test_checkout_rejects_replacement_refs_and_changed_tree(self):
-        self.assertEqual(clock.verify_checkout(self.checkout, self.base), self.base)
-        observed = subprocess.run([sys.executable, "-I", SCRIPTS / "comparison_clock.py",
-                                   "verify-checkout", self.checkout, self.base],
-                                  capture_output=True, check=True, timeout=5)
-        self.assertEqual(observed.stdout.decode().strip(), self.base)
-
-        subprocess.run(["git", "-C", str(self.checkout), "update-ref",
-                        "refs/replace/" + self.base, self.base], check=True, env=self.git_env)
-        with self.assertRaisesRegex(ValueError, "replacement refs"):
-            clock.verify_checkout(self.checkout, self.base)
-        subprocess.run(["git", "-C", str(self.checkout), "update-ref", "-d",
-                        "refs/replace/" + self.base], check=True, env=self.git_env)
-
-        (self.checkout / "sample.py").write_text("value = 2\n")
-        with self.assertRaisesRegex(ValueError, "Checkout has changes"):
-            clock.verify_checkout(self.checkout, self.base)
-
-    def test_checkout_rejects_ignored_files_and_hidden_index_entries(self):
-        (self.checkout / ".git" / "info").mkdir(exist_ok=True)
-        (self.checkout / ".git" / "info" / "exclude").write_text("*.tmp\n")
-        ignored = self.checkout / "leftover.tmp"
-        ignored.write_text("stale\n")
-        with self.assertRaisesRegex(ValueError, "Checkout has changes"):
-            clock.verify_checkout(self.checkout, self.base)
-        ignored.unlink()
-
-        subprocess.run(["git", "-C", str(self.checkout), "update-index", "--assume-unchanged",
-                        "sample.py"], check=True, env=self.git_env)
-        with self.assertRaisesRegex(ValueError, "hidden or unmerged index"):
-            clock.verify_checkout(self.checkout, self.base)
-        subprocess.run(["git", "-C", str(self.checkout), "update-index", "--no-assume-unchanged",
-                        "sample.py"], check=True, env=self.git_env)
-        subprocess.run(["git", "-C", str(self.checkout), "update-index", "--skip-worktree",
-                        "sample.py"], check=True, env=self.git_env)
-        with self.assertRaisesRegex(ValueError, "hidden or unmerged index"):
-            clock.verify_checkout(self.checkout, self.base)
-
-    def test_checkout_checks_file_mode_even_when_local_config_disables_it(self):
-        script = self.checkout / "sample.py"
-        script.chmod(script.stat().st_mode | stat.S_IXUSR)
-        subprocess.run(["git", "-C", str(self.checkout), "add", "sample.py"],
-                       check=True, env=self.git_env)
-        subprocess.run(["git", "-C", str(self.checkout), "-c", "user.name=Fixture",
-                        "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
-                        "-c", "core.hooksPath=" + os.devnull, "commit", "-qm", "make executable"],
-                       check=True, env=self.git_env)
-        base = subprocess.check_output(["git", "-C", str(self.checkout), "rev-parse", "HEAD"],
-                                       text=True, env=self.git_env).strip()
-        subprocess.run(["git", "-C", str(self.checkout), "config", "core.fileMode", "false"],
-                       check=True, env=self.git_env)
-        script.chmod(script.stat().st_mode & ~stat.S_IXUSR)
-        with self.assertRaisesRegex(ValueError, "Checkout has changes"):
-            clock.verify_checkout(self.checkout, base)
-        script.chmod((script.stat().st_mode & ~0o111) | stat.S_IXGRP | stat.S_IXOTH)
-        with self.assertRaisesRegex(ValueError, "Checkout has changes"):
-            clock.verify_checkout(self.checkout, base)
-
-    def test_checkout_rejects_submodules(self):
-        subprocess.run(["git", "-C", str(self.checkout), "update-index", "--add", "--cacheinfo",
-                        "160000," + self.base + ",dependency"], check=True, env=self.git_env)
-        subprocess.run(["git", "-C", str(self.checkout), "-c", "user.name=Fixture",
-                        "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
-                        "-c", "core.hooksPath=" + os.devnull, "commit", "-qm", "add gitlink"],
-                       check=True, env=self.git_env)
-        base = subprocess.check_output(["git", "-C", str(self.checkout), "rev-parse", "HEAD"],
-                                       text=True, env=self.git_env).strip()
-        with self.assertRaisesRegex(ValueError, "Checkout has submodules"):
-            clock.verify_checkout(self.checkout, base)
-        subprocess.run(["git", "-C", str(self.checkout), "config", "diff.ignoreSubmodules", "all"],
-                       check=True, env=self.git_env)
-        subprocess.run(["git", "-C", str(self.checkout), "update-index", "--force-remove",
-                        "dependency"], check=True, env=self.git_env)
-        with self.assertRaisesRegex(ValueError, "Checkout has changes"):
-            clock.verify_checkout(self.checkout, base)
-
-    def test_checkout_rejects_fifo_without_blocking(self):
-        if not hasattr(os, "mkfifo"):
-            self.skipTest("FIFO unavailable")
-        tracked = self.checkout / "sample.py"
-        tracked.unlink()
-        os.mkfifo(tracked)
-        with self.assertRaisesRegex(ValueError, "tracked file type"):
-            clock.verify_checkout(self.checkout, self.base)
-
-    def test_checkout_rejects_symlink_placeholder(self):
-        link = self.checkout / "reference"
-        link.symlink_to("sample.py")
-        subprocess.run(["git", "-C", str(self.checkout), "add", "reference"],
-                       check=True, env=self.git_env)
-        subprocess.run(["git", "-C", str(self.checkout), "-c", "user.name=Fixture",
-                        "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
-                        "-c", "core.hooksPath=" + os.devnull, "commit", "-qm", "add symlink"],
-                       check=True, env=self.git_env)
-        base = subprocess.check_output(["git", "-C", str(self.checkout), "rev-parse", "HEAD"],
-                                       text=True, env=self.git_env).strip()
-        subprocess.run(["git", "-C", str(self.checkout), "config", "core.symlinks", "false"],
-                       check=True, env=self.git_env)
-        link.unlink()
-        link.write_text("sample.py")
-        with self.assertRaisesRegex(ValueError, "Checkout has changes"):
-            clock.verify_checkout(self.checkout, base)
-
-    def test_checkout_rejects_tracked_symlink_outside_tree(self):
-        outside = self.study_dir / "shared.py"
-        outside.write_text("value = 1\n")
-        link = self.checkout / "shared.py"
-        link.symlink_to("../shared.py")
-        subprocess.run(["git", "-C", str(self.checkout), "add", "shared.py"],
-                       check=True, env=self.git_env)
-        subprocess.run(["git", "-C", str(self.checkout), "-c", "user.name=Fixture",
-                        "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
-                        "-c", "core.hooksPath=" + os.devnull, "commit", "-qm", "add external link"],
-                       check=True, env=self.git_env)
-        base = subprocess.check_output(["git", "-C", str(self.checkout), "rev-parse", "HEAD"],
-                                       text=True, env=self.git_env).strip()
-        with self.assertRaisesRegex(ValueError, "symlink outside"):
-            clock.verify_checkout(self.checkout, base)
-
-    def test_checkout_rejects_nested_git_metadata(self):
-        package = self.checkout / "package"
-        package.mkdir()
-        (package / "module.py").write_text("value = 1\n")
-        subprocess.run(["git", "-C", str(self.checkout), "add", "package/module.py"],
-                       check=True, env=self.git_env)
-        subprocess.run(["git", "-C", str(self.checkout), "-c", "user.name=Fixture",
-                        "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
-                        "-c", "core.hooksPath=" + os.devnull, "commit", "-qm", "add package"],
-                       check=True, env=self.git_env)
-        base = subprocess.check_output(["git", "-C", str(self.checkout), "rev-parse", "HEAD"],
-                                       text=True, env=self.git_env).strip()
-        (package / ".git").write_text("gitdir: ../elsewhere\n")
-        with self.assertRaisesRegex(ValueError, "nested Git metadata"):
-            clock.verify_checkout(self.checkout, base)
-
-    def test_checkout_rejects_empty_directory(self):
-        (self.checkout / "extra").mkdir()
-        with self.assertRaisesRegex(ValueError, "unexpected directories"):
-            clock.verify_checkout(self.checkout, self.base)
-
-    def test_checkout_rejects_symlink_to_git_metadata(self):
-        link = self.checkout / "metadata"
-        link.symlink_to(".git/config")
-        subprocess.run(["git", "-C", str(self.checkout), "add", "metadata"],
-                       check=True, env=self.git_env)
-        subprocess.run(["git", "-C", str(self.checkout), "-c", "user.name=Fixture",
-                        "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
-                        "-c", "core.hooksPath=" + os.devnull, "commit", "-qm", "add metadata link"],
-                       check=True, env=self.git_env)
-        base = subprocess.check_output(["git", "-C", str(self.checkout), "rev-parse", "HEAD"],
-                                       text=True, env=self.git_env).strip()
-        with self.assertRaisesRegex(ValueError, "outside the pinned tree"):
-            clock.verify_checkout(self.checkout, base)
-
-    def test_checkout_rejects_shared_hard_link(self):
-        outside = self.study_dir / "shared.py"
-        outside.write_bytes((self.checkout / "sample.py").read_bytes())
-        (self.checkout / "sample.py").unlink()
-        os.link(outside, self.checkout / "sample.py")
-        with self.assertRaisesRegex(ValueError, "shared hard links"):
-            clock.verify_checkout(self.checkout, self.base)
-
-    def test_git_scan_output_limit(self):
-        command = [sys.executable, "-c", "import sys; sys.stdout.write('x' * 4096)"]
-        with patch.object(clock, "MAX_GIT_OUTPUT_BYTES", 1024):
-            with self.assertRaisesRegex(ValueError, "size limit"):
-                clock.run_git_bounded(command, os.environ.copy())
-
-    def test_checkout_rejects_git_scan_warning(self):
-        original = clock.run_git_bounded
-
-        def warn_on_untracked_scan(command, env):
-            if "--others" in command:
-                return b"", b"warning: unable to access path"
-            return original(command, env)
-
-        with patch.object(clock, "run_git_bounded", side_effect=warn_on_untracked_scan):
-            with self.assertRaisesRegex(ValueError, "could not fully scan"):
-                clock.verify_checkout(self.checkout, self.base)
-
-    def test_checkout_rejects_checkout_conversion_bytes(self):
-        subprocess.run(["git", "-C", str(self.checkout), "config", "core.autocrlf", "true"],
-                       check=True, env=self.git_env)
-        (self.checkout / "sample.py").write_bytes(b"value = 1\r\n")
-        with self.assertRaisesRegex(ValueError, "tracked bytes differ"):
-            clock.verify_checkout(self.checkout, self.base)
-
-    def test_checkout_rechecks_head_after_file_scan(self):
-        original = clock.run_git_bounded
-        head_reads = 0
-
-        def move_head_on_second_read(command, env):
-            nonlocal head_reads
-            if "HEAD^{commit}" in command:
-                head_reads += 1
-                if head_reads == 2:
-                    return b"f" * len(self.base) + b"\n", b""
-            return original(command, env)
-
-        with patch.object(clock, "run_git_bounded", side_effect=move_head_on_second_read):
-            with self.assertRaisesRegex(ValueError, "HEAD changed"):
-                clock.verify_checkout(self.checkout, self.base)
-
-    def test_checkout_rejects_case_only_path_change(self):
-        (self.checkout / "sample.py").rename(self.checkout / "SAMPLE.py")
-        with self.assertRaisesRegex(ValueError, "path spelling"):
-            clock.verify_checkout(self.checkout, self.base)
-
-    def test_checkout_rejects_index_change_after_initial_diff(self):
-        original = clock.run_git_bounded
-        staged = False
-
-        def stage_before_index_read(command, env):
-            nonlocal staged
-            if "--stage" in command and not staged:
-                staged = True
-                (self.checkout / "sample.py").write_text("value = 2\n")
-                subprocess.run(["git", "-C", str(self.checkout), "add", "sample.py"],
-                               check=True, env=self.git_env)
-            return original(command, env)
-
-        with patch.object(clock, "run_git_bounded", side_effect=stage_before_index_read):
-            with self.assertRaisesRegex(ValueError, "index differs"):
-                clock.verify_checkout(self.checkout, self.base)
-
-    def test_freeze_accepts_alternate_case_checkout_on_case_insensitive_volume(self):
-        alias = self.checkout.with_name(self.checkout.name.upper())
-        if not alias.exists() or not os.path.samefile(alias, self.checkout):
-            self.skipTest("checkout volume is case-sensitive")
-        manifest = self.study_dir / "reviewed.json"
-        manifest.write_text(json.dumps({"base_revision": self.base}))
-        task, base, source, digest, arm, _ = self.assignment(manifest)
-        trial = self.study_dir / "fresh"
-        clock.freeze(trial, [(task, base, source, digest, arm, str(alias))])
-        self.assertTrue(trial.exists())
-
     def test_frozen_study_requires_original_pin_at_record_and_report(self):
         manifest = self.study_dir / "inputs.json"
-        manifest.write_text(json.dumps({"base_revision": self.base, "task": "synthetic"}))
+        self.reviewed_inputs(manifest, task="synthetic")
         trial = self.study_dir / "fresh"
         digest = clock.freeze(trial, [self.assignment(manifest)])
 
@@ -488,7 +287,7 @@ class ComparisonClockTest(unittest.TestCase):
 
     def test_load_rejects_a_frozen_manifest_with_conflicting_arm_order(self):
         manifest = self.study_dir / "planned.json"
-        manifest.write_text(json.dumps({"base_revision": self.base, "planned_first_arm": "manual"}))
+        self.reviewed_inputs(manifest, planned_first_arm="manual")
         trial = self.study_dir / "fresh"
         clock.freeze(trial, [self.assignment(manifest)])
         plan_file = trial / "study.json"
@@ -501,7 +300,7 @@ class ComparisonClockTest(unittest.TestCase):
 
     def test_freeze_syncs_parent_before_returning_digest(self):
         manifest = self.study_dir / "planned.json"
-        manifest.write_text(json.dumps({"base_revision": self.base}))
+        self.reviewed_inputs(manifest)
         parent = self.study_dir.stat()
         observed_parent = []
         original_fsync = os.fsync
@@ -518,7 +317,7 @@ class ComparisonClockTest(unittest.TestCase):
 
     def test_freeze_resolves_symlinked_parent_before_writing_study(self):
         manifest = self.study_dir / "planned.json"
-        manifest.write_text(json.dumps({"base_revision": self.base}))
+        self.reviewed_inputs(manifest)
         alias = self.study_dir / "parent-alias"
         alias.symlink_to(self.study_dir, target_is_directory=True)
         trial = alias / "fresh"
@@ -535,7 +334,7 @@ class ComparisonClockTest(unittest.TestCase):
             return b'{"base_revision":"synthetic"}'
 
         assignments = ((f"task-{index}", self.base, "ignored.json", "0" * 64,
-                        "manual", str(self.checkout))
+                        "manual")
                        for index in range(2000))
         with patch.dict(clock.REPORT, {"read_file": read}):
             with self.assertRaisesRegex(ValueError, "record limit"):
