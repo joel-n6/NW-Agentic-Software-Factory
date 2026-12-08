@@ -139,7 +139,15 @@ Before either operator sees the task, the evaluator must verify every check or
 other input referenced by the retained manifest against its recorded SHA-256
 and stage those verified bytes for that arm. Keep evaluator-only tests separate
 until both arms finish. Record the actual base and staged input hashes with the
-arm's evidence. If any referenced input cannot be verified, record a blocked
+arm's evidence. Also hash the bytes of each permitted source path in the
+actual factory and manual worktrees before either arm dispatches. Require a
+match between arms and to the reviewed preimage. For a factory public-file
+task, compare the factory preparation receipt's preimage digest with a hash
+taken directly from the manual arm's staged file. Git attributes can produce
+different worktree bytes for the same commit, so a matching commit ID alone
+does not establish equivalent input. If bytes differ, hold the pair until
+both checkouts reproduce the reviewed bytes. If any referenced input cannot
+be verified, record a blocked
 arm rather than substituting the original source manifest or a changed check.
 
 ```sh

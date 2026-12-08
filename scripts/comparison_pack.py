@@ -108,7 +108,7 @@ def inspect_bundle_pack(path, revision, check_interrupted=lambda: None):
                     object_format = line[len(b"@object-format="):-1].decode("ascii")
                     format_seen = True
             try:
-                object_id_bytes = hashlib.new(object_format).digest_size
+                object_id_bytes = hashlib.new(object_format, usedforsecurity=False).digest_size
             except ValueError as err:
                 raise ValueError("The comparison bundle object format is unsupported.") from err
             if not object_id_bytes or len(revision) != object_id_bytes * 2:
