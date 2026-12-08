@@ -161,13 +161,13 @@ func writeCommandFailureWithBound(failure error, result any, receiptWriteFailed,
 	}
 	message := coded.Message
 	if receiptWriteFailed {
-		message += "; branch retry receipt could not be written to stdout"
-		if receipt, ok := result.(github.BranchCreation); ok && receipt.AppScope != nil &&
-			receipt.AppScope.RevocationStatus == "unconfirmed" {
-			message += "; App token revocation is unconfirmed"
-			if receipt.AppScope.ExpiresAt != nil {
-				message += "; token expires at " + receipt.AppScope.ExpiresAt.UTC().Format(time.RFC3339)
-			}
+		message += "; branch retry receipt delivery to stdout is unconfirmed"
+	}
+	if receipt, ok := result.(github.BranchCreation); ok && receipt.AppScope != nil &&
+		receipt.AppScope.RevocationStatus == "unconfirmed" {
+		message += "; App token revocation is unconfirmed"
+		if receipt.AppScope.ExpiresAt != nil {
+			message += "; token expires at " + receipt.AppScope.ExpiresAt.UTC().Format(time.RFC3339)
 		}
 	}
 	encoded, encodeErr := json.Marshal(struct {

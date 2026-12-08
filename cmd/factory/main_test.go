@@ -53,9 +53,10 @@ func TestFailedBranchCreationKeepsStructuredRetryReceiptAndNonzeroExit(t *testin
 }
 
 func TestFailedBranchCreationReportsUnconfirmedRevocationWithoutRetry(t *testing.T) {
+	expires := time.Date(2026, 12, 8, 12, 5, 0, 0, time.UTC)
 	receipt := github.BranchCreation{SchemaVersion: contracts.Version, State: "unconfirmed",
 		Reason: "token_revocation_unconfirmed", DispatchStatus: "not_attempted",
-		AppScope: &github.AppScopeObservation{RevocationStatus: "unconfirmed"}}
+		AppScope: &github.AppScopeObservation{RevocationStatus: "unconfirmed", ExpiresAt: &expires}}
 	var stdout, stderr bytes.Buffer
 	if code := reportCommandFailure("branch-create", receipt,
 		contracts.Reject(contracts.CodeUnknown, "GitHub limited the public recheck"),
@@ -65,6 +66,12 @@ func TestFailedBranchCreationReportsUnconfirmedRevocationWithoutRetry(t *testing
 	var got github.BranchCreation
 	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil || got.Reason != "token_revocation_unconfirmed" {
 		t.Fatalf("unconfirmed revocation receipt missing: %+v, %v", got, err)
+	}
+	var coded contracts.Error
+	if err := json.Unmarshal(stderr.Bytes(), &coded); err != nil ||
+		!strings.Contains(coded.Message, "App token revocation is unconfirmed") ||
+		!strings.Contains(coded.Message, expires.Format(time.RFC3339)) {
+		t.Fatalf("successful receipt masked live token warning: %+v, %v", coded, err)
 	}
 }
 
@@ -118,7 +125,7 @@ func TestBranchFailureSurvivesClosedStdoutPipe(t *testing.T) {
 	}
 	var coded contracts.Error
 	if err := json.Unmarshal(stderr.Bytes(), &coded); err != nil || coded.Code != contracts.CodeUnknown ||
-		!strings.Contains(coded.Message, "receipt could not be written") ||
+		!strings.Contains(coded.Message, "receipt delivery to stdout is unconfirmed") ||
 		!strings.Contains(coded.Message, "App token revocation is unconfirmed") ||
 		!strings.Contains(coded.Message, "2026-12-08T12:05:00Z") {
 		t.Fatalf("closed stdout lost the diagnostic: %+v, %v", coded, err)
@@ -158,7 +165,7 @@ func TestFailedBranchCreationReportsStalledStdout(t *testing.T) {
 	}
 	var coded contracts.Error
 	if err := json.Unmarshal(stderr.Bytes(), &coded); err != nil ||
-		!strings.Contains(coded.Message, "receipt could not be written") {
+		!strings.Contains(coded.Message, "receipt delivery to stdout is unconfirmed") {
 		t.Fatalf("stalled stdout lost the cleanup diagnostic: %+v, %v", coded, err)
 	}
 }
@@ -225,7 +232,7 @@ func TestFailedBranchReceiptWriteIsReported(t *testing.T) {
 	}
 	var coded contracts.Error
 	if err := json.Unmarshal(stderr.Bytes(), &coded); err != nil || coded.Code != contracts.CodeUnknown ||
-		!strings.Contains(coded.Message, "branch retry receipt could not be written to stdout") {
+		!strings.Contains(coded.Message, "branch retry receipt delivery to stdout is unconfirmed") {
 		t.Fatalf("receipt write failure was not reported: %+v, %v", coded, err)
 	}
 }
