@@ -14,6 +14,9 @@ var noSpendingPolicy = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Requ
 // Status reports only whether the custodian can read its current Keychain item.
 // The control listener authenticates the enrolled UID before HTTP dispatch.
 func withCredentialStatus(next http.Handler, readKey func() ([]byte, error)) http.Handler {
+	// A stalled Keychain read must not consume every control connection and
+	// prevent the controller from revoking an in-flight launch.
+	probe := make(chan struct{}, 1)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.RequestURI != credentialStatusPath {
 			next.ServeHTTP(w, r)
@@ -27,6 +30,13 @@ func withCredentialStatus(next http.Handler, readKey func() ([]byte, error)) htt
 		}
 		if uid, ok := brokerPeerUID(r.Context()); !ok || uid == 0 {
 			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		select {
+		case probe <- struct{}{}:
+			defer func() { <-probe }()
+		default:
+			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
 		key, err := readKey()

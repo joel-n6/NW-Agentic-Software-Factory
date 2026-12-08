@@ -6,7 +6,9 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
+	"time"
 )
 
 func TestSystemReadinessBeforeFunding(t *testing.T) {
@@ -35,6 +37,57 @@ func TestSystemReadinessBeforeFunding(t *testing.T) {
 	}
 	if reads != 1 {
 		t.Fatalf("only readiness may read the credential, got %d reads", reads)
+	}
+}
+
+func TestStalledCredentialProbeLeavesControlAvailable(t *testing.T) {
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	finishProbe := func() { releaseOnce.Do(func() { close(release) }) }
+	handler := withCredentialStatus(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}), func() ([]byte, error) {
+		close(entered)
+		<-release
+		return []byte("synthetic fixture"), nil
+	})
+	request := func(path string) *http.Request {
+		r := httptest.NewRequest(http.MethodGet, path, nil)
+		return r.WithContext(context.WithValue(r.Context(), brokerPeerKey{}, uint32(502)))
+	}
+	first := make(chan int, 1)
+	go func() {
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, request(credentialStatusPath))
+		first <- w.Code
+	}()
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		t.Fatal("first Keychain probe did not start")
+	}
+	defer finishProbe()
+	for i := 0; i < 4; i++ {
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, request(credentialStatusPath))
+		if w.Code != http.StatusServiceUnavailable || w.Body.Len() != 0 {
+			t.Fatalf("overlapping probe returned %d with %d body bytes", w.Code, w.Body.Len())
+		}
+	}
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, request("/v1/control/revoke"))
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("control handler blocked behind Keychain probe: %d", w.Code)
+	}
+	finishProbe()
+	select {
+	case status := <-first:
+		if status != http.StatusNoContent {
+			t.Fatalf("first probe returned %d", status)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("first probe did not finish")
 	}
 }
 

@@ -67,10 +67,11 @@ unreadable item stays unavailable.
 For a fresh preview installation, the source installer accepts the reviewed
 [boot service definition](../deploy/local/org.nwagentic.software-factory.credential-broker.system.plist).
 Build and independently review the native enrollment prompt alongside the
-broker:
+broker, and build the matching controller CLI from this same reviewed source:
 
 ```sh
 bash scripts/build-credential-broker.sh --connect "$PWD/factory-openai-connect"
+go build -trimpath -o "$PWD/factory-preview" ./cmd/factory
 ```
 
 In step 3, set `agent` to the boot service definition, append
@@ -107,7 +108,7 @@ Paste the key into the native prompt and confirm with macOS administrator
 approval. Then, from the enrolled controller account, run:
 
 ```sh
-factory credential-status
+"$PWD/factory-preview" credential-status
 ```
 
 The result is `keychain-readable`, `keychain-unavailable`, or
@@ -127,7 +128,7 @@ and restart the already bootstrapped system service:
 broker='/Library/Application Support/NW Agentic Software Factory/Broker/factory-credential-broker'
 sudo -u nwfactorybroker "$broker" init "$approved_remaining_micro_usd"
 sudo launchctl kickstart -k system/org.nwagentic.software-factory.credential-broker
-factory credential-status
+"$PWD/factory-preview" credential-status
 ```
 
 Do not run the login-account `enroll` or LaunchAgent commands from step 4 in
