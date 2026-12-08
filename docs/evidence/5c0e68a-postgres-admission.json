@@ -1,0 +1,49 @@
+{
+  "source_revision": "5c0e68adadf728beb3c4ca311dad4a8aef415e94e3f204037a1ed7a4a63b0a4d",
+  "hosted_attested_run": "47969935272",
+  "hosted_attested_attempt": "1",
+  "archive_sha256": "00925d11b1794f1fd2deefa7b33f49bcee70da81bcbe4e9fe04c5ac9e68bc095",
+  "spdx_sha256": "b28954c04dc9cbf1d1d1869ef892cbc0a7dfda907160166a84f3c9244e234652",
+  "recovery_script_sha256": "5a2e77439704d79212428f56701f624f6f123414c8eab8176670c14518717896",
+  "binary_sha256": {
+    "factory": "492510a03790a154c49c180fd0f608a6a38d3c4338624d857bf60bd80b51af98",
+    "factoryd": "7e830880baefd9b736fad6b8ff9c0017f42e5e21dd2c4702745806df8d3405a9"
+  },
+  "scope": "synthetic two-project PostgreSQL admission and recovery",
+  "drill": {
+    "versions": {
+      "server": "1.32.2",
+      "cli": "1.10.1",
+      "postgres": "18.7"
+    },
+    "restored_without_poller": {
+      "a": {
+        "parent_run": {
+          "workflow_id": "fixture-enrollment-4a069031f0403b53205d9bf74ee561ad28481e5e8b1290a58bab7bded666dbd3",
+          "run_id": "01a25784-4a13-7add-8464-1a49a489a131"
+        },
+        "child_run": {
+          "workflow_id": "fixture-run-079f0258674a1d6914601dd4cb2bc82cc33a3515d29060fa38e9b1842125df17",
+          "run_id": "01a25784-5553-736b-b3b0-60b48f96eab0"
+        },
+        "artifact_sha256": "98e349a93b6f8a672a301de6e31743757e622ad7871d43b992172fca9e006d71"
+      },
+      "b": {
+        "parent_run": {
+          "workflow_id": "fixture-enrollment-c95323d2dcc813d44eb55869c43f12b6126bdb93e5a283c63824d4a913d51b3a",
+          "run_id": "01a25784-4a5c-77b8-ba42-2992809e73c8"
+        },
+        "child_run": {
+          "workflow_id": "fixture-run-2d97cf0562a845d52b3e986c3deafdce7bab5af00013d2d630c21026cda0b5bc",
+          "run_id": "01a25784-5589-7df6-9795-e63e5001b5f4"
+        },
+        "artifact_sha256": "29fc4c6b579481a40e8110a6d4a850a996e6c163ce0787e5f56b633b2c25036d"
+      }
+    },
+    "older_snapshot": {
+      "a": "missing_lineage",
+      "b": "missing_lineage"
+    },
+    "swapped_checkpoints_and_receipts": "conflict"
+  }
+}
