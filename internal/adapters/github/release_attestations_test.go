@@ -241,22 +241,40 @@ func TestVerificationCLIEnvironmentDisablesForcedColor(t *testing.T) {
 	t.Setenv("LD_PRELOAD", "/tmp/hostile.so")
 	t.Setenv("GH_TOKEN", "fixture-token")
 	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/bus")
-	env := verificationCLIEnvironment(t.TempDir())
+	t.Setenv("GH_CONFIG_DIR", "/tmp/hostile-gh-config")
+	t.Setenv("HTTPS_PROXY", "https://hostile.invalid")
+	staging := t.TempDir()
+	env, err := verificationCLIEnvironment(staging)
+	if err != nil {
+		t.Fatal(err)
+	}
 	authPresent := false
-	busPresent := false
+	configIsolated := false
 	for _, item := range env {
-		if item == "CLICOLOR_FORCE=1" || item == "GH_FORCE_TTY=80" || item == "LD_PRELOAD=/tmp/hostile.so" {
+		if item == "CLICOLOR_FORCE=1" || item == "GH_FORCE_TTY=80" || item == "LD_PRELOAD=/tmp/hostile.so" ||
+			item == "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus" ||
+			item == "GH_CONFIG_DIR=/tmp/hostile-gh-config" || item == "HTTPS_PROXY=https://hostile.invalid" {
 			t.Fatal("untrusted process setting reached verifier")
 		}
 		if item == "GH_TOKEN=fixture-token" {
 			authPresent = true
 		}
-		if item == "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus" {
-			busPresent = true
+		if item == "GH_CONFIG_DIR="+filepath.Join(staging, "gh-config") {
+			configIsolated = true
 		}
 	}
-	if !authPresent || !busPresent {
-		t.Fatal("supported GitHub authentication context was removed")
+	if !authPresent || !configIsolated {
+		t.Fatal("isolated GitHub authentication context was not configured")
+	}
+}
+
+func TestVerificationCLIEnvironmentRequiresExplicitToken(t *testing.T) {
+	t.Setenv("GH_TOKEN", "")
+	t.Setenv("GITHUB_TOKEN", "")
+	_, err := verificationCLIEnvironment(t.TempDir())
+	var typed *contracts.Error
+	if !errors.As(err, &typed) || typed.Code != contracts.CodeInvalid {
+		t.Fatalf("missing token returned %v", err)
 	}
 }
 

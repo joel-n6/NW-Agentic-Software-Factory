@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"io"
 	"path/filepath"
@@ -29,10 +30,14 @@ func releaseVerifyArchive(ctx context.Context, args []string, help io.Writer) (g
 	ghBinary := flags.String("gh-binary", "", "Independently reviewed absolute path to the GitHub CLI executable")
 	ghSHA256 := flags.String("gh-sha256", "", "Independently reviewed SHA-256 of the GitHub CLI executable")
 	if err := flags.Parse(args); err != nil {
-		if flagOutput.Len() != 0 {
-			if writeErr := writeBytesWithContext(ctx, help, flagOutput.Bytes()); writeErr != nil {
-				return empty, candidateReadbackInterrupted(writeErr)
+		if !errors.Is(err, flag.ErrHelp) {
+			return empty, contracts.Reject(contracts.CodeInvalid, "invalid verify-archive flags")
+		}
+		if writeErr := writeBytesWithContext(ctx, help, flagOutput.Bytes()); writeErr != nil {
+			if cause := ctx.Err(); cause != nil {
+				return empty, candidateReadbackInterrupted(cause)
 			}
+			return empty, writeErr
 		}
 		return empty, err
 	}

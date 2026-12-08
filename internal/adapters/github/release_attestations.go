@@ -77,7 +77,11 @@ func VerifyCandidateArchive(ctx context.Context, build ReleaseBuild, directory, 
 			cmd := exec.CommandContext(ctx, gh, args...)
 			cmd.Dir = dir
 			cmd.WaitDelay = 3 * time.Second
-			cmd.Env = verificationCLIEnvironment(dir)
+			cliEnv, err := verificationCLIEnvironment(dir)
+			if err != nil {
+				return nil, err
+			}
+			cmd.Env = cliEnv
 			configureVerifierProcess(cmd)
 			output := &boundedAttestationOutput{}
 			cmd.Stdout = output
@@ -482,16 +486,19 @@ func matchCandidateAttestation(raw []byte, predicate string, repo contracts.Publ
 	return false
 }
 
-func verificationCLIEnvironment(staging string) []string {
-	env := []string{"PATH=/usr/bin:/bin", "GH_HOST=github.com", "GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1",
-		"NO_COLOR=1", "CLICOLOR=0", "CLICOLOR_FORCE=0", "FORCE_COLOR=0", "LC_ALL=C", "TMPDIR=" + staging}
-	for _, name := range []string{"HOME", "USER", "LOGNAME", "GH_TOKEN", "GITHUB_TOKEN", "GH_CONFIG_DIR", "XDG_CONFIG_HOME", "DBUS_SESSION_BUS_ADDRESS",
-		"HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR"} {
-		if value, ok := os.LookupEnv(name); ok {
-			env = append(env, name+"="+value)
-		}
+func verificationCLIEnvironment(staging string) ([]string, error) {
+	token := os.Getenv("GH_TOKEN")
+	if token == "" {
+		token = os.Getenv("GITHUB_TOKEN")
 	}
-	return env
+	if token == "" {
+		return nil, contracts.Reject(contracts.CodeInvalid, "supply GH_TOKEN or GITHUB_TOKEN for isolated GitHub CLI verification")
+	}
+	env := []string{"PATH=/usr/bin:/bin", "GH_HOST=github.com", "GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1",
+		"NO_COLOR=1", "CLICOLOR=0", "CLICOLOR_FORCE=0", "FORCE_COLOR=0", "LC_ALL=C", "TMPDIR=" + staging,
+		"HOME=" + staging, "GH_CONFIG_DIR=" + filepath.Join(staging, "gh-config"),
+		"XDG_CONFIG_HOME=" + filepath.Join(staging, "xdg-config"), "GH_TOKEN=" + token}
+	return env, nil
 }
 
 func preciseJSON(data []byte) (any, error) {

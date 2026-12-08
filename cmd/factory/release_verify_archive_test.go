@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"sync"
 	"testing"
 	"time"
@@ -142,7 +143,7 @@ func TestVerifyArchiveRunStopsOnBlockedCombinedOutput(t *testing.T) {
 	close(combined.release)
 }
 
-func TestVerifyArchiveInvalidFlagsRespectBlockedHelpOutput(t *testing.T) {
+func TestVerifyArchiveInvalidFlagsRespectBlockedDiagnostic(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	combined := &blockedReceiptWriter{entered: make(chan struct{}), release: make(chan struct{})}
@@ -163,6 +164,25 @@ func TestVerifyArchiveInvalidFlagsRespectBlockedHelpOutput(t *testing.T) {
 		t.Fatal("blocked flag diagnostic prevented cancellation")
 	}
 	close(combined.release)
+}
+
+func TestVerifyArchiveInvalidFlagsNeverWriteReceiptStream(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := run(t.Context(), []string{"release", "verify-archive", "--bad-flag"}, &stdout, &stderr)
+	if code != 1 || stdout.Len() != 0 || !bytes.Contains(stderr.Bytes(), []byte(`"code":"invalid"`)) {
+		t.Fatalf("invalid flags wrote receipt stream or lost typed error: code=%d, stdout=%q, stderr=%q", code, stdout.String(), stderr.String())
+	}
+}
+
+type shortHelpWriter struct{}
+
+func (shortHelpWriter) Write([]byte) (int, error) { return 0, nil }
+
+func TestVerifyArchiveHelpPreservesWriteError(t *testing.T) {
+	_, err := releaseVerifyArchive(t.Context(), []string{"--help"}, shortHelpWriter{})
+	if !errors.Is(err, io.ErrShortWrite) {
+		t.Fatalf("help short write returned %v", err)
+	}
 }
 
 func TestVerifyArchiveReportsErrorAfterCancellation(t *testing.T) {

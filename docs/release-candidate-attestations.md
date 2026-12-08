@@ -45,13 +45,17 @@ Download the named artifact and extract it into a fresh directory. Run the
 command with an authenticated GitHub CLI whose actual executable bytes you
 have independently reviewed. Resolve any Homebrew symlink before pinning the
 path and digest. The factory copies those bytes into a private executable
-snapshot and never executes a later `PATH` match.
+snapshot and never executes a later `PATH` match. The verifier ignores your
+normal GitHub CLI configuration and requires a temporary `GH_TOKEN` or
+`GITHUB_TOKEN` environment value. The example obtains it from your existing
+GitHub CLI sign-in for this one process; do not write it to a file or paste it
+into the command line.
 
 ```sh
 gh_binary="$(realpath "$(command -v gh)")"
 gh_sha256="$(shasum -a 256 "$gh_binary" | cut -d ' ' -f 1)"
 # Independently review and retain gh_binary and gh_sha256 before verification.
-factory release verify-archive --repo "$repository" --repo-id "$repository_id" \
+GH_TOKEN="$("$gh_binary" auth token --hostname github.com)" factory release verify-archive --repo "$repository" --repo-id "$repository_id" \
   --source-revision "$revision" --reviewed-at "$reviewed_at" \
   --run-id "$run_id" --attempt "$attempt" --download-dir "$candidate_dir" \
   --gh-binary "$gh_binary" --gh-sha256 "$gh_sha256"
