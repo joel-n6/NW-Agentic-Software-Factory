@@ -86,6 +86,8 @@ The CLI fetches at most eight matching attestations per predicate before
 filtering for the selected workflow attempt. If that bounded search cannot
 confirm the attempt, the result is `unknown`; review the run manually rather
 than treating a different attempt as proof.
+An attestation response above the verifier's output limit is also `unknown`;
+verify the selected run manually instead of retrying the same oversized response.
 
 If verification is interrupted, the factory waits briefly for the verifier
 and its private staging cleanup. An `unknown` result reporting failed or

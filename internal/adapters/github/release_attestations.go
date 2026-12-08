@@ -90,11 +90,7 @@ func VerifyCandidateArchive(ctx context.Context, build ReleaseBuild, directory, 
 				if errors.Is(err, errVerifierShutdownUnconfirmed) {
 					gate.noteUnconfirmedShutdown()
 				}
-				message := "GitHub CLI attestation verification was unavailable"
-				if errors.Is(err, syscall.EACCES) {
-					message = "verified GitHub CLI could not execute from trusted staging; check for a noexec mount"
-				}
-				return nil, contracts.WithCause(contracts.CodeUnknown, message, err)
+				return nil, verifierCommandFailure(err, output)
 			}
 			return output.data.Bytes(), nil
 		})
@@ -103,6 +99,20 @@ func VerifyCandidateArchive(ctx context.Context, build ReleaseBuild, directory, 
 		}
 		return verified, err
 	})
+}
+
+func verifierCommandFailure(err error, output *boundedAttestationOutput) error {
+	message := "GitHub CLI attestation verification was unavailable"
+	if errors.Is(err, syscall.EACCES) {
+		message = "verified GitHub CLI could not execute from trusted staging; check for a noexec mount"
+	}
+	if output.overflow {
+		message = "attestation output exceeded the supported size; verify the selected run manually"
+	}
+	if errors.Is(err, errVerifierShutdownUnconfirmed) {
+		message += "; verifier shutdown is unconfirmed; stop using the scoped token"
+	}
+	return contracts.WithCause(contracts.CodeUnknown, message, err)
 }
 
 func reportVerificationCleanup(path string, verified *VerifiedCandidateArchive, resultErr *error) {
@@ -296,10 +306,14 @@ func requireNativeGitHubCLI(path string) error {
 	return nil
 }
 
-type boundedAttestationOutput struct{ data bytes.Buffer }
+type boundedAttestationOutput struct {
+	data     bytes.Buffer
+	overflow bool
+}
 
 func (o *boundedAttestationOutput) Write(p []byte) (int, error) {
 	if len(p) > maxGHAttestation-o.data.Len() {
+		o.overflow = true
 		return 0, errors.New("attestation output exceeded the supported size")
 	}
 	return o.data.Write(p)

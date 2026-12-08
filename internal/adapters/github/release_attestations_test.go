@@ -256,6 +256,20 @@ func TestMissingGitHubCLIDirectoryIsUnavailableEvidence(t *testing.T) {
 	}
 }
 
+func TestAttestationOutputOverflowReportsManualVerification(t *testing.T) {
+	output := &boundedAttestationOutput{}
+	if _, err := output.Write(make([]byte, maxGHAttestation+1)); err == nil || !output.overflow {
+		t.Fatal("oversized attestation output was accepted")
+	}
+	err := verifierCommandFailure(errors.New("synthetic CLI exit"), output)
+	var typed *contracts.Error
+	if !errors.As(err, &typed) || typed.Code != contracts.CodeUnknown ||
+		!strings.Contains(err.Error(), "attestation output exceeded") ||
+		!strings.Contains(err.Error(), "verify the selected run manually") {
+		t.Fatalf("oversized attestation lacked actionable diagnostic: %v", err)
+	}
+}
+
 func TestMissingAttestationIsNotAnEvidenceMismatch(t *testing.T) {
 	entries := make([]map[string]any, maxAttestationSearch)
 	for i := range entries {
