@@ -20,6 +20,7 @@ type BranchCreation struct {
 	AppScope       *AppScopeObservation   `json:"app_scope,omitempty"`
 	GitPush        *GitPushObservation    `json:"git_push,omitempty"`
 	Observation    *BranchPushObservation `json:"observation,omitempty"`
+	RetryAt        time.Time              `json:"retry_at,omitzero"`
 }
 
 const branchDispatchTimeout = 60 * time.Second
@@ -60,6 +61,7 @@ func createBranch(ctx context.Context, e contracts.Enrollment, intent DraftInten
 	}
 
 	var interrupted bool
+	var recheckRetry time.Time
 	scope, err := withAppScope(ctx, e, t, installation, "push", jwt, client, origin, apiVersion, now, intent.AppBotID,
 		func(ctx context.Context, _ *appScopeHTTP, token string, expiry time.Time) error {
 			deadline := t.Deadline
@@ -72,7 +74,8 @@ func createBranch(ctx context.Context, e contracts.Enrollment, intent DraftInten
 			}
 			ctx, stop := context.WithTimeout(ctx, remaining)
 			defer stop()
-			if err := verifyBranchPushRefs(ctx, e, t, installation, objectFormat, client, origin, now); err != nil {
+			if err := verifyBranchPushRefs(ctx, e, t, installation, objectFormat, client, origin, now,
+				func(retry time.Time) { recheckRetry = retry }); err != nil {
 				return err
 			}
 			if ctx.Err() != nil || !now().Before(deadline) {
@@ -99,6 +102,7 @@ func createBranch(ctx context.Context, e contracts.Enrollment, intent DraftInten
 	if scope.SchemaVersion != 0 {
 		out.AppScope = &scope
 	}
+	out.RetryAt = recheckRetry
 	if out.DispatchStatus == "not_attempted" {
 		if err == nil || scope.RevocationStatus == "unconfirmed" {
 			out.State, out.Reason = scope.State, scope.Reason

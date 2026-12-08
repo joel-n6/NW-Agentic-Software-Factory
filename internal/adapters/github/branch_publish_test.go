@@ -50,6 +50,8 @@ func TestCreateBranchDispatchAndReadback(t *testing.T) {
 			moved: true, errorCode: contracts.CodeConflict, mints: 1, revocations: 1},
 		{name: "public recheck rate limited after mint", dispatch: "not_attempted", state: "blocked",
 			limited: true, errorCode: contracts.CodeUnknown, mints: 1, revocations: 1},
+		{name: "rate-limited recheck and lost token revocation", dispatch: "not_attempted", state: "unconfirmed",
+			reason: "token_revocation_unconfirmed", limited: true, revokeLost: true, mints: 1, revocations: 1},
 		{name: "App bot read rate limited before mint", dispatch: "not_attempted", state: "unconfirmed",
 			reason: "app_bot_identity_access_or_rate_limit", scopeLimited: true},
 		{name: "public readback rate limited after push", dispatch: "attempted", state: "unconfirmed",
@@ -254,6 +256,9 @@ func TestCreateBranchDispatchAndReadback(t *testing.T) {
 				}
 			}
 			retry := observedTime.Add(2 * time.Minute)
+			if tc.limited && tc.revokeLost && !got.RetryAt.Equal(retry) {
+				t.Fatalf("lost token revocation erased recheck retry time: %+v", got)
+			}
 			if tc.scopeLimited && (got.AppScope == nil || !got.AppScope.RetryAt.Equal(retry)) {
 				t.Fatalf("App-scope receipt lost the retry time: %+v", got.AppScope)
 			}

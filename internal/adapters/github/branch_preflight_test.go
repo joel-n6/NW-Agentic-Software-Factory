@@ -142,7 +142,7 @@ func TestVerifyBranchPushRefsSkipsImmutableObjects(t *testing.T) {
 		}
 	}
 	peer := branchReadFixture(t, replies, false)
-	if err := verifyBranchPushRefs(context.Background(), e, intent.Target, app, "sha1", peer.Client(), peer.URL, func() time.Time { return observedTime }); err != nil {
+	if err := verifyBranchPushRefs(context.Background(), e, intent.Target, app, "sha1", peer.Client(), peer.URL, func() time.Time { return observedTime }, nil); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -195,6 +195,41 @@ func TestObserveBranchPush(t *testing.T) {
 				t.Fatalf("observed refs %+v, expected base=%s head=%s", got.Branches, tc.base, tc.head)
 			}
 		})
+	}
+}
+
+func TestObserveBranchPushRetainsEarlierRateLimitDeadline(t *testing.T) {
+	e, intent := stagedTestIntent(t)
+	app := AppInstallationTarget{SchemaVersion: contracts.Version, AccountID: 142}
+	replies := branchPushTestReplies()
+	peer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.Header.Get("Authorization") != "" {
+			t.Errorf("unexpected branch observation request %s %s", r.Method, r.URL.Path)
+		}
+		switch r.URL.RequestURI() {
+		case fixtureExactBase:
+			w.Header().Set("Retry-After", "120")
+			w.WriteHeader(http.StatusTooManyRequests)
+		case fixtureExactHead:
+			w.WriteHeader(http.StatusTooManyRequests)
+		default:
+			reply, ok := replies[r.URL.RequestURI()]
+			if !ok {
+				t.Errorf("unexpected branch observation path %s", r.URL.RequestURI())
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			if reply.code != 0 {
+				w.WriteHeader(reply.code)
+			}
+			_, _ = w.Write([]byte(reply.body))
+		}
+	}))
+	t.Cleanup(peer.Close)
+	got, err := observeBranchPush(t.Context(), e, intent.Target, app, peer.Client(), peer.URL,
+		func() time.Time { return observedTime })
+	if err != nil || got.State != "unconfirmed" || !got.RetryAt.Equal(observedTime.Add(2*time.Minute)) {
+		t.Fatalf("later bare rate limit erased earlier retry deadline: %+v, %v", got, err)
 	}
 }
 
