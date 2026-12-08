@@ -259,13 +259,16 @@ uncertain, keep that target and installation on the old base and generation;
 use a separately authorized disposable target and installation for the new
 trial.
 
-For an eligible target, update protected `main` through its normal review
-path. In an existing installation, retain the old enrollment and evidence,
-then use an independent clone with a different Git common directory (not a
+Before moving an eligible target's base, verify the signed replacement build
+and confirm the installation supports release-generation activation. A flat
+installation needs a separately authorized generation-aware installation or
+supported migration first. With old work drained, activate the replacement
+generation and read back its selected digest. Then update protected `main`
+through its normal review path. Retain the old enrollment and evidence, then
+use an independent clone with a different Git common directory (not a
 linked worktree) and a distinct scope. Authorize a fresh enrollment against
 the new base and independently verify a new candidate on a fresh branch.
-Verify a signed factory build containing the new pin, activate its generation,
-and read back the selected generation and digest before publication. An old
+Read back the selected generation and digest again before publication. An old
 checkpoint cannot cross the base change. No fixture workflow runs on
 the factory repository. [Workflow syntax and permissions](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax)
 · [Actions event behavior](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows)
