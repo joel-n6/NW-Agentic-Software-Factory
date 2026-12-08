@@ -368,7 +368,7 @@ class ComparisonClockTest(unittest.TestCase):
     def test_checkout_requires_distinct_materialized_entries(self):
         old, other = self.checkout / "old.txt", self.checkout / "other.txt"
         old.write_bytes(b"one")
-        other.hardlink_to(old)
+        os.link(old, other)
         entries = {b"old.txt": (b"100644", 3), b"other.txt": (b"100644", 3)}
         with self.assertRaisesRegex(ValueError, "aliased or incompatible"):
             clock.verify_materialized_checkout(self.checkout, entries, lambda: None)
@@ -388,6 +388,15 @@ class ComparisonClockTest(unittest.TestCase):
         raw = b"100644 blob " + self.base.encode() + b" 1\t" + path + b"\0"
         with self.assertRaisesRegex(ValueError, "checkout depth limit"):
             clock.check_stage_tree(raw)
+
+    def test_unconfirmed_git_cleanup_is_bounded(self):
+        process = Mock(pid=12345)
+        process.wait.side_effect = subprocess.TimeoutExpired("test", 2)
+        with patch.object(clock.os, "killpg"):
+            with self.assertRaisesRegex(clock.StageCleanupUnconfirmed, "cleanup deadline"):
+                clock.terminate_git_group(process)
+        process.wait.assert_called_once()
+        self.assertLessEqual(process.wait.call_args.kwargs["timeout"], clock.GIT_CLEANUP_SECONDS)
 
     def test_stage_rejects_large_tree_listing_and_expanded_blobs(self):
         manifest = self.study_dir / "inputs.json"

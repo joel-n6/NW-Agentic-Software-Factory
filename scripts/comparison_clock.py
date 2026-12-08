@@ -38,6 +38,7 @@ MAX_CHECKOUT_PATH_COMPONENTS = 24
 MAX_CHECKOUT_BLOB_BYTES = 128 * 1024 * 1024
 GIT_TIMEOUT_SECONDS = 60
 GIT_POLL_SECONDS = 0.2
+GIT_CLEANUP_SECONDS = 2
 GIT_ADDRESS_SPACE_BYTES = 1536 * 1024 * 1024
 GIT_FILE_BYTES = 256 * 1024 * 1024
 STAGED_GIT_CONFIG = ("core.hooksPath=" + os.devnull, "core.autocrlf=false",
@@ -257,17 +258,37 @@ def set_git_limits():
         resource.setrlimit(kind, (ceiling, ceiling))
 
 
+class StageCleanupUnconfirmed(ValueError):
+    pass
+
+
 def terminate_git_group(process):
+    deadline = time.monotonic() + GIT_CLEANUP_SECONDS
     try:
         os.killpg(process.pid, signal.SIGKILL)
     except ProcessLookupError:
         pass
-    except PermissionError:
+    except PermissionError as err:
         try:
             process.wait(timeout=0.1)
+            return
         except subprocess.TimeoutExpired:
             process.kill()
-            raise ValueError("Git process-group cleanup is unavailable.") from None
+            raise StageCleanupUnconfirmed("Git process-group cleanup is unavailable.") from err
+    try:
+        process.wait(timeout=max(0, deadline - time.monotonic()))
+    except subprocess.TimeoutExpired as err:
+        raise StageCleanupUnconfirmed("Git did not stop within the staging cleanup deadline.") from err
+    while True:
+        try:
+            os.killpg(process.pid, 0)
+        except ProcessLookupError:
+            return
+        except PermissionError as err:
+            raise StageCleanupUnconfirmed("Could not verify Git process-group cleanup.") from err
+        if time.monotonic() >= deadline:
+            raise StageCleanupUnconfirmed("Git's process group did not exit within the staging cleanup deadline.")
+        time.sleep(0.05)
 
 
 class StageInterrupted(Exception):
@@ -335,7 +356,7 @@ def run_stage_git(command, env, phase, check_interrupted, limit=None, message=No
                                    preexec_fn=set_git_limits)
     except (OSError, subprocess.SubprocessError) as err:
         raise ValueError(f"Git {phase} could not start with staging limits.") from err
-    with process:
+    try:
         try:
             output, diagnostic = bytearray(), bytearray()
             with selectors.DefaultSelector() as selector:
@@ -372,6 +393,10 @@ def run_stage_git(command, env, phase, check_interrupted, limit=None, message=No
         except BaseException:
             terminate_git_group(process)
             raise
+    finally:
+        process.stderr.close()
+        if process.stdout is not None:
+            process.stdout.close()
     return bytes(output)
 
 
@@ -519,6 +544,8 @@ def stage_checkout(study_dir, task, expected_study_sha256, bundle, staging_paren
         (stage / "manifest.json").write_bytes(manifest)
         check_interrupted()
         return worktree
+    except StageCleanupUnconfirmed as err:
+        raise ValueError(f"{err} Staging scratch was retained at {stage}.") from err
     except BaseException as err:
         shutil.rmtree(stage)
         if isinstance(err, UnicodeError):

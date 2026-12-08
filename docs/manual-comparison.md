@@ -145,8 +145,10 @@ match between arms and to the reviewed preimage. For a factory public-file
 task, compare the factory preparation receipt's preimage digest with a hash
 taken directly from the manual arm's staged file. Git attributes can produce
 different worktree bytes for the same commit, so a matching commit ID alone
-does not establish equivalent input. If bytes differ, hold the pair until
-both checkouts reproduce the reviewed bytes. If any referenced input cannot
+does not establish equivalent input. Disable system Git attributes in both arm
+environments with `GIT_ATTR_NOSYSTEM=1` for the entire run, including later Git
+operations. If a harness cannot preserve that setting or the bytes differ,
+hold the pair until both checkouts reproduce the reviewed conditions. If any referenced input cannot
 be verified, record a blocked
 arm rather than substituting the original source manifest or a changed check.
 
