@@ -79,6 +79,13 @@ class BrokerInstallerInputs(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "UTF-8 XML"):
                     INSTALL["check_launch_agent"](service, system_keychain=True)
 
+    @unittest.skipUnless(sys.platform == "darwin", "macOS plutil is the installed parser")
+    def test_boot_service_rejects_plist_mac_os_cannot_parse(self):
+        spaced_integer = DAEMON.replace(b"<integer>30</integer>", b"<integer> 30 </integer>")
+        self.assertEqual(plistlib.loads(spaced_integer, fmt=plistlib.FMT_XML)["ThrottleInterval"], 30)
+        with self.assertRaisesRegex(ValueError, "macOS rejected"):
+            INSTALL["check_launch_agent"](spaced_integer, system_keychain=True)
+
     def test_missing_or_mismatched_digest_fails_before_artifact_use(self):
         with TemporaryDirectory() as temp:
             stage = Path(temp)

@@ -78,6 +78,13 @@ def check_launch_agent(raw, system_keychain=False):
     value = plistlib.loads(raw, fmt=plistlib.FMT_XML, dict_type=UniqueKeys)
     if plistlib.dumps(value) != plistlib.dumps(expected):
         raise ValueError("launch service differs from the approved service definition")
+    if sys.platform == "darwin":
+        parsed = subprocess.run(["/usr/bin/plutil", "-lint", "-"], input=raw,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                env={"PATH": "/usr/bin:/bin", "HOME": "/var/empty", "LC_ALL": "C"},
+                                timeout=5)
+        if parsed.returncode != 0:
+            raise ValueError("macOS rejected the approved launch service")
 
 
 def stage_inputs(stream, stage, binary_pin, agent_pin, helper_pin=None):
