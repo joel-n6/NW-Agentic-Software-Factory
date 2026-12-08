@@ -268,8 +268,11 @@ the old enrollment and evidence. Use independent fresh clones with distinct
 Git common directories and scopes in the new installation, authorize fresh
 enrollments against the new bases, and independently verify new candidates on
 fresh branches. Before choosing each name, compare the numeric repository ID
-and full branch name with the retained old publication journal; never reuse a
-reserved name even if its remote ref was deleted. An old checkpoint cannot
+and full branch name against all prior branch and draft publication journals
+for that target. Verify their continuity from the first publisher installation;
+never reuse a reserved name even if its remote ref was deleted. If any prior
+journal is missing or stale, use a separately authorized new target instead.
+An old checkpoint cannot
 cross the base change. No fixture workflow runs on
 the factory repository. [Workflow syntax and permissions](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax)
 · [Actions event behavior](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows)
