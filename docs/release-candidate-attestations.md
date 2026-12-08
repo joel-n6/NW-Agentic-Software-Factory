@@ -95,6 +95,9 @@ contents of `/tmp/factory-gh-verify-*` and
 account that ran the verification and created by this command. These
 directories contain private copies of the reviewed GitHub CLI and downloaded
 candidate inputs; do not treat them as a new source of release evidence.
+On hosts that retain a killed helper as a zombie, group shutdown may remain
+`unknown` even though the helper cannot use the token. Wait for the host to
+reap it and repeat verification; do not turn an uncertain result into a receipt.
 
 ## Verify with GitHub CLI
 

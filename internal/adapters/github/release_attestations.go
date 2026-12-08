@@ -87,6 +87,9 @@ func VerifyCandidateArchive(ctx context.Context, build ReleaseBuild, directory, 
 			output := &boundedAttestationOutput{}
 			cmd.Stdout = output
 			if err := runVerifierCommand(ctx, cmd); err != nil {
+				if errors.Is(err, errVerifierShutdownUnconfirmed) {
+					gate.noteUnconfirmedShutdown()
+				}
 				message := "GitHub CLI attestation verification was unavailable"
 				if errors.Is(err, syscall.EACCES) {
 					message = "verified GitHub CLI could not execute from trusted staging; check for a noexec mount"
@@ -121,9 +124,22 @@ func runVerifierCommand(ctx context.Context, cmd *exec.Cmd) error {
 // CLI can still honor its deadline: its caller leaves this read-only worker
 // behind and exits, while the worker cleans up if the filesystem recovers.
 type verificationProcessGate struct {
-	mu        sync.Mutex
-	closing   bool
-	childDone chan struct{}
+	mu                  sync.Mutex
+	closing             bool
+	childDone           chan struct{}
+	shutdownUnconfirmed bool
+}
+
+func (g *verificationProcessGate) noteUnconfirmedShutdown() {
+	g.mu.Lock()
+	g.shutdownUnconfirmed = true
+	g.mu.Unlock()
+}
+
+func (g *verificationProcessGate) unconfirmedShutdown() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.shutdownUnconfirmed
 }
 
 func (g *verificationProcessGate) begin(ctx context.Context) error {
@@ -185,7 +201,11 @@ func verifyCandidateWithDeadline(ctx context.Context, work func(context.Context,
 				return VerifiedCandidateArchive{}, finished.err
 			}
 		case <-time.After(3 * time.Second):
-			return VerifiedCandidateArchive{}, contracts.WithCause(contracts.CodeUnknown, "verifier staging cleanup is unconfirmed; inspect private verification directories before retrying", ctx.Err())
+			message := "verifier staging cleanup is unconfirmed; inspect private verification directories before retrying"
+			if gate.unconfirmedShutdown() {
+				message = "verifier shutdown and staging cleanup are unconfirmed; stop using the scoped token and inspect private verification directories before retrying"
+			}
+			return VerifiedCandidateArchive{}, contracts.WithCause(contracts.CodeUnknown, message, ctx.Err())
 		}
 		return VerifiedCandidateArchive{}, interruptedCandidateVerification(ctx.Err())
 	case finished := <-done:
@@ -240,7 +260,7 @@ func snapshotGitHubCLIIn(ctx context.Context, private, path, expectedSHA256 stri
 	}
 	root, err := os.OpenRoot(filepath.Dir(path))
 	if err != nil {
-		return "", contracts.Reject(contracts.CodeConflict, "reviewed GitHub CLI is unavailable")
+		return "", unavailableCandidateInput("reviewed GitHub CLI directory", err)
 	}
 	defer root.Close()
 	snapshot := filepath.Join(private, "gh")

@@ -230,6 +230,15 @@ func TestSnapshotGitHubCLIPinsExecutableBytes(t *testing.T) {
 	}
 }
 
+func TestMissingGitHubCLIDirectoryIsUnavailableEvidence(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "missing", "gh")
+	_, err := snapshotGitHubCLIIn(t.Context(), t.TempDir(), path, contracts.SHA256([]byte("reviewed")))
+	var typed *contracts.Error
+	if !errors.As(err, &typed) || typed.Code != contracts.CodeUnknown || !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing verifier directory was not reported as unavailable: %v", err)
+	}
+}
+
 func TestMissingAttestationIsNotAnEvidenceMismatch(t *testing.T) {
 	entries := make([]map[string]any, maxAttestationSearch)
 	for i := range entries {
@@ -533,6 +542,34 @@ func TestUnconfirmedVerifierChildStopIsBounded(t *testing.T) {
 		!errors.Is(err, errVerifierShutdownUnconfirmed) || !strings.Contains(err.Error(), "stop using the scoped token") ||
 		!strings.Contains(err.Error(), "inspect private verification directories") {
 		t.Fatalf("unconfirmed child stop returned %v", err)
+	}
+}
+
+func TestStalledCleanupRetainsUnconfirmedShutdownWarning(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ready := make(chan struct{})
+	release := make(chan struct{})
+	defer close(release)
+	go func() {
+		<-ready
+		cancel()
+	}()
+	_, err := verifyCandidateWithDeadline(ctx, func(ctx context.Context, gate *verificationProcessGate) (VerifiedCandidateArchive, error) {
+		if err := gate.begin(ctx); err != nil {
+			return VerifiedCandidateArchive{}, err
+		}
+		gate.noteUnconfirmedShutdown()
+		gate.end()
+		close(ready)
+		<-release // A stalled private staging cleanup has not published its result.
+		return VerifiedCandidateArchive{}, nil
+	})
+	var typed *contracts.Error
+	if !errors.As(err, &typed) || typed.Code != contracts.CodeUnknown ||
+		!strings.Contains(err.Error(), "stop using the scoped token") ||
+		!strings.Contains(err.Error(), "inspect private verification directories") {
+		t.Fatalf("stalled cleanup lost shutdown recovery warning: %v", err)
 	}
 }
 

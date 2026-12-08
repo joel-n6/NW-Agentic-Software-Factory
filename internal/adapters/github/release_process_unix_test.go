@@ -52,7 +52,7 @@ func TestVerifierCancellationAfterLeaderExitStopsPipeHelper(t *testing.T) {
 		if err == nil {
 			t.Fatal("canceled verification succeeded")
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(4 * time.Second):
 		t.Fatal("cancellation did not stop the pipe-holding helper promptly")
 	}
 	state, err := exec.Command("/bin/ps", "-o", "state=", "-p", pid).Output()

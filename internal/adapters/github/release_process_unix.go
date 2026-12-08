@@ -80,6 +80,9 @@ func runVerifierProcess(ctx context.Context, cmd *exec.Cmd) error {
 		return errors.Join(runErr, errVerifierShutdownUnconfirmed, watchErr, stopErr, waitErr)
 	}
 	deadline := time.Now().Add(3 * time.Second)
+	// A zombie helper can keep a Linux process group observable after SIGKILL.
+	// Keep the result unknown; a group probe cannot prove that every member is
+	// inert without a separate, portable live-process inventory.
 	for time.Now().Before(deadline) {
 		if err := syscall.Kill(group, 0); errors.Is(err, syscall.ESRCH) {
 			return runErr
