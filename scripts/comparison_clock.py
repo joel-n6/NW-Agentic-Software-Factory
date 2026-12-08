@@ -1,6 +1,7 @@
 """Record one prospective comparison arm without running or observing an agent."""
 
 import argparse
+import ctypes
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -126,6 +127,24 @@ def record(study_dir, task, arm, commands, feedback, expected_study_sha256=None,
         os.close(directory_fd)
 
 
+def publish_study_directory(parent_fd, staged_name, study_name):
+    """Atomically publish a directory without replacing any existing entry."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    rename_api = {"darwin": ("renameatx_np", 0x4), "linux": ("renameat2", 1)}
+    if sys.platform not in rename_api:
+        raise ValueError("Atomic study publication requires macOS or Linux.")
+    symbol, no_replace = rename_api[sys.platform]
+    try:
+        rename = getattr(libc, symbol)
+    except AttributeError as err:
+        raise ValueError("This platform does not provide exclusive directory rename.") from err
+    rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+    rename.restype = ctypes.c_int
+    if rename(parent_fd, os.fsencode(staged_name), parent_fd, os.fsencode(study_name), no_replace):
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code), study_name)
+
+
 def freeze(study_dir, assignments):
     """Retain the exact task manifests before either arm is assigned its log."""
     study_dir = Path(study_dir)
@@ -154,28 +173,40 @@ def freeze(study_dir, assignments):
         REPORT["validate_manifest_assignment"](row, manifest)
         manifests[row["id"]] = manifest
     plan = json.dumps({"version": 2, "tasks": tasks}, indent=2).encode() + b"\n"
+    pin = hashlib.sha256(plan).hexdigest()
     parent_fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        os.mkdir(study_dir.name, mode=0o700, dir_fd=parent_fd)
-        directory_fd = os.open(study_dir.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
-                               dir_fd=parent_fd)
-        try:
-            files = [(f"{task}.manifest.json", raw) for task, raw in manifests.items()]
-            # A failed freeze leaves no study declaration until its inputs are saved.
-            files.append(("study.json", plan))
-            for name, data in files:
-                fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory_fd)
-                with os.fdopen(fd, "wb") as output:
-                    output.write(data)
-                    output.flush()
-                    os.fsync(output.fileno())
-            os.fsync(directory_fd)
-            os.fsync(parent_fd)
-        finally:
-            os.close(directory_fd)
+        with tempfile.TemporaryDirectory(prefix=".comparison-freeze-", dir=parent) as temporary:
+            staged = Path(temporary)
+            directory_fd = os.open(staged, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                files = [(f"{task}.manifest.json", raw) for task, raw in manifests.items()]
+                files.append(("study.json", plan))
+                for name, data in files:
+                    fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600,
+                                 dir_fd=directory_fd)
+                    with os.fdopen(fd, "wb") as output:
+                        output.write(data)
+                        output.flush()
+                        os.fsync(output.fileno())
+                os.fsync(directory_fd)
+                try:
+                    publish_study_directory(parent_fd, staged.name, study_dir.name)
+                except FileExistsError:
+                    # The earlier publication may have succeeded without returning its pin.
+                    try:
+                        if not stat.S_ISDIR(os.stat(study_dir.name, dir_fd=parent_fd,
+                                                   follow_symlinks=False).st_mode):
+                            raise ValueError("Study path is not a directory.")
+                        load_study(study_dir, pin)
+                    except (OSError, ValueError) as err:
+                        raise FileExistsError("Study path already holds different or unreadable data.") from err
+                os.fsync(parent_fd)
+            finally:
+                os.close(directory_fd)
     finally:
         os.close(parent_fd)
-    return load_study(study_dir, hashlib.sha256(plan).hexdigest())[0]
+    return pin
 
 
 def copy_pinned_bundle(source, snapshot, expected):

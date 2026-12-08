@@ -170,8 +170,7 @@ class ComparisonClockTest(unittest.TestCase):
              "manual"], capture_output=True, check=True, timeout=5)
         self.assertEqual(clock.load_study(cli_trial, cli_freeze.stdout.decode().strip())[0],
                          cli_freeze.stdout.decode().strip())
-        with self.assertRaises(FileExistsError):
-            clock.freeze(trial, assignment)
+        self.assertEqual(clock.freeze(trial, assignment), digest)
         self.assertEqual(clock.record(trial, "sample", "manual", io.BytesIO(b"blocked\n"), self.feedback, digest), 0)
         manifest.write_bytes(b"edited source no longer used")
         self.assertEqual(clock.load_study(trial, digest)[0], digest)
@@ -343,6 +342,45 @@ class ComparisonClockTest(unittest.TestCase):
         plan_file.write_bytes(changed)
         with self.assertRaisesRegex(ValueError, "assigned first arm"):
             clock.load_study(trial, hashlib.sha256(changed).hexdigest())
+
+    def test_freeze_retry_after_file_sync_error(self):
+        manifest = self.study_dir / "planned.json"
+        self.reviewed_inputs(manifest)
+        trial = self.study_dir / "fresh"
+        assignment = [self.assignment(manifest)]
+        with patch.object(clock.os, "fsync", side_effect=OSError("failed writeback")):
+            with self.assertRaisesRegex(OSError, "failed writeback"):
+                clock.freeze(trial, assignment)
+        self.assertFalse(trial.exists())
+        self.assertFalse(list(self.study_dir.glob(".comparison-freeze-*")))
+        self.assertEqual(clock.freeze(trial, assignment),
+                         hashlib.sha256((trial / "study.json").read_bytes()).hexdigest())
+
+    def test_freeze_recovers_after_ambiguous_publication_and_preserves_conflicts(self):
+        manifest = self.study_dir / "planned.json"
+        self.reviewed_inputs(manifest)
+        trial = self.study_dir / "fresh"
+        assignment = [self.assignment(manifest)]
+        original_fsync = os.fsync
+
+        def sync(fd):
+            if trial.is_dir():
+                raise OSError("parent writeback uncertain")
+            return original_fsync(fd)
+
+        with patch.object(clock.os, "fsync", side_effect=sync):
+            with self.assertRaisesRegex(OSError, "parent writeback uncertain"):
+                clock.freeze(trial, assignment)
+        original = (trial / "study.json").read_bytes()
+        self.assertEqual(clock.freeze(trial, assignment), hashlib.sha256(original).hexdigest())
+        with self.assertRaises(FileExistsError):
+            clock.freeze(trial, [self.assignment(manifest, first_arm="factory")])
+        self.assertEqual((trial / "study.json").read_bytes(), original)
+        empty = self.study_dir / "empty"
+        empty.mkdir()
+        with self.assertRaises(FileExistsError):
+            clock.freeze(empty, assignment)
+        self.assertEqual(list(empty.iterdir()), [])
 
     def test_freeze_syncs_parent_before_returning_digest(self):
         manifest = self.study_dir / "planned.json"
