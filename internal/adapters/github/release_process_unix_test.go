@@ -7,6 +7,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -24,10 +26,24 @@ func (w verifierPIDWriter) Write(data []byte) (int, error) {
 	return len(data), nil
 }
 
+func TestVerifierPipeHoldingHelperProcess(t *testing.T) {
+	if os.Getenv("NWAF_VERIFIER_PIPE_HELPER") != "1" {
+		t.Skip("subprocess fixture")
+	}
+	child := exec.Command("/bin/sleep", "30")
+	child.Stdout = os.Stdout // Explicitly retain the verifier's stdout pipe.
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	fmt.Fprintln(os.Stdout, child.Process.Pid)
+	os.Exit(0) // Leave the child alive for the parent verifier to stop.
+}
+
 func TestVerifierCancellationAfterLeaderExitStopsPipeHelper(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", `/bin/sleep 30 & printf '%s\n' "$!"`)
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestVerifierPipeHoldingHelperProcess$")
+	cmd.Env = []string{"NWAF_VERIFIER_PIPE_HELPER=1"}
 	configureVerifierProcess(cmd)
 	cmd.WaitDelay = 3 * time.Second
 	pids := make(verifierPIDWriter, 1)
