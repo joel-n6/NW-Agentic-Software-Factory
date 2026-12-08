@@ -51,6 +51,9 @@ func TestBadFlagsReturnStructuredError(t *testing.T) {
 }
 
 func TestCredentialStatusIsAvailableWithoutInstallationOrSecrets(t *testing.T) {
+	previous := credentialStatusLookup
+	credentialStatusLookup = func(context.Context) string { return "keychain-readable" }
+	t.Cleanup(func() { credentialStatusLookup = previous })
 	var out, stderr bytes.Buffer
 	if code := run(t.Context(), []string{"credential-status"}, &out, &stderr); code != 0 {
 		t.Fatalf("credential status failed: %s", stderr.String())
@@ -60,7 +63,7 @@ func TestCredentialStatusIsAvailableWithoutInstallationOrSecrets(t *testing.T) {
 		t.Fatal(err)
 	}
 	switch result["credential_status"] {
-	case "keychain-readable", "keychain-unavailable", "broker-unreachable":
+	case "keychain-readable", "keychain-unavailable", "probe-busy", "broker-unreachable":
 	default:
 		t.Fatalf("unexpected or secret-bearing credential status: %v", result)
 	}

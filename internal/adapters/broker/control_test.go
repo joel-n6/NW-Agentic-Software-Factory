@@ -78,6 +78,7 @@ func TestRevocationAuthenticatesUnixPeerAndExactRequest(t *testing.T) {
 }
 
 func TestCredentialStatusUsesAuthenticatedUnixControlSocket(t *testing.T) {
+	var reads atomic.Int32
 	dir, err := os.MkdirTemp("/tmp", "factory-broker-readiness-")
 	if err != nil {
 		t.Fatal(err)
@@ -95,7 +96,16 @@ func TestCredentialStatusUsesAuthenticatedUnixControlSocket(t *testing.T) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		w.WriteHeader(http.StatusNoContent)
+		switch reads.Add(1) {
+		case 1:
+			w.WriteHeader(http.StatusNoContent)
+		case 2:
+			w.WriteHeader(http.StatusConflict)
+		case 3:
+			w.WriteHeader(http.StatusServiceUnavailable)
+		default:
+			w.WriteHeader(http.StatusTooManyRequests)
+		}
 	})}
 	done := make(chan struct{})
 	go func() {
@@ -105,6 +115,15 @@ func TestCredentialStatusUsesAuthenticatedUnixControlSocket(t *testing.T) {
 	t.Cleanup(func() { _ = server.Close(); <-done })
 	if status := credentialStatus(t.Context(), path, uint32(os.Geteuid())); status != "keychain-readable" {
 		t.Fatalf("authenticated status = %q", status)
+	}
+	if status := credentialStatus(t.Context(), path, uint32(os.Geteuid())); status != "probe-busy" {
+		t.Fatalf("overlapping status = %q", status)
+	}
+	if status := credentialStatus(t.Context(), path, uint32(os.Geteuid())); status != "keychain-unavailable" {
+		t.Fatalf("unavailable status = %q", status)
+	}
+	if status := credentialStatus(t.Context(), path, uint32(os.Geteuid())); status != "probe-busy" {
+		t.Fatalf("rate-limited status = %q", status)
 	}
 	if status := credentialStatus(t.Context(), path, uint32(os.Geteuid())+1); status != "broker-unreachable" {
 		t.Fatalf("foreign broker status = %q", status)

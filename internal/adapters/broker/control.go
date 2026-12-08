@@ -154,6 +154,9 @@ func credentialStatus(ctx context.Context, path string, uid uint32) string {
 		return "keychain-readable"
 	case resp.StatusCode == http.StatusServiceUnavailable && resp.ContentLength == 0:
 		return "keychain-unavailable"
+	case resp.StatusCode == http.StatusConflict && resp.ContentLength == 0,
+		resp.StatusCode == http.StatusTooManyRequests:
+		return "probe-busy"
 	default:
 		return "broker-unreachable"
 	}

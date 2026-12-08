@@ -61,6 +61,7 @@ func serve(ctx context.Context, dir string, controllerUID uint32, gateway, contr
 		// Guest activity on the data socket cannot use the control socket's
 		// accept budget, connection slots, or request-rate allowances.
 		quotas := newPeerQuotas()
+		quotas.control = filepath.Base(p.path) == controlName
 		server := &http.Server{Handler: quotas.limitRequests(p.handler), ConnContext: brokerConnContext,
 			ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 12 * time.Second,
 			WriteTimeout: contracts.MaxLaunchWindow + 10*time.Second, IdleTimeout: 5 * time.Second, MaxHeaderBytes: 8192}

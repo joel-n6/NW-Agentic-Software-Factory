@@ -36,7 +36,7 @@ func withCredentialStatus(next http.Handler, readKey func() ([]byte, error)) htt
 		case probe <- struct{}{}:
 			defer func() { <-probe }()
 		default:
-			w.WriteHeader(http.StatusServiceUnavailable)
+			w.WriteHeader(http.StatusConflict)
 			return
 		}
 		key, err := readKey()

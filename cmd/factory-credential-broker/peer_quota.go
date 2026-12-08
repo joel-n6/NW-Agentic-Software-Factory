@@ -24,18 +24,21 @@ const (
 type peerQuota struct {
 	connections int
 	requests    *rate.Limiter
+	closures    *rate.Limiter
 	lastUsed    time.Time
 }
 
 type peerQuotas struct {
-	mu          sync.Mutex
-	connections int
-	global      *rate.Limiter
-	peers       map[uint32]*peerQuota
+	mu            sync.Mutex
+	connections   int
+	global        *rate.Limiter
+	closureGlobal *rate.Limiter
+	control       bool
+	peers         map[uint32]*peerQuota
 }
 
 func newPeerQuotas() *peerQuotas {
-	return &peerQuotas{global: rate.NewLimiter(8, 16), peers: make(map[uint32]*peerQuota)}
+	return &peerQuotas{global: rate.NewLimiter(8, 16), closureGlobal: rate.NewLimiter(8, 16), peers: make(map[uint32]*peerQuota)}
 }
 
 func (q *peerQuotas) admit(uid uint32, now time.Time) bool {
@@ -56,7 +59,7 @@ func (q *peerQuotas) admit(uid uint32, now time.Time) bool {
 		if len(q.peers) >= maxTrackedPeers {
 			return false
 		}
-		p = &peerQuota{requests: rate.NewLimiter(2, 4)}
+		p = &peerQuota{requests: rate.NewLimiter(2, 4), closures: rate.NewLimiter(2, 4)}
 		q.peers[uid] = p
 	}
 	if p.connections >= maxPeerConnections {
@@ -78,6 +81,10 @@ func (q *peerQuotas) release(uid uint32) {
 }
 
 func (q *peerQuotas) allow(uid uint32, now time.Time) bool {
+	return q.allowClass(uid, now, false)
+}
+
+func (q *peerQuotas) allowClass(uid uint32, now time.Time, closure bool) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	p := q.peers[uid]
@@ -86,6 +93,9 @@ func (q *peerQuotas) allow(uid uint32, now time.Time) bool {
 	}
 	p.lastUsed = now
 	// A client that exceeds its own rate does not use a shared token.
+	if closure {
+		return p.closures.AllowN(now, 1) && q.closureGlobal.AllowN(now, 1)
+	}
 	return p.requests.AllowN(now, 1) && q.global.AllowN(now, 1)
 }
 
@@ -164,7 +174,9 @@ func (q *peerQuotas) limitRequests(next http.Handler) http.Handler {
 			http.Error(w, "missing broker peer identity", http.StatusForbidden)
 			return
 		}
-		if !q.allow(uid, time.Now()) {
+		closure := q.control && r.Method == http.MethodPost &&
+			(r.RequestURI == revokePath || r.RequestURI == closeUnstartedPath)
+		if !q.allowClass(uid, time.Now(), closure) {
 			http.Error(w, "broker busy", http.StatusTooManyRequests)
 			return
 		}

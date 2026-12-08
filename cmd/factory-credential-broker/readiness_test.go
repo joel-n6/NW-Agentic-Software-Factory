@@ -71,7 +71,7 @@ func TestStalledCredentialProbeLeavesControlAvailable(t *testing.T) {
 	for i := 0; i < 4; i++ {
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, request(credentialStatusPath))
-		if w.Code != http.StatusServiceUnavailable || w.Body.Len() != 0 {
+		if w.Code != http.StatusConflict || w.Body.Len() != 0 {
 			t.Fatalf("overlapping probe returned %d with %d body bytes", w.Code, w.Body.Len())
 		}
 	}

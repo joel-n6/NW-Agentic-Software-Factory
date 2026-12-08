@@ -29,6 +29,8 @@ const (
 	reviewSummaryTimeout = 42 * time.Second
 )
 
+var credentialStatusLookup = broker.CredentialStatus
+
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	code := run(ctx, os.Args[1:], os.Stdout, os.Stderr)
@@ -94,7 +96,7 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 		if len(args) != 1 {
 			return nil, contracts.Reject(contracts.CodeInvalid, "credential-status takes no arguments")
 		}
-		return map[string]string{"credential_status": broker.CredentialStatus(ctx)}, nil
+		return map[string]string{"credential_status": credentialStatusLookup(ctx)}, nil
 	}
 	installation, release, err := control.PinRunningInstallation(ctx, "factory")
 	if err != nil {
