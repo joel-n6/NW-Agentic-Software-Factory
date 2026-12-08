@@ -369,9 +369,25 @@ class ComparisonClockTest(unittest.TestCase):
         old, other = self.checkout / "old.txt", self.checkout / "other.txt"
         old.write_bytes(b"one")
         other.hardlink_to(old)
-        entries = {b"old.txt": (False, 3), b"other.txt": (False, 3)}
+        entries = {b"old.txt": (b"100644", 3), b"other.txt": (b"100644", 3)}
         with self.assertRaisesRegex(ValueError, "aliased or incompatible"):
             clock.verify_materialized_checkout(self.checkout, entries, lambda: None)
+
+    def test_checkout_verifies_executable_permission(self):
+        path = self.checkout / "public.sh"
+        path.write_text("#!/bin/sh\n")
+        entries = {b"public.sh": (b"100755", path.stat().st_size)}
+        path.chmod(0o600)
+        with self.assertRaisesRegex(ValueError, "tracked executable bit"):
+            clock.verify_materialized_checkout(self.checkout, entries, lambda: None)
+        path.chmod(0o700)
+        clock.verify_materialized_checkout(self.checkout, entries, lambda: None)
+
+    def test_stage_refuses_trees_beyond_the_checkout_depth_limit(self):
+        path = b"/".join([b"source"] * (clock.MAX_CHECKOUT_PATH_COMPONENTS + 1))
+        raw = b"100644 blob " + self.base.encode() + b" 1\t" + path + b"\0"
+        with self.assertRaisesRegex(ValueError, "checkout depth limit"):
+            clock.check_stage_tree(raw)
 
     def test_stage_rejects_large_tree_listing_and_expanded_blobs(self):
         manifest = self.study_dir / "inputs.json"

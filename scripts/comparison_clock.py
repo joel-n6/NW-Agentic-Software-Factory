@@ -34,6 +34,7 @@ MAX_COMMAND_BYTES = 256
 MAX_BUNDLE_BYTES = 64 * 1024 * 1024
 MAX_TREE_BYTES = 8 * 1024 * 1024
 MAX_ATTRIBUTE_BYTES = 32 * 1024 * 1024
+MAX_CHECKOUT_PATH_COMPONENTS = 24
 MAX_CHECKOUT_BLOB_BYTES = 128 * 1024 * 1024
 GIT_TIMEOUT_SECONDS = 60
 GIT_POLL_SECONDS = 0.2
@@ -391,14 +392,17 @@ def check_stage_tree(raw):
         blob_bytes += length
         if blob_bytes > MAX_CHECKOUT_BLOB_BYTES:
             raise ValueError("The pinned Git tree exceeds the checkout blob size limit.")
-        if any(part in (b"", b".", b"..") for part in path.split(b"/")):
+        components = path.split(b"/")
+        if any(part in (b"", b".", b"..") for part in components):
             raise ValueError("The pinned Git tree contains an invalid path.")
+        if len(components) > MAX_CHECKOUT_PATH_COMPONENTS:
+            raise ValueError("The pinned Git tree exceeds the checkout depth limit.")
         spelling = unicodedata.normalize("NFD", path.decode("utf-8"))
         name = unicodedata.normalize("NFD", spelling.casefold())
         if name in names:
             raise ValueError("The pinned Git tree contains colliding paths.")
         names.add(name)
-        entries[path] = (directory, length)
+        entries[path] = (mode, length)
     return entries
 
 
@@ -427,8 +431,9 @@ def check_checkout_conversions(files, raw):
 def verify_materialized_checkout(worktree, entries, check_interrupted):
     identities = set()
     size = 0
-    for path, (directory, _) in entries.items():
+    for path, (mode, _) in entries.items():
         check_interrupted()
+        directory = mode == b"040000"
         try:
             info = (worktree / path.decode("utf-8")).lstat()
         except FileNotFoundError as err:
@@ -439,6 +444,8 @@ def verify_materialized_checkout(worktree, entries, check_interrupted):
             raise ValueError("The checkout has aliased or incompatible filesystem entries.")
         identities.add(identity)
         if not directory:
+            if bool(info.st_mode & stat.S_IXUSR) != (mode == b"100755"):
+                raise ValueError("The checkout does not preserve a tracked executable bit.")
             size += info.st_size
     if size > MAX_CHECKOUT_BLOB_BYTES:
         raise ValueError("The materialized Git checkout exceeds the checkout size limit.")
@@ -490,7 +497,7 @@ def stage_checkout(study_dir, task, expected_study_sha256, bundle, staging_paren
         raw = git_output(worktree, ("ls-tree", "-lrtz", base), MAX_TREE_BYTES,
                          "The pinned Git tree listing exceeds the output limit.")
         entries = check_stage_tree(raw)
-        files = {path: length for path, (directory, length) in entries.items() if not directory}
+        files = {path: length for path, (mode, length) in entries.items() if mode != b"040000"}
         if files:
             with tempfile.TemporaryFile(dir=stage) as paths:
                 paths.write(b"\0".join(files) + b"\0")

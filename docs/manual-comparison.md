@@ -85,7 +85,7 @@ both measured arms are available.
 
 Use the research scripts from a checkout of the factory. One directory holds the assignments, clock records, and evidence for both arms. Keep it outside the repositories being compared. Use the same directory when collecting each session so the report can show which assignments never started.
 
-Freeze the task, checks, comparison rules and planned arm order before revealing the task. Create a self-contained Git bundle from the reviewed public fixture using `git bundle create /absolute/path/to/base.bundle HEAD`. Record its full commit ID as `base_revision` and its SHA-256 as `base_bundle_sha256` in the reviewed manifest. Keep the reviewed bundle with the evaluator's retained inputs. At review, save the manifest's SHA-256 independently as `reviewed_manifest_sha256`; do not recalculate it from a changed source at freeze time. Keep the source manifest and study outside those checkouts in a private persistent directory. The example assigns one task to both arms. Add another `--task` argument for each additional task.
+Use [Git 2.40 or newer](https://github.com/git/git/blob/master/Documentation/RelNotes/2.40.0.adoc) on the staging host to inspect attributes from the pinned tree. Freeze the task, checks, comparison rules and planned arm order before revealing the task. Create a self-contained Git bundle from the reviewed public fixture using `git bundle create /absolute/path/to/base.bundle HEAD`. Record its full commit ID as `base_revision` and its SHA-256 as `base_bundle_sha256` in the reviewed manifest. Keep the reviewed bundle with the evaluator's retained inputs. At review, save the manifest's SHA-256 independently as `reviewed_manifest_sha256`; do not recalculate it from a changed source at freeze time. Keep the source manifest and study outside those checkouts in a private persistent directory. The example assigns one task to both arms. Add another `--task` argument for each additional task.
 
 ```sh
 umask 077
@@ -119,7 +119,8 @@ expansion, or working-tree encoding. Git runs with private scratch, a wall-clock
 deadline, CPU and per-file limits, and a bounded delta cache. Linux also
 enforces a process address-space limit. Each staged repository defaults to LF
 and honors explicit tracked EOL attributes. Staging checks that the expected
-paths have distinct filesystem identities on the actual staging volume.
+paths have at most 24 components, resolve to distinct filesystem entries,
+and preserve tracked executable bits on the staging volume.
 Keep the two staging directories private until each arm starts.
 
 Before either operator sees the task, the evaluator must verify every check or
