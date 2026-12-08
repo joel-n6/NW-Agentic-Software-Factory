@@ -241,16 +241,23 @@ to the hosted job log. Read that log for the exact run and attempt while the
 draft is open: `opened` is distinct from `synchronize` and `reopened`. This
 metadata does not prove candidate correctness, which comes from the
 independent verifier and owner review. The factory's `draft-workflow` receipt
-verifies run, job and check identity but does not parse the log action.
+verifies run, job and check identity but does not parse the log action. Retain
+the exact job attempt's metadata line beside its workflow receipt before the
+hosted log expires; a receipt alone cannot prove the opening action.
 
 The workflow runs a fixed command on the standard `ubuntu-24.04` GitHub-hosted
 runner. It requests no token permissions and does not check out a repository,
 call an action or a reusable workflow, read secrets, access an environment,
 or use candidate-controlled input in the shell. The publisher pins the exact
 new workflow digest; an older signed writer rejects these bytes. Before a
-new live trial, first reconcile or explicitly quarantine every pending branch
-or draft write under the old enrollment while its original base is still
-current. Then update both disposable targets' protected base through their
+new live trial, stop new dispatches, drain old publishers and reconcile every
+pending branch or draft write under the old enrollment to a confirmed outcome
+while its original base is still current. Quarantine alone does not make an
+in-flight GitHub write safe to retarget. If an old effect remains uncertain,
+keep that target's base fixed and use a different disposable repository for
+the new trial only after separately authorizing its App scope and enrollment.
+Once no old write is in flight, update both eligible disposable
+targets' protected base through their
 normal review paths. In an existing installation, retain each old enrollment
 and its evidence, use an independent clone with a different Git common
 directory (not a linked worktree) and a distinct project scope, and authorize
