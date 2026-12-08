@@ -3,6 +3,7 @@
 package github
 
 import (
+	"context"
 	"errors"
 	"os/exec"
 )
@@ -12,6 +13,6 @@ func configureVerifierProcess(cmd *exec.Cmd) {
 	// staging preflight refuses it before a verifier process can start.
 }
 
-func runVerifierProcess(*exec.Cmd) error {
+func runVerifierProcess(context.Context, *exec.Cmd) error {
 	return errors.New("release verifier process isolation is unsupported on this platform")
 }

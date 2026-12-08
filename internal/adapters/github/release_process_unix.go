@@ -3,6 +3,7 @@
 package github
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -21,7 +22,7 @@ func configureVerifierProcess(cmd *exec.Cmd) {
 	}
 }
 
-func runVerifierProcess(cmd *exec.Cmd) error {
+func runVerifierProcess(ctx context.Context, cmd *exec.Cmd) error {
 	// Keep a credential-free group leader waitable until all verifier children
 	// have been stopped. Its unreaped PID pins the group identity, so cleanup
 	// cannot signal an unrelated group after the verifier leader exits.
@@ -40,7 +41,23 @@ func runVerifierProcess(cmd *exec.Cmd) error {
 		}
 		return err
 	}
+	stopWatch := make(chan struct{})
+	watchDone := make(chan error, 1)
+	go func() {
+		select {
+		case <-ctx.Done():
+			err := syscall.Kill(group, syscall.SIGKILL)
+			if errors.Is(err, syscall.ESRCH) {
+				err = nil
+			}
+			watchDone <- err
+		case <-stopWatch:
+			watchDone <- nil
+		}
+	}()
 	runErr := cmd.Run()
+	close(stopWatch)
+	watchErr := <-watchDone
 	stopErr := syscall.Kill(group, syscall.SIGKILL)
 	if errors.Is(stopErr, syscall.ESRCH) {
 		stopErr = nil
@@ -51,7 +68,7 @@ func runVerifierProcess(cmd *exec.Cmd) error {
 	select {
 	case waitErr = <-waitDone:
 	case <-time.After(3 * time.Second):
-		return errors.Join(runErr, errVerifierShutdownUnconfirmed, stopErr)
+		return errors.Join(runErr, errVerifierShutdownUnconfirmed, watchErr, stopErr)
 	}
 	if waitErr != nil {
 		var exited *exec.ExitError
@@ -59,8 +76,8 @@ func runVerifierProcess(cmd *exec.Cmd) error {
 			waitErr = nil // SIGKILL is the expected guardian shutdown.
 		}
 	}
-	if stopErr != nil || waitErr != nil {
-		return errors.Join(runErr, errVerifierShutdownUnconfirmed, stopErr, waitErr)
+	if watchErr != nil || stopErr != nil || waitErr != nil {
+		return errors.Join(runErr, errVerifierShutdownUnconfirmed, watchErr, stopErr, waitErr)
 	}
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {

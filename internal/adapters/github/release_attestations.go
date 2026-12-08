@@ -86,7 +86,7 @@ func VerifyCandidateArchive(ctx context.Context, build ReleaseBuild, directory, 
 			configureVerifierProcess(cmd)
 			output := &boundedAttestationOutput{}
 			cmd.Stdout = output
-			if err := runVerifierCommand(cmd); err != nil {
+			if err := runVerifierCommand(ctx, cmd); err != nil {
 				message := "GitHub CLI attestation verification was unavailable"
 				if errors.Is(err, syscall.EACCES) {
 					message = "verified GitHub CLI could not execute from trusted staging; check for a noexec mount"
@@ -113,8 +113,8 @@ func reportVerificationCleanup(path string, verified *VerifiedCandidateArchive, 
 	}
 }
 
-func runVerifierCommand(cmd *exec.Cmd) error {
-	return runVerifierProcess(cmd)
+func runVerifierCommand(ctx context.Context, cmd *exec.Cmd) error {
+	return runVerifierProcess(ctx, cmd)
 }
 
 // File I/O on a stalled filesystem may block inside the kernel. The public

@@ -14,6 +14,54 @@ import (
 	"time"
 )
 
+type verifierPIDWriter chan string
+
+func (w verifierPIDWriter) Write(data []byte) (int, error) {
+	select {
+	case w <- string(data):
+	default:
+	}
+	return len(data), nil
+}
+
+func TestVerifierCancellationAfterLeaderExitStopsPipeHelper(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", `/bin/sleep 30 & printf '%s\n' "$!"`)
+	configureVerifierProcess(cmd)
+	cmd.WaitDelay = 3 * time.Second
+	pids := make(verifierPIDWriter, 1)
+	cmd.Stdout = pids
+	done := make(chan error, 1)
+	go func() { done <- runVerifierCommand(ctx, cmd) }()
+	var pid string
+	select {
+	case raw := <-pids:
+		pid = strings.TrimSpace(raw)
+	case <-time.After(2 * time.Second):
+		t.Fatal("verifier never started helper")
+	}
+	if _, err := strconv.Atoi(pid); err != nil {
+		t.Fatalf("invalid helper PID %q", pid)
+	}
+	// Give the shell time to exit while the helper still holds its stdout.
+	time.Sleep(100 * time.Millisecond)
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("canceled verification succeeded")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("cancellation did not stop the pipe-holding helper promptly")
+	}
+	state, err := exec.Command("/bin/ps", "-o", "state=", "-p", pid).Output()
+	var gone *exec.ExitError
+	if !((errors.As(err, &gone) && gone.ExitCode() == 1) || strings.HasPrefix(strings.TrimSpace(string(state)), "Z")) {
+		t.Fatalf("credential helper remained live after cancellation: state %q, error %v", state, err)
+	}
+}
+
 func TestVerifierCancellationStopsCredentialHelper(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -67,7 +115,7 @@ func TestVerifierLeaderExitStopsPipeHoldingHelper(t *testing.T) {
 	cmd.WaitDelay = 100 * time.Millisecond
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
-	if err := runVerifierCommand(cmd); err == nil {
+	if err := runVerifierCommand(ctx, cmd); err == nil {
 		t.Fatal("pipe-holding helper did not interrupt the verifier")
 	}
 	pid := strings.TrimSpace(stdout.String())
@@ -96,7 +144,7 @@ func TestSuccessfulVerifierLeaderStopsCredentialHelperBeforeReceipt(t *testing.T
 	configureVerifierProcess(cmd)
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
-	if err := runVerifierCommand(cmd); err != nil && !errors.Is(err, errVerifierShutdownUnconfirmed) {
+	if err := runVerifierCommand(ctx, cmd); err != nil && !errors.Is(err, errVerifierShutdownUnconfirmed) {
 		t.Fatalf("successful leader had an unexpected stop failure: %v", err)
 	}
 	pid := strings.TrimSpace(stdout.String())
@@ -121,7 +169,7 @@ func TestSuccessfulVerifierLeaderStopsCredentialHelperBeforeReceipt(t *testing.T
 func TestVerifierLeaderWithoutHelperCanSucceed(t *testing.T) {
 	cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", "exit 0")
 	configureVerifierProcess(cmd)
-	if err := runVerifierCommand(cmd); err != nil {
+	if err := runVerifierCommand(t.Context(), cmd); err != nil {
 		t.Fatalf("ordinary verifier success was refused: %v", err)
 	}
 }
