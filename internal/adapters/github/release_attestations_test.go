@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -239,12 +240,13 @@ func TestVerificationCLIEnvironmentDisablesForcedColor(t *testing.T) {
 	t.Setenv("CLICOLOR_FORCE", "1")
 	t.Setenv("GH_FORCE_TTY", "80")
 	t.Setenv("LD_PRELOAD", "/tmp/hostile.so")
-	t.Setenv("GH_TOKEN", "fixture-token")
+	t.Setenv("GH_TOKEN", "untrusted-process-token")
+	t.Setenv("GITHUB_TOKEN", "untrusted-fallback-token")
 	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/bus")
 	t.Setenv("GH_CONFIG_DIR", "/tmp/hostile-gh-config")
 	t.Setenv("HTTPS_PROXY", "https://hostile.invalid")
 	staging := t.TempDir()
-	env, err := verificationCLIEnvironment(staging)
+	env, err := verificationCLIEnvironment(staging, "fixture-token")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,7 +255,8 @@ func TestVerificationCLIEnvironmentDisablesForcedColor(t *testing.T) {
 	for _, item := range env {
 		if item == "CLICOLOR_FORCE=1" || item == "GH_FORCE_TTY=80" || item == "LD_PRELOAD=/tmp/hostile.so" ||
 			item == "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus" ||
-			item == "GH_CONFIG_DIR=/tmp/hostile-gh-config" || item == "HTTPS_PROXY=https://hostile.invalid" {
+			item == "GH_CONFIG_DIR=/tmp/hostile-gh-config" || item == "HTTPS_PROXY=https://hostile.invalid" ||
+			item == "GH_TOKEN=untrusted-process-token" || item == "GITHUB_TOKEN=untrusted-fallback-token" {
 			t.Fatal("untrusted process setting reached verifier")
 		}
 		if item == "GH_TOKEN=fixture-token" {
@@ -271,7 +274,7 @@ func TestVerificationCLIEnvironmentDisablesForcedColor(t *testing.T) {
 func TestVerificationCLIEnvironmentRequiresExplicitToken(t *testing.T) {
 	t.Setenv("GH_TOKEN", "")
 	t.Setenv("GITHUB_TOKEN", "")
-	_, err := verificationCLIEnvironment(t.TempDir())
+	_, err := verificationCLIEnvironment(t.TempDir(), "")
 	var typed *contracts.Error
 	if !errors.As(err, &typed) || typed.Code != contracts.CodeInvalid {
 		t.Fatalf("missing token returned %v", err)
@@ -441,6 +444,28 @@ func TestCandidateReadFailureIsNotOversize(t *testing.T) {
 	var typed *contracts.Error
 	if errors.As(err, &typed) && typed.Code == contracts.CodeInvalid {
 		t.Fatalf("candidate read failure was classified as oversized: %v", err)
+	}
+}
+
+type cancelOnCopyWrite struct {
+	cancel context.CancelFunc
+	writes int
+}
+
+func (w *cancelOnCopyWrite) Write(p []byte) (int, error) {
+	w.writes++
+	w.cancel()
+	return len(p), nil
+}
+
+func TestCandidateCopyStopsBetweenChunksOnCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	writer := &cancelOnCopyWrite{cancel: cancel}
+	large := bytes.NewReader(make([]byte, 128*1024))
+	n, err := io.Copy(contextWriter{ctx, writer}, contextReader{ctx, large})
+	if !errors.Is(err, context.Canceled) || n >= 128*1024 || writer.writes != 1 {
+		t.Fatalf("copy continued after cancellation: bytes=%d, writes=%d, error=%v", n, writer.writes, err)
 	}
 }
 

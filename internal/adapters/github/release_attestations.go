@@ -50,7 +50,7 @@ var errVerificationCleanup = errors.New("verifier staging cleanup failed")
 // VerifyCandidateArchive verifies a private snapshot of the downloaded files.
 // The GitHub CLI verifies the signatures; Factory binds them to numeric repo,
 // source, workflow attempt and the exact local archive and SPDX bytes.
-func VerifyCandidateArchive(ctx context.Context, build ReleaseBuild, directory, ghBinary, ghSHA256 string) (VerifiedCandidateArchive, error) {
+func VerifyCandidateArchive(ctx context.Context, build ReleaseBuild, directory, ghBinary, ghSHA256, token string) (VerifiedCandidateArchive, error) {
 	return verifyCandidateWithDeadline(ctx, func(ctx context.Context, gate *verificationProcessGate) (verified VerifiedCandidateArchive, verifyErr error) {
 		cliStage, err := privateVerificationDir("factory-gh-verify-")
 		if err != nil {
@@ -62,7 +62,7 @@ func VerifyCandidateArchive(ctx context.Context, build ReleaseBuild, directory, 
 			return VerifiedCandidateArchive{}, err
 		}
 		defer reportVerificationCleanup(archiveStage, &verified, &verifyErr)
-		gh, err := snapshotGitHubCLIIn(cliStage, ghBinary, ghSHA256)
+		gh, err := snapshotGitHubCLIIn(ctx, cliStage, ghBinary, ghSHA256)
 		if err != nil {
 			return VerifiedCandidateArchive{}, err
 		}
@@ -77,7 +77,7 @@ func VerifyCandidateArchive(ctx context.Context, build ReleaseBuild, directory, 
 			cmd := exec.CommandContext(ctx, gh, args...)
 			cmd.Dir = dir
 			cmd.WaitDelay = 3 * time.Second
-			cliEnv, err := verificationCLIEnvironment(dir)
+			cliEnv, err := verificationCLIEnvironment(dir, token)
 			if err != nil {
 				return nil, err
 			}
@@ -110,9 +110,10 @@ func reportVerificationCleanup(path string, verified *VerifiedCandidateArchive, 
 
 func runVerifierCommand(cmd *exec.Cmd) error {
 	err := cmd.Run()
-	if err != nil && cmd.Process != nil {
-		// WaitDelay can close a pipe while a helper survives its leader.
-		_ = cmd.Cancel()
+	if cmd.Process != nil {
+		// A helper can close its pipes and outlive a successful leader. Never
+		// accept an attestation while that helper still has the scoped token.
+		err = errors.Join(err, stopVerifierGroupAfterWait(cmd))
 	}
 	return err
 }
@@ -225,7 +226,7 @@ func snapshotGitHubCLI(path, expectedSHA256 string) (string, func(), error) {
 		return "", nil, err
 	}
 	cleanup := func() { _ = os.RemoveAll(private) }
-	snapshot, err := snapshotGitHubCLIIn(private, path, expectedSHA256)
+	snapshot, err := snapshotGitHubCLIIn(context.Background(), private, path, expectedSHA256)
 	if err != nil {
 		cleanup()
 		return "", nil, err
@@ -233,7 +234,7 @@ func snapshotGitHubCLI(path, expectedSHA256 string) (string, func(), error) {
 	return snapshot, cleanup, nil
 }
 
-func snapshotGitHubCLIIn(private, path, expectedSHA256 string) (string, error) {
+func snapshotGitHubCLIIn(ctx context.Context, private, path, expectedSHA256 string) (string, error) {
 	invalid := contracts.Reject(contracts.CodeInvalid, "supply an absolute GitHub CLI path and independently reviewed SHA-256")
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path || !contracts.IsDigest(expectedSHA256) {
 		return "", invalid
@@ -244,7 +245,7 @@ func snapshotGitHubCLIIn(private, path, expectedSHA256 string) (string, error) {
 	}
 	defer root.Close()
 	snapshot := filepath.Join(private, "gh")
-	digest, _, err := snapshotCandidateFile(root, filepath.Base(path), snapshot, maxGitHubCLI)
+	digest, _, err := snapshotCandidateFile(ctx, root, filepath.Base(path), snapshot, maxGitHubCLI)
 	if err != nil {
 		return "", unavailableCandidateInput("GitHub CLI staging", err)
 	}
@@ -292,7 +293,7 @@ func verifyCandidateArchiveIn(ctx context.Context, build ReleaseBuild, directory
 	}
 	defer source.Close()
 	snapshot := filepath.Join(private, candidateArchive)
-	digest, _, err := snapshotCandidateFile(source, candidateArchive, snapshot, maxCandidateArchive)
+	digest, _, err := snapshotCandidateFile(ctx, source, candidateArchive, snapshot, maxCandidateArchive)
 	if err != nil {
 		return out, unavailableCandidateInput("downloaded archive", err)
 	}
@@ -368,14 +369,42 @@ func openCandidateFile(root *os.Root, name string, limit int64) (*os.File, error
 		return nil, err
 	}
 	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || !os.SameFile(before, info) || info.Size() <= 0 || info.Size() > limit {
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || !os.SameFile(before, info) || info.Size() <= 0 || info.Size() > limit {
 		f.Close()
 		return nil, contracts.Reject(contracts.CodeInvalid, "candidate input must be a regular file within its size limit")
 	}
 	return f, nil
 }
 
-func snapshotCandidateFile(source *os.Root, name, destination string, limit int64) (string, int64, error) {
+type contextReader struct {
+	ctx context.Context
+	io.Reader
+}
+
+func (r contextReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.Reader.Read(p)
+}
+
+type contextWriter struct {
+	ctx context.Context
+	io.Writer
+}
+
+func (w contextWriter) Write(p []byte) (int, error) {
+	if err := w.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return w.Writer.Write(p)
+}
+
+func snapshotCandidateFile(ctx context.Context, source *os.Root, name, destination string, limit int64) (string, int64, error) {
 	archive, err := openCandidateFile(source, name, limit)
 	if err != nil {
 		return "", 0, err
@@ -386,7 +415,7 @@ func snapshotCandidateFile(source *os.Root, name, destination string, limit int6
 		return "", 0, err
 	}
 	digest := sha256.New()
-	size, copyErr := io.Copy(io.MultiWriter(snapshot, digest), io.LimitReader(archive, limit+1))
+	size, copyErr := io.Copy(contextWriter{ctx, io.MultiWriter(snapshot, digest)}, io.LimitReader(contextReader{ctx, archive}, limit+1))
 	if err := errors.Join(copyErr, snapshot.Close()); err != nil {
 		return "", 0, err
 	}
@@ -486,11 +515,7 @@ func matchCandidateAttestation(raw []byte, predicate string, repo contracts.Publ
 	return false
 }
 
-func verificationCLIEnvironment(staging string) ([]string, error) {
-	token := os.Getenv("GH_TOKEN")
-	if token == "" {
-		token = os.Getenv("GITHUB_TOKEN")
-	}
+func verificationCLIEnvironment(staging, token string) ([]string, error) {
 	if token == "" {
 		return nil, contracts.Reject(contracts.CodeInvalid, "supply GH_TOKEN or GITHUB_TOKEN for isolated GitHub CLI verification")
 	}

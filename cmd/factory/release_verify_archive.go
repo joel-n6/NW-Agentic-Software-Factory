@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -48,6 +49,13 @@ func releaseVerifyArchive(ctx context.Context, args []string, help io.Writer) (g
 		!filepath.IsAbs(*ghBinary) || filepath.Clean(*ghBinary) != *ghBinary || !contracts.IsDigest(*ghSHA256) {
 		return empty, contracts.Reject(contracts.CodeInvalid, "supply the reviewed repository, source, workflow attempt, download directory, and GitHub CLI pin")
 	}
+	token := os.Getenv("GH_TOKEN")
+	if token == "" {
+		token = os.Getenv("GITHUB_TOKEN")
+	}
+	if token == "" {
+		return empty, contracts.Reject(contracts.CodeInvalid, "supply GH_TOKEN or GITHUB_TOKEN for isolated GitHub CLI verification")
+	}
 	target := github.ReleaseBuildTarget{
 		Repository: pin, Branch: "main", Revision: *revision, SelectedAt: reviewedAt, RunID: *run, Attempt: *attempt,
 	}
@@ -61,7 +69,7 @@ func releaseVerifyArchive(ctx context.Context, args []string, help io.Writer) (g
 	if build.State != "artifact_observed" {
 		return empty, unconfirmedCandidateBuild(build, "candidate build not confirmed: ")
 	}
-	verified, err := github.VerifyCandidateArchive(ctx, build, *directory, *ghBinary, *ghSHA256)
+	verified, err := github.VerifyCandidateArchive(ctx, build, *directory, *ghBinary, *ghSHA256, token)
 	if err != nil {
 		return empty, err
 	}

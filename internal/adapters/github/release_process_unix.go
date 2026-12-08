@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"syscall"
+	"time"
 )
 
 func configureVerifierProcess(cmd *exec.Cmd) {
@@ -18,4 +19,28 @@ func configureVerifierProcess(cmd *exec.Cmd) {
 		}
 		return err
 	}
+}
+
+func stopVerifierGroupAfterWait(cmd *exec.Cmd) error {
+	group := -cmd.Process.Pid
+	if err := syscall.Kill(group, 0); errors.Is(err, syscall.ESRCH) {
+		return nil
+	} else if err != nil && !errors.Is(err, syscall.EPERM) {
+		return err
+	}
+	// A surviving group member inherited the verifier's temporary token.
+	// Stop it even if the leader exited successfully, and withhold the receipt.
+	if err := syscall.Kill(group, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+		return err
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if err := syscall.Kill(group, 0); errors.Is(err, syscall.ESRCH) {
+			return errors.New("verifier left an authenticated helper process")
+		} else if err != nil && !errors.Is(err, syscall.EPERM) {
+			return err
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return errors.New("verifier process group termination is unconfirmed")
 }
