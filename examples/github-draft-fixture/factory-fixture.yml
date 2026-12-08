@@ -15,6 +15,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
-      - name: Emit fixed event signal
+      - name: Emit trusted event signal
         shell: bash
-        run: printf '%s\n' 'Disposable factory workflow ran'
+        run: |
+          printf '%s\n' 'Disposable factory workflow ran'
+          printf 'factory-fixture event=%s action=%s run=%s attempt=%s repository=%s ref=%s\n' \
+            "$GITHUB_EVENT_NAME" '${{ github.event.action }}' \
+            "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" \
+            "$GITHUB_REPOSITORY_ID" "$GITHUB_REF"
