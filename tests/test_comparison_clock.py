@@ -298,13 +298,36 @@ class ComparisonClockTest(unittest.TestCase):
     def test_checkout_rejects_git_scan_warning(self):
         original = subprocess.run
 
-        def warn_on_status(command, **kwargs):
-            if "status" in command:
+        def warn_on_untracked_scan(command, **kwargs):
+            if "--others" in command:
                 return subprocess.CompletedProcess(command, 0, b"", b"warning: unable to access path")
             return original(command, **kwargs)
 
-        with patch.object(clock.subprocess, "run", side_effect=warn_on_status):
+        with patch.object(clock.subprocess, "run", side_effect=warn_on_untracked_scan):
             with self.assertRaisesRegex(ValueError, "could not fully scan"):
+                clock.verify_checkout(self.checkout, self.base)
+
+    def test_checkout_rejects_checkout_conversion_bytes(self):
+        subprocess.run(["git", "-C", str(self.checkout), "config", "core.autocrlf", "true"],
+                       check=True, env=self.git_env)
+        (self.checkout / "sample.py").write_bytes(b"value = 1\r\n")
+        with self.assertRaisesRegex(ValueError, "tracked bytes differ"):
+            clock.verify_checkout(self.checkout, self.base)
+
+    def test_checkout_rechecks_head_after_file_scan(self):
+        original = subprocess.run
+        head_reads = 0
+
+        def move_head_on_second_read(command, **kwargs):
+            nonlocal head_reads
+            if "HEAD^{commit}" in command:
+                head_reads += 1
+                if head_reads == 2:
+                    return subprocess.CompletedProcess(command, 0, b"f" * len(self.base) + b"\n", b"")
+            return original(command, **kwargs)
+
+        with patch.object(clock.subprocess, "run", side_effect=move_head_on_second_read):
+            with self.assertRaisesRegex(ValueError, "HEAD changed"):
                 clock.verify_checkout(self.checkout, self.base)
 
     def test_freeze_accepts_alternate_case_checkout_on_case_insensitive_volume(self):

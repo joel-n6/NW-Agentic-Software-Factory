@@ -114,6 +114,9 @@ worktree with the script below. It rejects Git replacement refs, a changed
 worktree (including ignored files, hidden index entries, symlinks and executable modes),
 submodules, a moving base and
 a checkout path that points into a different repo.
+Tracked files must match the pinned Git object bytes exactly. Repositories whose
+checkout filters or line-ending conversion change those bytes need a separately
+qualified comparison procedure.
 Keep `$arm_stage` outside the checkout until this check passes.
 
 ```sh

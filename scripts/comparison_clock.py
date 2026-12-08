@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import stat
 import subprocess
 import sys
 import time
@@ -183,7 +184,7 @@ def verify_checkout(checkout, base):
                        "-c", "core.symlinks=true", "-C", str(checkout), *args]
             completed = subprocess.run(command, capture_output=True, check=True, timeout=5,
                                        env=git_env)
-            if args[0] == "status" and completed.stderr:
+            if completed.stderr:
                 raise ValueError("Git could not fully scan the checkout.")
             return completed.stdout
 
@@ -200,12 +201,54 @@ def verify_checkout(checkout, base):
         flags = git("ls-files", "-v", "-z").split(b"\0")
         if any(not entry.startswith(b"H ") for entry in flags if entry):
             raise ValueError("Checkout has hidden or unmerged index entries.")
-        if any(entry.startswith(b"160000 ") for entry in
-               git("ls-files", "--stage", "-z").split(b"\0") if entry):
-            raise ValueError("Checkout has submodules; use a task repository without submodules.")
-        if git("status", "--porcelain=v1", "--untracked-files=all",
-               "--ignored=matching", "--ignore-submodules=none"):
+        if git("diff", "--cached", "--raw", "--no-ext-diff", "--no-textconv", "HEAD", "--"):
             raise ValueError("Checkout has changes; start from a clean base before staging inputs.")
+        object_format = git("rev-parse", "--show-object-format").decode("ascii").strip()
+        if object_format not in ("sha1", "sha256"):
+            raise ValueError("Checkout uses an unsupported Git object format.")
+        for entry in git("ls-files", "--stage", "-z").split(b"\0"):
+            if not entry:
+                continue
+            metadata, relative = entry.split(b"\t", 1)
+            mode, expected, stage = metadata.split()
+            if stage != b"0":
+                raise ValueError("Checkout has unmerged index entries.")
+            if mode == b"160000":
+                raise ValueError("Checkout has submodules; use a task repository without submodules.")
+            path = checkout / os.fsdecode(relative)
+            if mode == b"120000":
+                if not path.is_symlink():
+                    raise ValueError("Checkout has changes; a tracked symlink is not materialized.")
+                content = os.fsencode(os.readlink(path))
+                digest = hashlib.new(object_format, b"blob " + str(len(content)).encode() + b"\0" + content)
+            elif mode in (b"100644", b"100755"):
+                descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+                try:
+                    found = os.fstat(descriptor)
+                    if not stat.S_ISREG(found.st_mode) or bool(found.st_mode & 0o111) != (mode == b"100755"):
+                        raise ValueError("Checkout has changes; a tracked file type or mode differs.")
+                    digest = hashlib.new(object_format)
+                    digest.update(b"blob " + str(found.st_size).encode() + b"\0")
+                    read_bytes = 0
+                    while True:
+                        chunk = os.read(descriptor, 1024 * 1024)
+                        if not chunk:
+                            break
+                        read_bytes += len(chunk)
+                        digest.update(chunk)
+                    if read_bytes != found.st_size:
+                        raise ValueError("Checkout changed during the tracked-file scan.")
+                finally:
+                    os.close(descriptor)
+            else:
+                raise ValueError("Checkout has an unsupported tracked file mode.")
+            if digest.hexdigest().encode("ascii") != expected:
+                raise ValueError("Checkout has changes; tracked bytes differ from the pinned commit.")
+        if git("ls-files", "--others", "--exclude-standard", "-z") or \
+                git("ls-files", "--others", "--ignored", "--exclude-standard", "-z"):
+            raise ValueError("Checkout has changes; start from a clean base before staging inputs.")
+        if git("rev-parse", "--verify", "HEAD^{commit}").decode("ascii").strip() != revision:
+            raise ValueError("Checkout HEAD changed during verification.")
         return revision
     except (OSError, UnicodeError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as err:
         raise ValueError("Cannot verify the pinned checkout.") from err
