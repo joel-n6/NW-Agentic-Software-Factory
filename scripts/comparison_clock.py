@@ -41,7 +41,6 @@ GIT_FILE_BYTES = 256 * 1024 * 1024
 STAGED_GIT_CONFIG = ("core.hooksPath=" + os.devnull, "core.autocrlf=false",
                      "core.attributesFile=" + os.devnull)
 TERMINAL = ("blocked", "finish")
-GIT_OBJECT_FORMATS = ("sha1", "sha256")
 
 
 def describe_command(line):
@@ -156,12 +155,6 @@ def publish_study_directory(parent_fd, staged_name, study_name):
         raise OSError(code, os.strerror(code), study_name)
 
 
-def require_full_git_base(revision):
-    widths = {hashlib.new(name, usedforsecurity=False).digest_size * 2 for name in GIT_OBJECT_FORMATS}
-    if len(revision) not in widths or any(digit not in "0123456789abcdef" for digit in revision):
-        raise ValueError("A new study requires a full lowercase Git commit ID for the base.")
-
-
 def freeze(study_dir, assignments):
     """Retain the exact task manifests before either arm is assigned its log."""
     study_dir = Path(study_dir)
@@ -175,7 +168,6 @@ def freeze(study_dir, assignments):
         row = {"id": task, "base_revision": base, "manifest_sha256": reviewed_sha256,
                "first_arm": first_arm}
         REPORT["validate_assignment"](row)
-        require_full_git_base(base)
         if task in seen:
             raise ValueError("Duplicate task assignment.")
         seen.add(task)
@@ -227,14 +219,18 @@ def freeze(study_dir, assignments):
     return pin
 
 
-def copy_pinned_bundle(source, snapshot, expected):
+def copy_pinned_bundle(source, snapshot, expected, check_interrupted):
     digest = hashlib.sha256()
     size = 0
     fd = os.open(source, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
     with os.fdopen(fd, "rb") as original, snapshot.open("xb") as output:
         if not stat.S_ISREG(os.fstat(original.fileno()).st_mode):
             raise ValueError("The base bundle must be a regular file.")
-        while chunk := original.read(1024 * 1024):
+        while True:
+            check_interrupted()
+            chunk = original.read(1024 * 1024)
+            if not chunk:
+                break
             size += len(chunk)
             if size > MAX_BUNDLE_BYTES:
                 raise ValueError("The base bundle exceeds 64 MiB.")
@@ -307,35 +303,59 @@ def git_wait(process, command, deadline, check_interrupted):
             pass
 
 
-def bounded_git_output(command, env, limit, message, check_interrupted):
+def git_failure(phase, status, diagnostic):
+    signatures = ((b"no space left", "scratch storage is full"),
+                  (b"disk quota", "scratch storage quota was reached"),
+                  (b"permission denied", "filesystem access was denied"),
+                  (b"early eof", "the input was incomplete"),
+                  (b"invalid pack", "Git rejected the bundle pack"))
+    note = next((description for pattern, description in signatures if pattern in diagnostic.lower()), "")
+    suffix = f" ({note})" if note else ""
+    return ValueError(f"Git {phase} exited with status {status} during comparison staging{suffix}.")
+
+
+def run_stage_git(command, env, phase, check_interrupted, limit=None, message=None):
     deadline = time.monotonic() + GIT_TIMEOUT_SECONDS
-    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                          stdin=subprocess.DEVNULL, env=env, start_new_session=True,
-                          preexec_fn=set_git_limits) as process:
+    destination = subprocess.PIPE if limit is not None else subprocess.DEVNULL
+    try:
+        process = subprocess.Popen(command, stdout=destination, stderr=subprocess.PIPE,
+                                   stdin=subprocess.DEVNULL, env=env, start_new_session=True,
+                                   preexec_fn=set_git_limits)
+    except (OSError, subprocess.SubprocessError) as err:
+        raise ValueError(f"Git {phase} could not start with staging limits.") from err
+    with process:
         try:
+            output, diagnostic = bytearray(), bytearray()
             with selectors.DefaultSelector() as selector:
-                selector.register(process.stdout, selectors.EVENT_READ)
-                output = bytearray()
-                while True:
+                selector.register(process.stderr, selectors.EVENT_READ)
+                if process.stdout is not None:
+                    selector.register(process.stdout, selectors.EVENT_READ)
+                while selector.get_map():
                     check_interrupted()
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         raise subprocess.TimeoutExpired(command, GIT_TIMEOUT_SECONDS)
-                    if not selector.select(min(remaining, GIT_POLL_SECONDS)):
-                        continue
-                    chunk = os.read(process.stdout.fileno(), min(65536, limit + 1 - len(output)))
-                    if not chunk:
-                        break
-                    output.extend(chunk)
-                    if len(output) > limit:
-                        raise ValueError(message)
+                    for key, _ in selector.select(min(remaining, GIT_POLL_SECONDS)):
+                        stream = key.fileobj
+                        chunk = os.read(stream.fileno(), 65536)
+                        if not chunk:
+                            selector.unregister(stream)
+                        elif stream is process.stderr:
+                            diagnostic.extend(chunk[:8192 - len(diagnostic)])
+                        elif len(output) + len(chunk) > limit:
+                            raise ValueError(message)
+                        else:
+                            output.extend(chunk)
             code = git_wait(process, command, deadline, check_interrupted)
-            if code:
-                raise subprocess.CalledProcessError(code, command)
-            return output
+        except subprocess.TimeoutExpired as err:
+            terminate_git_group(process)
+            raise ValueError(f"Git {phase} timed out during comparison staging.") from err
         except BaseException:
             terminate_git_group(process)
             raise
+    if code:
+        raise git_failure(phase, code, diagnostic)
+    return output
 
 
 def check_stage_tree(raw):
@@ -380,38 +400,16 @@ def stage_checkout(study_dir, task, expected_study_sha256, bundle, staging_paren
         return ["git", *isolated, "-c", "pack.threads=1", "-c", "core.deltaBaseCacheLimit=32m",
                 "-C", str(directory), *args]
 
-    @contextmanager
-    def git_phase(phase):
-        try:
-            yield
-        except subprocess.TimeoutExpired as err:
-            raise ValueError(f"Git {phase} timed out during comparison staging.") from err
-        except subprocess.CalledProcessError as err:
-            raise ValueError(f"Git {phase} exited with status {err.returncode} during comparison staging.") from err
-        except (OSError, subprocess.SubprocessError) as err:
-            raise ValueError(f"Git {phase} could not start with staging limits.") from err
-
     def git(directory, *args):
-        command = git_command(directory, *args)
-        with git_phase(args[0]), subprocess.Popen(
-                command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                stdin=subprocess.DEVNULL, env=env, start_new_session=True,
-                preexec_fn=set_git_limits) as process:
-            try:
-                code = git_wait(process, command, time.monotonic() + GIT_TIMEOUT_SECONDS, check_interrupted)
-                if code:
-                    raise subprocess.CalledProcessError(code, command)
-            except BaseException:
-                terminate_git_group(process)
-                raise
+        run_stage_git(git_command(directory, *args), env, args[0], check_interrupted)
 
     def git_output(directory, args, limit, message):
-        with git_phase(" ".join(args[:2]) if args[0] == "bundle" else args[0]):
-            return bounded_git_output(git_command(directory, *args), env, limit, message, check_interrupted)
+        phase = " ".join(args[:2]) if args[0] == "bundle" else args[0]
+        return run_stage_git(git_command(directory, *args), env, phase, check_interrupted, limit, message)
 
     try:
-        copy_pinned_bundle(bundle, snapshot, digest)
-        inspect_bundle_pack(snapshot, base)
+        copy_pinned_bundle(bundle, snapshot, digest, check_interrupted)
+        inspect_bundle_pack(snapshot, base, check_interrupted)
         check_interrupted()
         heads = git_output(stage, ("bundle", "list-heads", str(snapshot)), 512,
                            "The base bundle advertises too many refs.")

@@ -23,6 +23,8 @@ UTC = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-
 MAX_LOG_BYTES = 1024 * 1024
 MAX_RECORD_BYTES = 64 * 1024
 MAX_EVENTS = 1024
+GIT_OBJECT_FORMATS = ("sha1", "sha256")
+GIT_ID_WIDTHS = {hashlib.new(name, usedforsecurity=False).digest_size * 2 for name in GIT_OBJECT_FORMATS}
 
 
 class Invalid(ValueError):
@@ -124,6 +126,9 @@ def validate_manifest_assignment(task, raw):
     manifest = decode(raw)
     require(manifest.get("base_revision") == task["base_revision"],
             f"Frozen manifest for {task['id']} must name the assigned base revision.")
+    revision = task["base_revision"]
+    require(len(revision) in GIT_ID_WIDTHS and re.fullmatch(r"[0-9a-f]+", revision),
+            "A frozen study requires a full lowercase Git commit ID for the base.")
     require("planned_first_arm" not in manifest or manifest["planned_first_arm"] == task["first_arm"],
             f"Frozen manifest for {task['id']} must name the assigned first arm.")
     require(matches(DIGEST, manifest.get("base_bundle_sha256")),

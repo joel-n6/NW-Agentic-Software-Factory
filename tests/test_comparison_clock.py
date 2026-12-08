@@ -386,6 +386,20 @@ class ComparisonClockTest(unittest.TestCase):
                     clock.freeze(trial, [self.assignment(manifest, base=base)])
                 self.assertFalse(trial.exists())
 
+    def test_imported_frozen_study_cannot_bypass_full_base_validation(self):
+        manifest = self.study_dir / "sample.manifest.json"
+        raw = self.reviewed_inputs(manifest, base_revision="HEAD")
+        row = dict(TASK, base_revision="HEAD", manifest_sha256=hashlib.sha256(raw).hexdigest())
+        study = (json.dumps({"version": 2, "tasks": [row]}) + "\n").encode()
+        (self.study_dir / "study.json").write_bytes(study)
+        with self.assertRaisesRegex(ValueError, "full lowercase Git commit ID"):
+            clock.load_study(self.study_dir, hashlib.sha256(study).hexdigest())
+
+    def test_git_failure_reports_only_a_known_diagnostic_category(self):
+        failure = clock.git_failure("clone", 128, b"fatal: no space left in /local/private/checkout")
+        self.assertIn("scratch storage is full", str(failure))
+        self.assertNotIn("/local/private/checkout", str(failure))
+
     def test_freeze_rejects_changes_since_manifest_review(self):
         manifest = self.study_dir / "reviewed.json"
         manifest.write_text(json.dumps({"base_revision": self.base, "checks": ["original"]}))

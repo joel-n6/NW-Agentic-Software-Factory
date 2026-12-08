@@ -41,16 +41,18 @@ def offset_reference(source):
     raise ValueError("A comparison bundle delta offset exceeds the size limit.")
 
 
-def inflate_object(source, expected_size):
+def inflate_object(source, expected_size, check_interrupted):
     """Check zlib extent and length without retaining expanded object data."""
     inflater = zlib.decompressobj()
     remaining = expected_size
     prefix = b""
     while not inflater.eof:
+        check_interrupted()
         chunk = source.read(BLOCK_BYTES)
         if not chunk:
             raise ValueError("A comparison bundle has a truncated packed object.")
         while chunk and not inflater.eof:
+            check_interrupted()
             data = inflater.decompress(chunk, min(BLOCK_BYTES, remaining + 1))
             remaining -= len(data)
             if remaining < 0:
@@ -82,7 +84,7 @@ def delta_output_size(prefix):
     raise ValueError("A comparison bundle has an invalid delta size header.")
 
 
-def inspect_bundle_pack(path, revision):
+def inspect_bundle_pack(path, revision, check_interrupted=lambda: None):
     """Allow only a bounded pack with a complete object list and trailer."""
     try:
         with Path(path).open("rb") as source:
@@ -93,6 +95,7 @@ def inspect_bundle_pack(path, revision):
             object_format = "sha1"
             format_seen = False
             while True:
+                check_interrupted()
                 line = source.readline(MAX_BUNDLE_HEADER_BYTES + 1 - header_bytes)
                 header_bytes += len(line)
                 if header_bytes > MAX_BUNDLE_HEADER_BYTES or not line.endswith(b"\n"):
@@ -115,6 +118,7 @@ def inspect_bundle_pack(path, revision):
                 raise ValueError("The comparison bundle pack header or object count is unsupported.")
             expanded = 0
             for _ in range(count):
+                check_interrupted()
                 object_type, stored_size = object_header(source)
                 if object_type not in (1, 2, 3, 4, 6, 7) or stored_size > MAX_OBJECT_BYTES:
                     raise ValueError("A comparison bundle object type or size is unsupported.")
@@ -125,7 +129,7 @@ def inspect_bundle_pack(path, revision):
                 expanded += stored_size
                 if expanded > MAX_EXPANDED_BYTES:
                     raise ValueError("The comparison bundle exceeds the expanded history limit.")
-                prefix = inflate_object(source, stored_size)
+                prefix = inflate_object(source, stored_size, check_interrupted)
                 if object_type in (6, 7):
                     result_size = delta_output_size(prefix)
                     expanded += result_size
