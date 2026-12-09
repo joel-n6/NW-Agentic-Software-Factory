@@ -160,6 +160,20 @@ def publish_study_directory(parent_fd, staged_name, study_name):
         raise OSError(code, os.strerror(code), study_name)
 
 
+def verify_existing_study(parent_fd, study_dir, pin):
+    try:
+        existing = os.stat(study_dir.name, dir_fd=parent_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    try:
+        if not stat.S_ISDIR(existing.st_mode):
+            raise ValueError("Study path is not a directory.")
+        load_study(study_dir, pin)
+    except (OSError, ValueError) as err:
+        raise FileExistsError("Study path already holds different or unreadable data.") from err
+    return True
+
+
 def freeze(study_dir, assignments):
     """Retain the exact task manifests before either arm is assigned its log."""
     study_dir = Path(study_dir)
@@ -191,6 +205,10 @@ def freeze(study_dir, assignments):
     pin = hashlib.sha256(plan).hexdigest()
     parent_fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
+        # A prior publication may have succeeded without returning its pin.
+        if verify_existing_study(parent_fd, study_dir, pin):
+            os.fsync(parent_fd)
+            return pin
         with tempfile.TemporaryDirectory(prefix=".comparison-freeze-", dir=parent) as temporary:
             staged = Path(temporary)
             directory_fd = os.open(staged, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -208,14 +226,8 @@ def freeze(study_dir, assignments):
                 try:
                     publish_study_directory(parent_fd, staged.name, study_dir.name)
                 except FileExistsError:
-                    # The earlier publication may have succeeded without returning its pin.
-                    try:
-                        if not stat.S_ISDIR(os.stat(study_dir.name, dir_fd=parent_fd,
-                                                   follow_symlinks=False).st_mode):
-                            raise ValueError("Study path is not a directory.")
-                        load_study(study_dir, pin)
-                    except (OSError, ValueError) as err:
-                        raise FileExistsError("Study path already holds different or unreadable data.") from err
+                    if not verify_existing_study(parent_fd, study_dir, pin):
+                        raise
                 os.fsync(parent_fd)
             finally:
                 os.close(directory_fd)
@@ -329,7 +341,7 @@ def staging_signals():
 # before reporting completion so EOF still identifies a finished stream.
 GIT_STAGE_SUPERVISOR = """
 import os
-import select
+import selectors
 import signal
 import subprocess
 import sys
@@ -340,7 +352,9 @@ timeout = float(sys.argv[3])
 
 def watch_lifetime():
     try:
-        select.select([lifetime_fd], [], [], timeout)
+        with selectors.DefaultSelector() as selector:
+            selector.register(lifetime_fd, selectors.EVENT_READ)
+            selector.select(timeout)
     finally:
         # This supervisor is the live session leader. The group ID is ours.
         os.killpg(os.getpgrp(), signal.SIGKILL)

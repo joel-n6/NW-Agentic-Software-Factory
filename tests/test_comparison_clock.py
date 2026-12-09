@@ -620,7 +620,8 @@ class ComparisonClockTest(unittest.TestCase):
             with self.assertRaisesRegex(OSError, "parent writeback uncertain"):
                 clock.freeze(trial, assignment)
         original = (trial / "study.json").read_bytes()
-        self.assertEqual(clock.freeze(trial, assignment), hashlib.sha256(original).hexdigest())
+        with patch.object(clock.tempfile, "TemporaryDirectory", side_effect=OSError("no scratch space")):
+            self.assertEqual(clock.freeze(trial, assignment), hashlib.sha256(original).hexdigest())
         with self.assertRaises(FileExistsError):
             clock.freeze(trial, [self.assignment(manifest, first_arm="factory")])
         self.assertEqual((trial / "study.json").read_bytes(), original)
