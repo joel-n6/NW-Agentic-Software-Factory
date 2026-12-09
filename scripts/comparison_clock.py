@@ -24,9 +24,9 @@ import unicodedata
 
 # Load only the adjacent research script, including under Python -I.
 REPORT = runpy.run_path(str(Path(__file__).resolve().with_name("comparison_report.py")))
-inspect_bundle_pack = runpy.run_path(
-    str(Path(__file__).resolve().with_name("comparison_pack.py"))
-)["inspect_bundle_pack"]
+PACK = runpy.run_path(str(Path(__file__).resolve().with_name("comparison_pack.py")))
+inspect_bundle_pack = PACK["inspect_bundle_pack"]
+MAX_PACK_OBJECTS = PACK["MAX_PACK_OBJECTS"]
 ARMS = REPORT["ARMS"]
 MAX_EVENTS = REPORT["MAX_EVENTS"]
 SLUG = REPORT["SLUG"]
@@ -715,6 +715,14 @@ def stage_checkout(study_dir, task, expected_study_sha256, bundle, staging_paren
                               "The Git revision exceeds the output limit.")
         if revision.decode("ascii").strip() != base:
             raise ValueError("The assigned base must be the full Git commit ID.")
+        object_list_limit = MAX_PACK_OBJECTS * (len(base) + 1)
+        object_list_error = "The comparison Git object listing exceeds the output limit."
+        reachable = git_output(worktree, ("rev-list", "--objects", "--no-object-names", base),
+                               object_list_limit, object_list_error)
+        imported = git_output(worktree, ("cat-file", "--batch-all-objects", "--batch-check=%(objectname)"),
+                              object_list_limit, object_list_error)
+        if set(imported.splitlines()) != set(reachable.splitlines()):
+            raise ValueError("The comparison bundle must contain only objects reachable from its pinned base.")
         raw = git_output(worktree, ("ls-tree", "-lrtz", base), MAX_TREE_BYTES,
                          "The pinned Git tree listing exceeds the output limit.")
         entries = check_stage_tree(raw)

@@ -117,6 +117,7 @@ staging checks the full pack for at most 4,096 objects and 192 MiB in total
 expanded history, including reconstructed delta sizes, with a 128 MiB cap
 per object. Staging rejects bundle filters and prerequisites and runs the
 same strict Git pack import as [factory candidate preparation](candidate-worktree.md).
+It verifies that the imported objects match the pinned commit's reachable history.
 It applies the factory's 2 MiB file listing and 64 MiB raw checkout limits.
 The full tree listing is limited to 8 MiB and 4,096 entries, including
 directories. The materialized checkout is limited to 128 MiB, including
