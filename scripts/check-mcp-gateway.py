@@ -512,7 +512,11 @@ def exercise(port, server, mint, good_token):
     require(rejected(invoke(client, {"resource": URI})), "upstream outage produced a successful result")
     require(server.methods.count("tools/call") == old_count + 1, "outage unexpectedly repeated the call")
     server.outage = False
-    return client
+    tool_calls, resource_calls, tool_reads, resource_reads = before_redaction
+    expected = (tool_calls + 1, resource_calls, tool_reads, resource_reads)
+    drain_upstream(server)
+    require(read_counts(server) == expected, "unexpected upstream traffic during the denial and outage checks")
+    return client, expected
 
 
 def exercise_schema_pin(port, server, token, schema):
@@ -601,9 +605,8 @@ def main():
             next_token = mint(jti="next", **next_claims)
             retired_id_token = mint(jti="current", **next_claims)
             with GATEWAY["gateway_process"](binpath, root, route, [port], sandbox) as process:
-                cached = exercise(port, server, mint, good_token)
+                cached, before = exercise(port, server, mint, good_token)
                 original_session = cached.session
-                before = read_counts(server)
                 replacement = Client(port, next_token)
                 replacement.initialize()
                 expect_hidden(replacement)
@@ -649,6 +652,7 @@ def main():
                 confirmed_retired_id_denied = expect_policy_denials(retired_id)
                 confirmed_replacement_probes = expect_fixed_reads(fresh_replacement, server)
                 expected = tuple(total + 1 for total in expected)
+                observe_denied_reads(process, server, expected)
             drain_upstream(server)
             require(expected == read_counts(server), "an inactive session reached the upstream before shutdown")
             verify_audit(root / "gateway.log", tokens, key, (
