@@ -502,6 +502,20 @@ def check_stage_tree(raw):
     return entries
 
 
+def verify_attribute_filename_lookup(stage, entries, check_interrupted):
+    # Use the staging volume's lookup rules instead of guessing its Unicode equivalences.
+    with tempfile.TemporaryDirectory(prefix="attribute-lookup-", dir=stage) as probe:
+        directory = Path(probe)
+        (directory / ".gitattributes").touch(exist_ok=False)
+        for basename in {path.rsplit(b"/", 1)[-1] for path in entries} - {b".gitattributes"}:
+            check_interrupted()
+            try:
+                (directory / basename.decode("utf-8")).lstat()
+            except FileNotFoundError:
+                continue
+            raise ValueError("A tracked filename aliases .gitattributes on the staging volume.")
+
+
 def check_checkout_conversions(files, raw):
     fields = raw.split(b"\0")
     if fields.pop() or len(fields) % 3:
@@ -590,6 +604,7 @@ def stage_checkout(study_dir, task, expected_study_sha256, bundle, staging_paren
         raw = git_output(worktree, ("ls-tree", "-lrtz", base), MAX_TREE_BYTES,
                          "The pinned Git tree listing exceeds the output limit.")
         entries = check_stage_tree(raw)
+        verify_attribute_filename_lookup(stage, entries, check_interrupted)
         files = {path: length for path, (mode, length) in entries.items() if mode != b"040000"}
         if files:
             index = stage / "attribute-index"

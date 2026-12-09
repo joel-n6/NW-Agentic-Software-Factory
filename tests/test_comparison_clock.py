@@ -358,6 +358,16 @@ class ComparisonClockTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "named exactly .gitattributes"):
                     clock.check_stage_tree(entry + b"\0")
 
+    def test_stage_rejects_attribute_alias_reported_by_filesystem_lookup(self):
+        def volume_lstat(path):
+            self.assertEqual(path.name, "different-name")
+            self.assertTrue((path.parent / ".gitattributes").is_file())
+            return os.lstat(path.parent / ".gitattributes")
+
+        with patch.object(Path, "lstat", autospec=True, side_effect=volume_lstat):
+            with self.assertRaisesRegex(ValueError, "aliases .gitattributes on the staging volume"):
+                clock.verify_attribute_filename_lookup(self.study_dir, [b"source/different-name"], lambda: None)
+
     def test_stage_retains_checkout_settings_for_later_git_commands(self):
         manifest = self.study_dir / "inputs.json"
         self.reviewed_inputs(manifest)

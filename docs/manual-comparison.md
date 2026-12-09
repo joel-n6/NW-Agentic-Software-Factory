@@ -122,8 +122,9 @@ enforces a process address-space limit. A staging supervisor retains its
 original process-group identity until Git and its helpers are accounted for.
 Each staged repository defaults to LF
 and honors explicit tracked EOL attributes. Use the exact `.gitattributes`
-spelling for these regular files. Staging reads the attributes
-from a temporary index of the pinned commit before checkout, then checks that the expected
+spelling for these regular files. Before checkout, staging checks for
+attribute filename aliases on the actual volume and reads attributes from a
+temporary index of the pinned commit. It then checks that the expected
 paths have at most 24 components, resolve to distinct filesystem entries,
 and preserve tracked executable bits on the staging volume.
 Run staging as the evaluator on disposable, size-limited storage outside
