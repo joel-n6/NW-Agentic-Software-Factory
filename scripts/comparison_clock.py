@@ -329,19 +329,34 @@ def staging_signals():
 # before reporting completion so EOF still identifies a finished stream.
 GIT_STAGE_SUPERVISOR = """
 import os
+import select
+import signal
 import subprocess
 import sys
+import threading
+import time
 
 status_fd, lifetime_fd = (int(fd) for fd in sys.argv[1:3])
+deadline = float(sys.argv[3])
+
+def watch_lifetime():
+    try:
+        select.select([lifetime_fd], [], [], max(0, deadline - time.monotonic()))
+    finally:
+        # This supervisor is the live session leader. The group ID is ours.
+        os.killpg(os.getpgrp(), signal.SIGKILL)
+
+watcher = threading.Thread(target=watch_lifetime, daemon=True)
+watcher.start()
 try:
-    outcome = subprocess.run(sys.argv[3:]).returncode
+    outcome = subprocess.run(sys.argv[4:]).returncode
 except OSError:
     outcome = 127
 os.close(1)
 os.close(2)
 os.write(status_fd, str(outcome).encode("ascii"))
 os.close(status_fd)
-os.read(lifetime_fd, 1)
+watcher.join()
 """
 
 
@@ -379,7 +394,7 @@ def run_stage_git(command, env, phase, check_interrupted, limit=None, message=No
     try:
         try:
             launch = [sys.executable, "-I", "-c", GIT_STAGE_SUPERVISOR,
-                      str(status_write), str(lifetime_read), *command]
+                      str(status_write), str(lifetime_read), str(deadline), *command]
             anchor = subprocess.Popen(launch, stdout=destination, stderr=subprocess.PIPE,
                                       stdin=input_stream, env=env, start_new_session=True,
                                       pass_fds=(status_write, lifetime_read), preexec_fn=set_git_limits)
@@ -578,7 +593,9 @@ def stage_checkout(study_dir, task, expected_study_sha256, bundle, staging_paren
         verify_materialized_checkout(worktree, entries, check_interrupted)
         git(worktree, "remote", "remove", "origin")
         snapshot.unlink()
-        (stage / "manifest.json").write_bytes(manifest)
+        fd = os.open(stage / "manifest.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as retained:
+            retained.write(manifest)
         check_interrupted()
         return worktree
     except StageCleanupUnconfirmed as err:

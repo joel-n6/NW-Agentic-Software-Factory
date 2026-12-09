@@ -198,6 +198,7 @@ class ComparisonClockTest(unittest.TestCase):
         second = clock.stage_checkout(trial, "sample", digest, self.bundle, self.study_dir)
         self.assertNotEqual(first, second)
         self.assertEqual((first.parent / "manifest.json").read_bytes(), raw)
+        self.assertEqual(stat.S_IMODE((first.parent / "manifest.json").stat().st_mode), 0o600)
         self.assertEqual((first / "sample.py").read_bytes(), b"value = 1\n")
         (first / "sample.py").write_bytes(b"edited\n")
         self.assertEqual((second / "sample.py").read_bytes(), b"value = 1\n")
@@ -330,8 +331,9 @@ class ComparisonClockTest(unittest.TestCase):
                 stage.send_signal(signum)
                 _, errors = stage.communicate(timeout=4)
                 self.assertEqual(stage.returncode, 128 + signum, errors)
-                with self.assertRaises(ProcessLookupError):
-                    os.kill(pid, 0)
+                state = subprocess.run(["/bin/ps", "-p", str(pid), "-o", "stat="],
+                                       capture_output=True, text=True, timeout=4)
+                self.assertTrue(state.returncode == 1 or state.stdout.strip().startswith("Z"))
                 self.assertEqual(list(self.study_dir.glob("comparison-*")), [])
             finally:
                 if stage.poll() is None:
@@ -432,6 +434,25 @@ class ComparisonClockTest(unittest.TestCase):
             check.assert_called_once_with(process.pid, include_leader=False)
         with patch.object(clock, "git_group_has_live_processes", return_value=False):
             clock.confirm_git_group_exit(process)
+
+    def test_staging_supervisor_enforces_deadline_without_parent_polling(self):
+        status_read, status_write = os.pipe()
+        lifetime_read, lifetime_write = os.pipe()
+        try:
+            command = [sys.executable, "-I", "-c", clock.GIT_STAGE_SUPERVISOR,
+                       str(status_write), str(lifetime_read), str(time.monotonic() + 0.3),
+                       "/bin/sleep", "10"]
+            with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL, start_new_session=True,
+                                  pass_fds=(status_write, lifetime_read)) as supervisor:
+                try:
+                    self.assertEqual(supervisor.wait(timeout=4), -signal.SIGKILL)
+                finally:
+                    if supervisor.returncode is None:
+                        clock.terminate_git_group(supervisor)
+        finally:
+            for fd in (status_read, status_write, lifetime_read, lifetime_write):
+                os.close(fd)
 
     def test_git_cleanup_reaps_the_anchor_only_after_signaling_and_checking_the_group(self):
         events = []
