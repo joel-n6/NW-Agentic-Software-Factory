@@ -33,6 +33,7 @@ TOOL_SCHEMA = {"type": "object", "properties": {"resource": {"type": "string", "
 TOOL_VIEW = {"name": TOOL, "description": "Read the fixed synthetic record.", "inputSchema": TOOL_SCHEMA}
 SCHEMA_HEADER = "x-factory-tool-schema-sha256"
 PROBE_HEADER = "x-factory-fixture-probe"
+INVALID_PROBE = "non-numeric-fixture-marker"
 DENIAL_OBSERVATION_SECONDS = 0.25
 ENROLLMENT = Path(__file__).resolve().parents[1] / "deploy" / "local" / "fixed-mcp-tool.json"
 
@@ -189,11 +190,13 @@ def write_route(path, port, upstream_port, key, active_jti, schema):
     condition = ('!(has(mcp.params.arguments) && size(mcp.params.arguments) == 1 && '
                  'has(mcp.params.arguments.resource) && type(mcp.params.arguments.resource) == string && '
                  f'mcp.params.arguments.resource == "{URI}")')
+    probe = f'request.headers["{PROBE_HEADER}"]'
+    logged_probe = f'"{PROBE_HEADER}" in request.headers && {probe}.matches("^[1-9][0-9]{{0,8}}$") ? {probe} : ""'
     route = {"config": {"logging": {"format": "json", "level": "info"}, "adminAddr": "off",
                         "statsAddr": "off", "readinessAddr": "off"},
              "frontendPolicies": {"accessLog": {"remove": ["error", "mcp.resource.uri"],
                                                  "add": {"factory.run": "jwt.run", "factory.attempt": "jwt.attempt",
-                                                         "factory.probe": f'request.headers["{PROBE_HEADER}"]'}}},
+                                                         "factory.probe": logged_probe}}},
              "gateways": {"fixture": {"port": port, "bindAddress": "127.0.0.1"}},
              "routes": [{"name": "mcp-only", "gateways": ["fixture"], "matches": [{"path": {"exact": "/mcp"}}],
                          "policies": {"jwtAuth": {"issuer": ISSUER, "audiences": [AUDIENCE],
@@ -286,14 +289,16 @@ class Client:
         self.port, self.token, self.session = port, token, None
         self.request_id = None
 
-    def rpc(self, method, params=None, path="/mcp", claimed_schema=None):
+    def rpc(self, method, params=None, path="/mcp", claimed_schema=None, *, probe=None):
         rpc = {"jsonrpc": "2.0", "method": method, "params": params or {}}
         if method != "notifications/initialized":
             self.request_id = next(self.request_ids)
             rpc["id"] = self.request_id
         headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
                    "Authorization": f"Bearer {self.token}", "MCP-Protocol-Version": VERSION}
-        if method in ("tools/call", "resources/read"):
+        if probe is not None:
+            headers[PROBE_HEADER] = probe
+        elif method in ("tools/call", "resources/read"):
             headers[PROBE_HEADER] = str(self.request_id)
         if self.session:
             headers["Mcp-Session-Id"] = self.session
@@ -405,6 +410,7 @@ def expect_fixed_reads(client, server):
 def expect_policy_denials(client):
     operations = (("tools/call", {"name": TOOL, "arguments": {"resource": URI}}),
                   ("resources/read", {"uri": URI}))
+    probes = {}
     for method, arguments in operations:
         status, body = client.rpc(method, arguments)
         error = body.get("error", {})
@@ -412,6 +418,8 @@ def expect_policy_denials(client):
                 and body["jsonrpc"] == "2.0" and type(body["id"]) is int and body["id"] == client.request_id
                 and error == {"code": -32602, "message": "unknown resource"} and type(error["code"]) is int,
                 "inactive grant did not receive the pinned gateway's error-only policy denial")
+        probes[method] = str(client.request_id)
+    return probes
 
 
 class ReloadDeadlineExceeded(RuntimeError):
@@ -447,6 +455,9 @@ def exercise(port, server, mint, good_token):
     status, body = client.rpc("resources/list")
     require(status == 200 and [r["uri"] for r in body["result"]["resources"]] == [URI], "resource discovery was not scoped")
     expect_fixed_reads(client, server)
+    status, body = client.rpc("tools/list", probe=INVALID_PROBE)
+    require(status == 200 and body.get("result") == {"tools": [TOOL_VIEW]},
+            "logging validation should not change authorized discovery")
 
     prior = server.methods.count("tools/call"), server.methods.count("resources/read")
     for arguments in ({"resource": "fixture://peer"}, {}, {"resource": 17}, {"resource": URI, "extra": True}):
@@ -521,18 +532,20 @@ def exercise_schema_pin(port, server, token, schema):
             "restoring the enrolled schema did not restore the fixed read")
 
 
-def verify_audit(path, tokens, key, expected_probes):
+def verify_audit(path, tokens, key, successful, denied):
     text = path.read_text()
     events = [json.loads(line) for line in text.splitlines() if line.startswith("{")]
-    require(not any(value in text for value in (*tokens, key, ANSWER, URI, "fixture://peer")),
+    require(not any(value in text for value in (*tokens, key, ANSWER, URI, "fixture://peer", INVALID_PROBE)),
             "audit logged an input or result")
-    for method, probe in expected_probes.items():
-        observed = [item for item in events if item.get("mcp.method.name") == method
-                    and item.get("factory.probe") == probe]
-        require(len(observed) == 1 and observed[0].get("factory.run") == "fixture-run"
-                and observed[0].get("factory.attempt") == "fixture-attempt"
-                and (method != "tools/call" or observed[0].get("gen_ai.tool.name") == TOOL),
-                "audit could not attribute the named read probe to its trusted run and attempt")
+    for status, cases in ((200, (successful,)), (400, denied)):
+        for probes in cases:
+            for method, probe in probes.items():
+                observed = [item for item in events if item.get("mcp.method.name") == method
+                            and item.get("factory.probe") == probe]
+                require(len(observed) == 1 and observed[0].get("http.status") == status
+                        and observed[0].get("factory.run") == "fixture-run"
+                        and observed[0].get("factory.attempt") == "fixture-attempt",
+                        "audit could not attribute the named read decision to its trusted run and attempt")
 
 
 def main():
@@ -562,7 +575,7 @@ def main():
                 replacement.initialize()
                 expect_hidden(replacement)
                 before = read_counts(server)
-                expect_policy_denials(replacement)
+                before_denied = expect_policy_denials(replacement)
                 require(before == read_counts(server), "replacement session reached the upstream before grant reload")
 
                 staged = root / "replacement.yaml"
@@ -585,7 +598,7 @@ def main():
                             "replacement resource discovery differs from the enrolled resource")
                     replacement_probes = expect_fixed_reads(replacement, server)
                     expected = tuple(total + 2 for total in before)
-                    expect_policy_denials(cached)
+                    cached_denied = expect_policy_denials(cached)
                     expect_hidden(cached)
                     require(cached.session == original_session, "cached probes did not retain the original MCP session")
                     retired = Client(port, good_token)
@@ -593,11 +606,12 @@ def main():
                     expect_hidden(retired)
                     require(len({original_session, replacement.session, retired.session}) == 3,
                             "replacement and fresh retired probes need distinct MCP sessions")
-                    expect_policy_denials(retired)
+                    fresh_denied = expect_policy_denials(retired)
                     observe_denied_reads(process, server, expected)
             drain_upstream(server)
             require(expected == read_counts(server), "an inactive session reached the upstream before shutdown")
-            verify_audit(root / "gateway.log", tokens, key, replacement_probes)
+            verify_audit(root / "gateway.log", tokens, key, replacement_probes,
+                         (before_denied, cached_denied, fresh_denied))
             # Recheck the same replacement policy after an ordinary restart.
             with GATEWAY["gateway_process"](binpath, root, route, [port], sandbox) as process:
                 new = Client(port, next_token)
@@ -612,11 +626,11 @@ def main():
                 old.initialize()
                 before_restart_denials = read_counts(server)
                 expect_hidden(old)
-                expect_policy_denials(old)
+                restart_denied = expect_policy_denials(old)
                 observe_denied_reads(process, server, before_restart_denials)
             drain_upstream(server)
             require(before_restart_denials == read_counts(server), "retired grant reached the restarted upstream")
-            verify_audit(root / "gateway.log", tokens, key, restart_probes)
+            verify_audit(root / "gateway.log", tokens, key, restart_probes, (restart_denied,))
             require(server.bad_credentials == 0, "upstream received anything other than its dedicated fixture credential")
             require(not server.forwarded_bearer, "inbound bearer escaped into an upstream request")
             initialized = sorted(server.initializers)

@@ -44,8 +44,10 @@ MCP revision `2025-06-18`. [Agentgateway 1.8.0 release](https://github.com/agent
   [Configuration reload behavior](https://agentgateway.dev/docs/standalone/latest/documentation/setup/update/)
 - The exercised stdout log policy removes `error` and `mcp.resource.uri`
   because the default fields can contain a denied resource URI. The check
-  matches each post-reload read probe to its trusted JWT run and attempt fields
-  and the same synthetic probe ID at the upstream. It finds no fixture tokens,
+  attributes successful and denied read probes to their trusted JWT run and
+  attempt fields. Successful reads use the same synthetic probe ID at the
+  gateway and upstream. The log accepts only bounded decimal probe IDs.
+  The fixture finds no tokens,
   raw resource values or returned content in the log. [MCP authorization](https://agentgateway.dev/docs/standalone/latest/documentation/configuration/security/authorization/mcp-authz/) · [Access log fields](https://agentgateway.dev/docs/standalone/latest/documentation/observability/access-logs/view/)
 
 ## Bind the fixed tool to its enrolled input schema
