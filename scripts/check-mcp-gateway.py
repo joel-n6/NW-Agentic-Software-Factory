@@ -657,8 +657,9 @@ def main():
                 confirmed_cached_denied = expect_policy_denials(cached)
                 confirmed_fresh_denied = expect_policy_denials(retired)
                 confirmed_retired_id_denied = expect_policy_denials(retired_id)
-                confirmed_replacement_probes = expect_fixed_reads(fresh_replacement, server)
-                expected = tuple(total + 1 for total in expected)
+                confirmed_replacement_probes = expect_fixed_reads(replacement, server)
+                confirmed_fresh_replacement_probes = expect_fixed_reads(fresh_replacement, server)
+                expected = tuple(total + 2 for total in expected)
                 observe_denied_reads(process, server, expected)
             drain_upstream(server)
             require(expected == read_counts(server), "an inactive session reached the upstream before shutdown")
@@ -667,6 +668,7 @@ def main():
                 (200, REPLACEMENT_IDENTITY, replacement_probes),
                 (200, REPLACEMENT_IDENTITY, fresh_replacement_probes),
                 (200, REPLACEMENT_IDENTITY, confirmed_replacement_probes),
+                (200, REPLACEMENT_IDENTITY, confirmed_fresh_replacement_probes),
                 (400, REPLACEMENT_IDENTITY, before_denied),
                 (400, REPLACEMENT_IDENTITY, retired_id_denied),
                 (400, ORIGINAL_IDENTITY, cached_denied),
