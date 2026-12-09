@@ -484,6 +484,20 @@ class ComparisonClockTest(unittest.TestCase):
         with patch.object(clock, "git_group_has_live_processes", return_value=False):
             clock.confirm_git_group_exit(process)
 
+    def test_quiet_git_stage_rejects_success_with_diagnostics_without_revealing_them(self):
+        command = [sys.executable, "-I", "-c", "import sys; sys.stderr.write('fixture diagnostic')"]
+        with self.assertRaisesRegex(ValueError, "check-attr reported diagnostics") as error:
+            clock.run_stage_git(command, self.git_env, "check-attr", lambda: None, require_quiet=True)
+        self.assertNotIn("fixture diagnostic", str(error.exception))
+
+    def test_phase_scan_error_is_distinct_from_unconfirmed_final_git_cleanup(self):
+        anchor = Mock(pid=12345)
+        with patch.object(clock, "git_group_has_live_processes",
+                          side_effect=clock.StageCleanupUnconfirmed("scan interrupted")):
+            with self.assertRaisesRegex(ValueError, "verify Git helpers") as error:
+                clock.confirm_git_group_exit(anchor)
+        self.assertNotIsInstance(error.exception, clock.StageCleanupUnconfirmed)
+
     def test_staging_requires_waitable_child_processes(self):
         with patch.object(clock.signal, "getsignal", return_value=signal.SIG_IGN), \
                 patch.object(clock.subprocess, "Popen") as launch:

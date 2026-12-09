@@ -376,7 +376,11 @@ watcher.join()
 
 
 def confirm_git_group_exit(anchor):
-    if git_group_has_live_processes(anchor.pid, include_leader=False):
+    try:
+        helpers_remain = git_group_has_live_processes(anchor.pid, include_leader=False)
+    except StageCleanupUnconfirmed as err:
+        raise ValueError("Could not verify Git helpers after the staging phase.") from err
+    if helpers_remain:
         raise ValueError("Git exited while staging helpers were still running.")
 
 
@@ -400,7 +404,7 @@ def git_failure(phase, status, diagnostic):
 
 
 def run_stage_git(command, env, phase, check_interrupted, limit=None, message=None,
-                  input_stream=subprocess.DEVNULL):
+                  input_stream=subprocess.DEVNULL, *, require_quiet=False):
     if signal.getsignal(signal.SIGCHLD) != signal.SIG_DFL:
         raise ValueError("Git staging requires the default SIGCHLD disposition to verify child exit.")
     deadline = time.monotonic() + GIT_TIMEOUT_SECONDS
@@ -456,6 +460,8 @@ def run_stage_git(command, env, phase, check_interrupted, limit=None, message=No
             raise ValueError(f"Git {phase} returned an invalid staging status.") from err
         if code:
             raise git_failure(phase, code, diagnostic)
+        if require_quiet and diagnostic:
+            raise ValueError(f"Git {phase} reported diagnostics during comparison staging.")
         confirm_git_group_exit(anchor)
         return bytes(output)
     finally:
@@ -601,10 +607,11 @@ def stage_checkout(study_dir, task, expected_study_sha256, bundle, staging_paren
     def git(directory, *args):
         run_stage_git(git_command(directory, *args), env, args[0], check_interrupted)
 
-    def git_output(directory, args, limit, message, input_stream=subprocess.DEVNULL, *, git_env=env):
+    def git_output(directory, args, limit, message, input_stream=subprocess.DEVNULL, *, git_env=env,
+                   require_quiet=False):
         phase = " ".join(args[:2]) if args[0] == "bundle" else args[0]
         return run_stage_git(git_command(directory, *args), git_env, phase, check_interrupted, limit,
-                             message, input_stream)
+                             message, input_stream, require_quiet=require_quiet)
 
     try:
         copy_pinned_bundle(bundle, snapshot, digest, check_interrupted)
@@ -637,7 +644,7 @@ def stage_checkout(study_dir, task, expected_study_sha256, bundle, staging_paren
                 paths.seek(0)
                 attributes = git_output(worktree, ("check-attr", "--cached", "-z", "--stdin", "--all"), MAX_ATTRIBUTE_BYTES,
                                         "The Git checkout attribute listing exceeds the output limit.",
-                                        paths, git_env=attribute_env)
+                                        paths, git_env=attribute_env, require_quiet=True)
             index.unlink()
             check_checkout_conversions(files, attributes)
         git(worktree, "checkout", "--detach", base)
