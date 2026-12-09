@@ -564,7 +564,8 @@ def verify_audit(path, tokens, key, probes_by_decision, *, check_redaction=False
             observed = [item for item in events if item.get("mcp.method.name") == method
                         and item.get("factory.probe") == probe]
             require(len(observed) == 1 and observed[0].get("http.status") == status
-                    and observed[0].get("factory.run") == run and observed[0].get("factory.attempt") == attempt,
+                    and observed[0].get("factory.run") == run and observed[0].get("factory.attempt") == attempt
+                    and (status != 200 or method != "tools/call" or observed[0].get("gen_ai.tool.name") == TOOL),
                     "audit could not attribute the named read decision to its trusted run and attempt")
 
 
