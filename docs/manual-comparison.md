@@ -125,8 +125,10 @@ Each staged repository defaults to LF
 and honors explicit tracked EOL attributes. Use the exact `.gitattributes`
 spelling for these regular files. Before checkout, staging checks for
 directory and filename aliases on the actual volume, including collisions
-with Git metadata. It reads attributes from a temporary index of the pinned
-commit and rejects an attribute scan that emits diagnostics or exceeds
+with Git metadata. It allows at most 64 KiB of tracked `.gitattributes`
+content across all directories before Git parses the rules. It reads
+attributes from a temporary index of the pinned commit and rejects a scan
+that emits diagnostics or exceeds
 32 MiB or 1,024 attributes per path. It then checks that the expected
 paths have at most 24 components, resolve to distinct filesystem entries,
 and preserve tracked executable bits on the staging volume.

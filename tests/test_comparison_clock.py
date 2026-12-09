@@ -227,6 +227,10 @@ class ComparisonClockTest(unittest.TestCase):
             arm = clock.stage_checkout(trial, "sample", digest, self.bundle, self.study_dir)
         self.assertEqual((arm / "sample.py").read_bytes(), b"value = 1\n")
         self.assertEqual((arm / "tracked.txt").read_bytes(), b"tracked\r\n")
+        with patch.object(clock, "MAX_ATTRIBUTE_SOURCE_BYTES", 0):
+            with self.assertRaisesRegex(ValueError, "tracked attribute source size limit"):
+                clock.stage_checkout(trial, "sample", digest, self.bundle, self.study_dir)
+        self.assertEqual([path.resolve() for path in self.study_dir.glob("comparison-*")], [arm.parent])
 
     def test_imported_frozen_study_requires_bundle_pin_before_recording(self):
         manifest = self.study_dir / "sample.manifest.json"
@@ -362,6 +366,17 @@ class ComparisonClockTest(unittest.TestCase):
         )
         with self.assertRaisesRegex(ValueError, "colliding paths"):
             clock.check_stage_tree(entries)
+
+    def test_stage_bounds_tracked_attribute_sources_in_aggregate(self):
+        revision = self.base.encode()
+        entry = b"100644 blob " + revision + b" 4\t"
+        first = entry + b".gitattributes\0"
+        second = entry + b"source/.gitattributes\0"
+        ordinary = entry + b"source/data.txt\0"
+        with patch.object(clock, "MAX_ATTRIBUTE_SOURCE_BYTES", 7):
+            self.assertEqual(len(clock.check_stage_tree(first + ordinary)), 2)
+            with self.assertRaisesRegex(ValueError, "tracked attribute source size limit"):
+                clock.check_stage_tree(first + second)
 
     def test_stage_accepts_only_canonical_git_attribute_file_entries(self):
         revision = self.base.encode()

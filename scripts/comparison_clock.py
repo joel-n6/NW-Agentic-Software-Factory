@@ -34,6 +34,7 @@ load_study = REPORT["load_study"]
 MAX_COMMAND_BYTES = 256
 MAX_BUNDLE_BYTES = 64 * 1024 * 1024
 MAX_TREE_BYTES = 8 * 1024 * 1024
+MAX_ATTRIBUTE_SOURCE_BYTES = 64 * 1024
 MAX_ATTRIBUTE_BYTES = 32 * 1024 * 1024
 MAX_ATTRIBUTES_PER_PATH = 1024
 MAX_CHECKOUT_PATH_COMPONENTS = 24
@@ -486,6 +487,7 @@ def check_stage_tree(raw):
     names = set()
     entries = {}
     blob_bytes = 0
+    attribute_source_bytes = 0
     if not raw.endswith(b"\0") and raw:
         raise ValueError("The pinned Git tree listing is incomplete.")
     for entry in raw.split(b"\0")[:-1]:
@@ -509,6 +511,10 @@ def check_stage_tree(raw):
         name = unicodedata.normalize("NFD", spelling.casefold())
         if name.rsplit("/", 1)[-1] == ".gitattributes" and (directory or components[-1] != b".gitattributes"):
             raise ValueError("Git attribute paths require a regular file named exactly .gitattributes.")
+        if components[-1] == b".gitattributes":
+            attribute_source_bytes += length
+            if attribute_source_bytes > MAX_ATTRIBUTE_SOURCE_BYTES:
+                raise ValueError("The pinned Git tree exceeds the tracked attribute source size limit.")
         if name in names:
             raise ValueError("The pinned Git tree contains colliding paths.")
         names.add(name)
