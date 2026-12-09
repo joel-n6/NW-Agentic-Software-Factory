@@ -263,7 +263,9 @@ class ComparisonReportTest(unittest.TestCase):
         pinned = subprocess.run(command + ["--study-sha256", self.pin],
                                 capture_output=True, text=True, timeout=5)
         self.assertEqual(pinned.returncode, 0, pinned.stderr)
-        self.assertEqual(json.loads(pinned.stdout)["study_pin"], "verified")
+        report = json.loads(pinned.stdout)
+        self.assertEqual(report["study_version"], 1)
+        self.assertEqual(report["study_pin"], "legacy_file_digest_verified")
 
 
 if __name__ == "__main__":

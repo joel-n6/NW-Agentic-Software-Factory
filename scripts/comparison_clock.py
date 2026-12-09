@@ -316,16 +316,22 @@ def git_group_has_live_processes(leader, *, include_leader, deadline):
             raise
         finally:
             scan.stdout.close()
+        anchor_seen = False
+        group_alive = False
         for line in io.BytesIO(listing):
             if time.monotonic() >= deadline:
                 raise ValueError("The process scan deadline has elapsed.")
             pid, group, state = line.split()
-            if int(group) == leader and (include_leader or int(pid) != leader):
-                if not state.startswith(b"Z"):
-                    return True
+            if int(group) == leader:
+                is_anchor = int(pid) == leader
+                anchor_seen |= is_anchor
+                if (include_leader or not is_anchor) and not state.startswith(b"Z"):
+                    group_alive = True
+        if not anchor_seen:
+            raise ValueError("The process scan cannot see the unreaped staging supervisor.")
+        return group_alive
     except (OSError, subprocess.SubprocessError, ValueError) as err:
         raise StageCleanupUnconfirmed("Could not verify Git process-group exit.") from err
-    return False
 
 
 def terminate_git_group(anchor):

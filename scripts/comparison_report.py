@@ -405,8 +405,12 @@ def build_report(directory, expected_study_sha256=None, *, allow_unpinned_legacy
     )
     pairs = Counter(row["pairing_status"] for row in rows)
     order = Counter(row["observed_order_matches_plan"] for row in rows)
-    return {"version": 1, "study_sha256": digest, "tasks": rows,
-            "study_pin": "verified" if expected_study_sha256 is not None else "not_supplied",
+    study_version = 2 if all(task.get("frozen_manifest") == "verified" for task in tasks.values()) else 1
+    study_pin = "not_supplied"
+    if expected_study_sha256 is not None:
+        study_pin = "verified" if study_version == 2 else "legacy_file_digest_verified"
+    return {"version": 1, "study_version": study_version, "study_sha256": digest, "tasks": rows,
+            "study_pin": study_pin,
             "evidence_check": "local_digest_matching_only",
             "order_basis": "recorded UTC start times when both are distinguishable and neither clock moved backward",
             "pairing": {

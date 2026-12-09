@@ -170,6 +170,7 @@ class ComparisonClockTest(unittest.TestCase):
         report = clock.REPORT["build_report"](trial, digest)
         self.assertEqual(report["tasks"][0]["frozen_manifest"], "verified")
         self.assertEqual(report["study_pin"], "verified")
+        self.assertEqual(report["study_version"], 2)
         self.assertEqual(clock.verified_manifest(trial, "sample", digest), raw)
         export = subprocess.run([sys.executable, "-I", SCRIPTS / "comparison_clock.py",
                                  "manifest", trial, "sample", "--study-sha256", digest],
@@ -529,6 +530,26 @@ class ComparisonClockTest(unittest.TestCase):
             os.close(writer)
         scan.kill.assert_called_once_with()
         scan.wait.assert_not_called()
+
+    def test_process_scan_requires_the_unreaped_supervisor_in_its_own_group(self):
+        for listing, expected in ((b"12345 12345 Z\n", False),
+                                  (b"12345 12345 Z\n12346 12345 S\n", True),
+                                  (b"12345 12000 Z\n12346 12345 S\n", None),
+                                  (b"12346 12345 S\n", None)):
+            with self.subTest(listing=listing):
+                reader, writer = os.pipe()
+                os.write(writer, listing)
+                os.close(writer)
+                with os.fdopen(reader, "rb") as output, patch.object(clock.subprocess, "Popen") as launch:
+                    launch.return_value.stdout = output
+                    launch.return_value.wait.return_value = 0
+                    if expected is None:
+                        with self.assertRaisesRegex(clock.StageCleanupUnconfirmed, "verify Git process-group exit"):
+                            clock.git_group_has_live_processes(12345, include_leader=True,
+                                                                deadline=time.monotonic() + 1)
+                    else:
+                        self.assertEqual(clock.git_group_has_live_processes(12345, include_leader=True,
+                                                                          deadline=time.monotonic() + 1), expected)
 
     def test_denied_group_signal_does_not_treat_exited_leader_as_cleanup(self):
         process = Mock(pid=12345)
