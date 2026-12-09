@@ -2,6 +2,7 @@
 
 import argparse
 from collections import Counter, defaultdict
+from contextlib import contextmanager
 from datetime import datetime
 import hashlib
 import json
@@ -23,6 +24,8 @@ UTC = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-
 MAX_LOG_BYTES = 1024 * 1024
 MAX_RECORD_BYTES = 64 * 1024
 MAX_EVENTS = 1024
+GIT_OBJECT_FORMATS = ("sha1", "sha256")
+GIT_ID_WIDTHS = {hashlib.new(name, usedforsecurity=False).digest_size * 2 for name in GIT_OBJECT_FORMATS}
 
 
 class Invalid(ValueError):
@@ -48,9 +51,10 @@ def opaque_revision(value):
             and len(value.encode("utf-8")) <= 256)
 
 
-def read_file(path, limit):
+def read_file(path, limit, *, directory_fd=None):
     """Read one bounded, regular file, rejecting a changing snapshot."""
-    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as source:
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(path, flags, dir_fd=directory_fd), "rb") as source:
         before = os.fstat(source.fileno())
         require(stat.S_ISREG(before.st_mode) and before.st_size <= limit,
                 "input is not a bounded regular file")
@@ -83,23 +87,69 @@ def decode(data):
     return value
 
 
-def load_study(directory):
-    """Return the digest of the actual study.json bytes and its task table."""
-    data = read_file(directory / "study.json", MAX_RECORD_BYTES)
+@contextmanager
+def open_study_directory(directory):
+    path = Path(directory).resolve(strict=True)
+    directory_fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        yield directory_fd
+    finally:
+        os.close(directory_fd)
+
+
+def load_study(directory, expected_study_sha256=None, *, allow_unpinned_legacy=False):
+    """Verify the retained study pin and return the digest and task table."""
+    with open_study_directory(directory) as directory_fd:
+        return load_study_at(directory_fd, expected_study_sha256, allow_unpinned_legacy=allow_unpinned_legacy)
+
+
+def load_study_at(directory_fd, expected_study_sha256=None, *, allow_unpinned_legacy=False):
+    data = read_file("study.json", MAX_RECORD_BYTES, directory_fd=directory_fd)
+    digest = hashlib.sha256(data).hexdigest()
+    if expected_study_sha256 is not None:
+        require(matches(DIGEST, expected_study_sha256), "study pin must be a SHA-256 digest")
+        require(digest == expected_study_sha256, "study differs from the retained preregistration digest")
     plan = decode(data)
     require(plan.keys() == {"version", "tasks"} and type(plan["version"]) is int
-            and plan["version"] == 1 and isinstance(plan["tasks"], list) and plan["tasks"],
-            "study must declare a nonempty version 1 task list")
+            and plan["version"] in (1, 2) and isinstance(plan["tasks"], list) and plan["tasks"],
+            "study must declare a nonempty supported task list")
+    require(expected_study_sha256 is not None or (plan["version"] == 1 and allow_unpinned_legacy),
+            "a study requires its independently retained --study-sha256; use --allow-unpinned-legacy only for historical records")
     by_id = {}
     for task in plan["tasks"]:
-        require(isinstance(task, dict)
-                and task.keys() == {"id", "base_revision", "manifest_sha256", "first_arm"}
-                and matches(SLUG, task["id"]) and opaque_revision(task["base_revision"])
-                and matches(DIGEST, task["manifest_sha256"]) and task["first_arm"] in ARMS,
-                "invalid task assignment")
+        validate_assignment(task)
         require(task["id"] not in by_id, "duplicate task assignment")
-        by_id[task["id"]] = task
-    return hashlib.sha256(data).hexdigest(), by_id
+        if plan["version"] == 2:
+            try:
+                raw = read_file(task["id"] + ".manifest.json", MAX_RECORD_BYTES, directory_fd=directory_fd)
+            except (OSError, Invalid) as err:
+                raise Invalid(f"frozen task manifest unavailable for {task['id']}") from err
+            validate_manifest_assignment(task, raw)
+        by_id[task["id"]] = {**task, "frozen_manifest": "verified"} if plan["version"] == 2 else task
+    return digest, by_id
+
+
+def validate_assignment(task):
+    require(isinstance(task, dict)
+            and task.keys() == {"id", "base_revision", "manifest_sha256", "first_arm"}
+            and matches(SLUG, task["id"]) and opaque_revision(task["base_revision"])
+            and matches(DIGEST, task["manifest_sha256"]) and task["first_arm"] in ARMS,
+            "invalid task assignment")
+
+
+def validate_manifest_assignment(task, raw):
+    require(hashlib.sha256(raw).hexdigest() == task["manifest_sha256"],
+            f"frozen task manifest differs for {task['id']}")
+    manifest = decode(raw)
+    require(manifest.get("base_revision") == task["base_revision"],
+            f"Frozen manifest for {task['id']} must name the assigned base revision.")
+    revision = task["base_revision"]
+    require(len(revision) in GIT_ID_WIDTHS and re.fullmatch(r"[0-9a-f]+", revision),
+            "A frozen study requires a full lowercase Git commit ID for the base.")
+    require("planned_first_arm" not in manifest or manifest["planned_first_arm"] == task["first_arm"],
+            f"Frozen manifest for {task['id']} must name the assigned first arm.")
+    require(matches(DIGEST, manifest.get("base_bundle_sha256")),
+            f"Frozen manifest for {task['id']} must pin base_bundle_sha256.")
 
 
 def timestamp(value):
@@ -210,10 +260,10 @@ class Session:
         }
 
 
-def read_session(path, binding):
+def read_session(directory_fd, name, binding):
     session = Session()
     try:
-        data = read_file(path, MAX_LOG_BYTES)
+        data = read_file(name, MAX_LOG_BYTES, directory_fd=directory_fd)
     except FileNotFoundError:
         return session.report("missing")
     except (OSError, Invalid):
@@ -237,9 +287,9 @@ def read_session(path, binding):
     return session.report("complete")
 
 
-def read_observations(path, binding):
+def read_observations(directory_fd, name, binding):
     try:
-        data = read_file(path, MAX_RECORD_BYTES)
+        data = read_file(name, MAX_RECORD_BYTES, directory_fd=directory_fd)
     except FileNotFoundError:
         return {}
     except OSError as error:
@@ -255,11 +305,11 @@ def read_observations(path, binding):
     return observed
 
 
-def check_evidence(path, digest):
+def check_evidence(directory_fd, name, digest):
     if digest is None:
         return "missing_digest"
     try:
-        data = read_file(path, MAX_RECORD_BYTES)
+        data = read_file(name, MAX_RECORD_BYTES, directory_fd=directory_fd)
     except FileNotFoundError:
         return "missing_file"
     except (OSError, Invalid):
@@ -269,14 +319,14 @@ def check_evidence(path, digest):
     return "matched" if hashlib.sha256(data).hexdigest() == digest else "digest_mismatch"
 
 
-def read_run(directory, digest, task, arm):
+def read_run(directory_fd, digest, task, arm):
     binding = {"study_sha256": digest, "task": task, "arm": arm}
     stem = f"{task}.{arm}"
-    run = read_session(directory / (stem + ".jsonl"), binding)
+    run = read_session(directory_fd, stem + ".jsonl", binding)
     run.update(arm=arm, observation_error=None)
     observed = {}
     try:
-        observed = read_observations(directory / (stem + ".observations.json"), binding)
+        observed = read_observations(directory_fd, stem + ".observations.json", binding)
         require(not observed or run["started"] is True, "observations have no validated start")
     except Invalid as error:
         observed = {}
@@ -287,7 +337,7 @@ def read_run(directory, digest, task, arm):
         sha256 = observed.get(name + "_sha256")
         run["evidence"][name] = {
             "sha256": sha256,
-            "check": check_evidence(directory / (stem + "." + name), sha256) if run["outcome"] == "accepted" else None,
+            "check": check_evidence(directory_fd, stem + "." + name, sha256) if run["outcome"] == "accepted" else None,
         }
     if run["outcome"] == "accepted":
         matched = all(item["check"] == "matched" for item in run["evidence"].values())
@@ -348,12 +398,17 @@ def pairing_status(arms):
     return "both_terminal"
 
 
-def build_report(directory):
-    digest, tasks = load_study(directory)
+def build_report(directory, expected_study_sha256=None, *, allow_unpinned_legacy=False):
+    with open_study_directory(directory) as directory_fd:
+        return build_report_at(directory_fd, expected_study_sha256, allow_unpinned_legacy=allow_unpinned_legacy)
+
+
+def build_report_at(directory_fd, expected_study_sha256, *, allow_unpinned_legacy):
+    digest, tasks = load_study_at(directory_fd, expected_study_sha256, allow_unpinned_legacy=allow_unpinned_legacy)
     assigned = {arm: [] for arm in ARMS}
     rows = []
     for task, definition in tasks.items():
-        arms = {arm: read_run(directory, digest, task, arm) for arm in ARMS}
+        arms = {arm: read_run(directory_fd, digest, task, arm) for arm in ARMS}
         for arm, run in arms.items():
             assigned[arm].append(run)
         starts = {arm: timestamp(run["started_utc"]) for arm, run in arms.items()
@@ -364,14 +419,19 @@ def build_report(directory):
                      "pairing_status": pairing_status(arms), "arms": arms})
     suffixes = tuple(f".{arm}.{ext}" for arm in ARMS for ext in ("jsonl", "observations.json", *EVIDENCE))
     expected = {task + suffix for task in tasks for suffix in suffixes}
-    unassigned = sum(path.name not in expected and path.name.endswith(suffixes) for path in directory.iterdir())
+    unassigned = sum(name not in expected and name.endswith(suffixes) for name in os.listdir(directory_fd))
     invalid = sum(
         run["log_integrity"] == "invalid" or run["observation_error"] is not None
         for runs in assigned.values() for run in runs
     )
     pairs = Counter(row["pairing_status"] for row in rows)
     order = Counter(row["observed_order_matches_plan"] for row in rows)
-    return {"version": 1, "study_sha256": digest, "tasks": rows,
+    study_version = 2 if all(task.get("frozen_manifest") == "verified" for task in tasks.values()) else 1
+    study_pin = "not_supplied"
+    if expected_study_sha256 is not None:
+        study_pin = "verified" if study_version == 2 else "legacy_file_digest_verified"
+    return {"version": 1, "study_version": study_version, "study_sha256": digest, "tasks": rows,
+            "study_pin": study_pin,
             "evidence_check": "local_digest_matching_only",
             "order_basis": "recorded UTC start times when both are distinguishable and neither clock moved backward",
             "pairing": {
@@ -387,9 +447,13 @@ def build_report(directory):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("study_dir", type=Path)
+    parser.add_argument("--study-sha256", help="Preregistration digest retained outside the study directory")
+    parser.add_argument("--allow-unpinned-legacy", action="store_true",
+                        help="Read a historical version 1 study without a retained digest")
     args = parser.parse_args()
     try:
-        report = build_report(args.study_dir)
+        report = build_report(args.study_dir, args.study_sha256,
+                              allow_unpinned_legacy=args.allow_unpinned_legacy)
     except (OSError, Invalid) as error:
         parser.exit(1, f"cannot report study: {error}\n")
     print(json.dumps(report, indent=2, sort_keys=True))

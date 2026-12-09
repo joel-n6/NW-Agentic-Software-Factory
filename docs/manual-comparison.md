@@ -1,5 +1,8 @@
 # F11 manual single-agent comparison
 
+[Proposed ADR-0019](adr/0019-pin-manual-comparison-inputs.md) records the
+preregistration and historical compatibility decision.
+
 ## Results recorded so far
 
 One paid factory task has a published outcome. The published record
@@ -85,43 +88,119 @@ both measured arms are available.
 
 Use the research scripts from a checkout of the factory. One directory holds the assignments, clock records, and evidence for both arms. Keep it outside the repositories being compared. Use the same directory when collecting each session so the report can show which assignments never started.
 
-Freeze the task, checks, comparison rules and planned arm order before revealing the task. For the first task, set `disposable_repo` to its pinned checkout and `frozen_manifest` to the file describing those frozen inputs. The example assigns one task to both arms.
+Freeze the task, checks, comparison rules and planned arm order before revealing the task. Create a self-contained Git bundle from the reviewed public fixture using `git bundle create /absolute/path/to/base.bundle HEAD`. Record its full commit ID as `base_revision` and its SHA-256 as `base_bundle_sha256` in the reviewed manifest. Keep the reviewed bundle with the evaluator's retained inputs. At review, save the manifest's SHA-256 independently as `reviewed_manifest_sha256`; do not recalculate it from a changed source at freeze time. Keep the source manifest and study outside those checkouts in a private persistent directory. The example assigns one task to both arms. Add another `--task` argument for each additional task.
 
 ```sh
 umask 077
-study=$(mktemp -d)
+study="$private_research_dir/f11-comparison"
 base=$(git -C "$disposable_repo" rev-parse --verify 'HEAD^{commit}')
-python3 - "$study" "$base" "$frozen_manifest" <<'PY'
-import hashlib
-import json
-from pathlib import Path
-import sys
-
-directory, base, manifest = sys.argv[1:]
-task = {
-    "id": "sample",
-    "base_revision": base,
-    "manifest_sha256": hashlib.sha256(Path(manifest).read_bytes()).hexdigest(),
-    "first_arm": "manual",
-}
-(Path(directory) / "study.json").write_text(json.dumps({"version": 1, "tasks": [task]}) + "\n")
-PY
+python3 -I scripts/comparison_clock.py freeze "$study" \
+  --task sample "$base" "$frozen_manifest" "$reviewed_manifest_sha256" manual
 ```
 
-List every assigned task before opening the first clock. Each clock binds to the exact bytes of `study.json`. Run the clock on an awake host and use a separate terminal for the work itself. Run the recorder with the assigned task ID and arm.
+The command checks that the reviewed manifest names the assigned base and pins a bundle digest. Freeze then creates a new study directory, copies the reviewed manifest bytes and prints the SHA-256 of `study.json`. If an interrupted freeze did not return a digest, retry with the identical inputs. The command resumes only if the published files match those inputs. It reports a conflict if the path contains different or unreadable data. Save the returned digest outside the study directory at preregistration. Set `study_sha256` from this independent record when recording or reporting. Both commands require the original digest and verify every retained task manifest against it. The report can read historical version 1 studies with their original evidence scope. Supply a retained digest when one exists or use `--allow-unpinned-legacy` for a historical report. The recorder requires a pinned version 2 study. The report exposes `study_version`. A `study_pin` of `verified` means the report verified a version 2 preregistration pin and the retained manifests. `legacy_file_digest_verified` confirms only the historical study file. Keep evaluator-only materials separate from the inputs given to operators. Run the clock on an awake host and use a separate terminal for the work itself. Run the recorder with the assigned task ID and arm.
+
+For each arm, use the same retained bundle and preregistration digest to
+create an independent checkout in an evaluator-controlled staging directory.
+Use the same platform and Git version for both arms. The command prints
+the checkout path and saves the verified manifest in its parent directory.
 
 ```sh
-python3 scripts/comparison_clock.py record "$study" sample manual
+arm_repo=$(python3 -I scripts/comparison_clock.py stage "$study" sample \
+  "$base_bundle" "$private_research_dir" --study-sha256 "$study_sha256")
+```
+
+Staging verifies a private copy of the bundle before Git reads it. It imports
+the pack into fresh Git metadata and checks out the full assigned commit. The disposable
+fixture profile accepts reviewed bundles up to 64 MiB. Before invoking Git,
+staging checks the full pack for at most 4,096 objects and 192 MiB in total
+expanded history, including reconstructed delta sizes, with a 128 MiB cap
+per object. Staging rejects bundle filters and prerequisites and runs the
+same strict Git pack import as [factory candidate preparation](candidate-worktree.md).
+It verifies that the imported objects match the pinned commit's reachable history.
+It applies the factory's 2 MiB file listing and 64 MiB raw checkout limits.
+The full tree listing is limited to 8 MiB and 4,096 entries, including
+directories. The materialized checkout is limited to 128 MiB, including
+an allowance for paths marked for CRLF conversion.
+Use reviewed fixtures without symlinks, submodules, or declarations of Git
+filters, ident, or working-tree encoding. Git runs with private scratch, a wall-clock
+deadline, CPU and per-file limits, and a bounded delta cache. Linux also
+enforces a process address-space limit. A staging supervisor retains its
+original process-group identity until Git and its helpers are accounted for.
+Each staged repository defaults to LF
+and honors explicit tracked EOL attributes. Use the exact `.gitattributes`
+spelling for these regular files. Before checkout, staging checks for
+directory and filename aliases on the actual volume, including collisions
+with Git metadata. It allows at most 64 KiB of tracked `.gitattributes`
+content across all directories before Git parses the rules. It reads
+attributes from a temporary index of the pinned commit and rejects a scan
+that emits diagnostics or exceeds
+32 MiB or 1,024 attributes per path. It then checks that the expected
+paths have at most 24 components, resolve to distinct filesystem entries,
+and preserve tracked executable bits on the staging volume.
+Run staging as the evaluator on disposable, size-limited storage outside
+both agents' execution environments. Keep that storage dedicated to the
+study and supervise staging through cleanup before reusing it.
+Choose the visibility boundary before staging either arm. Use separate
+disposable guests or separate OS accounts with isolated input permissions.
+Two private directories owned by a shared agent account do not isolate
+the arms. Keep study logs, evaluator-only tests and the other arm's work
+outside both agents' mounts and filesystem permissions.
+
+- For a file-only factory route, keep the complete Git checkouts
+  evaluator-only. Give the manual agent the equivalent approved files and
+  instructions in a clean input directory with no repository metadata.
+  Disable repository and network discovery for both arms. Verify that
+  neither agent can read Git configuration, refs, history, other source
+  files, or evaluator-only material. After the run the evaluator imports
+  the permitted output into the retained checkout for verification and
+  handoff.
+- Mount an assigned checkout only when both harnesses are meant to expose
+  a repository. Verify that both see the same pinned Git history and same
+  approved inputs, and that neither can read the peer, evaluator logs, or
+  anything else outside its assigned scope.
+
+Record the execution identities and probe each boundary before dispatch.
+Keep the isolation observations with the study checkpoints. Hold the
+comparison if either isolation check fails.
+
+Before either operator sees the task, the evaluator must verify every check or
+other input referenced by the retained manifest against its recorded SHA-256
+and stage those verified bytes for that arm. Keep evaluator-only tests separate
+until both arms finish. Record the actual base and staged input hashes with the
+arm's evidence. Compare path, mode and content SHA-256 for every tracked file
+readable by either agent in the actual worktrees, including read-only context.
+Retain the inventory with the arm evidence. Require both inventories to
+match, with each edited file also matching the reviewed preimage. If both
+harnesses expose only explicitly approved inputs, verify that restriction and
+compare the paths and hashes of those inputs. For a factory public-file task,
+compare the factory preparation receipt's preimage digest with a hash taken
+directly from the manual arm's staged file and record any other visible inputs.
+Git attributes can produce
+different worktree bytes for the same commit, so a matching commit ID alone
+does not establish equivalent input. For both arms, disable system Git
+attributes for all Git operations with `GIT_ATTR_NOSYSTEM=1`, or verify that
+the Git binary in the pinned environment has no system attributes file or
+that the file is empty and cannot be changed by the harness. The latter is
+the check for factory launch profiles that construct their own environment.
+Record the Git identity and the chosen check with the input hashes. Use
+the pinned environment's clean Git configuration for both arms. If the
+conditions cannot be verified or the bytes differ, hold the pair. Record a
+blocked arm if a referenced input cannot be verified. Retain the frozen inputs
+and record the reason for the block.
+
+```sh
+python3 scripts/comparison_clock.py record "$study" sample manual --study-sha256 "$study_sha256"
 ```
 
 Enter `start` when the operator receives the task. Mark work as it happens with `begin PERSON ACTIVITY` and `end PERSON ACTIVITY`. For example, `begin p1 review` and `end p1 review` record a review interval for one person. Use the same pseudonym for their prompting, review and repair work in that arm. The report counts concurrent activities by one person once and adds the time contributed by separate people. Time spent waiting for a model contributes to elapsed time.
 
 At the endpoint, enter `finish accepted complete` if the handoff was accepted and all human intervals were recorded. An observed failure can end with `finish failed complete`. Use `unknown` instead of `complete` when someone’s time was missed or a scripted rehearsal had no human observer. Other terminal outcomes are `abandoned`, `budget_exhausted`, and `unresolved`. Enter `blocked` for an assigned run that could not start. An interrupted recorder leaves its observations available for inspection. Keep that record. A fresh attempt requires its own preregistered assignment.
 
-Collect the other arm with the same command and `factory` as the final argument. Independently verify each accepted candidate and handoff using the frozen checks. Keep a verification receipt and a handoff receipt that identify the exact candidate and bundle. Each receipt can contain up to 64 KiB. Store a larger Git bundle separately and include its digest in the handoff receipt. Copy their bytes into the study under `sample.manual.verification` and `sample.manual.handoff` for this example. Add their SHA-256 values and any measured accounting in `sample.manual.observations.json`. Use the corresponding arm name for each run.
+Collect the other arm with the same command, replacing the `manual` positional argument with `factory` while keeping `--study-sha256 "$study_sha256"` unchanged. Independently verify each accepted candidate and handoff using the frozen checks. Keep a verification receipt and a handoff receipt that identify the exact candidate and bundle. Each receipt can contain up to 64 KiB. Store a larger Git bundle separately and include its digest in the handoff receipt. Copy their bytes into the study under `sample.manual.verification` and `sample.manual.handoff` for this example. Add their SHA-256 values and any measured accounting in `sample.manual.observations.json`. Use the corresponding arm name for each run.
 
 ```sh
-python3 - "$study" <<'PY'
+python3 - "$study" "$study_sha256" <<'PY'
 import hashlib
 import json
 from pathlib import Path
@@ -132,7 +211,7 @@ def digest(name):
     return hashlib.sha256((directory / name).read_bytes()).hexdigest()
 
 observed = {
-    "study_sha256": digest("study.json"),
+    "study_sha256": sys.argv[2],
     "task": "sample",
     "arm": "manual",
     "verification_sha256": digest("sample.manual.verification"),
@@ -140,7 +219,7 @@ observed = {
 }
 (directory / "sample.manual.observations.json").write_text(json.dumps(observed) + "\n")
 PY
-python3 scripts/comparison_report.py "$study"
+python3 scripts/comparison_report.py "$study" --study-sha256 "$study_sha256"
 ```
 
 The report checks the two receipt digests for each claimed acceptance. The independent reviewer establishes what the receipt proves. Keep the original task, model and harness identities, check results, run IDs, and provider usage records with the study. Optional numeric observations are `dispatches`, `repairs`, `input_tokens`, `output_tokens`, `billed_microusd`, `estimated_microusd`, and `reserved_microusd`. A micro-USD is one millionth of a US dollar. Enter zero only when the source establishes zero. Omit an unknown value. When billing settles, update the observations from the invoice and regenerate the report.
