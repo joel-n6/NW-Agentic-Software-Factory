@@ -27,7 +27,6 @@ ISSUER = "https://issuer.fixture.invalid"
 AUDIENCE = "fixture-mcp"
 ORIGINAL_IDENTITY = ("fixture-run", "fixture-attempt")
 REPLACEMENT_IDENTITY = ("replacement-run", "replacement-attempt")
-REDACTION_IDENTITY = ("redaction-run", "redaction-attempt")
 URI = "fixture://approved"
 TOOL = "read_fixed"
 ANSWER = "synthetic fixed read result"
@@ -36,7 +35,10 @@ TOOL_SCHEMA = {"type": "object", "properties": {"resource": {"type": "string", "
 TOOL_VIEW = {"name": TOOL, "description": "Read the fixed synthetic record.", "inputSchema": TOOL_SCHEMA}
 SCHEMA_HEADER = "x-factory-tool-schema-sha256"
 PROBE_HEADER = "x-factory-fixture-probe"
-INVALID_PROBE = "non-numeric-fixture-marker"
+INVALID_PROBES = {
+    ("redaction-run", "nonnumeric-attempt"): "non-numeric-fixture-marker",
+    ("redaction-run", "overlength-attempt"): "9876543210",
+}
 DENIAL_OBSERVATION_SECONDS = 0.25
 ENROLLMENT = Path(__file__).resolve().parents[1] / "deploy" / "local" / "fixed-mcp-tool.json"
 
@@ -390,6 +392,7 @@ def observe_denied_reads(process, server, expected):
     time.sleep(DENIAL_OBSERVATION_SECONDS)
     require(process.poll() is None, "gateway stopped during the denial observation")
     drain_upstream(server)
+    require(process.poll() is None, "gateway stopped before the denial observation completed")
     require(read_counts(server) == expected, "an inactive grant reached the running upstream")
 
 
@@ -473,12 +476,14 @@ def exercise(port, server, mint, good_token):
     # A dedicated signed identity makes the audit event observable without
     # relying on the marker the logger is supposed to discard.
     before_redaction = read_counts(server)
-    redaction_probe = Client(port, mint(run=REDACTION_IDENTITY[0], attempt=REDACTION_IDENTITY[1]))
-    redaction_probe.initialize()
-    status, body = redaction_probe.rpc("tools/list", probe=INVALID_PROBE)
-    require(status == 200 and body == {"jsonrpc": "2.0", "id": redaction_probe.request_id, "result": {"tools": []}},
-            "redaction probe did not return a correlated discovery result")
-    expect_policy_denials(redaction_probe, probe=INVALID_PROBE)
+    prior_attempts = len(server.attempted_probes)
+    for (run, attempt), marker in INVALID_PROBES.items():
+        redaction_probe = Client(port, mint(run=run, attempt=attempt))
+        redaction_probe.initialize()
+        status, body = redaction_probe.rpc("tools/list", probe=marker)
+        require(status == 200 and body == {"jsonrpc": "2.0", "id": redaction_probe.request_id, "result": {"tools": []}},
+                "redaction probe did not return a correlated discovery result")
+        expect_policy_denials(redaction_probe, probe=marker)
     drain_upstream(server)
     require(read_counts(server) == before_redaction, "a denied redaction read reached the upstream")
 
@@ -508,14 +513,14 @@ def exercise(port, server, mint, good_token):
             "invalid credentials or a foreign route reached the upstream")
 
     server.outage = True
-    old_count = server.methods.count("tools/call")
     require(rejected(invoke(client, {"resource": URI})), "upstream outage produced a successful result")
-    require(server.methods.count("tools/call") == old_count + 1, "outage unexpectedly repeated the call")
+    outage_probe = ("tools/call", (str(client.request_id),))
     server.outage = False
     tool_calls, resource_calls, tool_reads, resource_reads = before_redaction
     expected = (tool_calls + 1, resource_calls, tool_reads, resource_reads)
     drain_upstream(server)
-    require(read_counts(server) == expected, "unexpected upstream traffic during the denial and outage checks")
+    require(read_counts(server) == expected and server.attempted_probes[prior_attempts:] == [outage_probe],
+            "the outage probe was not the only upstream read attempt during denial and outage checks")
     return client, expected
 
 
@@ -562,16 +567,17 @@ def exercise_schema_pin(port, server, token, schema):
 def verify_audit(path, tokens, key, probes_by_decision, *, check_redaction=False):
     text = path.read_text()
     events = [json.loads(line) for line in text.splitlines() if line.startswith("{")]
-    require(not any(value in text for value in (*tokens, key, ANSWER, URI, "fixture://peer", INVALID_PROBE)),
+    require(not any(value in text for value in (*tokens, key, ANSWER, URI, "fixture://peer", *INVALID_PROBES.values())),
             "audit logged an input or result")
     if check_redaction:
-        redaction_events = [item for item in events
-                            if (item.get("factory.run"), item.get("factory.attempt")) == REDACTION_IDENTITY]
-        for method, status in (("tools/list", 200), ("tools/call", 400), ("resources/read", 400)):
-            observed = [item for item in redaction_events if item.get("mcp.method.name") == method]
-            require(len(observed) == 1 and observed[0].get("http.status") == status
-                    and observed[0].get("factory.probe") in (None, ""),
-                    "invalid probe did not produce a redacted, attributed audit event")
+        for identity in INVALID_PROBES:
+            redaction_events = [item for item in events
+                                if (item.get("factory.run"), item.get("factory.attempt")) == identity]
+            for method, status in (("tools/list", 200), ("tools/call", 400), ("resources/read", 400)):
+                observed = [item for item in redaction_events if item.get("mcp.method.name") == method]
+                require(len(observed) == 1 and observed[0].get("http.status") == status
+                        and observed[0].get("factory.probe") in (None, ""),
+                        "invalid probe did not produce a redacted, attributed audit event")
     for status, (run, attempt), probes in probes_by_decision:
         for method, probe in probes.items():
             observed = [item for item in events if item.get("factory.probe") == probe]
