@@ -35,6 +35,7 @@ MAX_COMMAND_BYTES = 256
 MAX_BUNDLE_BYTES = 64 * 1024 * 1024
 MAX_TREE_BYTES = 8 * 1024 * 1024
 MAX_ATTRIBUTE_BYTES = 32 * 1024 * 1024
+MAX_ATTRIBUTES_PER_PATH = 1024
 MAX_CHECKOUT_PATH_COMPONENTS = 24
 MAX_CHECKOUT_ENTRIES = 4096
 MAX_CHECKOUT_BLOB_BYTES = 128 * 1024 * 1024
@@ -545,17 +546,33 @@ def verify_checkout_path_lookup(stage, entries, check_interrupted):
             raise ValueError("A tracked filename aliases .gitattributes on the staging volume.")
 
 
-def check_checkout_conversions(files, raw):
-    fields = raw.split(b"\0")
-    if fields.pop() or len(fields) % 3:
-        raise ValueError("Git did not report complete checkout attributes.")
-    seen = set()
+def check_checkout_conversions(files, raw, check_interrupted=lambda: None):
     bytes_to_write = sum(files.values())
-    for path, key, value in zip(fields[::3], fields[1::3], fields[2::3]):
-        entry = path, key
-        if path not in files or not key or entry in seen:
+    listed_paths = set()
+    current_path = None
+    keys = set()
+    position = 0
+    while position < len(raw):
+        check_interrupted()
+        fields = []
+        for _ in range(3):
+            end = raw.find(b"\0", position)
+            if end < 0:
+                raise ValueError("Git did not report complete checkout attributes.")
+            fields.append(raw[position:end])
+            position = end + 1
+        path, key, value = fields
+        if path != current_path:
+            if path not in files or path in listed_paths:
+                raise ValueError("Git did not report complete checkout attributes.")
+            listed_paths.add(path)
+            current_path = path
+            keys.clear()
+        if not key or key in keys:
             raise ValueError("Git did not report complete checkout attributes.")
-        seen.add(entry)
+        if len(keys) == MAX_ATTRIBUTES_PER_PATH:
+            raise ValueError("The pinned Git tree exceeds the checkout attribute count per path.")
+        keys.add(key)
         if key == b"eol" and value == b"crlf":
             bytes_to_write += files[path]
         elif key in UNSUPPORTED_CHECKOUT_ATTRIBUTES:
@@ -649,7 +666,7 @@ def stage_checkout(study_dir, task, expected_study_sha256, bundle, staging_paren
                                         "The Git checkout attribute listing exceeds the output limit.",
                                         paths, git_env=attribute_env, require_quiet=True)
             index.unlink()
-            check_checkout_conversions(files, attributes)
+            check_checkout_conversions(files, attributes, check_interrupted)
         git(worktree, "checkout", "--detach", base)
         verify_materialized_checkout(worktree, entries, check_interrupted)
         git(worktree, "remote", "remove", "origin")

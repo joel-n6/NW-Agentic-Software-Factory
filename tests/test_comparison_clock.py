@@ -431,6 +431,17 @@ class ComparisonClockTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "cannot declare Git filters"):
                 clock.check_checkout_conversions(files, attributes(filter="unspecified"))
 
+    def test_checkout_attribute_scan_bounds_duplicate_state_per_path(self):
+        files = {b"one": 1, b"two": 1}
+        first = b"one\0alpha\0set\0"
+        second = b"two\0beta\0set\0"
+        with patch.object(clock, "MAX_ATTRIBUTES_PER_PATH", 1):
+            clock.check_checkout_conversions(files, first + second)
+            with self.assertRaisesRegex(ValueError, "attribute count per path"):
+                clock.check_checkout_conversions(files, first + b"one\0beta\0set\0")
+        with self.assertRaisesRegex(ValueError, "complete checkout attributes"):
+            clock.check_checkout_conversions(files, first + second + first)
+
     def test_checkout_requires_distinct_materialized_entries(self):
         old, other = self.checkout / "old.txt", self.checkout / "other.txt"
         old.write_bytes(b"one")
