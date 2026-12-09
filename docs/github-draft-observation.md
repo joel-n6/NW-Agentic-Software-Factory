@@ -264,7 +264,8 @@ publication journals with independently retained checkpoints from the first
 publisher installation. Reconcile every gap while the old base is current.
 Matching journal and witness digests alone do not establish continuity after
 a coherent restore. If continuity cannot be established, leave that target
-unchanged and use a separately authorized new target for this trial.
+unchanged unless the maintainer authorizes and verifies a
+[separate disposable trial](#retire-a-disposable-trial-and-reuse-its-repositories).
 
 For this qualification, verify a newly signed build and create a separate
 clean installation with its publication journal and witness. Confirm the
@@ -280,6 +281,34 @@ for that target. Never reuse a reserved name even if its remote ref was
 deleted. An old checkpoint cannot cross the base change. No fixture workflow
 runs on the factory repository. [Workflow syntax and permissions](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax)
 · [Actions event behavior](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows)
+
+### Retire a disposable trial and reuse its repositories
+
+The maintainer may authorize a separate trial under [ADR-0020](adr/0020-retire-disposable-publication-trial.md).
+It cannot recover an old reservation or make an old write eligible for a retry.
+
+1. Record both numeric repository IDs, protected base SHAs, complete candidate
+   ref and PR inventories, and observed earlier effects. Retain available
+   journals, witnesses, and approvals separately. List missing evidence
+   explicitly. Stop old publishers, verify their approval windows and any
+   potentially issued App tokens have expired or been revoked, and reconcile
+   active or uncertain writes and repairs before continuing.
+2. For both repositories, choose a new unused prefix under
+   `factory-fixture/`. Add an active creation restriction covering the old
+   candidate namespace and excluding only the new prefix. Preserve active
+   candidate update and deletion restrictions. Record effective rules for
+   both an old ref name and a proposed new ref name. Require that creation
+   of a retired name is blocked, creation in the new prefix is permitted,
+   and the publisher has no bypass. Keep existing refs and PRs intact.
+3. Verify the isolated installation, empty journal, and witness. Update
+   the fixture workflow through an independently approved PR to protected
+   `main`. Recheck the rules, retained refs, workflow bytes, and scoped App
+   permissions. Enroll the new exact bases and approve fresh effects with
+   new branch names under the trial prefix.
+4. Store branch and draft receipts, Actions run and job identities, and
+   the exact event and action from the hosted logs. Qualify the new trial
+   on its own evidence. If a prerequisite cannot be verified, stop before
+   publication and retain the local handoffs.
 
 ### Verify the local handoff before either write
 
