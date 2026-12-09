@@ -19,6 +19,7 @@ from unittest.mock import Mock, patch
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 with patch.object(sys, "path", [str(SCRIPTS), *sys.path]):
     import comparison_clock as clock
+    from comparison_pack import MAX_OBJECT_BYTES, object_header
 
 
 TASK = {"id": "sample", "base_revision": "b" * 40, "manifest_sha256": "c" * 64, "first_arm": "factory"}
@@ -273,6 +274,12 @@ class ComparisonClockTest(unittest.TestCase):
                         clock.stage_checkout(trial, "sample", digest, self.bundle, self.study_dir)
                 popen.assert_not_called()
                 self.assertEqual(list(self.study_dir.glob("comparison-*")), [])
+
+    def test_comparison_pack_decodes_five_byte_sizes_at_supported_boundaries(self):
+        headers = (("b080808001", 32 * 1024 * 1024), ("b080808004", MAX_OBJECT_BYTES))
+        for encoded, size in headers:
+            with self.subTest(size=size):
+                self.assertEqual(object_header(io.BytesIO(bytes.fromhex(encoded))), (3, size))
 
     def test_comparison_bundle_header_requires_complete_unfiltered_history(self):
         header = self.study_dir / "header-only.bundle"
@@ -585,6 +592,9 @@ class ComparisonClockTest(unittest.TestCase):
         failure = clock.git_failure("clone", 128, b"fatal: cannot write /local/private/checkout: No space left on device")
         self.assertIn("scratch storage is full", str(failure))
         self.assertNotIn("/local/private/checkout", str(failure))
+        bad_pack = clock.git_failure("clone", 128, b"fatal: pack has bad object at offset 17: private detail")
+        self.assertIn("Git rejected the bundle pack", str(bad_pack))
+        self.assertNotIn("private detail", str(bad_pack))
         ambiguous = clock.git_failure("checkout", 128, b"error: invalid pack.txt: File name too long")
         self.assertNotIn("Git rejected the bundle pack", str(ambiguous))
 

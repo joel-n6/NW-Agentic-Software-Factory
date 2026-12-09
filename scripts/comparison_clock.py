@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import selectors
 import shutil
@@ -395,6 +396,8 @@ def git_failure(phase, status, diagnostic):
     note = ""
     for line in reversed(bytes(diagnostic).splitlines()):
         note = git_errors.get(line, "")
+        if re.fullmatch(rb"fatal: pack has bad object at offset [0-9]+: .+", line):
+            note = "Git rejected the bundle pack"
         if not note and line.startswith((b"fatal: ", b"error: ")):
             note = operating_system_errors.get(line.rsplit(b": ", 1)[-1], "")
         if note:
