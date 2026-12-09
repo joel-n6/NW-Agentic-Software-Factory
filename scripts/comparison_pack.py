@@ -85,7 +85,7 @@ def delta_output_size(prefix):
 
 
 def inspect_bundle_pack(path, revision, check_interrupted=lambda: None):
-    """Allow only a bounded pack with a complete object list and trailer."""
+    """Return the format and pack offset after verifying the bundle bounds."""
     try:
         with Path(path).open("rb") as source:
             version_line = source.readline(MAX_BUNDLE_HEADER_BYTES + 1)
@@ -119,6 +119,7 @@ def inspect_bundle_pack(path, revision, check_interrupted=lambda: None):
                 raise ValueError("The comparison bundle object format is unsupported.") from err
             if not object_id_bytes or len(revision) != object_id_bytes * 2:
                 raise ValueError("The comparison bundle object format differs from the assigned revision.")
+            pack_offset = source.tell()
             signature, version, count = struct.unpack(">4sII", expect_bytes(source, 12))
             if signature != b"PACK" or version not in (2, 3) or not 0 < count <= MAX_PACK_OBJECTS:
                 raise ValueError("The comparison bundle pack header or object count is unsupported.")
@@ -144,5 +145,6 @@ def inspect_bundle_pack(path, revision, check_interrupted=lambda: None):
             expect_bytes(source, object_id_bytes)
             if source.read(1):
                 raise ValueError("The comparison bundle has data after its pack trailer.")
+            return object_format, pack_offset
     except zlib.error as err:
         raise ValueError("A comparison bundle contains invalid compressed object data.") from err

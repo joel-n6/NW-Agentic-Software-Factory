@@ -218,6 +218,25 @@ class ComparisonClockTest(unittest.TestCase):
         self.assertEqual(subprocess.check_output(["git", "-C", second, "remote"], env=self.git_env), b"")
         self.assertFalse((second.parent / "base.bundle").exists())
 
+    def test_stage_imports_sha256_bundle_at_the_pinned_revision(self):
+        self.checkout = self.study_dir / "sha256-source"
+        self.checkout.mkdir()
+        self.git("init", "--quiet", "--object-format=sha256")
+        (self.checkout / "sample.py").write_bytes(b"value = 1\n")
+        self.git("add", "sample.py")
+        self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                 "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "initial")
+        self.base = self.git("rev-parse", "--verify", "HEAD^{commit}").decode().strip()
+        manifest = self.study_dir / "sha256-inputs.json"
+        self.reviewed_inputs(manifest)
+        trial = self.study_dir / "sha256-trial"
+        digest = clock.freeze(trial, [self.assignment(manifest)])
+        staged = clock.stage_checkout(trial, "sample", digest, self.bundle, self.study_dir)
+        self.checkout = staged
+        self.assertEqual(self.git("rev-parse", "--show-object-format").strip(), b"sha256")
+        self.assertEqual(self.git("rev-parse", "HEAD").decode().strip(), self.base)
+        self.assertEqual((staged / "sample.py").read_bytes(), b"value = 1\n")
+
     def test_stage_ignores_host_attributes_and_keeps_tracked_attributes(self):
         (self.checkout / "tracked.txt").write_bytes(b"tracked\n")
         (self.checkout / ".gitattributes").write_text("tracked.txt text eol=crlf\n")
@@ -676,7 +695,8 @@ class ComparisonClockTest(unittest.TestCase):
         trial = self.study_dir / "fresh"
         digest = clock.freeze(trial, [self.assignment(manifest)])
         for bound, reason in (("MAX_TREE_BYTES", "listing exceeds the output limit"),
-                              ("MAX_CHECKOUT_BLOB_BYTES", "checkout blob size limit")):
+                              ("MAX_RAW_TREE_LIST_BYTES", "factory file listing size limit"),
+                              ("MAX_RAW_CHECKOUT_BYTES", "raw checkout blob size limit")):
             with self.subTest(bound=bound), patch.object(clock, bound, 5):
                 with self.assertRaisesRegex(ValueError, reason):
                     clock.stage_checkout(trial, "sample", digest, self.bundle, self.study_dir)

@@ -40,6 +40,8 @@ MAX_ATTRIBUTE_BYTES = 32 * 1024 * 1024
 MAX_ATTRIBUTES_PER_PATH = 1024
 MAX_CHECKOUT_PATH_COMPONENTS = 24
 MAX_CHECKOUT_ENTRIES = 4096
+MAX_RAW_CHECKOUT_BYTES = 64 * 1024 * 1024
+MAX_RAW_TREE_LIST_BYTES = 2 * 1024 * 1024
 MAX_CHECKOUT_BLOB_BYTES = 128 * 1024 * 1024
 GIT_TIMEOUT_SECONDS = 60
 GIT_POLL_SECONDS = 0.2
@@ -534,6 +536,7 @@ def check_stage_tree(raw):
     names = set()
     entries = {}
     blob_bytes = 0
+    blob_listing_bytes = 0
     attribute_source_bytes = 0
     if not raw.endswith(b"\0") and raw:
         raise ValueError("The pinned Git tree listing is incomplete.")
@@ -547,8 +550,12 @@ def check_stage_tree(raw):
         directory = mode == b"040000"
         length = 0 if directory else int(size)
         blob_bytes += length
-        if blob_bytes > MAX_CHECKOUT_BLOB_BYTES:
-            raise ValueError("The pinned Git tree exceeds the checkout blob size limit.")
+        if blob_bytes > MAX_RAW_CHECKOUT_BYTES:
+            raise ValueError("The pinned Git tree exceeds the raw checkout blob size limit.")
+        if not directory:
+            blob_listing_bytes += len(entry) + 1
+            if blob_listing_bytes > MAX_RAW_TREE_LIST_BYTES:
+                raise ValueError("The pinned Git tree exceeds the factory file listing size limit.")
         components = path.split(b"/")
         if any(part in (b"", b".", b"..") for part in components):
             raise ValueError("The pinned Git tree contains an invalid path.")
@@ -677,8 +684,9 @@ def stage_checkout(study_dir, task, expected_study_sha256, bundle, staging_paren
         return ["git", *isolated, "-c", "pack.threads=1", "-c", "core.deltaBaseCacheLimit=32m",
                 "-C", str(directory), *args]
 
-    def git(directory, *args):
-        run_stage_git(git_command(directory, *args), env, args[0], check_interrupted)
+    def git(directory, *args, input_stream=subprocess.DEVNULL):
+        run_stage_git(git_command(directory, *args), env, args[0], check_interrupted,
+                      input_stream=input_stream)
 
     def git_output(directory, args, limit, message, input_stream=subprocess.DEVNULL, *, git_env=env,
                    require_quiet=False):
@@ -688,14 +696,20 @@ def stage_checkout(study_dir, task, expected_study_sha256, bundle, staging_paren
 
     try:
         copy_pinned_bundle(bundle, snapshot, digest, check_interrupted)
-        inspect_bundle_pack(snapshot, base, check_interrupted)
+        object_format, pack_offset = inspect_bundle_pack(snapshot, base, check_interrupted)
         check_interrupted()
         heads = git_output(stage, ("bundle", "list-heads", str(snapshot)), 512,
                            "The base bundle advertises too many refs.")
         if heads != (base + " HEAD\n").encode("ascii"):
             raise ValueError("The base bundle must advertise only the assigned commit as HEAD.")
-        config = [part for setting in STAGED_GIT_CONFIG for part in ("--config", setting)]
-        git(stage, "clone", "--no-checkout", "--template=", *config, "--", str(snapshot), str(worktree))
+        worktree.mkdir(mode=0o700)
+        git(worktree, "init", "--quiet", "--template=", "--object-format=" + object_format)
+        for setting in STAGED_GIT_CONFIG:
+            key, value = setting.split("=", 1)
+            git(worktree, "config", "--local", key, value)
+        with snapshot.open("rb") as pack:
+            pack.seek(pack_offset)
+            git(worktree, "index-pack", "--stdin", "--strict", input_stream=pack)
         revision = git_output(worktree, ("rev-parse", "--verify", "--end-of-options",
                                          base + "^{commit}"), 256,
                               "The Git revision exceeds the output limit.")
@@ -704,7 +718,6 @@ def stage_checkout(study_dir, task, expected_study_sha256, bundle, staging_paren
         raw = git_output(worktree, ("ls-tree", "-lrtz", base), MAX_TREE_BYTES,
                          "The pinned Git tree listing exceeds the output limit.")
         entries = check_stage_tree(raw)
-        git(worktree, "fsck", "--connectivity-only", "--no-reflogs", "--no-dangling")
         verify_checkout_path_lookup(stage, entries, check_interrupted)
         files = {path: length for path, (mode, length) in entries.items() if mode != b"040000"}
         if files:
@@ -722,7 +735,6 @@ def stage_checkout(study_dir, task, expected_study_sha256, bundle, staging_paren
             check_checkout_conversions(files, attributes, check_interrupted)
         git(worktree, "checkout", "--detach", base)
         verify_materialized_checkout(worktree, entries, check_interrupted)
-        git(worktree, "remote", "remove", "origin")
         snapshot.unlink()
         fd = os.open(stage / "manifest.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "wb") as retained:

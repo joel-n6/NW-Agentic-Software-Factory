@@ -110,15 +110,17 @@ arm_repo=$(python3 -I scripts/comparison_clock.py stage "$study" sample \
   "$base_bundle" "$private_research_dir" --study-sha256 "$study_sha256")
 ```
 
-Staging verifies a private copy of the bundle before Git reads it, checks out
-the full assigned commit, and removes the source remote. The disposable
+Staging verifies a private copy of the bundle before Git reads it. It imports
+the pack into fresh Git metadata and checks out the full assigned commit. The disposable
 fixture profile accepts reviewed bundles up to 64 MiB. Before invoking Git,
 staging checks the full pack for at most 4,096 objects and 192 MiB in total
 expanded history, including reconstructed delta sizes, with a 128 MiB cap
-per object. Staging rejects bundle filters and prerequisites and verifies Git
-object connectivity before checkout. It limits the tree listing to 8 MiB and the tracked checkout
-to 4,096 files and directories and 128 MiB, including an allowance for paths
-marked for CRLF conversion.
+per object. Staging rejects bundle filters and prerequisites and runs the
+same strict Git pack import as [factory candidate preparation](candidate-worktree.md).
+It applies the factory's 2 MiB file listing and 64 MiB raw checkout limits.
+The full tree listing is limited to 8 MiB and 4,096 entries, including
+directories. The materialized checkout is limited to 128 MiB, including
+an allowance for paths marked for CRLF conversion.
 Use reviewed fixtures without symlinks, submodules, or declarations of Git
 filters, ident, or working-tree encoding. Git runs with private scratch, a wall-clock
 deadline, CPU and per-file limits, and a bounded delta cache. Linux also
