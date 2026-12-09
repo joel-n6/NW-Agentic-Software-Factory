@@ -13,6 +13,7 @@ from pathlib import Path
 import platform
 import runpy
 import secrets
+import signal
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -207,6 +208,26 @@ def write_route(path, port, upstream_port, key, active_jti, schema):
     path.write_bytes(canonical(route))
 
 
+def single_sse_data(body):
+    events = []
+    fields = []
+    for line in body.splitlines():
+        name, _, value = line.partition(b":")
+        if name == b"data":
+            fields.append(value.removeprefix(b" "))
+        elif not line and fields:
+            events.append(b"\n".join(fields))
+            fields.clear()
+    require(len(events) == 1 and not fields, "fixed MCP fixture expected exactly one complete SSE data event")
+    return events[0]
+
+
+def unique_members(pairs):
+    result = dict(pairs)
+    require(len(result) == len(pairs), "MCP response has duplicate JSON members")
+    return result
+
+
 class Client:
     def __init__(self, port, token):
         self.port, self.token, self.session, self.next = port, token, None, 0
@@ -227,14 +248,27 @@ class Client:
             with_connection.request("POST", path, canonical(rpc), headers)
             response = with_connection.getresponse()
             status = response.status
-            self.session = response.getheader("Mcp-Session-Id") or self.session
+            session = response.getheader("Mcp-Session-Id")
+            require(not self.session or not session or session == self.session,
+                    "gateway changed the active MCP session")
+            if session:
+                self.session = session
+            lengths = response.headers.get_all("Content-Length", [])
+            length = None
+            if lengths:
+                require(len(lengths) == 1 and not response.chunked and lengths[0].isascii()
+                        and lengths[0].isdigit() and len(lengths[0]) <= 5,
+                        "MCP fixture received invalid response framing")
+                length = int(lengths[0])
+                require(length <= 65536, "MCP fixture reply exceeded its bound")
             body = response.read(65537)
             require(len(body) <= 65536, "MCP fixture reply exceeded its bound")
+            require(length is None or len(body) == length, "MCP fixture received an incomplete response")
             if "text/event-stream" in response.getheader("Content-Type", ""):
-                body = next((line[6:] for line in body.splitlines() if line.startswith(b"data: ")), b"")
+                body = single_sse_data(body)
             if not body or (status >= 400 and not body.startswith(b"{")):
                 return status, {}
-            return status, json.loads(body)
+            return status, json.loads(body, object_pairs_hook=unique_members)
         finally:
             with_connection.close()
 
@@ -242,6 +276,7 @@ class Client:
         status, result = self.rpc("initialize", {"protocolVersion": VERSION, "capabilities": {},
                                                  "clientInfo": {"name": "stdlib-fixture", "version": "1"}})
         require(status == 200 and result["result"]["protocolVersion"] == VERSION, "MCP version negotiation differed")
+        require(bool(self.session), "gateway did not establish a stateful MCP session")
         require(self.rpc("notifications/initialized")[0] == 202, "initialization notification refused")
 
 
@@ -254,9 +289,71 @@ def invoke(client, arguments, name=TOOL):
     return client.rpc("tools/call", {"name": name, "arguments": arguments})
 
 
+def discover(client, kind):
+    status, body = client.rpc(kind + "/list")
+    require(status == 200 and body.keys() == {"jsonrpc", "id", "result"}
+            and body["jsonrpc"] == "2.0" and body["id"] == client.next
+            and isinstance(body["result"], dict) and body["result"].keys() == {kind}
+            and isinstance(body["result"][kind], list), "MCP discovery did not return a correlated result")
+    return body["result"][kind]
+
+
 def expect_tools(client, expected):
-    status, body = client.rpc("tools/list")
-    require(status == 200 and body["result"]["tools"] == expected, "discovery differs from the enrolled descriptor")
+    require(discover(client, "tools") == expected, "discovery differs from the enrolled descriptor")
+
+
+def expect_hidden(client):
+    expect_tools(client, [])
+    require(discover(client, "resources") == [], "inactive token could discover resources")
+
+
+def expect_fixed_reads(client):
+    status, body = invoke(client, {"resource": URI})
+    expected = {"jsonrpc": "2.0", "id": client.next,
+                "result": {"content": [{"type": "text", "text": ANSWER}], "isError": False}}
+    require(status == 200 and body == expected, "fixed tool did not return the correlated synthetic result")
+    status, body = client.rpc("resources/read", {"uri": URI})
+    expected = {"jsonrpc": "2.0", "id": client.next,
+                "result": {"contents": [{"uri": URI, "mimeType": "text/plain", "text": ANSWER}]}}
+    require(status == 200 and body == expected, "fixed resource read did not return the correlated synthetic result")
+
+
+def expect_policy_denials(client):
+    operations = (("tools/call", {"name": TOOL, "arguments": {"resource": URI}}),
+                  ("resources/read", {"uri": URI}))
+    for method, arguments in operations:
+        status, body = client.rpc(method, arguments)
+        error = body.get("error", {})
+        require(status == 400 and body.keys() == {"jsonrpc", "id", "error"}
+                and body["jsonrpc"] == "2.0" and body["id"] == client.next
+                and error == {"code": -32602, "message": "unknown resource"},
+                "inactive grant did not receive the pinned gateway's error-only policy denial")
+
+
+class ReloadDeadlineExceeded(RuntimeError):
+    pass
+
+
+@contextmanager
+def bounded_reload(seconds):
+    deadline = time.monotonic() + seconds
+
+    def expire(_signum=None, _frame=None):
+        raise ReloadDeadlineExceeded("MCP grant transition exceeded its wall-clock limit")
+
+    def check_time():
+        if time.monotonic() >= deadline:
+            expire()
+
+    require(signal.getitimer(signal.ITIMER_REAL) == (0, 0), "the fixture needs an unused process alarm")
+    previous = signal.signal(signal.SIGALRM, expire)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, max(0.000001, deadline - time.monotonic()))
+        yield check_time
+        check_time()
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
 
 
 def exercise(port, server, mint, good_token):
@@ -265,11 +362,7 @@ def exercise(port, server, mint, good_token):
     expect_tools(client, [TOOL_VIEW])
     status, body = client.rpc("resources/list")
     require(status == 200 and [r["uri"] for r in body["result"]["resources"]] == [URI], "resource discovery was not scoped")
-    status, body = invoke(client, {"resource": URI})
-    require(status == 200 and body["result"] == {"content": [{"type": "text", "text": ANSWER}], "isError": False},
-            "fixed tool did not return the synthetic result")
-    status, body = client.rpc("resources/read", {"uri": URI})
-    require(status == 200 and body["result"]["contents"][0]["text"] == ANSWER, "fixed resource read failed")
+    expect_fixed_reads(client)
 
     prior = server.methods.count("tools/call"), server.methods.count("resources/read")
     for arguments in ({"resource": "fixture://peer"}, {}, {"resource": 17}, {"resource": URI, "extra": True}):
@@ -301,6 +394,7 @@ def exercise(port, server, mint, good_token):
     require(rejected(invoke(client, {"resource": URI})), "upstream outage produced a successful result")
     require(server.methods.count("tools/call") == old_count + 1, "outage unexpectedly repeated the call")
     server.outage = False
+    return client
 
 
 def exercise_schema_pin(port, server, token, schema):
@@ -372,13 +466,47 @@ def main():
             route = root / "mcp.yaml"
             write_route(route, port, server.server_port, key, "current", schema)
             sandbox = GATEWAY["reviewed_sandbox"](port, server.server_port, f"localhost:{server.server_port}")
-            with GATEWAY["gateway_process"](binpath, root, route, [port], sandbox):
-                exercise(port, server, mint, good_token)
-            verify_audit(root / "gateway.log", tokens, key)
-            # Change the reviewed one-grant allowlist. A previously discovered
-            # tool name grants no permission on the replacement policy.
             next_token = mint(jti="next")
-            write_route(route, port, server.server_port, key, "next", schema)
+            with GATEWAY["gateway_process"](binpath, root, route, [port], sandbox) as process:
+                cached = exercise(port, server, mint, good_token)
+                original_session = cached.session
+                replacement = Client(port, next_token)
+                replacement.initialize()
+                expect_hidden(replacement)
+                before = server.methods.count("tools/call"), server.methods.count("resources/read")
+                expect_policy_denials(replacement)
+                require(before == (server.methods.count("tools/call"), server.methods.count("resources/read")),
+                        "replacement session reached the upstream before grant reload")
+
+                staged = root / "replacement.yaml"
+                write_route(staged, port, server.server_port, key, "next", schema)
+                with bounded_reload(5) as check_time:
+                    os.replace(staged, route)
+                    while True:
+                        check_time()
+                        require(process.poll() is None, "gateway stopped during grant reload")
+                        views = discover(replacement, "tools")
+                        if views == [TOOL_VIEW]:
+                            break
+                        require(views == [], "replacement saw an unexpected tool inventory")
+                        time.sleep(0.025)
+                    require([resource["uri"] for resource in discover(replacement, "resources")] == [URI],
+                            "replacement resource discovery differs from the enrolled resource")
+                    expect_fixed_reads(replacement)
+                    counts = server.methods.count("tools/call"), server.methods.count("resources/read")
+                    expect_hidden(cached)
+                    expect_policy_denials(cached)
+                    require(cached.session == original_session, "cached probes did not retain the original MCP session")
+                    retired = Client(port, good_token)
+                    retired.initialize()
+                    expect_hidden(retired)
+                    require(len({original_session, replacement.session, retired.session}) == 3,
+                            "replacement and fresh retired probes need distinct MCP sessions")
+                    expect_policy_denials(retired)
+                    require(counts == (server.methods.count("tools/call"), server.methods.count("resources/read")),
+                            "revoked session reached the upstream after grant reload")
+            verify_audit(root / "gateway.log", tokens, key)
+            # Recheck the same replacement policy after an ordinary restart.
             with GATEWAY["gateway_process"](binpath, root, route, [port], sandbox):
                 old = Client(port, good_token)
                 old.initialize()
@@ -389,7 +517,7 @@ def main():
                 new = Client(port, next_token)
                 new.initialize()
                 expect_tools(new, [TOOL_VIEW])
-                require(not rejected(invoke(new, {"resource": URI})), "current replacement grant could not read")
+                expect_fixed_reads(new)
                 exercise_schema_pin(port, server, next_token, schema)
             verify_audit(root / "gateway.log", tokens, key)
             require(server.bad_credentials == 0, "upstream received anything other than its dedicated fixture credential")
@@ -400,6 +528,7 @@ def main():
                           "artifact_sha256": GATEWAY["SHA256"], "synthetic_only": True,
                           "fixed_tool_and_resource": True, "arguments_denied_before_upstream": True,
                           "foreign_claims_wrong_audience_expiry_denied": True, "replaced_grant_denied_after_restart": True,
+                          "cached_grant_denied_after_live_reload": True,
                           "discovery_rejects_schema_drift": True, "outage_no_retry": True,
                           "fixed_upstream_blocks_drifted_and_racing_calls": True, "schema_sha256": schema_digest(schema),
                           "inbound_bearer_absent_from_upstream_requests": True,

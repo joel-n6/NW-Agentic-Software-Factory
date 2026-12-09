@@ -29,9 +29,16 @@ MCP revision `2025-06-18`. [Agentgateway 1.8.0 release](https://github.com/agent
   success or retry. The upstream's Authorization header carries its own
   generated credential. The check searches the received request line, every
   header and the body for all minted inbound bearers.
-- Replacing the configured grant and restarting the gateway refuses the old
-  JWT's calls to a previously discovered tool. A newly enrolled fixture grant
-  still reads the fixed resource.
+- Replacing the configured route grant reloads it in the same gateway process.
+  The fixture verifies that the replacement grant is denied before the swap.
+  Within five seconds of starting the swap, discovery plus successful tool
+  and resource reads confirm the replacement grant, and the pinned gateway's
+  policy denial confirms retirement on the original and fresh sessions.
+  Neither retired session reaches the upstream. The fixture also verifies the
+  replacement grant after restarting the gateway. Treat the transition as
+  pending until both checks pass. A failed reload can leave the previous
+  configuration serving.
+  [Configuration reload behavior](https://agentgateway.dev/docs/standalone/latest/documentation/setup/update/)
 - The exercised stdout log policy removes `error` and `mcp.resource.uri`
   because the default fields can contain a denied resource URI. The check
   retains trusted JWT run and attempt fields and finds no fixture tokens,
