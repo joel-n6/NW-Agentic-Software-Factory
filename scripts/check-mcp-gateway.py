@@ -128,6 +128,7 @@ class Upstream(GATEWAY["FixtureHandler"]):
             return {"isError": False, "content": [{"type": "text", "text": ANSWER}]}
 
     def do_POST(self):
+        self.server.posts_started += 1
         body = self.read_body()
         if not self.accepted_transport(body):
             return
@@ -172,6 +173,7 @@ def upstream(key, inbound):
     with HTTPServer(("127.0.0.1", 0), Upstream) as server:
         server.key, server.schema, server.methods, server.bad_credentials = key, TOOL_SCHEMA, [], 0
         server.inbound, server.forwarded_bearer = inbound, False
+        server.posts_started = 0
         server.outage = False
         server.schema_lock = Lock()
         server.pause_read, server.reads, server.resource_reads = False, 0, 0
@@ -380,6 +382,7 @@ def drain_upstream(server):
         require(response.status == 405 and response.read(1) == b"", "could not drain the fixed upstream")
     finally:
         connection.close()
+    require(server.posts_started == len(server.methods), "an upstream request did not reach MCP method accounting")
 
 
 def observe_denied_reads(process, server, expected):
