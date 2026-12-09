@@ -32,8 +32,9 @@ MCP revision `2025-06-18`. [Agentgateway 1.8.0 release](https://github.com/agent
 - Replacing the configured route grant reloads it in the same gateway process.
   The fixture verifies that the replacement grant is denied before the swap.
   Within five seconds of starting the swap, discovery plus successful tool
-  and resource reads confirm the replacement grant, and the pinned gateway's
-  policy denial confirms retirement on the original and fresh sessions.
+  and resource reads confirm the replacement grant on an existing session
+  and a session opened after reload. The pinned gateway's policy denial
+  confirms retirement on the original and fresh sessions.
   The upstream records successful tool and resource reads separately. The
   fixture then observes retirement for another 250 ms with the gateway
   still running and checks again after shutdown. It finds no retired tool calls or resource

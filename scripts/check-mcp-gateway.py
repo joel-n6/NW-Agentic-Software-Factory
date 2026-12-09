@@ -623,13 +623,19 @@ def main():
                     require([resource["uri"] for resource in discover(replacement, "resources")] == [URI],
                             "replacement resource discovery differs from the enrolled resource")
                     replacement_probes = expect_fixed_reads(replacement, server)
-                    expected = tuple(total + 2 for total in before)
+                    fresh_replacement = Client(port, next_token)
+                    fresh_replacement.initialize()
+                    expect_tools(fresh_replacement, [TOOL_VIEW])
+                    require([resource["uri"] for resource in discover(fresh_replacement, "resources")] == [URI],
+                            "fresh replacement session did not discover the enrolled resource")
+                    fresh_replacement_probes = expect_fixed_reads(fresh_replacement, server)
+                    expected = tuple(total + 3 for total in before)
                     cached_denied = expect_policy_denials(cached)
                     expect_hidden(cached)
                     require(cached.session == original_session, "cached probes did not retain the original MCP session")
                     retired, fresh_denied = denied_session(port, good_token)
-                    require(len({original_session, replacement.session, retired.session}) == 3,
-                            "replacement and fresh retired probes need distinct MCP sessions")
+                    require(len({original_session, replacement.session, fresh_replacement.session,
+                                 retired.session}) == 4, "transition probes need distinct MCP sessions")
                     _, retired_id_denied = denied_session(port, retired_id_token)
                 observe_denied_reads(process, server, expected)
             drain_upstream(server)
@@ -637,6 +643,7 @@ def main():
             verify_audit(root / "gateway.log", tokens, key, (
                 (200, ORIGINAL_IDENTITY, original_probes),
                 (200, REPLACEMENT_IDENTITY, replacement_probes),
+                (200, REPLACEMENT_IDENTITY, fresh_replacement_probes),
                 (400, REPLACEMENT_IDENTITY, before_denied),
                 (400, REPLACEMENT_IDENTITY, retired_id_denied),
                 (400, ORIGINAL_IDENTITY, cached_denied),
