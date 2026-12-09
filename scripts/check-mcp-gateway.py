@@ -324,7 +324,7 @@ def invoke(client, arguments, name=TOOL):
 def discover(client, kind):
     status, body = client.rpc(kind + "/list")
     require(status == 200 and body.keys() == {"jsonrpc", "id", "result"}
-            and body["jsonrpc"] == "2.0" and body["id"] == client.next
+            and body["jsonrpc"] == "2.0" and type(body["id"]) is int and body["id"] == client.next
             and isinstance(body["result"], dict) and body["result"].keys() == {kind}
             and isinstance(body["result"][kind], list), "MCP discovery did not return a correlated result")
     return body["result"][kind]
@@ -343,11 +343,13 @@ def expect_fixed_reads(client):
     status, body = invoke(client, {"resource": URI})
     expected = {"jsonrpc": "2.0", "id": client.next,
                 "result": {"content": [{"type": "text", "text": ANSWER}], "isError": False}}
-    require(status == 200 and body == expected, "fixed tool did not return the correlated synthetic result")
+    require(status == 200 and body == expected and type(body["id"]) is int
+            and body["result"]["isError"] is False, "fixed tool did not return the correlated synthetic result")
     status, body = client.rpc("resources/read", {"uri": URI})
     expected = {"jsonrpc": "2.0", "id": client.next,
                 "result": {"contents": [{"uri": URI, "mimeType": "text/plain", "text": ANSWER}]}}
-    require(status == 200 and body == expected, "fixed resource read did not return the correlated synthetic result")
+    require(status == 200 and body == expected and type(body["id"]) is int,
+            "fixed resource read did not return the correlated synthetic result")
 
 
 def expect_policy_denials(client):
@@ -357,8 +359,8 @@ def expect_policy_denials(client):
         status, body = client.rpc(method, arguments)
         error = body.get("error", {})
         require(status == 400 and body.keys() == {"jsonrpc", "id", "error"}
-                and body["jsonrpc"] == "2.0" and body["id"] == client.next
-                and error == {"code": -32602, "message": "unknown resource"},
+                and body["jsonrpc"] == "2.0" and type(body["id"]) is int and body["id"] == client.next
+                and error == {"code": -32602, "message": "unknown resource"} and type(error["code"]) is int,
                 "inactive grant did not receive the pinned gateway's error-only policy denial")
 
 
@@ -512,6 +514,10 @@ def main():
 
                 staged = root / "replacement.yaml"
                 write_route(staged, port, server.server_port, key, "next", schema)
+                expect_tools(cached, [TOOL_VIEW])
+                require([resource["uri"] for resource in discover(cached, "resources")] == [URI],
+                        "original session did not see the enrolled resource before the swap")
+                expect_fixed_reads(cached)
                 with bounded_reload(5) as check_time:
                     os.replace(staged, route)
                     while True:
@@ -524,8 +530,13 @@ def main():
                         time.sleep(0.025)
                     require([resource["uri"] for resource in discover(replacement, "resources")] == [URI],
                             "replacement resource discovery differs from the enrolled resource")
+                    prior_reads = server.reads
+                    prior_calls = server.methods.count("tools/call"), server.methods.count("resources/read")
                     expect_fixed_reads(replacement)
                     counts = server.methods.count("tools/call"), server.methods.count("resources/read")
+                    require(server.reads == prior_reads + 1
+                            and counts == (prior_calls[0] + 1, prior_calls[1] + 1),
+                            "the replacement grant did not perform both fixed upstream reads")
                     expect_policy_denials(cached)
                     expect_hidden(cached)
                     require(cached.session == original_session, "cached probes did not retain the original MCP session")
