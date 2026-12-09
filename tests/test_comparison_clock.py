@@ -63,8 +63,9 @@ class ComparisonClockTest(unittest.TestCase):
         self.git("bundle", "create", str(self.bundle), "HEAD")
         return hashlib.sha256(self.bundle.read_bytes()).hexdigest()
 
-    def git(self, *args):
-        return subprocess.check_output(["git", "-C", str(self.checkout), *args], env=self.git_env)
+    def git(self, *args, input_bytes=None):
+        return subprocess.check_output(["git", "-C", str(self.checkout), *args],
+                                       env=self.git_env, input=input_bytes)
 
     def assignment(self, manifest, first_arm="manual", base=None, reviewed_sha256=None):
         reviewed_sha256 = reviewed_sha256 or hashlib.sha256(manifest.read_bytes()).hexdigest()
@@ -235,6 +236,26 @@ class ComparisonClockTest(unittest.TestCase):
         self.checkout = staged
         self.assertEqual(self.git("rev-parse", "--show-object-format").strip(), b"sha256")
         self.assertEqual(self.git("rev-parse", "HEAD").decode().strip(), self.base)
+        self.assertEqual((staged / "sample.py").read_bytes(), b"value = 1\n")
+
+    def test_stage_accepts_git_history_with_an_empty_subtree(self):
+        empty_tree = self.git("mktree", input_bytes=b"").strip()
+        entries = self.git("ls-tree", self.base) + b"040000 tree " + empty_tree + b"\tempty\n"
+        tree = self.git("mktree", input_bytes=entries).decode().strip()
+        prior = self.base
+        self.base = self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                             "-c", "commit.gpgsign=false", "commit-tree", tree, "-p", prior,
+                             "-m", "retain an empty tree").decode().strip()
+        self.git("update-ref", "HEAD", self.base, prior)
+        manifest = self.study_dir / "empty-tree-inputs.json"
+        self.reviewed_inputs(manifest)
+        trial = self.study_dir / "empty-tree-trial"
+        digest = clock.freeze(trial, [self.assignment(manifest)])
+        staged = clock.stage_checkout(trial, "sample", digest, self.bundle, self.study_dir)
+        self.checkout = staged
+        self.assertEqual(self.git("rev-parse", "HEAD").decode().strip(), self.base)
+        self.assertIn(b"\tempty\n", self.git("ls-tree", "HEAD"))
+        self.assertFalse((staged / "empty").exists())
         self.assertEqual((staged / "sample.py").read_bytes(), b"value = 1\n")
 
     def test_stage_ignores_host_attributes_and_keeps_tracked_attributes(self):

@@ -642,6 +642,15 @@ def check_checkout_conversions(files, raw, check_interrupted=lambda: None):
 
 
 def verify_materialized_checkout(worktree, entries, check_interrupted):
+    required_directories = set()
+    for path, (mode, _) in entries.items():
+        if mode == b"040000":
+            continue
+        parent = path.rpartition(b"/")[0]
+        while parent and parent not in required_directories:
+            required_directories.add(parent)
+            parent = parent.rpartition(b"/")[0]
+
     identities = set()
     size = 0
     for path, (mode, _) in entries.items():
@@ -650,6 +659,9 @@ def verify_materialized_checkout(worktree, entries, check_interrupted):
         try:
             info = (worktree / path.decode("utf-8")).lstat()
         except FileNotFoundError as err:
+            # Git only creates directories containing tracked files.
+            if directory and path not in required_directories:
+                continue
             raise ValueError("A reviewed Git path did not materialize in the checkout.") from err
         expected_type = stat.S_IFDIR if directory else stat.S_IFREG
         identity = info.st_dev, info.st_ino
