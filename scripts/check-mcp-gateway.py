@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import hashlib
 import http.client
+from itertools import count
 from http.server import HTTPServer
 import json
 import os
@@ -268,14 +269,17 @@ def unique_members(pairs):
 
 
 class Client:
+    request_ids = count(1)
+
     def __init__(self, port, token):
-        self.port, self.token, self.session, self.next = port, token, None, 0
+        self.port, self.token, self.session = port, token, None
+        self.request_id = None
 
     def rpc(self, method, params=None, path="/mcp", claimed_schema=None):
-        self.next += 1
         rpc = {"jsonrpc": "2.0", "method": method, "params": params or {}}
         if method != "notifications/initialized":
-            rpc["id"] = self.next
+            self.request_id = next(self.request_ids)
+            rpc["id"] = self.request_id
         headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
                    "Authorization": f"Bearer {self.token}", "MCP-Protocol-Version": VERSION}
         if self.session:
@@ -324,7 +328,7 @@ def invoke(client, arguments, name=TOOL):
 def discover(client, kind):
     status, body = client.rpc(kind + "/list")
     require(status == 200 and body.keys() == {"jsonrpc", "id", "result"}
-            and body["jsonrpc"] == "2.0" and type(body["id"]) is int and body["id"] == client.next
+            and body["jsonrpc"] == "2.0" and type(body["id"]) is int and body["id"] == client.request_id
             and isinstance(body["result"], dict) and body["result"].keys() == {kind}
             and isinstance(body["result"][kind], list), "MCP discovery did not return a correlated result")
     return body["result"][kind]
@@ -339,17 +343,35 @@ def expect_hidden(client):
     require(discover(client, "resources") == [], "inactive token could discover resources")
 
 
-def expect_fixed_reads(client):
+def read_counts(server):
+    return server.methods.count("tools/call"), server.methods.count("resources/read"), server.reads
+
+
+def drain_upstream(server):
+    # The single-threaded peer answers this only after preceding connections.
+    connection = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+    try:
+        connection.request("GET", "/mcp", headers={"Authorization": f"Bearer {server.key}"})
+        response = connection.getresponse()
+        require(response.status == 405 and response.read(1) == b"", "could not drain the fixed upstream")
+    finally:
+        connection.close()
+
+
+def expect_fixed_reads(client, server):
+    before = read_counts(server)
     status, body = invoke(client, {"resource": URI})
-    expected = {"jsonrpc": "2.0", "id": client.next,
+    expected = {"jsonrpc": "2.0", "id": client.request_id,
                 "result": {"content": [{"type": "text", "text": ANSWER}], "isError": False}}
     require(status == 200 and body == expected and type(body["id"]) is int
             and body["result"]["isError"] is False, "fixed tool did not return the correlated synthetic result")
     status, body = client.rpc("resources/read", {"uri": URI})
-    expected = {"jsonrpc": "2.0", "id": client.next,
+    expected = {"jsonrpc": "2.0", "id": client.request_id,
                 "result": {"contents": [{"uri": URI, "mimeType": "text/plain", "text": ANSWER}]}}
     require(status == 200 and body == expected and type(body["id"]) is int,
             "fixed resource read did not return the correlated synthetic result")
+    require(read_counts(server) == tuple(total + 1 for total in before),
+            "both positive probes did not perform their distinct fixed upstream reads")
 
 
 def expect_policy_denials(client):
@@ -359,7 +381,7 @@ def expect_policy_denials(client):
         status, body = client.rpc(method, arguments)
         error = body.get("error", {})
         require(status == 400 and body.keys() == {"jsonrpc", "id", "error"}
-                and body["jsonrpc"] == "2.0" and type(body["id"]) is int and body["id"] == client.next
+                and body["jsonrpc"] == "2.0" and type(body["id"]) is int and body["id"] == client.request_id
                 and error == {"code": -32602, "message": "unknown resource"} and type(error["code"]) is int,
                 "inactive grant did not receive the pinned gateway's error-only policy denial")
 
@@ -396,7 +418,7 @@ def exercise(port, server, mint, good_token):
     expect_tools(client, [TOOL_VIEW])
     status, body = client.rpc("resources/list")
     require(status == 200 and [r["uri"] for r in body["result"]["resources"]] == [URI], "resource discovery was not scoped")
-    expect_fixed_reads(client)
+    expect_fixed_reads(client, server)
 
     prior = server.methods.count("tools/call"), server.methods.count("resources/read")
     for arguments in ({"resource": "fixture://peer"}, {}, {"resource": 17}, {"resource": URI, "extra": True}):
@@ -507,17 +529,16 @@ def main():
                 replacement = Client(port, next_token)
                 replacement.initialize()
                 expect_hidden(replacement)
-                before = server.methods.count("tools/call"), server.methods.count("resources/read")
+                before = read_counts(server)
                 expect_policy_denials(replacement)
-                require(before == (server.methods.count("tools/call"), server.methods.count("resources/read")),
-                        "replacement session reached the upstream before grant reload")
+                require(before == read_counts(server), "replacement session reached the upstream before grant reload")
 
                 staged = root / "replacement.yaml"
                 write_route(staged, port, server.server_port, key, "next", schema)
                 expect_tools(cached, [TOOL_VIEW])
                 require([resource["uri"] for resource in discover(cached, "resources")] == [URI],
                         "original session did not see the enrolled resource before the swap")
-                expect_fixed_reads(cached)
+                expect_fixed_reads(cached, server)
                 with bounded_reload(5) as check_time:
                     os.replace(staged, route)
                     while True:
@@ -530,13 +551,8 @@ def main():
                         time.sleep(0.025)
                     require([resource["uri"] for resource in discover(replacement, "resources")] == [URI],
                             "replacement resource discovery differs from the enrolled resource")
-                    prior_reads = server.reads
-                    prior_calls = server.methods.count("tools/call"), server.methods.count("resources/read")
-                    expect_fixed_reads(replacement)
-                    counts = server.methods.count("tools/call"), server.methods.count("resources/read")
-                    require(server.reads == prior_reads + 1
-                            and counts == (prior_calls[0] + 1, prior_calls[1] + 1),
-                            "the replacement grant did not perform both fixed upstream reads")
+                    expect_fixed_reads(replacement, server)
+                    expected = tuple(total + 2 for total in before)
                     expect_policy_denials(cached)
                     expect_hidden(cached)
                     require(cached.session == original_session, "cached probes did not retain the original MCP session")
@@ -546,27 +562,28 @@ def main():
                     require(len({original_session, replacement.session, retired.session}) == 3,
                             "replacement and fresh retired probes need distinct MCP sessions")
                     expect_policy_denials(retired)
-                    require(counts == (server.methods.count("tools/call"), server.methods.count("resources/read")),
-                            "revoked session reached the upstream after grant reload")
+                    require(expected == read_counts(server), "an inactive session reached the upstream during reload")
+            drain_upstream(server)
+            require(expected == read_counts(server), "an inactive session reached the upstream before shutdown")
             verify_audit(root / "gateway.log", tokens, key)
             # Recheck the same replacement policy after an ordinary restart.
             with GATEWAY["gateway_process"](binpath, root, route, [port], sandbox):
-                old = Client(port, good_token)
-                old.initialize()
-                expect_hidden(old)
-                counts = server.methods.count("tools/call"), server.methods.count("resources/read")
-                expect_policy_denials(old)
-                require(counts == (server.methods.count("tools/call"), server.methods.count("resources/read")),
-                        "retired grant reached the upstream after restart")
                 new = Client(port, next_token)
                 new.initialize()
                 expect_tools(new, [TOOL_VIEW])
                 require([resource["uri"] for resource in discover(new, "resources")] == [URI],
                         "resource discovery differs after restart")
-                expect_fixed_reads(new)
-                require((server.methods.count("tools/call"), server.methods.count("resources/read")) ==
-                        (counts[0] + 1, counts[1] + 1), "replacement did not reach both fixed reads after restart")
+                expect_fixed_reads(new, server)
                 exercise_schema_pin(port, server, next_token, schema)
+
+                old = Client(port, good_token)
+                old.initialize()
+                before_restart_denials = read_counts(server)
+                expect_hidden(old)
+                expect_policy_denials(old)
+                require(before_restart_denials == read_counts(server), "retired grant reached the upstream after restart")
+            drain_upstream(server)
+            require(before_restart_denials == read_counts(server), "retired grant reached the restarted upstream")
             verify_audit(root / "gateway.log", tokens, key)
             require(server.bad_credentials == 0, "upstream received anything other than its dedicated fixture credential")
             require(not server.forwarded_bearer, "inbound bearer escaped into an upstream request")
