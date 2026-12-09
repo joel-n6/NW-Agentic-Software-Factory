@@ -107,6 +107,12 @@ def inspect_bundle_pack(path, revision, check_interrupted=lambda: None):
                         raise ValueError("The comparison bundle object format is ambiguous.")
                     object_format = line[len(b"@object-format="):-1].decode("ascii")
                     format_seen = True
+                elif line.startswith(b"@"):
+                    raise ValueError("A comparison bundle cannot declare filters or other capabilities.")
+                elif line.startswith(b"-"):
+                    raise ValueError("A comparison bundle must be self-contained without prerequisites.")
+            if object_format not in ("sha1", "sha256"):
+                raise ValueError("The comparison bundle object format is unsupported.")
             try:
                 object_id_bytes = hashlib.new(object_format, usedforsecurity=False).digest_size
             except ValueError as err:

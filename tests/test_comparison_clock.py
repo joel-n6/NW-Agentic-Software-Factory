@@ -274,6 +274,15 @@ class ComparisonClockTest(unittest.TestCase):
                 popen.assert_not_called()
                 self.assertEqual(list(self.study_dir.glob("comparison-*")), [])
 
+    def test_comparison_bundle_header_requires_complete_unfiltered_history(self):
+        header = self.study_dir / "header-only.bundle"
+        for line, message in ((b"@filter=blob:none", "cannot declare filters"),
+                              (b"-" + self.base.encode(), "without prerequisites")):
+            with self.subTest(line=line):
+                header.write_bytes(b"# v3 git bundle\n" + line + b"\n\n")
+                with self.assertRaisesRegex(ValueError, message):
+                    clock.inspect_bundle_pack(header, self.base)
+
     def test_stage_counts_reconstructed_deltas_in_reviewed_pack(self):
         tracked = self.checkout / "draft.txt"
         paragraphs = [f"Public fixture paragraph {index}." for index in range(1000)]
@@ -360,13 +369,27 @@ class ComparisonClockTest(unittest.TestCase):
 
     def test_stage_rejects_attribute_alias_reported_by_filesystem_lookup(self):
         def volume_lstat(path):
-            self.assertEqual(path.name, "different-name")
-            self.assertTrue((path.parent / ".gitattributes").is_file())
-            return os.lstat(path.parent / ".gitattributes")
+            self.assertEqual(path.name, ".gitattributes")
+            self.assertTrue((path.parent / "different-name").is_file())
+            return os.lstat(path.parent / "different-name")
 
+        entries = {b"different-name": (b"100644", 1)}
         with patch.object(Path, "lstat", autospec=True, side_effect=volume_lstat):
             with self.assertRaisesRegex(ValueError, "aliases .gitattributes on the staging volume"):
-                clock.verify_attribute_filename_lookup(self.study_dir, [b"source/different-name"], lambda: None)
+                clock.verify_checkout_path_lookup(self.study_dir, entries, lambda: None)
+
+    def test_stage_rejects_directory_alias_reported_by_filesystem_lookup(self):
+        mkdir = Path.mkdir
+
+        def volume_mkdir(path, *args, **kwargs):
+            if path.name == "second-dir":
+                return mkdir(path.parent / "first-dir", *args, **kwargs)
+            return mkdir(path, *args, **kwargs)
+
+        entries = {b"first-dir": (b"040000", 0), b"second-dir": (b"040000", 0)}
+        with patch.object(Path, "mkdir", autospec=True, side_effect=volume_mkdir):
+            with self.assertRaisesRegex(ValueError, "paths alias on the staging volume"):
+                clock.verify_checkout_path_lookup(self.study_dir, entries, lambda: None)
 
     def test_stage_retains_checkout_settings_for_later_git_commands(self):
         manifest = self.study_dir / "inputs.json"

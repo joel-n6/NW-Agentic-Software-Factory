@@ -502,15 +502,29 @@ def check_stage_tree(raw):
     return entries
 
 
-def verify_attribute_filename_lookup(stage, entries, check_interrupted):
-    # Use the staging volume's lookup rules instead of guessing its Unicode equivalences.
-    with tempfile.TemporaryDirectory(prefix="attribute-lookup-", dir=stage) as probe:
+def verify_checkout_path_lookup(stage, entries, check_interrupted):
+    # Recreate only the bounded directory and filename layout on the staging volume.
+    with tempfile.TemporaryDirectory(prefix="checkout-lookup-", dir=stage) as probe:
         directory = Path(probe)
-        (directory / ".gitattributes").touch(exist_ok=False)
-        for basename in {path.rsplit(b"/", 1)[-1] for path in entries} - {b".gitattributes"}:
+        directories = [b""]
+        for tracked in sorted(entries):
             check_interrupted()
+            destination = directory / tracked.decode("utf-8")
             try:
-                (directory / basename.decode("utf-8")).lstat()
+                if entries[tracked][0] == b"040000":
+                    destination.mkdir()
+                    directories.append(tracked + b"/")
+                else:
+                    destination.touch(exist_ok=False)
+            except FileExistsError as err:
+                raise ValueError("Tracked checkout paths alias on the staging volume.") from err
+        for prefix in directories:
+            check_interrupted()
+            attributes = prefix + b".gitattributes"
+            if attributes in entries:
+                continue
+            try:
+                (directory / attributes.decode("utf-8")).lstat()
             except FileNotFoundError:
                 continue
             raise ValueError("A tracked filename aliases .gitattributes on the staging volume.")
@@ -604,7 +618,8 @@ def stage_checkout(study_dir, task, expected_study_sha256, bundle, staging_paren
         raw = git_output(worktree, ("ls-tree", "-lrtz", base), MAX_TREE_BYTES,
                          "The pinned Git tree listing exceeds the output limit.")
         entries = check_stage_tree(raw)
-        verify_attribute_filename_lookup(stage, entries, check_interrupted)
+        git(worktree, "fsck", "--connectivity-only", "--no-reflogs", "--no-dangling")
+        verify_checkout_path_lookup(stage, entries, check_interrupted)
         files = {path: length for path, (mode, length) in entries.items() if mode != b"040000"}
         if files:
             index = stage / "attribute-index"

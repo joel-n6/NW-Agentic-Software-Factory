@@ -112,7 +112,8 @@ the full assigned commit, and removes the source remote. The disposable
 fixture profile accepts reviewed bundles up to 64 MiB. Before invoking Git,
 staging checks the full pack for at most 4,096 objects and 192 MiB in total
 expanded history, including reconstructed delta sizes, with a 128 MiB cap
-per object. Staging limits the tree listing to 8 MiB and the tracked checkout
+per object. Staging rejects bundle filters and prerequisites and verifies Git
+object connectivity before checkout. It limits the tree listing to 8 MiB and the tracked checkout
 to 4,096 files and directories and 128 MiB, including an allowance for paths
 marked for CRLF conversion.
 Use reviewed fixtures without symlinks, submodules, or declarations of Git
@@ -123,8 +124,8 @@ original process-group identity until Git and its helpers are accounted for.
 Each staged repository defaults to LF
 and honors explicit tracked EOL attributes. Use the exact `.gitattributes`
 spelling for these regular files. Before checkout, staging checks for
-attribute filename aliases on the actual volume and reads attributes from a
-temporary index of the pinned commit. It then checks that the expected
+directory and filename aliases on the actual volume and reads attributes
+from a temporary index of the pinned commit. It then checks that the expected
 paths have at most 24 components, resolve to distinct filesystem entries,
 and preserve tracked executable bits on the staging volume.
 Run staging as the evaluator on disposable, size-limited storage outside
