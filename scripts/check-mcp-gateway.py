@@ -32,6 +32,7 @@ TOOL_SCHEMA = {"type": "object", "properties": {"resource": {"type": "string", "
                "required": ["resource"], "additionalProperties": False}
 TOOL_VIEW = {"name": TOOL, "description": "Read the fixed synthetic record.", "inputSchema": TOOL_SCHEMA}
 SCHEMA_HEADER = "x-factory-tool-schema-sha256"
+DENIAL_OBSERVATION_SECONDS = 0.25
 ENROLLMENT = Path(__file__).resolve().parents[1] / "deploy" / "local" / "fixed-mcp-tool.json"
 
 
@@ -147,6 +148,7 @@ class Upstream(GATEWAY["FixtureHandler"]):
         elif method == "tools/call" and params.get("name") == TOOL and params.get("arguments") == {"resource": URI}:
             result = self.read_fixed()
         elif method == "resources/read" and params.get("uri") == URI:
+            self.server.resource_reads += 1
             result = {"contents": [{"uri": URI, "mimeType": "text/plain", "text": ANSWER}]}
         else:
             result = {"isError": True, "content": [{"type": "text", "text": "outside fixture"}]}
@@ -161,7 +163,7 @@ def upstream(key, inbound):
         server.inbound, server.forwarded_bearer = inbound, False
         server.outage = False
         server.schema_lock = Lock()
-        server.pause_read, server.reads = False, 0
+        server.pause_read, server.reads, server.resource_reads = False, 0, 0
         server.read_arrived, server.release_read = Event(), Event()
         server.initializers = set()
         thread = Thread(target=server.serve_forever, daemon=True)
@@ -344,7 +346,8 @@ def expect_hidden(client):
 
 
 def read_counts(server):
-    return server.methods.count("tools/call"), server.methods.count("resources/read"), server.reads
+    return (server.methods.count("tools/call"), server.methods.count("resources/read"),
+            server.reads, server.resource_reads)
 
 
 def drain_upstream(server):
@@ -356,6 +359,14 @@ def drain_upstream(server):
         require(response.status == 405 and response.read(1) == b"", "could not drain the fixed upstream")
     finally:
         connection.close()
+
+
+def observe_denied_reads(process, server, expected):
+    # Check for deferred traffic while the gateway can still dispatch it.
+    time.sleep(DENIAL_OBSERVATION_SECONDS)
+    require(process.poll() is None, "gateway stopped during the denial observation")
+    drain_upstream(server)
+    require(read_counts(server) == expected, "an inactive grant reached the running upstream")
 
 
 def expect_fixed_reads(client, server):
@@ -562,12 +573,12 @@ def main():
                     require(len({original_session, replacement.session, retired.session}) == 3,
                             "replacement and fresh retired probes need distinct MCP sessions")
                     expect_policy_denials(retired)
-                    require(expected == read_counts(server), "an inactive session reached the upstream during reload")
+                    observe_denied_reads(process, server, expected)
             drain_upstream(server)
             require(expected == read_counts(server), "an inactive session reached the upstream before shutdown")
             verify_audit(root / "gateway.log", tokens, key)
             # Recheck the same replacement policy after an ordinary restart.
-            with GATEWAY["gateway_process"](binpath, root, route, [port], sandbox):
+            with GATEWAY["gateway_process"](binpath, root, route, [port], sandbox) as process:
                 new = Client(port, next_token)
                 new.initialize()
                 expect_tools(new, [TOOL_VIEW])
@@ -581,7 +592,7 @@ def main():
                 before_restart_denials = read_counts(server)
                 expect_hidden(old)
                 expect_policy_denials(old)
-                require(before_restart_denials == read_counts(server), "retired grant reached the upstream after restart")
+                observe_denied_reads(process, server, before_restart_denials)
             drain_upstream(server)
             require(before_restart_denials == read_counts(server), "retired grant reached the restarted upstream")
             verify_audit(root / "gateway.log", tokens, key)
