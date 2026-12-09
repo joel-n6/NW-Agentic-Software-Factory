@@ -2,6 +2,7 @@
 
 import argparse
 from collections import Counter, defaultdict
+from contextlib import contextmanager
 from datetime import datetime
 import hashlib
 import json
@@ -86,13 +87,20 @@ def decode(data):
     return value
 
 
-def load_study(directory, expected_study_sha256=None, *, allow_unpinned_legacy=False):
-    """Verify the retained study pin and return the digest and task table."""
-    directory_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+@contextmanager
+def open_study_directory(directory):
+    path = Path(directory).resolve(strict=True)
+    directory_fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        return load_study_at(directory_fd, expected_study_sha256, allow_unpinned_legacy=allow_unpinned_legacy)
+        yield directory_fd
     finally:
         os.close(directory_fd)
+
+
+def load_study(directory, expected_study_sha256=None, *, allow_unpinned_legacy=False):
+    """Verify the retained study pin and return the digest and task table."""
+    with open_study_directory(directory) as directory_fd:
+        return load_study_at(directory_fd, expected_study_sha256, allow_unpinned_legacy=allow_unpinned_legacy)
 
 
 def load_study_at(directory_fd, expected_study_sha256=None, *, allow_unpinned_legacy=False):
@@ -252,10 +260,10 @@ class Session:
         }
 
 
-def read_session(path, binding):
+def read_session(directory_fd, name, binding):
     session = Session()
     try:
-        data = read_file(path, MAX_LOG_BYTES)
+        data = read_file(name, MAX_LOG_BYTES, directory_fd=directory_fd)
     except FileNotFoundError:
         return session.report("missing")
     except (OSError, Invalid):
@@ -279,9 +287,9 @@ def read_session(path, binding):
     return session.report("complete")
 
 
-def read_observations(path, binding):
+def read_observations(directory_fd, name, binding):
     try:
-        data = read_file(path, MAX_RECORD_BYTES)
+        data = read_file(name, MAX_RECORD_BYTES, directory_fd=directory_fd)
     except FileNotFoundError:
         return {}
     except OSError as error:
@@ -297,11 +305,11 @@ def read_observations(path, binding):
     return observed
 
 
-def check_evidence(path, digest):
+def check_evidence(directory_fd, name, digest):
     if digest is None:
         return "missing_digest"
     try:
-        data = read_file(path, MAX_RECORD_BYTES)
+        data = read_file(name, MAX_RECORD_BYTES, directory_fd=directory_fd)
     except FileNotFoundError:
         return "missing_file"
     except (OSError, Invalid):
@@ -311,14 +319,14 @@ def check_evidence(path, digest):
     return "matched" if hashlib.sha256(data).hexdigest() == digest else "digest_mismatch"
 
 
-def read_run(directory, digest, task, arm):
+def read_run(directory_fd, digest, task, arm):
     binding = {"study_sha256": digest, "task": task, "arm": arm}
     stem = f"{task}.{arm}"
-    run = read_session(directory / (stem + ".jsonl"), binding)
+    run = read_session(directory_fd, stem + ".jsonl", binding)
     run.update(arm=arm, observation_error=None)
     observed = {}
     try:
-        observed = read_observations(directory / (stem + ".observations.json"), binding)
+        observed = read_observations(directory_fd, stem + ".observations.json", binding)
         require(not observed or run["started"] is True, "observations have no validated start")
     except Invalid as error:
         observed = {}
@@ -329,7 +337,7 @@ def read_run(directory, digest, task, arm):
         sha256 = observed.get(name + "_sha256")
         run["evidence"][name] = {
             "sha256": sha256,
-            "check": check_evidence(directory / (stem + "." + name), sha256) if run["outcome"] == "accepted" else None,
+            "check": check_evidence(directory_fd, stem + "." + name, sha256) if run["outcome"] == "accepted" else None,
         }
     if run["outcome"] == "accepted":
         matched = all(item["check"] == "matched" for item in run["evidence"].values())
@@ -391,12 +399,16 @@ def pairing_status(arms):
 
 
 def build_report(directory, expected_study_sha256=None, *, allow_unpinned_legacy=False):
-    digest, tasks = load_study(directory, expected_study_sha256,
-                               allow_unpinned_legacy=allow_unpinned_legacy)
+    with open_study_directory(directory) as directory_fd:
+        return build_report_at(directory_fd, expected_study_sha256, allow_unpinned_legacy=allow_unpinned_legacy)
+
+
+def build_report_at(directory_fd, expected_study_sha256, *, allow_unpinned_legacy):
+    digest, tasks = load_study_at(directory_fd, expected_study_sha256, allow_unpinned_legacy=allow_unpinned_legacy)
     assigned = {arm: [] for arm in ARMS}
     rows = []
     for task, definition in tasks.items():
-        arms = {arm: read_run(directory, digest, task, arm) for arm in ARMS}
+        arms = {arm: read_run(directory_fd, digest, task, arm) for arm in ARMS}
         for arm, run in arms.items():
             assigned[arm].append(run)
         starts = {arm: timestamp(run["started_utc"]) for arm, run in arms.items()
@@ -407,7 +419,7 @@ def build_report(directory, expected_study_sha256=None, *, allow_unpinned_legacy
                      "pairing_status": pairing_status(arms), "arms": arms})
     suffixes = tuple(f".{arm}.{ext}" for arm in ARMS for ext in ("jsonl", "observations.json", *EVIDENCE))
     expected = {task + suffix for task in tasks for suffix in suffixes}
-    unassigned = sum(path.name not in expected and path.name.endswith(suffixes) for path in directory.iterdir())
+    unassigned = sum(name not in expected and name.endswith(suffixes) for name in os.listdir(directory_fd))
     invalid = sum(
         run["log_integrity"] == "invalid" or run["observation_error"] is not None
         for runs in assigned.values() for run in runs

@@ -122,15 +122,13 @@ def read_commands(commands, feedback, recording, started_ns, session):
 
 
 def record(study_dir, task, arm, commands, feedback, expected_study_sha256=None):
-    study_dir = Path(study_dir).resolve(strict=True)
-    study_sha256, tasks = load_study(study_dir, expected_study_sha256)
-    if not SLUG.fullmatch(task) or task not in tasks or arm not in ARMS:
-        raise ValueError("Select a registered task and the manual or factory arm.")
-    if tasks[task].get("frozen_manifest") != "verified":
-        raise ValueError("New recordings require a pinned version 2 study.")
-    name = f"{task}.{arm}.jsonl"
-    directory_fd = os.open(study_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
+    with REPORT["open_study_directory"](study_dir) as directory_fd:
+        study_sha256, tasks = REPORT["load_study_at"](directory_fd, expected_study_sha256)
+        if not SLUG.fullmatch(task) or task not in tasks or arm not in ARMS:
+            raise ValueError("Select a registered task and the manual or factory arm.")
+        if tasks[task].get("frozen_manifest") != "verified":
+            raise ValueError("New recordings require a pinned version 2 study.")
+        name = f"{task}.{arm}.jsonl"
         try:
             fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory_fd)
         except FileExistsError as err:
@@ -146,8 +144,6 @@ def record(study_dir, task, arm, commands, feedback, expected_study_sha256=None)
             os.fsync(directory_fd)
             print(f"Waiting. Enter start or blocked for {task} ({arm}).", file=feedback, flush=True)
             return read_commands(commands, feedback, recording, started_ns, session)
-    finally:
-        os.close(directory_fd)
 
 
 def publish_study_directory(parent_fd, staged_name, study_name):
@@ -776,13 +772,13 @@ def stage_checkout(study_dir, task, expected_study_sha256, bundle, staging_paren
 
 def verified_manifest(study_dir, task, expected_study_sha256):
     """Return one retained manifest after checking the independent study pin."""
-    study_dir = Path(study_dir).resolve(strict=True)
-    _, tasks = load_study(study_dir, expected_study_sha256)
-    if not SLUG.fullmatch(task) or task not in tasks or tasks[task].get("frozen_manifest") != "verified":
-        raise ValueError("Select a frozen task manifest.")
-    raw = REPORT["read_file"](study_dir / (task + ".manifest.json"), REPORT["MAX_RECORD_BYTES"])
-    REPORT["validate_manifest_assignment"](tasks[task], raw)
-    return raw
+    with REPORT["open_study_directory"](study_dir) as directory_fd:
+        _, tasks = REPORT["load_study_at"](directory_fd, expected_study_sha256)
+        if not SLUG.fullmatch(task) or task not in tasks or tasks[task].get("frozen_manifest") != "verified":
+            raise ValueError("Select a frozen task manifest.")
+        raw = REPORT["read_file"](task + ".manifest.json", REPORT["MAX_RECORD_BYTES"], directory_fd=directory_fd)
+        REPORT["validate_manifest_assignment"](tasks[task], raw)
+        return raw
 
 
 def main():

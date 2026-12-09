@@ -884,6 +884,20 @@ class ComparisonClockTest(unittest.TestCase):
             clock.freeze(empty, assignment)
         self.assertEqual(list(empty.iterdir()), [])
 
+    def test_record_and_report_bind_study_and_evidence_to_one_open_directory(self):
+        for operation in (lambda: self.replay(b"blocked\n"),
+                          lambda: clock.REPORT["build_report"](self.study_dir, self.study_sha)):
+            with patch.object(os, "open", wraps=os.open) as opened:
+                operation()
+            directory_opens = [call for call in opened.call_args_list if call.args[1] & os.O_DIRECTORY]
+            self.assertEqual(len(directory_opens), 1)
+            study_files = {"study.json", "sample.manifest.json", "sample.factory.jsonl"}
+            file_calls = [call for call in opened.call_args_list if call.args[0] in study_files]
+            self.assertEqual({call.args[0] for call in file_calls}, study_files)
+            directory_fds = {call.kwargs.get("dir_fd") for call in file_calls}
+            self.assertEqual(len(directory_fds), 1)
+            self.assertIsInstance(directory_fds.pop(), int)
+
     def test_freeze_retry_validates_through_the_open_study_directory(self):
         manifest = self.study_dir / "planned.json"
         self.reviewed_inputs(manifest)
