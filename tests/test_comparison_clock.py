@@ -439,15 +439,30 @@ class ComparisonClockTest(unittest.TestCase):
                     clock.check_stage_tree(entry + b"\0")
 
     def test_stage_rejects_attribute_alias_reported_by_filesystem_lookup(self):
-        def volume_lstat(path):
-            self.assertEqual(path.name, ".gitattributes")
-            self.assertTrue((path.parent / "different-name").is_file())
-            return os.lstat(path.parent / "different-name")
+        original = os.stat
+
+        def volume_stat(path, **kwargs):
+            if path == ".gitattributes" and kwargs.get("dir_fd") is not None:
+                return original("different-name", **kwargs)
+            return original(path, **kwargs)
 
         entries = {b"different-name": (b"100644", 1)}
-        with patch.object(Path, "lstat", autospec=True, side_effect=volume_lstat):
+        with patch.object(clock.os, "stat", side_effect=volume_stat):
             with self.assertRaisesRegex(ValueError, "aliases .gitattributes on the staging volume"):
                 clock.verify_checkout_path_lookup(self.study_dir, entries, lambda: None)
+
+    def test_stage_lookup_uses_no_more_path_space_than_checkout(self):
+        touch = Path.touch
+        tracked = self.study_dir / "checkout" / "nested" / "file"
+
+        def bounded_touch(path, **kwargs):
+            self.assertLessEqual(len(os.fsencode(path)), len(os.fsencode(tracked)))
+            return touch(path, **kwargs)
+
+        entries = {b"nested": (b"040000", 0), b"nested/file": (b"100644", 1)}
+        with patch.object(Path, "touch", autospec=True, side_effect=bounded_touch) as probe:
+            clock.verify_checkout_path_lookup(self.study_dir, entries, lambda: None)
+        probe.assert_called_once()
 
     def test_stage_rejects_directory_alias_reported_by_filesystem_lookup(self):
         mkdir = Path.mkdir

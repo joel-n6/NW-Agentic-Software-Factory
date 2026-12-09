@@ -578,9 +578,10 @@ def check_stage_tree(raw):
 
 
 def verify_checkout_path_lookup(stage, entries, check_interrupted):
-    # Recreate only the bounded directory and filename layout on the staging volume.
-    with tempfile.TemporaryDirectory(prefix="checkout-lookup-", dir=stage) as probe:
-        directory = Path(probe)
+    # Keep probe paths shorter than checkout paths, including Git sentinels.
+    directory = stage / "p"
+    directory.mkdir(mode=0o700)
+    try:
         (directory / ".git").mkdir()
         directories = [b""]
         for tracked in sorted(entries):
@@ -600,11 +601,16 @@ def verify_checkout_path_lookup(stage, entries, check_interrupted):
             attributes = prefix + b".gitattributes"
             if attributes in entries:
                 continue
+            fd = os.open(directory / prefix.decode("utf-8"), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             try:
-                (directory / attributes.decode("utf-8")).lstat()
+                os.stat(".gitattributes", dir_fd=fd, follow_symlinks=False)
             except FileNotFoundError:
                 continue
+            finally:
+                os.close(fd)
             raise ValueError("A tracked filename aliases .gitattributes on the staging volume.")
+    finally:
+        shutil.rmtree(directory)
 
 
 def check_checkout_conversions(files, raw, check_interrupted=lambda: None):
