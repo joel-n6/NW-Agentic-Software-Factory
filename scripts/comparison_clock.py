@@ -168,15 +168,19 @@ def publish_study_directory(parent_fd, staged_name, study_name):
         raise OSError(code, os.strerror(code), study_name)
 
 
-def verify_existing_study(parent_fd, study_dir, pin):
+def verify_existing_study(parent_fd, study_name, pin):
     try:
-        existing = os.stat(study_dir.name, dir_fd=parent_fd, follow_symlinks=False)
-    except FileNotFoundError:
-        return False
-    try:
-        if not stat.S_ISDIR(existing.st_mode):
-            raise ValueError("Study path is not a directory.")
-        load_study(study_dir, pin)
+        try:
+            study_fd = os.open(study_name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
+        except FileNotFoundError:
+            return False
+        try:
+            REPORT["load_study_at"](study_fd, pin)
+            existing = os.stat(study_name, dir_fd=parent_fd, follow_symlinks=False)
+            if not os.path.samestat(os.fstat(study_fd), existing):
+                raise ValueError("Study entry changed during retry verification.")
+        finally:
+            os.close(study_fd)
     except (OSError, ValueError) as err:
         raise FileExistsError("Study path already holds different or unreadable data.") from err
     return True
@@ -216,7 +220,7 @@ def freeze(study_dir, assignments):
     parent_fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         # A prior publication may have succeeded without returning its pin.
-        if verify_existing_study(parent_fd, study_dir, pin):
+        if verify_existing_study(parent_fd, study_dir.name, pin):
             os.fsync(parent_fd)
             return pin
         with tempfile.TemporaryDirectory(prefix=".comparison-freeze-", dir=parent) as temporary:
@@ -236,7 +240,7 @@ def freeze(study_dir, assignments):
                 try:
                     publish_study_directory(parent_fd, staged.name, study_dir.name)
                 except FileExistsError:
-                    if not verify_existing_study(parent_fd, study_dir, pin):
+                    if not verify_existing_study(parent_fd, study_dir.name, pin):
                         raise
                 os.fsync(parent_fd)
             finally:

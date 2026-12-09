@@ -50,9 +50,10 @@ def opaque_revision(value):
             and len(value.encode("utf-8")) <= 256)
 
 
-def read_file(path, limit):
+def read_file(path, limit, *, directory_fd=None):
     """Read one bounded, regular file, rejecting a changing snapshot."""
-    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as source:
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(path, flags, dir_fd=directory_fd), "rb") as source:
         before = os.fstat(source.fileno())
         require(stat.S_ISREG(before.st_mode) and before.st_size <= limit,
                 "input is not a bounded regular file")
@@ -87,7 +88,15 @@ def decode(data):
 
 def load_study(directory, expected_study_sha256=None, *, allow_unpinned_legacy=False):
     """Verify the retained study pin and return the digest and task table."""
-    data = read_file(directory / "study.json", MAX_RECORD_BYTES)
+    directory_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        return load_study_at(directory_fd, expected_study_sha256, allow_unpinned_legacy=allow_unpinned_legacy)
+    finally:
+        os.close(directory_fd)
+
+
+def load_study_at(directory_fd, expected_study_sha256=None, *, allow_unpinned_legacy=False):
+    data = read_file("study.json", MAX_RECORD_BYTES, directory_fd=directory_fd)
     digest = hashlib.sha256(data).hexdigest()
     if expected_study_sha256 is not None:
         require(matches(DIGEST, expected_study_sha256), "study pin must be a SHA-256 digest")
@@ -104,7 +113,7 @@ def load_study(directory, expected_study_sha256=None, *, allow_unpinned_legacy=F
         require(task["id"] not in by_id, "duplicate task assignment")
         if plan["version"] == 2:
             try:
-                raw = read_file(directory / (task["id"] + ".manifest.json"), MAX_RECORD_BYTES)
+                raw = read_file(task["id"] + ".manifest.json", MAX_RECORD_BYTES, directory_fd=directory_fd)
             except (OSError, Invalid) as err:
                 raise Invalid(f"frozen task manifest unavailable for {task['id']}") from err
             validate_manifest_assignment(task, raw)

@@ -157,11 +157,15 @@ Before either operator sees the task, the evaluator must verify every check or
 other input referenced by the retained manifest against its recorded SHA-256
 and stage those verified bytes for that arm. Keep evaluator-only tests separate
 until both arms finish. Record the actual base and staged input hashes with the
-arm's evidence. Also hash the bytes of each permitted source path in the
-actual factory and manual worktrees before either arm dispatches. Require a
-match between arms and to the reviewed preimage. For a factory public-file
-task, compare the factory preparation receipt's preimage digest with a hash
-taken directly from the manual arm's staged file. Git attributes can produce
+arm's evidence. Compare path, mode and content SHA-256 for every tracked file
+readable by either agent in the actual worktrees, including read-only context.
+Retain the inventory with the arm evidence. Require both inventories to
+match, with each edited file also matching the reviewed preimage. If both
+harnesses expose only explicitly approved inputs, verify that restriction and
+compare the paths and hashes of those inputs. For a factory public-file task,
+compare the factory preparation receipt's preimage digest with a hash taken
+directly from the manual arm's staged file and record any other visible inputs.
+Git attributes can produce
 different worktree bytes for the same commit, so a matching commit ID alone
 does not establish equivalent input. For both arms, disable system Git
 attributes for all Git operations with `GIT_ATTR_NOSYSTEM=1`, or verify that

@@ -884,6 +884,25 @@ class ComparisonClockTest(unittest.TestCase):
             clock.freeze(empty, assignment)
         self.assertEqual(list(empty.iterdir()), [])
 
+    def test_freeze_retry_validates_through_the_open_study_directory(self):
+        manifest = self.study_dir / "planned.json"
+        self.reviewed_inputs(manifest)
+        assignment = [self.assignment(manifest)]
+        trial = self.study_dir / "fresh"
+        digest = clock.freeze(trial, assignment)
+        original = clock.REPORT["load_study_at"]
+        verified_digests = []
+
+        def load(directory_fd, expected_digest):
+            self.assertTrue(os.path.samestat(os.fstat(directory_fd), trial.stat()))
+            verified_digests.append(expected_digest)
+            return original(directory_fd, expected_digest)
+
+        with patch.dict(clock.REPORT, {"load_study_at": load}), patch.object(
+                clock.tempfile, "TemporaryDirectory", side_effect=AssertionError("retry created scratch")):
+            self.assertEqual(clock.freeze(trial, assignment), digest)
+        self.assertEqual(verified_digests, [digest])
+
     def test_freeze_syncs_parent_before_returning_digest(self):
         manifest = self.study_dir / "planned.json"
         self.reviewed_inputs(manifest)
