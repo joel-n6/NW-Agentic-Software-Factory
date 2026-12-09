@@ -1,6 +1,7 @@
 """Simulated recorder commands exercise transitions and on-disk safety."""
 
 from datetime import datetime, timezone
+import errno
 import hashlib
 import io
 import json
@@ -530,6 +531,25 @@ class ComparisonClockTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "verify Git helpers") as error:
                 clock.confirm_git_group_exit(anchor)
         self.assertNotIsInstance(error.exception, clock.StageCleanupUnconfirmed)
+
+    def test_staging_closes_status_pipe_if_lifetime_allocation_fails(self):
+        descriptors = os.pipe()
+        try:
+            with patch.object(clock.os, "pipe", side_effect=[descriptors, OSError(errno.EMFILE, "fixture")]):
+                with self.assertRaises(OSError) as error:
+                    clock.run_stage_git([], {}, "test", lambda: None)
+            self.assertEqual(error.exception.errno, errno.EMFILE)
+            for descriptor in descriptors:
+                with self.assertRaises(OSError) as closed:
+                    os.fstat(descriptor)
+                self.assertEqual(closed.exception.errno, errno.EBADF)
+        finally:
+            for descriptor in descriptors:
+                try:
+                    os.close(descriptor)
+                except OSError as err:
+                    if err.errno != errno.EBADF:
+                        raise
 
     def test_staging_requires_waitable_child_processes(self):
         with patch.object(clock.signal, "getsignal", return_value=signal.SIG_IGN), \

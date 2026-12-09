@@ -415,7 +415,12 @@ def run_stage_git(command, env, phase, check_interrupted, limit=None, message=No
     deadline = time.monotonic() + GIT_TIMEOUT_SECONDS
     destination = subprocess.PIPE if limit is not None else subprocess.DEVNULL
     status_read, status_write = os.pipe()
-    lifetime_read, lifetime_write = os.pipe()
+    try:
+        lifetime_read, lifetime_write = os.pipe()
+    except BaseException:
+        os.close(status_read)
+        os.close(status_write)
+        raise
     anchor = None
     try:
         try:
