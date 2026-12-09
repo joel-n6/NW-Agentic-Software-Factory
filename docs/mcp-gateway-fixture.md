@@ -35,8 +35,8 @@ MCP revision `2025-06-18`. [Agentgateway 1.8.0 release](https://github.com/agent
   and resource reads confirm the replacement grant, and the pinned gateway's
   policy denial confirms retirement on the original and fresh sessions.
   The upstream records successful tool and resource reads separately. The
-  fixture observes retirement with the gateway still running for 250 ms and
-  checks again after shutdown. It finds no retired tool calls or resource
+  fixture then observes retirement for another 250 ms with the gateway
+  still running and checks again after shutdown. It finds no retired tool calls or resource
   reads in that window. The cached invocation runs before discovery is
   refreshed. An otherwise matching fixture token with the retired grant ID
   also fails both reads. These permissions are rechecked after restart. Treat

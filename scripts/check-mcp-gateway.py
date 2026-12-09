@@ -628,7 +628,7 @@ def main():
                     require(len({original_session, replacement.session, retired.session}) == 3,
                             "replacement and fresh retired probes need distinct MCP sessions")
                     _, retired_id_denied = denied_session(port, retired_id_token)
-                    observe_denied_reads(process, server, expected)
+                observe_denied_reads(process, server, expected)
             drain_upstream(server)
             require(expected == read_counts(server), "an inactive session reached the upstream before shutdown")
             verify_audit(root / "gateway.log", tokens, key, (
