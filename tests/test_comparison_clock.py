@@ -33,9 +33,6 @@ class ComparisonClockTest(unittest.TestCase):
         self.study_dir = Path(temporary.name)
         self.path = self.study_dir / "sample.factory.jsonl"
         self.feedback = io.StringIO()
-        study_bytes = (json.dumps({"version": 1, "tasks": [TASK]}) + "\n").encode()
-        (self.study_dir / "study.json").write_bytes(study_bytes)
-        self.study_sha = hashlib.sha256(study_bytes).hexdigest()
         self.checkout = self.study_dir / "checkout"
         self.checkout.mkdir()
         template = self.study_dir / "empty-git-template"
@@ -55,6 +52,11 @@ class ComparisonClockTest(unittest.TestCase):
         self.base = subprocess.check_output(
             ["git", "-C", str(self.checkout), "rev-parse", "--verify", "HEAD^{commit}"],
             text=True, env=self.git_env).strip()
+        manifest = self.reviewed_inputs(self.study_dir / "sample.manifest.json")
+        assignment = dict(TASK, base_revision=self.base, manifest_sha256=hashlib.sha256(manifest).hexdigest())
+        study_bytes = (json.dumps({"version": 2, "tasks": [assignment]}) + "\n").encode()
+        (self.study_dir / "study.json").write_bytes(study_bytes)
+        self.study_sha = hashlib.sha256(study_bytes).hexdigest()
 
     def make_bundle(self):
         self.bundle = self.study_dir / "base.bundle"
@@ -75,7 +77,7 @@ class ComparisonClockTest(unittest.TestCase):
 
     def replay(self, commands, task="sample", arm="factory"):
         return clock.record(self.study_dir, task, arm, io.BytesIO(commands), self.feedback,
-                            allow_unpinned_legacy=True)
+                            self.study_sha)
 
     def events(self):
         return [json.loads(line) for line in self.path.read_bytes().splitlines()]
@@ -125,7 +127,7 @@ class ComparisonClockTest(unittest.TestCase):
     def test_isolated_cli_piped_rehearsal_reports_no_measured_human_effort(self):
         recording = subprocess.run(
             [sys.executable, "-I", SCRIPTS / "comparison_clock.py", "record", self.study_dir,
-             "sample", "factory", "--allow-unpinned-legacy"],
+             "sample", "factory", "--study-sha256", self.study_sha],
             input=b"start\nfinish failed unknown\n", capture_output=True, check=True, timeout=5,
         )
         self.assertEqual(recording.stdout, b"")
@@ -133,7 +135,7 @@ class ComparisonClockTest(unittest.TestCase):
         self.assertIn(b"Recorded finish.", recording.stderr)
         result = subprocess.check_output(
             [sys.executable, "-I", SCRIPTS / "comparison_report.py", self.study_dir,
-             "--allow-unpinned-legacy"], timeout=5,
+             "--study-sha256", self.study_sha], timeout=5,
         )
         task, = json.loads(result)["tasks"]
         factory = task["arms"]["factory"]
@@ -143,12 +145,17 @@ class ComparisonClockTest(unittest.TestCase):
         self.assertIsNone(factory["person_ns"])
         self.assertEqual(task["arms"]["manual"]["state"], "unstarted")
 
-    def test_legacy_study_needs_a_pin_or_explicit_opt_in_before_recording(self):
+    def test_legacy_study_can_be_read_but_cannot_record_a_new_session(self):
+        legacy = json.dumps({"version": 1, "tasks": [TASK]}).encode()
+        (self.study_dir / "study.json").write_bytes(legacy)
+        digest = hashlib.sha256(legacy).hexdigest()
         with self.assertRaisesRegex(ValueError, "independently retained"):
             clock.record(self.study_dir, "sample", "factory", io.BytesIO(b"blocked\n"), self.feedback)
+        with self.assertRaisesRegex(ValueError, "pinned version 2 study"):
+            clock.record(self.study_dir, "sample", "factory", io.BytesIO(b"blocked\n"), self.feedback, digest)
         self.assertFalse(self.path.exists())
-        self.assertEqual(clock.record(self.study_dir, "sample", "factory", io.BytesIO(b"blocked\n"),
-                                      self.feedback, self.study_sha), 0)
+        report = clock.REPORT["build_report"](self.study_dir, allow_unpinned_legacy=True)
+        self.assertEqual(report["tasks"][0]["id"], "sample")
 
     def test_freeze_binds_both_arms_to_the_retained_manifest_bytes(self):
         manifest = self.study_dir / "inputs.json"
@@ -495,14 +502,33 @@ class ComparisonClockTest(unittest.TestCase):
     def test_process_scan_timeout_does_not_wait_again_after_kill(self):
         scan = Mock()
         scan.wait.side_effect = subprocess.TimeoutExpired("fixture process scan", 0.2)
-        with patch.object(clock.subprocess, "Popen", return_value=scan):
+        reader, writer = os.pipe()
+        os.close(writer)
+        with os.fdopen(reader, "rb") as output, patch.object(clock.subprocess, "Popen", return_value=scan) as launch:
+            scan.stdout = output
             with self.assertRaisesRegex(clock.StageCleanupUnconfirmed, "verify Git process-group exit"):
                 clock.git_group_has_live_processes(12345, include_leader=True, deadline=time.monotonic() + 0.2)
+        self.assertTrue(launch.call_args.kwargs["start_new_session"])
         scan.wait.assert_called_once()
         self.assertGreater(scan.wait.call_args.kwargs["timeout"], 0)
         self.assertLessEqual(scan.wait.call_args.kwargs["timeout"], 0.2)
         scan.kill.assert_called_once_with()
         scan.poll.assert_called_once_with()
+
+    def test_process_scan_stops_at_the_output_limit(self):
+        scan = Mock()
+        reader, writer = os.pipe()
+        try:
+            os.write(writer, b"synthetic process listing")
+            with os.fdopen(reader, "rb") as output, patch.object(clock.subprocess, "Popen", return_value=scan), \
+                    patch.object(clock, "MAX_PROCESS_SCAN_BYTES", 4):
+                scan.stdout = output
+                with self.assertRaises(clock.StageCleanupUnconfirmed):
+                    clock.git_group_has_live_processes(12345, include_leader=True, deadline=time.monotonic() + 1)
+        finally:
+            os.close(writer)
+        scan.kill.assert_called_once_with()
+        scan.wait.assert_not_called()
 
     def test_denied_group_signal_does_not_treat_exited_leader_as_cleanup(self):
         process = Mock(pid=12345)
@@ -707,8 +733,7 @@ class ComparisonClockTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "independently retained"):
             clock.record(trial, "sample", "manual", io.BytesIO(b"blocked\n"), self.feedback)
         with self.assertRaisesRegex(ValueError, "independently retained"):
-            clock.record(trial, "sample", "manual", io.BytesIO(b"blocked\n"), self.feedback,
-                         allow_unpinned_legacy=True)
+            clock.REPORT["build_report"](trial, allow_unpinned_legacy=True)
         with self.assertRaisesRegex(ValueError, "independently retained"):
             clock.REPORT["build_report"](trial)
 

@@ -5,6 +5,7 @@ import ctypes
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -118,12 +119,13 @@ def read_commands(commands, feedback, recording, started_ns, session):
                   file=feedback, flush=True)
 
 
-def record(study_dir, task, arm, commands, feedback, expected_study_sha256=None, *, allow_unpinned_legacy=False):
+def record(study_dir, task, arm, commands, feedback, expected_study_sha256=None):
     study_dir = Path(study_dir).resolve(strict=True)
-    study_sha256, tasks = load_study(study_dir, expected_study_sha256,
-                                     allow_unpinned_legacy=allow_unpinned_legacy)
+    study_sha256, tasks = load_study(study_dir, expected_study_sha256)
     if not SLUG.fullmatch(task) or task not in tasks or arm not in ARMS:
         raise ValueError("Select a registered task and the manual or factory arm.")
+    if tasks[task].get("frozen_manifest") != "verified":
+        raise ValueError("New recordings require a pinned version 2 study.")
     name = f"{task}.{arm}.jsonl"
     directory_fd = os.open(study_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
@@ -282,28 +284,41 @@ class StageCleanupUnconfirmed(ValueError):
 
 
 def git_group_has_live_processes(leader, *, include_leader, deadline):
+    scan_deadline = min(deadline, time.monotonic() + 1)
     try:
-        with tempfile.TemporaryFile() as output:
+        if time.monotonic() >= scan_deadline:
+            raise ValueError("The process scan deadline has elapsed.")
+        scan = subprocess.Popen(
+            ["/bin/ps", "-e", "-o", "pid=,pgid=,stat="],
+            env={"LC_ALL": "C"}, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, start_new_session=True,
+        )
+        listing = bytearray()
+        try:
+            with selectors.DefaultSelector() as selector:
+                selector.register(scan.stdout, selectors.EVENT_READ)
+                while True:
+                    remaining = scan_deadline - time.monotonic()
+                    if remaining <= 0 or not selector.select(remaining):
+                        raise ValueError("The process scan deadline has elapsed.")
+                    read_size = min(65536, MAX_PROCESS_SCAN_BYTES + 1 - len(listing))
+                    chunk = os.read(scan.stdout.fileno(), read_size)
+                    if not chunk:
+                        break
+                    listing.extend(chunk)
+                    if len(listing) > MAX_PROCESS_SCAN_BYTES:
+                        raise ValueError("The process scan exceeds the verification limit.")
+            if scan.wait(timeout=max(0, scan_deadline - time.monotonic())):
+                raise ValueError("The process scan failed.")
+        except BaseException:
+            scan.kill()
+            scan.poll()
+            raise
+        finally:
+            scan.stdout.close()
+        for line in io.BytesIO(listing):
             if time.monotonic() >= deadline:
                 raise ValueError("The process scan deadline has elapsed.")
-            scan = subprocess.Popen(
-                ["/bin/ps", "-e", "-o", "pid=,pgid=,stat="],
-                env={"LC_ALL": "C"}, stdin=subprocess.DEVNULL, stdout=output,
-                stderr=subprocess.DEVNULL,
-            )
-            try:
-                status = scan.wait(timeout=min(1, max(0, deadline - time.monotonic())))
-            except subprocess.TimeoutExpired:
-                scan.kill()
-                scan.poll()
-                raise
-            if status:
-                raise ValueError("The process scan failed.")
-            output.seek(0)
-            listing = output.read(MAX_PROCESS_SCAN_BYTES + 1)
-            if len(listing) > MAX_PROCESS_SCAN_BYTES:
-                raise ValueError("The process scan exceeds the verification limit.")
-        for line in listing.splitlines():
             pid, group, state = line.split()
             if int(group) == leader and (include_leader or int(pid) != leader):
                 if not state.startswith(b"Z"):
@@ -739,9 +754,8 @@ def main():
     record_parser.add_argument("study_dir", type=Path)
     record_parser.add_argument("task")
     record_parser.add_argument("arm", choices=ARMS)
-    record_parser.add_argument("--study-sha256", help="Preregistration digest retained outside the study directory")
-    record_parser.add_argument("--allow-unpinned-legacy", action="store_true",
-                               help="Record against a historical version 1 study without a retained digest")
+    record_parser.add_argument("--study-sha256", required=True,
+                               help="Preregistration digest retained outside the study directory")
     freeze_parser = commands.add_parser("freeze", help="create a study and retain its exact task inputs")
     freeze_parser.add_argument("study_dir", type=Path)
     freeze_parser.add_argument("--task", action="append", nargs=5, required=True,
@@ -771,7 +785,7 @@ def main():
                                      check_interrupted=check_interrupted))
             return 0
         return record(args.study_dir, args.task, args.arm, sys.stdin.buffer, sys.stderr,
-                      args.study_sha256, allow_unpinned_legacy=args.allow_unpinned_legacy)
+                      args.study_sha256)
     except StageInterrupted as err:
         print("Comparison staging interrupted.", file=sys.stderr)
         return 128 + err.args[0]
