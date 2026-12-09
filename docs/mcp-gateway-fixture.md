@@ -37,8 +37,8 @@ MCP revision `2025-06-18`. [Agentgateway 1.8.0 release](https://github.com/agent
   confirms retirement on the original and fresh sessions.
   The upstream records successful tool and resource reads separately. The
   fixture then observes retirement for another 250 ms with the gateway
-  still running, confirms the replacement grant can still read, and checks
-  for retired traffic again after shutdown. The cached invocation runs before discovery is
+  still running, rechecks both grants, and checks for retired traffic again
+  after shutdown. The cached invocation runs before discovery is
   refreshed. An otherwise matching fixture token with the retired grant ID
   also fails both reads. These permissions are rechecked after restart. Treat
   the transition as pending until the checks pass. A failed reload can leave the previous

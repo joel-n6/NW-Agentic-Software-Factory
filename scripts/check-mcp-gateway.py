@@ -472,12 +472,15 @@ def exercise(port, server, mint, good_token):
     expect_fixed_reads(client, server)
     # A dedicated signed identity makes the audit event observable without
     # relying on the marker the logger is supposed to discard.
+    before_redaction = read_counts(server)
     redaction_probe = Client(port, mint(run=REDACTION_IDENTITY[0], attempt=REDACTION_IDENTITY[1]))
     redaction_probe.initialize()
     status, body = redaction_probe.rpc("tools/list", probe=INVALID_PROBE)
     require(status == 200 and body == {"jsonrpc": "2.0", "id": redaction_probe.request_id, "result": {"tools": []}},
             "redaction probe did not return a correlated discovery result")
     expect_policy_denials(redaction_probe, probe=INVALID_PROBE)
+    drain_upstream(server)
+    require(read_counts(server) == before_redaction, "a denied redaction read reached the upstream")
 
     prior = server.methods.count("tools/call"), server.methods.count("resources/read")
     for arguments in ({"resource": "fixture://peer"}, {}, {"resource": 17}, {"resource": URI, "extra": True}):
@@ -639,8 +642,11 @@ def main():
                     retired, fresh_denied = denied_session(port, good_token)
                     require(len({original_session, replacement.session, fresh_replacement.session,
                                  retired.session}) == 4, "transition probes need distinct MCP sessions")
-                    _, retired_id_denied = denied_session(port, retired_id_token)
+                    retired_id, retired_id_denied = denied_session(port, retired_id_token)
                 observe_denied_reads(process, server, expected)
+                confirmed_cached_denied = expect_policy_denials(cached)
+                confirmed_fresh_denied = expect_policy_denials(retired)
+                confirmed_retired_id_denied = expect_policy_denials(retired_id)
                 confirmed_replacement_probes = expect_fixed_reads(fresh_replacement, server)
                 expected = tuple(total + 1 for total in expected)
             drain_upstream(server)
@@ -654,6 +660,9 @@ def main():
                 (400, REPLACEMENT_IDENTITY, retired_id_denied),
                 (400, ORIGINAL_IDENTITY, cached_denied),
                 (400, ORIGINAL_IDENTITY, fresh_denied),
+                (400, ORIGINAL_IDENTITY, confirmed_cached_denied),
+                (400, ORIGINAL_IDENTITY, confirmed_fresh_denied),
+                (400, REPLACEMENT_IDENTITY, confirmed_retired_id_denied),
             ), check_redaction=True)
             # Recheck the same replacement policy after an ordinary restart.
             with GATEWAY["gateway_process"](binpath, root, route, [port], sandbox) as process:
