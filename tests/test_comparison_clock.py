@@ -391,6 +391,11 @@ class ComparisonClockTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "paths alias on the staging volume"):
                 clock.verify_checkout_path_lookup(self.study_dir, entries, lambda: None)
 
+    def test_stage_reserves_git_metadata_paths_during_lookup(self):
+        entries = {b"source": (b"040000", 0), b"source/.git": (b"100644", 1)}
+        with self.assertRaisesRegex(ValueError, "paths alias on the staging volume"):
+            clock.verify_checkout_path_lookup(self.study_dir, entries, lambda: None)
+
     def test_stage_retains_checkout_settings_for_later_git_commands(self):
         manifest = self.study_dir / "inputs.json"
         self.reviewed_inputs(manifest)
@@ -478,6 +483,13 @@ class ComparisonClockTest(unittest.TestCase):
             check.assert_called_once_with(process.pid, include_leader=False)
         with patch.object(clock, "git_group_has_live_processes", return_value=False):
             clock.confirm_git_group_exit(process)
+
+    def test_staging_requires_waitable_child_processes(self):
+        with patch.object(clock.signal, "getsignal", return_value=signal.SIG_IGN), \
+                patch.object(clock.subprocess, "Popen") as launch:
+            with self.assertRaisesRegex(ValueError, "default SIGCHLD disposition"):
+                clock.run_stage_git([], {}, "test", lambda: None)
+        launch.assert_not_called()
 
     def test_staging_supervisor_enforces_deadline_without_parent_polling(self):
         status_read, status_write = os.pipe()
@@ -634,6 +646,12 @@ class ComparisonClockTest(unittest.TestCase):
         plan_file.write_bytes(changed)
         with self.assertRaisesRegex(ValueError, "assigned first arm"):
             clock.load_study(trial, hashlib.sha256(changed).hexdigest())
+
+    def test_freeze_requires_a_named_destination(self):
+        for destination in (".", "..", "/"):
+            with self.subTest(destination=destination):
+                with self.assertRaisesRegex(ValueError, "final directory name"):
+                    clock.freeze(destination, [])
 
     def test_freeze_retry_after_file_sync_error(self):
         manifest = self.study_dir / "planned.json"

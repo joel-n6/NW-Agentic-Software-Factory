@@ -177,6 +177,8 @@ def verify_existing_study(parent_fd, study_dir, pin):
 def freeze(study_dir, assignments):
     """Retain the exact task manifests before either arm is assigned its log."""
     study_dir = Path(study_dir)
+    if study_dir.name in ("", ".."):
+        raise ValueError("Choose a study destination with a final directory name.")
     parent = study_dir.parent.resolve(strict=True)
     study_dir = parent / study_dir.name
     manifests = {}
@@ -399,6 +401,8 @@ def git_failure(phase, status, diagnostic):
 
 def run_stage_git(command, env, phase, check_interrupted, limit=None, message=None,
                   input_stream=subprocess.DEVNULL):
+    if signal.getsignal(signal.SIGCHLD) != signal.SIG_DFL:
+        raise ValueError("Git staging requires the default SIGCHLD disposition to verify child exit.")
     deadline = time.monotonic() + GIT_TIMEOUT_SECONDS
     destination = subprocess.PIPE if limit is not None else subprocess.DEVNULL
     status_read, status_write = os.pipe()
@@ -506,6 +510,7 @@ def verify_checkout_path_lookup(stage, entries, check_interrupted):
     # Recreate only the bounded directory and filename layout on the staging volume.
     with tempfile.TemporaryDirectory(prefix="checkout-lookup-", dir=stage) as probe:
         directory = Path(probe)
+        (directory / ".git").mkdir()
         directories = [b""]
         for tracked in sorted(entries):
             check_interrupted()
@@ -513,6 +518,7 @@ def verify_checkout_path_lookup(stage, entries, check_interrupted):
             try:
                 if entries[tracked][0] == b"040000":
                     destination.mkdir()
+                    (destination / ".git").mkdir()
                     directories.append(tracked + b"/")
                 else:
                     destination.touch(exist_ok=False)
