@@ -32,6 +32,7 @@ TOOL_SCHEMA = {"type": "object", "properties": {"resource": {"type": "string", "
                "required": ["resource"], "additionalProperties": False}
 TOOL_VIEW = {"name": TOOL, "description": "Read the fixed synthetic record.", "inputSchema": TOOL_SCHEMA}
 SCHEMA_HEADER = "x-factory-tool-schema-sha256"
+PROBE_HEADER = "x-factory-fixture-probe"
 DENIAL_OBSERVATION_SECONDS = 0.25
 ENROLLMENT = Path(__file__).resolve().parents[1] / "deploy" / "local" / "fixed-mcp-tool.json"
 
@@ -129,6 +130,9 @@ class Upstream(GATEWAY["FixtureHandler"]):
         request = json.loads(body)
         method, params = request["method"], request.get("params", {})
         self.server.methods.append(method)
+        probe = (method, tuple(self.headers.get_all(PROBE_HEADER, [])))
+        if method in ("tools/call", "resources/read"):
+            self.server.attempted_probes.append(probe)
         if self.server.outage and method == "tools/call":
             self.reply(503)
             return
@@ -147,8 +151,11 @@ class Upstream(GATEWAY["FixtureHandler"]):
             result = {"resources": [{"uri": u, "name": u} for u in (URI, "fixture://peer")]}
         elif method == "tools/call" and params.get("name") == TOOL and params.get("arguments") == {"resource": URI}:
             result = self.read_fixed()
+            if result["isError"] is False:
+                self.server.completed_probes.append(probe)
         elif method == "resources/read" and params.get("uri") == URI:
             self.server.resource_reads += 1
+            self.server.completed_probes.append(probe)
             result = {"contents": [{"uri": URI, "mimeType": "text/plain", "text": ANSWER}]}
         else:
             result = {"isError": True, "content": [{"type": "text", "text": "outside fixture"}]}
@@ -164,6 +171,7 @@ def upstream(key, inbound):
         server.outage = False
         server.schema_lock = Lock()
         server.pause_read, server.reads, server.resource_reads = False, 0, 0
+        server.attempted_probes, server.completed_probes = [], []
         server.read_arrived, server.release_read = Event(), Event()
         server.initializers = set()
         thread = Thread(target=server.serve_forever, daemon=True)
@@ -184,7 +192,8 @@ def write_route(path, port, upstream_port, key, active_jti, schema):
     route = {"config": {"logging": {"format": "json", "level": "info"}, "adminAddr": "off",
                         "statsAddr": "off", "readinessAddr": "off"},
              "frontendPolicies": {"accessLog": {"remove": ["error", "mcp.resource.uri"],
-                                                 "add": {"factory.run": "jwt.run", "factory.attempt": "jwt.attempt"}}},
+                                                 "add": {"factory.run": "jwt.run", "factory.attempt": "jwt.attempt",
+                                                         "factory.probe": f'request.headers["{PROBE_HEADER}"]'}}},
              "gateways": {"fixture": {"port": port, "bindAddress": "127.0.0.1"}},
              "routes": [{"name": "mcp-only", "gateways": ["fixture"], "matches": [{"path": {"exact": "/mcp"}}],
                          "policies": {"jwtAuth": {"issuer": ISSUER, "audiences": [AUDIENCE],
@@ -284,6 +293,8 @@ class Client:
             rpc["id"] = self.request_id
         headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
                    "Authorization": f"Bearer {self.token}", "MCP-Protocol-Version": VERSION}
+        if method in ("tools/call", "resources/read"):
+            headers[PROBE_HEADER] = str(self.request_id)
         if self.session:
             headers["Mcp-Session-Id"] = self.session
         if claimed_schema is not None:
@@ -371,7 +382,10 @@ def observe_denied_reads(process, server, expected):
 
 def expect_fixed_reads(client, server):
     before = read_counts(server)
+    attempts = len(server.attempted_probes)
+    completions = len(server.completed_probes)
     status, body = invoke(client, {"resource": URI})
+    tool_probe = str(client.request_id)
     expected = {"jsonrpc": "2.0", "id": client.request_id,
                 "result": {"content": [{"type": "text", "text": ANSWER}], "isError": False}}
     require(status == 200 and body == expected and type(body["id"]) is int
@@ -381,8 +395,11 @@ def expect_fixed_reads(client, server):
                 "result": {"contents": [{"uri": URI, "mimeType": "text/plain", "text": ANSWER}]}}
     require(status == 200 and body == expected and type(body["id"]) is int,
             "fixed resource read did not return the correlated synthetic result")
-    require(read_counts(server) == tuple(total + 1 for total in before),
-            "both positive probes did not perform their distinct fixed upstream reads")
+    probes = [("tools/call", (tool_probe,)), ("resources/read", (str(client.request_id),))]
+    require(read_counts(server) == tuple(total + 1 for total in before)
+            and server.attempted_probes[attempts:] == server.completed_probes[completions:] == probes,
+            "positive probe IDs did not match their distinct fixed upstream reads")
+    return {method: probe[0] for method, probe in probes}
 
 
 def expect_policy_denials(client):
@@ -504,14 +521,18 @@ def exercise_schema_pin(port, server, token, schema):
             "restoring the enrolled schema did not restore the fixed read")
 
 
-def verify_audit(path, tokens, key):
+def verify_audit(path, tokens, key, expected_probes):
     text = path.read_text()
     events = [json.loads(line) for line in text.splitlines() if line.startswith("{")]
     require(not any(value in text for value in (*tokens, key, ANSWER, URI, "fixture://peer")),
             "audit logged an input or result")
-    require(any(item.get("mcp.method.name") == "tools/call" and item.get("gen_ai.tool.name") == TOOL
-                and item.get("factory.run") == "fixture-run" and item.get("factory.attempt") == "fixture-attempt"
-                for item in events), "audit could not find trusted run and attempt claims")
+    for method, probe in expected_probes.items():
+        observed = [item for item in events if item.get("mcp.method.name") == method
+                    and item.get("factory.probe") == probe]
+        require(len(observed) == 1 and observed[0].get("factory.run") == "fixture-run"
+                and observed[0].get("factory.attempt") == "fixture-attempt"
+                and (method != "tools/call" or observed[0].get("gen_ai.tool.name") == TOOL),
+                "audit could not attribute the named read probe to its trusted run and attempt")
 
 
 def main():
@@ -562,7 +583,7 @@ def main():
                         time.sleep(0.025)
                     require([resource["uri"] for resource in discover(replacement, "resources")] == [URI],
                             "replacement resource discovery differs from the enrolled resource")
-                    expect_fixed_reads(replacement, server)
+                    replacement_probes = expect_fixed_reads(replacement, server)
                     expected = tuple(total + 2 for total in before)
                     expect_policy_denials(cached)
                     expect_hidden(cached)
@@ -576,7 +597,7 @@ def main():
                     observe_denied_reads(process, server, expected)
             drain_upstream(server)
             require(expected == read_counts(server), "an inactive session reached the upstream before shutdown")
-            verify_audit(root / "gateway.log", tokens, key)
+            verify_audit(root / "gateway.log", tokens, key, replacement_probes)
             # Recheck the same replacement policy after an ordinary restart.
             with GATEWAY["gateway_process"](binpath, root, route, [port], sandbox) as process:
                 new = Client(port, next_token)
@@ -584,7 +605,7 @@ def main():
                 expect_tools(new, [TOOL_VIEW])
                 require([resource["uri"] for resource in discover(new, "resources")] == [URI],
                         "resource discovery differs after restart")
-                expect_fixed_reads(new, server)
+                restart_probes = expect_fixed_reads(new, server)
                 exercise_schema_pin(port, server, next_token, schema)
 
                 old = Client(port, good_token)
@@ -595,7 +616,7 @@ def main():
                 observe_denied_reads(process, server, before_restart_denials)
             drain_upstream(server)
             require(before_restart_denials == read_counts(server), "retired grant reached the restarted upstream")
-            verify_audit(root / "gateway.log", tokens, key)
+            verify_audit(root / "gateway.log", tokens, key, restart_probes)
             require(server.bad_credentials == 0, "upstream received anything other than its dedicated fixture credential")
             require(not server.forwarded_bearer, "inbound bearer escaped into an upstream request")
             initialized = sorted(server.initializers)
