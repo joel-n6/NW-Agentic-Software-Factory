@@ -25,6 +25,8 @@ GATEWAY = runpy.run_path(str(Path(__file__).with_name("check-model-gateway.py"))
 VERSION = "2025-06-18"
 ISSUER = "https://issuer.fixture.invalid"
 AUDIENCE = "fixture-mcp"
+ORIGINAL_IDENTITY = ("fixture-run", "fixture-attempt")
+REPLACEMENT_IDENTITY = ("replacement-run", "replacement-attempt")
 URI = "fixture://approved"
 TOOL = "read_fixed"
 ANSWER = "synthetic fixed read result"
@@ -83,7 +85,7 @@ def issuer(root):
         now = int(time.time())
         claims = {"iss": ISSUER, "aud": AUDIENCE, "sub": "fixture-reader", "jti": "current",
                   "iat": now - 5, "exp": now + 180, "project": "fixture-project", "role": "reader",
-                  "run": "fixture-run", "attempt": "fixture-attempt", **overrides}
+                  "run": ORIGINAL_IDENTITY[0], "attempt": ORIGINAL_IDENTITY[1], **overrides}
         body = ".".join(encode(canonical(value)) for value in ({"alg": "RS256", "kid": "fixture"}, claims))
         signature = openssl("dgst", "-sha256", "-sign", key, data=body.encode())
         bearer = f"{body}.{encode(signature)}"
@@ -184,9 +186,11 @@ def upstream(key, inbound):
             thread.join(timeout=5)
 
 
-def write_route(path, port, upstream_port, key, active_jti, schema):
+def write_route(path, port, upstream_port, key, active_jti, schema, *, identity=ORIGINAL_IDENTITY):
+    run, attempt = identity
     claims = ('jwt.sub == "fixture-reader" && jwt.project == "fixture-project" && jwt.role == "reader" && '
-              f'jwt.run == "fixture-run" && jwt.attempt == "fixture-attempt" && jwt.jti == "{active_jti}"')
+              f'jwt.run == {json.dumps(run)} && jwt.attempt == {json.dumps(attempt)} '
+              f'&& jwt.jti == {json.dumps(active_jti)}')
     condition = ('!(has(mcp.params.arguments) && size(mcp.params.arguments) == 1 && '
                  'has(mcp.params.arguments.resource) && type(mcp.params.arguments.resource) == string && '
                  f'mcp.params.arguments.resource == "{URI}")')
@@ -532,20 +536,18 @@ def exercise_schema_pin(port, server, token, schema):
             "restoring the enrolled schema did not restore the fixed read")
 
 
-def verify_audit(path, tokens, key, successful, denied):
+def verify_audit(path, tokens, key, probes_by_decision):
     text = path.read_text()
     events = [json.loads(line) for line in text.splitlines() if line.startswith("{")]
     require(not any(value in text for value in (*tokens, key, ANSWER, URI, "fixture://peer", INVALID_PROBE)),
             "audit logged an input or result")
-    for status, cases in ((200, (successful,)), (400, denied)):
-        for probes in cases:
-            for method, probe in probes.items():
-                observed = [item for item in events if item.get("mcp.method.name") == method
-                            and item.get("factory.probe") == probe]
-                require(len(observed) == 1 and observed[0].get("http.status") == status
-                        and observed[0].get("factory.run") == "fixture-run"
-                        and observed[0].get("factory.attempt") == "fixture-attempt",
-                        "audit could not attribute the named read decision to its trusted run and attempt")
+    for status, (run, attempt), probes in probes_by_decision:
+        for method, probe in probes.items():
+            observed = [item for item in events if item.get("mcp.method.name") == method
+                        and item.get("factory.probe") == probe]
+            require(len(observed) == 1 and observed[0].get("http.status") == status
+                    and observed[0].get("factory.run") == run and observed[0].get("factory.attempt") == attempt,
+                    "audit could not attribute the named read decision to its trusted run and attempt")
 
 
 def main():
@@ -567,19 +569,19 @@ def main():
             route = root / "mcp.yaml"
             write_route(route, port, server.server_port, key, "current", schema)
             sandbox = GATEWAY["reviewed_sandbox"](port, server.server_port, f"localhost:{server.server_port}")
-            next_token = mint(jti="next")
+            next_token = mint(jti="next", run=REPLACEMENT_IDENTITY[0], attempt=REPLACEMENT_IDENTITY[1])
             with GATEWAY["gateway_process"](binpath, root, route, [port], sandbox) as process:
                 cached = exercise(port, server, mint, good_token)
                 original_session = cached.session
+                before = read_counts(server)
                 replacement = Client(port, next_token)
                 replacement.initialize()
                 expect_hidden(replacement)
-                before = read_counts(server)
                 before_denied = expect_policy_denials(replacement)
                 require(before == read_counts(server), "replacement session reached the upstream before grant reload")
 
                 staged = root / "replacement.yaml"
-                write_route(staged, port, server.server_port, key, "next", schema)
+                write_route(staged, port, server.server_port, key, "next", schema, identity=REPLACEMENT_IDENTITY)
                 expect_tools(cached, [TOOL_VIEW])
                 require([resource["uri"] for resource in discover(cached, "resources")] == [URI],
                         "original session did not see the enrolled resource before the swap")
@@ -610,8 +612,12 @@ def main():
                     observe_denied_reads(process, server, expected)
             drain_upstream(server)
             require(expected == read_counts(server), "an inactive session reached the upstream before shutdown")
-            verify_audit(root / "gateway.log", tokens, key, replacement_probes,
-                         (before_denied, cached_denied, fresh_denied))
+            verify_audit(root / "gateway.log", tokens, key, (
+                (200, REPLACEMENT_IDENTITY, replacement_probes),
+                (400, REPLACEMENT_IDENTITY, before_denied),
+                (400, ORIGINAL_IDENTITY, cached_denied),
+                (400, ORIGINAL_IDENTITY, fresh_denied),
+            ))
             # Recheck the same replacement policy after an ordinary restart.
             with GATEWAY["gateway_process"](binpath, root, route, [port], sandbox) as process:
                 new = Client(port, next_token)
@@ -622,15 +628,18 @@ def main():
                 restart_probes = expect_fixed_reads(new, server)
                 exercise_schema_pin(port, server, next_token, schema)
 
+                before_restart_denials = read_counts(server)
                 old = Client(port, good_token)
                 old.initialize()
-                before_restart_denials = read_counts(server)
                 expect_hidden(old)
                 restart_denied = expect_policy_denials(old)
                 observe_denied_reads(process, server, before_restart_denials)
             drain_upstream(server)
             require(before_restart_denials == read_counts(server), "retired grant reached the restarted upstream")
-            verify_audit(root / "gateway.log", tokens, key, restart_probes, (restart_denied,))
+            verify_audit(root / "gateway.log", tokens, key, (
+                (200, REPLACEMENT_IDENTITY, restart_probes),
+                (400, ORIGINAL_IDENTITY, restart_denied),
+            ))
             require(server.bad_credentials == 0, "upstream received anything other than its dedicated fixture credential")
             require(not server.forwarded_bearer, "inbound bearer escaped into an upstream request")
             initialized = sorted(server.initializers)
