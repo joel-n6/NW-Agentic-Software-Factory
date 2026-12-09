@@ -27,6 +27,7 @@ ISSUER = "https://issuer.fixture.invalid"
 AUDIENCE = "fixture-mcp"
 ORIGINAL_IDENTITY = ("fixture-run", "fixture-attempt")
 REPLACEMENT_IDENTITY = ("replacement-run", "replacement-attempt")
+REDACTION_IDENTITY = ("redaction-run", "redaction-attempt")
 URI = "fixture://approved"
 TOOL = "read_fixed"
 ANSWER = "synthetic fixed read result"
@@ -466,9 +467,13 @@ def exercise(port, server, mint, good_token):
     status, body = client.rpc("resources/list")
     require(status == 200 and [r["uri"] for r in body["result"]["resources"]] == [URI], "resource discovery was not scoped")
     expect_fixed_reads(client, server)
-    status, body = client.rpc("tools/list", probe=INVALID_PROBE)
-    require(status == 200 and body.get("result") == {"tools": [TOOL_VIEW]},
-            "logging validation should not change authorized discovery")
+    # A dedicated signed identity makes the audit event observable without
+    # relying on the marker the logger is supposed to discard.
+    redaction_probe = Client(port, mint(run=REDACTION_IDENTITY[0], attempt=REDACTION_IDENTITY[1]))
+    redaction_probe.initialize()
+    status, body = redaction_probe.rpc("tools/list", probe=INVALID_PROBE)
+    require(status == 200 and body == {"jsonrpc": "2.0", "id": redaction_probe.request_id, "result": {"tools": []}},
+            "redaction probe did not return a correlated discovery result")
 
     prior = server.methods.count("tools/call"), server.methods.count("resources/read")
     for arguments in ({"resource": "fixture://peer"}, {}, {"resource": 17}, {"resource": URI, "extra": True}):
@@ -543,11 +548,17 @@ def exercise_schema_pin(port, server, token, schema):
             "restoring the enrolled schema did not restore the fixed read")
 
 
-def verify_audit(path, tokens, key, probes_by_decision):
+def verify_audit(path, tokens, key, probes_by_decision, *, check_redaction=False):
     text = path.read_text()
     events = [json.loads(line) for line in text.splitlines() if line.startswith("{")]
     require(not any(value in text for value in (*tokens, key, ANSWER, URI, "fixture://peer", INVALID_PROBE)),
             "audit logged an input or result")
+    if check_redaction:
+        observed = [item for item in events if item.get("mcp.method.name") == "tools/list"
+                    and (item.get("factory.run"), item.get("factory.attempt")) == REDACTION_IDENTITY]
+        require(len(observed) == 1 and observed[0].get("http.status") == 200
+                and observed[0].get("factory.probe") in (None, ""),
+                "invalid probe did not produce a redacted, attributed audit event")
     for status, (run, attempt), probes in probes_by_decision:
         for method, probe in probes.items():
             observed = [item for item in events if item.get("mcp.method.name") == method
@@ -626,7 +637,7 @@ def main():
                 (400, REPLACEMENT_IDENTITY, retired_id_denied),
                 (400, ORIGINAL_IDENTITY, cached_denied),
                 (400, ORIGINAL_IDENTITY, fresh_denied),
-            ))
+            ), check_redaction=True)
             # Recheck the same replacement policy after an ordinary restart.
             with GATEWAY["gateway_process"](binpath, root, route, [port], sandbox) as process:
                 new = Client(port, next_token)
