@@ -651,6 +651,14 @@ class ComparisonClockTest(unittest.TestCase):
                     if err.errno != errno.EBADF:
                         raise
 
+    def test_staging_does_not_start_a_git_phase_after_cancellation(self):
+        interrupted = Mock(side_effect=clock.StageInterrupted(signal.SIGTERM))
+        with patch.object(clock.subprocess, "Popen") as launch:
+            with self.assertRaises(clock.StageInterrupted) as raised:
+                clock.run_stage_git([], {}, "test", interrupted)
+        launch.assert_not_called()
+        self.assertEqual(raised.exception.args, (signal.SIGTERM,))
+
     def test_staging_requires_waitable_child_processes(self):
         with patch.object(clock.signal, "getsignal", return_value=signal.SIG_IGN), \
                 patch.object(clock.subprocess, "Popen") as launch:

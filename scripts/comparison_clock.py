@@ -470,6 +470,7 @@ def run_stage_git(command, env, phase, check_interrupted, limit=None, message=No
         try:
             launch = [sys.executable, "-I", "-c", GIT_STAGE_SUPERVISOR,
                       str(status_write), str(lifetime_read), str(GIT_TIMEOUT_SECONDS), *command]
+            check_interrupted()
             anchor = subprocess.Popen(launch, stdout=destination, stderr=subprocess.PIPE,
                                       stdin=input_stream, env=env, start_new_session=True,
                                       pass_fds=(status_write, lifetime_read), preexec_fn=set_git_limits)
