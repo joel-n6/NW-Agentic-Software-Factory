@@ -553,14 +553,19 @@ def main():
             with GATEWAY["gateway_process"](binpath, root, route, [port], sandbox):
                 old = Client(port, good_token)
                 old.initialize()
-                expect_tools(old, [])
-                old_count = server.methods.count("tools/call")
-                require(rejected(invoke(old, {"resource": URI})), "replaced grant still called a cached tool")
-                require(server.methods.count("tools/call") == old_count, "replaced grant reached the upstream")
+                expect_hidden(old)
+                counts = server.methods.count("tools/call"), server.methods.count("resources/read")
+                expect_policy_denials(old)
+                require(counts == (server.methods.count("tools/call"), server.methods.count("resources/read")),
+                        "retired grant reached the upstream after restart")
                 new = Client(port, next_token)
                 new.initialize()
                 expect_tools(new, [TOOL_VIEW])
+                require([resource["uri"] for resource in discover(new, "resources")] == [URI],
+                        "resource discovery differs after restart")
                 expect_fixed_reads(new)
+                require((server.methods.count("tools/call"), server.methods.count("resources/read")) ==
+                        (counts[0] + 1, counts[1] + 1), "replacement did not reach both fixed reads after restart")
                 exercise_schema_pin(port, server, next_token, schema)
             verify_audit(root / "gateway.log", tokens, key)
             require(server.bad_credentials == 0, "upstream received anything other than its dedicated fixture credential")
