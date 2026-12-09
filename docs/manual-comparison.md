@@ -141,17 +141,28 @@ and preserve tracked executable bits on the staging volume.
 Run staging as the evaluator on disposable, size-limited storage outside
 both agents' execution environments. Keep that storage dedicated to the
 study and supervise staging through cleanup before reusing it.
-Give each agent only its assigned checkout and approved inputs. Use separate
-disposable guests with only the assigned checkout mounted, or separate OS
-accounts with access limited to their own checkout. Two private directories
-owned by a shared agent account do not isolate the arms. Keep the original
-staging directories, study logs, evaluator-only tests and the other arm's
-work outside the agent's mounts or filesystem permissions for the full run.
-Before either arm starts, record the execution identity and verify from each
-arm that it can read its own inputs and cannot read the counterpart's
-checkout, logs, or evaluator-only material. Keep the isolation observations
-with the study checkpoints. If either check fails, hold the comparison until
-the evaluator can establish isolation.
+Choose the visibility boundary before staging either arm. Use separate
+disposable guests or separate OS accounts with isolated input permissions.
+Two private directories owned by a shared agent account do not isolate
+the arms. Keep study logs, evaluator-only tests and the other arm's work
+outside both agents' mounts and filesystem permissions.
+
+- For a file-only factory route, keep the complete Git checkouts
+  evaluator-only. Give the manual agent the equivalent approved files and
+  instructions in a clean input directory with no repository metadata.
+  Disable repository and network discovery for both arms. Verify that
+  neither agent can read Git configuration, refs, history, other source
+  files, or evaluator-only material. After the run the evaluator imports
+  the permitted output into the retained checkout for verification and
+  handoff.
+- Mount an assigned checkout only when both harnesses are meant to expose
+  a repository. Verify that both see the same pinned Git history and same
+  approved inputs, and that neither can read the peer, evaluator logs, or
+  anything else outside its assigned scope.
+
+Record the execution identities and probe each boundary before dispatch.
+Keep the isolation observations with the study checkpoints. Hold the
+comparison if either isolation check fails.
 
 Before either operator sees the task, the evaluator must verify every check or
 other input referenced by the retained manifest against its recorded SHA-256
@@ -174,9 +185,9 @@ that the file is empty and cannot be changed by the harness. The latter is
 the check for factory launch profiles that construct their own environment.
 Record the Git identity and the chosen check with the input hashes. Use
 the pinned environment's clean Git configuration for both arms. If the
-conditions cannot be verified or the bytes differ, hold the pair. If any referenced input cannot
-be verified, record a blocked
-arm rather than substituting the original source manifest or a changed check.
+conditions cannot be verified or the bytes differ, hold the pair. Record a
+blocked arm if a referenced input cannot be verified. Retain the frozen inputs
+and record the reason for the block.
 
 ```sh
 python3 scripts/comparison_clock.py record "$study" sample manual --study-sha256 "$study_sha256"
