@@ -492,6 +492,18 @@ class ComparisonClockTest(unittest.TestCase):
         process.wait.assert_called_once()
         self.assertLessEqual(process.wait.call_args.kwargs["timeout"], clock.GIT_CLEANUP_SECONDS)
 
+    def test_process_scan_timeout_does_not_wait_again_after_kill(self):
+        scan = Mock()
+        scan.wait.side_effect = subprocess.TimeoutExpired("fixture process scan", 0.2)
+        with patch.object(clock.subprocess, "Popen", return_value=scan):
+            with self.assertRaisesRegex(clock.StageCleanupUnconfirmed, "verify Git process-group exit"):
+                clock.git_group_has_live_processes(12345, include_leader=True, deadline=time.monotonic() + 0.2)
+        scan.wait.assert_called_once()
+        self.assertGreater(scan.wait.call_args.kwargs["timeout"], 0)
+        self.assertLessEqual(scan.wait.call_args.kwargs["timeout"], 0.2)
+        scan.kill.assert_called_once_with()
+        scan.poll.assert_called_once_with()
+
     def test_denied_group_signal_does_not_treat_exited_leader_as_cleanup(self):
         process = Mock(pid=12345)
         with patch.object(clock.os, "killpg", side_effect=PermissionError):
@@ -511,12 +523,13 @@ class ComparisonClockTest(unittest.TestCase):
 
     def test_successful_git_phase_requires_an_exited_process_group(self):
         process = Mock(pid=12345, returncode=0)
+        deadline = time.monotonic() + 1
         with patch.object(clock, "git_group_has_live_processes", return_value=True) as check:
             with self.assertRaisesRegex(ValueError, "helpers were still running"):
-                clock.confirm_git_group_exit(process)
-            check.assert_called_once_with(process.pid, include_leader=False)
+                clock.confirm_git_group_exit(process, deadline)
+            check.assert_called_once_with(process.pid, include_leader=False, deadline=deadline)
         with patch.object(clock, "git_group_has_live_processes", return_value=False):
-            clock.confirm_git_group_exit(process)
+            clock.confirm_git_group_exit(process, deadline)
 
     def test_quiet_git_stage_rejects_success_with_diagnostics_without_revealing_them(self):
         command = [sys.executable, "-I", "-c", "import sys; sys.stderr.write('fixture diagnostic')"]
@@ -529,7 +542,7 @@ class ComparisonClockTest(unittest.TestCase):
         with patch.object(clock, "git_group_has_live_processes",
                           side_effect=clock.StageCleanupUnconfirmed("scan interrupted")):
             with self.assertRaisesRegex(ValueError, "verify Git helpers") as error:
-                clock.confirm_git_group_exit(anchor)
+                clock.confirm_git_group_exit(anchor, time.monotonic() + 1)
         self.assertNotIsInstance(error.exception, clock.StageCleanupUnconfirmed)
 
     def test_staging_closes_status_pipe_if_lifetime_allocation_fails(self):
@@ -577,6 +590,27 @@ class ComparisonClockTest(unittest.TestCase):
                         clock.terminate_git_group(supervisor)
         finally:
             for fd in (status_read, status_write, lifetime_read, lifetime_write):
+                os.close(fd)
+
+    def test_staging_supervisor_keeps_watchdog_when_status_reader_closes(self):
+        status_read, status_write = os.pipe()
+        lifetime_read, lifetime_write = os.pipe()
+        os.close(status_read)
+        try:
+            command = [sys.executable, "-I", "-c", clock.GIT_STAGE_SUPERVISOR,
+                       str(status_write), str(lifetime_read), "0.3", "/usr/bin/true"]
+            started = time.monotonic()
+            with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL, start_new_session=True,
+                                  pass_fds=(status_write, lifetime_read)) as supervisor:
+                try:
+                    self.assertEqual(supervisor.wait(timeout=4), -signal.SIGKILL)
+                    self.assertGreaterEqual(time.monotonic() - started, 0.25)
+                finally:
+                    if supervisor.returncode is None:
+                        clock.terminate_git_group(supervisor)
+        finally:
+            for fd in (status_write, lifetime_read, lifetime_write):
                 os.close(fd)
 
     def test_git_cleanup_reaps_the_anchor_only_after_signaling_and_checking_the_group(self):

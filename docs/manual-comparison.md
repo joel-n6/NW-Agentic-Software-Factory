@@ -1,5 +1,8 @@
 # F11 manual single-agent comparison
 
+[Proposed ADR-0019](adr/0019-pin-manual-comparison-inputs.md) records the
+preregistration and historical compatibility decision.
+
 ## Results recorded so far
 
 One paid factory task has a published outcome. The published record

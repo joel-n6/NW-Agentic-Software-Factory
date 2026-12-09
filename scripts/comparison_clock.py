@@ -43,6 +43,7 @@ MAX_CHECKOUT_BLOB_BYTES = 128 * 1024 * 1024
 GIT_TIMEOUT_SECONDS = 60
 GIT_POLL_SECONDS = 0.2
 GIT_CLEANUP_SECONDS = 2
+MAX_PROCESS_SCAN_BYTES = 4 * 1024 * 1024
 GIT_ADDRESS_SPACE_BYTES = 1536 * 1024 * 1024
 GIT_FILE_BYTES = 256 * 1024 * 1024
 STAGED_GIT_CONFIG = ("core.hooksPath=" + os.devnull, "core.autocrlf=false",
@@ -280,13 +281,28 @@ class StageCleanupUnconfirmed(ValueError):
     pass
 
 
-def git_group_has_live_processes(leader, *, include_leader):
+def git_group_has_live_processes(leader, *, include_leader, deadline):
     try:
-        listing = subprocess.run(
-            ["/bin/ps", "-e", "-o", "pid=,pgid=,stat="],
-            env={"LC_ALL": "C"}, stdin=subprocess.DEVNULL, capture_output=True,
-            check=True, timeout=1,
-        ).stdout
+        with tempfile.TemporaryFile() as output:
+            if time.monotonic() >= deadline:
+                raise ValueError("The process scan deadline has elapsed.")
+            scan = subprocess.Popen(
+                ["/bin/ps", "-e", "-o", "pid=,pgid=,stat="],
+                env={"LC_ALL": "C"}, stdin=subprocess.DEVNULL, stdout=output,
+                stderr=subprocess.DEVNULL,
+            )
+            try:
+                status = scan.wait(timeout=min(1, max(0, deadline - time.monotonic())))
+            except subprocess.TimeoutExpired:
+                scan.kill()
+                scan.poll()
+                raise
+            if status:
+                raise ValueError("The process scan failed.")
+            output.seek(0)
+            listing = output.read(MAX_PROCESS_SCAN_BYTES + 1)
+            if len(listing) > MAX_PROCESS_SCAN_BYTES:
+                raise ValueError("The process scan exceeds the verification limit.")
         for line in listing.splitlines():
             pid, group, state = line.split()
             if int(group) == leader and (include_leader or int(pid) != leader):
@@ -307,10 +323,11 @@ def terminate_git_group(anchor):
         pass
     except PermissionError as err:
         raise StageCleanupUnconfirmed("Git process-group cleanup is unavailable.") from err
-    while git_group_has_live_processes(anchor.pid, include_leader=True):
-        if time.monotonic() >= deadline:
+    while git_group_has_live_processes(anchor.pid, include_leader=True, deadline=deadline):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
             raise StageCleanupUnconfirmed("Git's process group did not exit within the staging cleanup deadline.")
-        time.sleep(0.05)
+        time.sleep(min(0.05, remaining))
     try:
         anchor.wait(timeout=max(0, deadline - time.monotonic()))
     except subprocess.TimeoutExpired as err:
@@ -364,7 +381,7 @@ def watch_lifetime():
         # This supervisor is the live session leader. The group ID is ours.
         os.killpg(os.getpgrp(), signal.SIGKILL)
 
-watcher = threading.Thread(target=watch_lifetime, daemon=True)
+watcher = threading.Thread(target=watch_lifetime, daemon=False)
 watcher.start()
 try:
     outcome = subprocess.run(sys.argv[4:]).returncode
@@ -372,15 +389,19 @@ except OSError:
     outcome = 127
 os.close(1)
 os.close(2)
-os.write(status_fd, str(outcome).encode("ascii"))
-os.close(status_fd)
-watcher.join()
+try:
+    os.write(status_fd, str(outcome).encode("ascii"))
+except BrokenPipeError:
+    pass
+finally:
+    os.close(status_fd)
+    watcher.join()
 """
 
 
-def confirm_git_group_exit(anchor):
+def confirm_git_group_exit(anchor, deadline):
     try:
-        helpers_remain = git_group_has_live_processes(anchor.pid, include_leader=False)
+        helpers_remain = git_group_has_live_processes(anchor.pid, include_leader=False, deadline=deadline)
     except StageCleanupUnconfirmed as err:
         raise ValueError("Could not verify Git helpers after the staging phase.") from err
     if helpers_remain:
@@ -472,7 +493,7 @@ def run_stage_git(command, env, phase, check_interrupted, limit=None, message=No
             raise git_failure(phase, code, diagnostic)
         if require_quiet and diagnostic:
             raise ValueError(f"Git {phase} reported diagnostics during comparison staging.")
-        confirm_git_group_exit(anchor)
+        confirm_git_group_exit(anchor, deadline)
         return bytes(output)
     finally:
         try:
