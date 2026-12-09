@@ -38,8 +38,9 @@ MCP revision `2025-06-18`. [Agentgateway 1.8.0 release](https://github.com/agent
   fixture observes retirement with the gateway still running for 250 ms and
   checks again after shutdown. It finds no retired tool calls or resource
   reads in that window. The cached invocation runs before discovery is
-  refreshed. Both read permissions are rechecked after restart. Treat the transition as
-  pending until both checks pass. A failed reload can leave the previous
+  refreshed. An otherwise matching fixture token with the retired grant ID
+  also fails both reads. These permissions are rechecked after restart. Treat
+  the transition as pending until the checks pass. A failed reload can leave the previous
   configuration serving.
   [Configuration reload behavior](https://agentgateway.dev/docs/standalone/latest/documentation/setup/update/)
 - The exercised stdout log policy removes `error` and `mcp.resource.uri`

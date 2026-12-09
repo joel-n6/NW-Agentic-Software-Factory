@@ -426,6 +426,13 @@ def expect_policy_denials(client):
     return probes
 
 
+def denied_session(port, bearer):
+    client = Client(port, bearer)
+    client.initialize()
+    expect_hidden(client)
+    return client, expect_policy_denials(client)
+
+
 class ReloadDeadlineExceeded(RuntimeError):
     pass
 
@@ -569,7 +576,9 @@ def main():
             route = root / "mcp.yaml"
             write_route(route, port, server.server_port, key, "current", schema)
             sandbox = GATEWAY["reviewed_sandbox"](port, server.server_port, f"localhost:{server.server_port}")
-            next_token = mint(jti="next", run=REPLACEMENT_IDENTITY[0], attempt=REPLACEMENT_IDENTITY[1])
+            next_claims = {"run": REPLACEMENT_IDENTITY[0], "attempt": REPLACEMENT_IDENTITY[1]}
+            next_token = mint(jti="next", **next_claims)
+            retired_id_token = mint(jti="current", **next_claims)
             with GATEWAY["gateway_process"](binpath, root, route, [port], sandbox) as process:
                 cached = exercise(port, server, mint, good_token)
                 original_session = cached.session
@@ -585,7 +594,7 @@ def main():
                 expect_tools(cached, [TOOL_VIEW])
                 require([resource["uri"] for resource in discover(cached, "resources")] == [URI],
                         "original session did not see the enrolled resource before the swap")
-                expect_fixed_reads(cached, server)
+                original_probes = expect_fixed_reads(cached, server)
                 with bounded_reload(5) as check_time:
                     os.replace(staged, route)
                     while True:
@@ -603,18 +612,18 @@ def main():
                     cached_denied = expect_policy_denials(cached)
                     expect_hidden(cached)
                     require(cached.session == original_session, "cached probes did not retain the original MCP session")
-                    retired = Client(port, good_token)
-                    retired.initialize()
-                    expect_hidden(retired)
+                    retired, fresh_denied = denied_session(port, good_token)
                     require(len({original_session, replacement.session, retired.session}) == 3,
                             "replacement and fresh retired probes need distinct MCP sessions")
-                    fresh_denied = expect_policy_denials(retired)
+                    _, retired_id_denied = denied_session(port, retired_id_token)
                     observe_denied_reads(process, server, expected)
             drain_upstream(server)
             require(expected == read_counts(server), "an inactive session reached the upstream before shutdown")
             verify_audit(root / "gateway.log", tokens, key, (
+                (200, ORIGINAL_IDENTITY, original_probes),
                 (200, REPLACEMENT_IDENTITY, replacement_probes),
                 (400, REPLACEMENT_IDENTITY, before_denied),
+                (400, REPLACEMENT_IDENTITY, retired_id_denied),
                 (400, ORIGINAL_IDENTITY, cached_denied),
                 (400, ORIGINAL_IDENTITY, fresh_denied),
             ))
@@ -629,16 +638,15 @@ def main():
                 exercise_schema_pin(port, server, next_token, schema)
 
                 before_restart_denials = read_counts(server)
-                old = Client(port, good_token)
-                old.initialize()
-                expect_hidden(old)
-                restart_denied = expect_policy_denials(old)
+                _, restart_denied = denied_session(port, good_token)
+                _, restart_id_denied = denied_session(port, retired_id_token)
                 observe_denied_reads(process, server, before_restart_denials)
             drain_upstream(server)
             require(before_restart_denials == read_counts(server), "retired grant reached the restarted upstream")
             verify_audit(root / "gateway.log", tokens, key, (
                 (200, REPLACEMENT_IDENTITY, restart_probes),
                 (400, ORIGINAL_IDENTITY, restart_denied),
+                (400, REPLACEMENT_IDENTITY, restart_id_denied),
             ))
             require(server.bad_credentials == 0, "upstream received anything other than its dedicated fixture credential")
             require(not server.forwarded_bearer, "inbound bearer escaped into an upstream request")
