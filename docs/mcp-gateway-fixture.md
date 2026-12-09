@@ -34,8 +34,9 @@ MCP revision `2025-06-18`. [Agentgateway 1.8.0 release](https://github.com/agent
   Within five seconds of starting the swap, discovery plus successful tool
   and resource reads confirm the replacement grant, and the pinned gateway's
   policy denial confirms retirement on the original and fresh sessions.
-  Neither retired session reaches the upstream. The fixture also verifies the
-  replacement grant after restarting the gateway. Treat the transition as
+  Neither retired session's tool call or resource read reaches the upstream.
+  The cached invocation runs before discovery is refreshed. The fixture also
+  verifies the replacement grant after restarting the gateway. Treat the transition as
   pending until both checks pass. A failed reload can leave the previous
   configuration serving.
   [Configuration reload behavior](https://agentgateway.dev/docs/standalone/latest/documentation/setup/update/)

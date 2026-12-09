@@ -208,6 +208,45 @@ def write_route(path, port, upstream_port, key, active_jti, schema):
     path.write_bytes(canonical(route))
 
 
+def read_chunked_body(stream):
+    # The pinned fixture emits no chunk extensions or trailers.
+    body = bytearray()
+    while True:
+        line = stream.readline(11)
+        digits = line.removesuffix(b"\r\n")
+        require(line.endswith(b"\r\n") and 0 < len(digits) <= 8
+                and all(byte in b"0123456789abcdefABCDEF" for byte in digits),
+                "MCP fixture received invalid chunk framing")
+        size = int(digits, 16)
+        if size == 0:
+            require(stream.read(2) == b"\r\n", "MCP fixture received an incomplete chunk terminator")
+            return bytes(body)
+        require(len(body) + size <= 65536, "MCP fixture reply exceeded its bound")
+        chunk = stream.read(size + 2)
+        require(len(chunk) == size + 2 and chunk.endswith(b"\r\n"),
+                "MCP fixture received an incomplete chunk")
+        body.extend(chunk[:-2])
+
+
+def read_reply_body(response):
+    lengths = response.headers.get_all("Content-Length", [])
+    encodings = response.headers.get_all("Transfer-Encoding", [])
+    if encodings:
+        require(not lengths and response.chunked and len(encodings) == 1
+                and encodings[0].lower() == "chunked", "MCP fixture received invalid response framing")
+        return read_chunked_body(response.fp)
+    length = None
+    if lengths:
+        require(len(lengths) == 1 and lengths[0].isascii() and lengths[0].isdigit() and len(lengths[0]) <= 5,
+                "MCP fixture received invalid response framing")
+        length = int(lengths[0])
+        require(length <= 65536, "MCP fixture reply exceeded its bound")
+    body = response.read(65537)
+    require(len(body) <= 65536, "MCP fixture reply exceeded its bound")
+    require(length is None or len(body) == length, "MCP fixture received an incomplete response")
+    return body
+
+
 def single_sse_data(body):
     events = []
     fields = []
@@ -253,17 +292,10 @@ class Client:
                     "gateway changed the active MCP session")
             if session:
                 self.session = session
-            lengths = response.headers.get_all("Content-Length", [])
-            length = None
-            if lengths:
-                require(len(lengths) == 1 and not response.chunked and lengths[0].isascii()
-                        and lengths[0].isdigit() and len(lengths[0]) <= 5,
-                        "MCP fixture received invalid response framing")
-                length = int(lengths[0])
-                require(length <= 65536, "MCP fixture reply exceeded its bound")
-            body = response.read(65537)
-            require(len(body) <= 65536, "MCP fixture reply exceeded its bound")
-            require(length is None or len(body) == length, "MCP fixture received an incomplete response")
+            try:
+                body = read_reply_body(response)
+            finally:
+                response.close()
             if "text/event-stream" in response.getheader("Content-Type", ""):
                 body = single_sse_data(body)
             if not body or (status >= 400 and not body.startswith(b"{")):
@@ -494,8 +526,8 @@ def main():
                             "replacement resource discovery differs from the enrolled resource")
                     expect_fixed_reads(replacement)
                     counts = server.methods.count("tools/call"), server.methods.count("resources/read")
-                    expect_hidden(cached)
                     expect_policy_denials(cached)
+                    expect_hidden(cached)
                     require(cached.session == original_session, "cached probes did not retain the original MCP session")
                     retired = Client(port, good_token)
                     retired.initialize()
