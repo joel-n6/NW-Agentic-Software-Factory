@@ -493,6 +493,8 @@ def check_stage_tree(raw):
             raise ValueError("The pinned Git tree exceeds the checkout depth limit.")
         spelling = unicodedata.normalize("NFD", path.decode("utf-8"))
         name = unicodedata.normalize("NFD", spelling.casefold())
+        if name.rsplit("/", 1)[-1] == ".gitattributes" and (directory or components[-1] != b".gitattributes"):
+            raise ValueError("Git attribute paths require a regular file named exactly .gitattributes.")
         if name in names:
             raise ValueError("The pinned Git tree contains colliding paths.")
         names.add(name)

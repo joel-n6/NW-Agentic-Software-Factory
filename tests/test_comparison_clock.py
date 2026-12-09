@@ -347,6 +347,17 @@ class ComparisonClockTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "colliding paths"):
             clock.check_stage_tree(entries)
 
+    def test_stage_accepts_only_canonical_git_attribute_file_entries(self):
+        revision = self.base.encode()
+        blob = b"100644 blob " + revision + b" 1\t"
+        tree = b"040000 tree " + revision + b" -\t"
+        canonical = b"source/.gitattributes"
+        self.assertIn(canonical, clock.check_stage_tree(blob + canonical + b"\0"))
+        for entry in (blob + b"source/.GitAttributes", tree + canonical):
+            with self.subTest(entry=entry):
+                with self.assertRaisesRegex(ValueError, "named exactly .gitattributes"):
+                    clock.check_stage_tree(entry + b"\0")
+
     def test_stage_retains_checkout_settings_for_later_git_commands(self):
         manifest = self.study_dir / "inputs.json"
         self.reviewed_inputs(manifest)
