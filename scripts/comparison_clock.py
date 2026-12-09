@@ -334,14 +334,13 @@ import signal
 import subprocess
 import sys
 import threading
-import time
 
 status_fd, lifetime_fd = (int(fd) for fd in sys.argv[1:3])
-deadline = float(sys.argv[3])
+timeout = float(sys.argv[3])
 
 def watch_lifetime():
     try:
-        select.select([lifetime_fd], [], [], max(0, deadline - time.monotonic()))
+        select.select([lifetime_fd], [], [], timeout)
     finally:
         # This supervisor is the live session leader. The group ID is ours.
         os.killpg(os.getpgrp(), signal.SIGKILL)
@@ -394,7 +393,7 @@ def run_stage_git(command, env, phase, check_interrupted, limit=None, message=No
     try:
         try:
             launch = [sys.executable, "-I", "-c", GIT_STAGE_SUPERVISOR,
-                      str(status_write), str(lifetime_read), str(deadline), *command]
+                      str(status_write), str(lifetime_read), str(GIT_TIMEOUT_SECONDS), *command]
             anchor = subprocess.Popen(launch, stdout=destination, stderr=subprocess.PIPE,
                                       stdin=input_stream, env=env, start_new_session=True,
                                       pass_fds=(status_write, lifetime_read), preexec_fn=set_git_limits)

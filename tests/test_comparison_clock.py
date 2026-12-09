@@ -440,13 +440,15 @@ class ComparisonClockTest(unittest.TestCase):
         lifetime_read, lifetime_write = os.pipe()
         try:
             command = [sys.executable, "-I", "-c", clock.GIT_STAGE_SUPERVISOR,
-                       str(status_write), str(lifetime_read), str(time.monotonic() + 0.3),
+                       str(status_write), str(lifetime_read), "0.3",
                        "/bin/sleep", "10"]
+            started = time.monotonic()
             with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                   stderr=subprocess.DEVNULL, start_new_session=True,
                                   pass_fds=(status_write, lifetime_read)) as supervisor:
                 try:
                     self.assertEqual(supervisor.wait(timeout=4), -signal.SIGKILL)
+                    self.assertGreaterEqual(time.monotonic() - started, 0.25)
                 finally:
                     if supervisor.returncode is None:
                         clock.terminate_git_group(supervisor)
