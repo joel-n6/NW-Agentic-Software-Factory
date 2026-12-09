@@ -37,8 +37,8 @@ MCP revision `2025-06-18`. [Agentgateway 1.8.0 release](https://github.com/agent
   confirms retirement on the original and fresh sessions.
   The upstream records successful tool and resource reads separately. The
   fixture then observes retirement for another 250 ms with the gateway
-  still running and checks again after shutdown. It finds no retired tool calls or resource
-  reads in that window. The cached invocation runs before discovery is
+  still running, confirms the replacement grant can still read, and checks
+  for retired traffic again after shutdown. The cached invocation runs before discovery is
   refreshed. An otherwise matching fixture token with the retired grant ID
   also fails both reads. These permissions are rechecked after restart. Treat
   the transition as pending until the checks pass. A failed reload can leave the previous
@@ -48,8 +48,9 @@ MCP revision `2025-06-18`. [Agentgateway 1.8.0 release](https://github.com/agent
   because the default fields can contain a denied resource URI. The check
   attributes successful and denied reads to each grant's distinct signed run
   and attempt. Successful reads use the same synthetic probe ID at the
-  gateway and upstream. A separate signed identity proves an invalid probe
-  appears as an attributed event without its marker. The log accepts only
+  gateway and upstream. A separate signed identity proves the log drops
+  invalid probe markers from attributed discovery, tool and resource events.
+  The log accepts only
   bounded decimal probe IDs. The fixture finds no tokens,
   raw resource values or returned content in the log. [MCP authorization](https://agentgateway.dev/docs/standalone/latest/documentation/configuration/security/authorization/mcp-authz/) · [Access log fields](https://agentgateway.dev/docs/standalone/latest/documentation/observability/access-logs/view/)
 

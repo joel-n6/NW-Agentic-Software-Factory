@@ -415,12 +415,12 @@ def expect_fixed_reads(client, server):
     return {method: probe[0] for method, probe in probes}
 
 
-def expect_policy_denials(client):
+def expect_policy_denials(client, *, probe=None):
     operations = (("tools/call", {"name": TOOL, "arguments": {"resource": URI}}),
                   ("resources/read", {"uri": URI}))
     probes = {}
     for method, arguments in operations:
-        status, body = client.rpc(method, arguments)
+        status, body = client.rpc(method, arguments, probe=probe)
         error = body.get("error", {})
         require(status == 400 and body.keys() == {"jsonrpc", "id", "error"}
                 and body["jsonrpc"] == "2.0" and type(body["id"]) is int and body["id"] == client.request_id
@@ -477,6 +477,7 @@ def exercise(port, server, mint, good_token):
     status, body = redaction_probe.rpc("tools/list", probe=INVALID_PROBE)
     require(status == 200 and body == {"jsonrpc": "2.0", "id": redaction_probe.request_id, "result": {"tools": []}},
             "redaction probe did not return a correlated discovery result")
+    expect_policy_denials(redaction_probe, probe=INVALID_PROBE)
 
     prior = server.methods.count("tools/call"), server.methods.count("resources/read")
     for arguments in ({"resource": "fixture://peer"}, {}, {"resource": 17}, {"resource": URI, "extra": True}):
@@ -557,11 +558,13 @@ def verify_audit(path, tokens, key, probes_by_decision, *, check_redaction=False
     require(not any(value in text for value in (*tokens, key, ANSWER, URI, "fixture://peer", INVALID_PROBE)),
             "audit logged an input or result")
     if check_redaction:
-        observed = [item for item in events if item.get("mcp.method.name") == "tools/list"
-                    and (item.get("factory.run"), item.get("factory.attempt")) == REDACTION_IDENTITY]
-        require(len(observed) == 1 and observed[0].get("http.status") == 200
-                and observed[0].get("factory.probe") in (None, ""),
-                "invalid probe did not produce a redacted, attributed audit event")
+        redaction_events = [item for item in events
+                            if (item.get("factory.run"), item.get("factory.attempt")) == REDACTION_IDENTITY]
+        for method, status in (("tools/list", 200), ("tools/call", 400), ("resources/read", 400)):
+            observed = [item for item in redaction_events if item.get("mcp.method.name") == method]
+            require(len(observed) == 1 and observed[0].get("http.status") == status
+                    and observed[0].get("factory.probe") in (None, ""),
+                    "invalid probe did not produce a redacted, attributed audit event")
     for status, (run, attempt), probes in probes_by_decision:
         for method, probe in probes.items():
             observed = [item for item in events if item.get("factory.probe") == probe]
@@ -638,12 +641,15 @@ def main():
                                  retired.session}) == 4, "transition probes need distinct MCP sessions")
                     _, retired_id_denied = denied_session(port, retired_id_token)
                 observe_denied_reads(process, server, expected)
+                confirmed_replacement_probes = expect_fixed_reads(fresh_replacement, server)
+                expected = tuple(total + 1 for total in expected)
             drain_upstream(server)
             require(expected == read_counts(server), "an inactive session reached the upstream before shutdown")
             verify_audit(root / "gateway.log", tokens, key, (
                 (200, ORIGINAL_IDENTITY, original_probes),
                 (200, REPLACEMENT_IDENTITY, replacement_probes),
                 (200, REPLACEMENT_IDENTITY, fresh_replacement_probes),
+                (200, REPLACEMENT_IDENTITY, confirmed_replacement_probes),
                 (400, REPLACEMENT_IDENTITY, before_denied),
                 (400, REPLACEMENT_IDENTITY, retired_id_denied),
                 (400, ORIGINAL_IDENTITY, cached_denied),
