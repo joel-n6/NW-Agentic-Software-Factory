@@ -113,7 +113,8 @@ class Upstream(GATEWAY["FixtureHandler"]):
 
     def do_GET(self):
         if self.accepted_transport(self.read_body()):
-            self.reply(405)
+            # The single upstream thread checks all preceding POSTs before acknowledging the drain.
+            self.reply(405 if self.server.posts_started == len(self.server.methods) else 500)
 
     def read_fixed(self):
         server = self.server
@@ -382,7 +383,6 @@ def drain_upstream(server):
         require(response.status == 405 and response.read(1) == b"", "could not drain the fixed upstream")
     finally:
         connection.close()
-    require(server.posts_started == len(server.methods), "an upstream request did not reach MCP method accounting")
 
 
 def observe_denied_reads(process, server, expected):
@@ -643,9 +643,10 @@ def main():
                     expect_hidden(cached)
                     require(cached.session == original_session, "cached probes did not retain the original MCP session")
                     retired, fresh_denied = denied_session(port, good_token)
-                    require(len({original_session, replacement.session, fresh_replacement.session,
-                                 retired.session}) == 4, "transition probes need distinct MCP sessions")
                     retired_id, retired_id_denied = denied_session(port, retired_id_token)
+                    require(len({original_session, replacement.session, fresh_replacement.session,
+                                 retired.session, retired_id.session}) == 5,
+                            "transition probes need distinct MCP sessions")
                 observe_denied_reads(process, server, expected)
                 confirmed_cached_denied = expect_policy_denials(cached)
                 confirmed_fresh_denied = expect_policy_denials(retired)
@@ -679,8 +680,10 @@ def main():
                 exercise_schema_pin(port, server, next_token, schema)
 
                 before_restart_denials = read_counts(server)
-                _, restart_denied = denied_session(port, good_token)
-                _, restart_id_denied = denied_session(port, retired_id_token)
+                restart_retired, restart_denied = denied_session(port, good_token)
+                restart_retired_id, restart_id_denied = denied_session(port, retired_id_token)
+                require(len({new.session, restart_retired.session, restart_retired_id.session}) == 3,
+                        "restart probes need distinct MCP sessions")
                 observe_denied_reads(process, server, before_restart_denials)
             drain_upstream(server)
             require(before_restart_denials == read_counts(server), "retired grant reached the restarted upstream")
