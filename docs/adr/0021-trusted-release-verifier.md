@@ -1,4 +1,4 @@
-# ADR-0019: Trust the reviewed native release verifier
+# ADR-0021: Trust the reviewed native release verifier
 
 Status: Accepted
 Date: 2026-12-08

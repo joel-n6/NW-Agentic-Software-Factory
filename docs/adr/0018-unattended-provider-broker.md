@@ -16,6 +16,34 @@ Each funded grant explicitly delegates worker-liveness reporting to its named co
 
 Canceling an approved launch records permanent revocation in the broker's independent checkpoint. Restoring the worker journal cannot reopen that grant. The authenticated controller can revoke its own approvals through a separate control socket on the host. The broker operator can recover a lost acknowledgement. Before worker start, cancellation requires both a local no-dispatch record and a durable broker record that closes this launch for this controller, even if approval has yet to arrive. A reservation already committed retains its original spending and recovery rules.
 
+Credential readiness uses a third, controller-only local socket, independent
+of the gateway and cancellation listeners. A deadline-bound child of the
+installed broker reads the selected Keychain item and returns only one status
+byte. A stalled read cannot occupy a cancellation connection or the long-lived
+broker process. Administrator-approved enrollment similarly performs its
+Keychain write in a bounded child; a timeout remains unconfirmed and requires
+an exact-match retry before the operator relies on the saved key.
+The readiness child verifies its installed account, executable and vault mode
+without scanning mutable spending files. Broker shutdown cancels and reaps an
+active readiness child before the service exits.
+The child checks that its vault selection still matches the running broker's
+startup choice and disables core dumps before reading the credential.
+The System boot service requires its protected vault marker at startup;
+absence cannot select the legacy login vault. Enrollment distinguishes a
+known incompatible Keychain ACL from a timeout with an unknown outcome.
+Broker operator commands refuse the login vault while the System boot service
+is installed. ACL inspection failures remain unconfirmed.
+A malformed existing key under the expected ACL is a conflict after a
+duplicate enrollment attempt, since retrying cannot replace that item.
+
+The proposed logged-out profile uses the same broker account and access
+boundary. An administrator selects System Keychain on initial installation
+and approves both the hardened binary and the exact system launchd service.
+The service runs as the dedicated account. The selected vault still
+requires the exact broker application ACL. The controller desktop sends the credential through the native enrollment prompt.
+A fresh installation still requires a reboot qualification.
+[System Keychain preview](../credential-broker.md#system-keychain-preview)
+
 ## Alternatives
 
 Per-use Keychain confirmation interrupts unattended runs. A helper that emits a key gives the caller continued access outside the approved request. Keeping the key in an operator-controlled VM also gives the VM administrator access to it. The broker reuses the existing spend ledger, worker and task projection while placing the final TLS request in the credential holder.

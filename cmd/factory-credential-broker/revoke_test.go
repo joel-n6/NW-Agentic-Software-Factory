@@ -133,7 +133,9 @@ func TestControllerRevocationIsUnavailableOnDataSocket(t *testing.T) {
 		return nil
 	}
 	control := revocations(operation, operation)
-	cancel, done := startBrokerEndpoints(t, dir, gateway, control)
+	cancel, done := startBrokerEndpoints(t, dir, gateway, control, withCredentialStatus(http.NotFoundHandler(), func() ([]byte, error) {
+		return []byte("sk-synthetic-readiness"), nil
+	}))
 	for _, test := range []struct {
 		socket, path string
 		want         int
@@ -160,6 +162,18 @@ func TestControllerRevocationIsUnavailableOnDataSocket(t *testing.T) {
 			t.Fatalf("%s: %s returned %d", test.socket, test.path, response.StatusCode)
 		}
 	}
+	for socket, want := range map[string]int{socketName: http.StatusNotFound, controlName: http.StatusNotFound, readinessName: http.StatusNoContent} {
+		client := unixClient(filepath.Join(dir, socket))
+		response, err := client.Get("http://broker.invalid" + credentialStatusPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		client.CloseIdleConnections()
+		if response.StatusCode != want {
+			t.Fatalf("%s readiness status = %d, want %d", socket, response.StatusCode, want)
+		}
+	}
 	select {
 	case ok := <-durable:
 		if !ok {
@@ -170,7 +184,7 @@ func TestControllerRevocationIsUnavailableOnDataSocket(t *testing.T) {
 	}
 	cancel()
 	waitStopped(t, done)
-	for _, name := range []string{socketName, controlName} {
+	for _, name := range []string{socketName, controlName, readinessName} {
 		if _, err := os.Lstat(filepath.Join(dir, name)); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("endpoint %s was not retired: %v", name, err)
 		}
@@ -197,7 +211,7 @@ func TestControlOccupantFencesRecoveryOfBothSockets(t *testing.T) {
 	if err := os.WriteFile(control, sentinel, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := serve(t.Context(), dir, uint32(os.Geteuid()), http.NotFoundHandler(), http.NotFoundHandler()); err == nil {
+	if err := serve(t.Context(), dir, uint32(os.Geteuid()), http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler()); err == nil {
 		t.Fatal("accepted an occupied control path")
 	}
 	got, err := os.ReadFile(control)

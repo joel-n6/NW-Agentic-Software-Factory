@@ -133,7 +133,7 @@ cleanup does not contain a helper that deliberately starts in another group.
 Use a short-lived token limited to this verification and revoke it or let it
 expire after the command. If you cannot trust the pinned executable's process
 behavior, use the manual GitHub CLI procedure below and do not use a factory
-verification receipt. See [ADR-0019](adr/0019-trusted-release-verifier.md).
+verification receipt. See [ADR-0021](adr/0021-trusted-release-verifier.md).
 
 ```sh
 gh_binary="$(realpath "$(command -v gh)")"

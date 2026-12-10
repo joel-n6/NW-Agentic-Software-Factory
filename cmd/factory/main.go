@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/broker"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/github"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/candidate"
 	factorycontext "github.com/joel-n6/NW-Agentic-Software-Factory/internal/context"
@@ -28,6 +29,8 @@ const (
 	// followed by local diff rendering.
 	reviewSummaryTimeout = 42 * time.Second
 )
+
+var credentialStatusLookup = broker.CredentialStatus
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), commandSignals(os.Args[1:])...)
@@ -46,7 +49,7 @@ func commandSignals(args []string) []os.Signal {
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
-		fmt.Fprintln(stdout, "Usage: factory <install|release|fixture|context|profile|candidate|delivery|operator|draft-preflight|draft-observe|draft-workflow|draft-reconcile|draft-feedback|draft-app-check|branch-create|branch-reconcile|draft-create|doctor|validate|enroll|submit|status|cancel|reconcile|evidence|restore-check> [options]")
+		fmt.Fprintln(stdout, "Usage: factory <install|release|credential-status|fixture|context|profile|candidate|delivery|operator|draft-preflight|draft-observe|draft-workflow|draft-reconcile|draft-feedback|draft-app-check|branch-create|branch-reconcile|draft-create|doctor|validate|enroll|submit|status|cancel|reconcile|evidence|restore-check> [options]")
 		return 0
 	}
 	limit := commandTimeout
@@ -113,6 +116,12 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 	command := args[0]
 	if command == "release" {
 		return releaseCommand(ctx, args[1:], help)
+	}
+	if command == "credential-status" {
+		if len(args) != 1 {
+			return nil, contracts.Reject(contracts.CodeInvalid, "credential-status takes no arguments")
+		}
+		return map[string]string{"credential_status": credentialStatusLookup(ctx)}, nil
 	}
 	installation, release, err := control.PinRunningInstallation(ctx, "factory")
 	if err != nil {

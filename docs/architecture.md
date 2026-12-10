@@ -63,7 +63,7 @@ The first real target is the factory's own repository. A pinned reviewed release
 
 The [proposed installed release protocol](adr/0014-installed-release-generations.md) binds the selected CLI and daemon to one generation. A single-host switch requires drained pollers and an exact expected generation. Rollback selects retained code while preserving the installation's data.
 The manual candidate-archive verifier trusts an independently reviewed native
-GitHub CLI executable under [ADR-0019](adr/0019-trusted-release-verifier.md).
+GitHub CLI executable under [ADR-0021](adr/0021-trusted-release-verifier.md).
 Its bounded process-group cleanup does not prove termination of a helper that
 deliberately leaves that group; a receipt relies on the reviewed executable's
 behavior as well as the exact attempt and archive checks.
