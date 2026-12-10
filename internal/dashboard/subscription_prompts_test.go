@@ -21,9 +21,14 @@ func TestClosingConsoleWaitsForCanceledSubscriptionPrompt(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin)
+	t.Setenv("CODEX_HOME", filepath.Join(bin, "codex-home"))
 	prompts := newSubscriptionPrompts(t.Context())
 	t.Cleanup(prompts.close)
-	result, err := prompts.start(subscription.Codex, subscription.SignedOut)
+	reservation, err := subscription.Reserve(subscription.Codex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := prompts.start(reservation, subscription.SignedOut)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,8 +41,19 @@ func TestClosingConsoleWaitsForCanceledSubscriptionPrompt(t *testing.T) {
 	default:
 		t.Fatal("console shutdown did not wait for the prompt")
 	}
-	if _, err := prompts.start(subscription.Codex, subscription.SignedOut); err == nil {
+	// The shutdown released the profile, and a closed console starts nothing
+	// and gives the new reservation back.
+	reservation, err = subscription.Reserve(subscription.Codex)
+	if err != nil {
+		t.Fatalf("profile still reserved after shutdown: %v", err)
+	}
+	if _, err := prompts.start(reservation, subscription.SignedOut); err == nil {
 		t.Fatal("closed console started another prompt")
+	}
+	if again, err := subscription.Reserve(subscription.Codex); err != nil {
+		t.Fatalf("closed console kept the reservation: %v", err)
+	} else {
+		again.Release()
 	}
 }
 
@@ -111,6 +127,7 @@ func TestClosingConsoleWaitsForASignInStatusCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+":/usr/bin:/bin")
+	t.Setenv("CODEX_HOME", filepath.Join(bin, "codex-home"))
 	prompts := newSubscriptionPrompts(t.Context())
 	done := make(chan string, 1)
 	go func() { done <- prompts.status(t.Context(), subscription.Codex) }()

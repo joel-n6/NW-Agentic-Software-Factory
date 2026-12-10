@@ -123,6 +123,27 @@ func (g *harnessGroup) empty(ctx context.Context) bool {
 	return true
 }
 
+// lockProfile takes an exclusive, non-blocking lock on a vendor profile
+// directory, creating it owner-only if the harness has not yet done so. The
+// descriptor is close-on-exec, so no harness inherits the lock.
+func lockProfile(directory string) (*os.File, error) {
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		return nil, ErrUnavailable
+	}
+	lock, err := os.Open(directory)
+	if err != nil {
+		return nil, ErrUnavailable
+	}
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = lock.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, ErrBusy
+		}
+		return nil, ErrUnavailable
+	}
+	return lock, nil
+}
+
 // release ends supervision after a confirmed sign-in without signalling the
 // remaining members, such as a browser the vendor opened. Only the guardian
 // is stopped, so the console never signals this group again.

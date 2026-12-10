@@ -21,13 +21,16 @@ func newSubscriptionPrompts(parent context.Context) *subscriptionPrompts {
 	return &subscriptionPrompts{context: ctx, cancel: cancel}
 }
 
-func (p *subscriptionPrompts) start(id, before string) (<-chan string, error) {
+// start takes ownership of the reservation, releasing it if the console has
+// already closed.
+func (p *subscriptionPrompts) start(reservation *subscription.Reservation, before string) (<-chan string, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if err := p.context.Err(); err != nil {
+		reservation.Release()
 		return nil, err
 	}
-	results, err := subscription.StartLogin(p.context, id, before)
+	results, err := subscription.StartLogin(p.context, reservation, before)
 	if err != nil {
 		return nil, err
 	}

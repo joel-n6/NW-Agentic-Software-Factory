@@ -1058,8 +1058,9 @@ function drawProviderEditor(target, view) {
           ({state} = await current.json());
         }
         signInAttempts.delete(account.id);
-        // After any Claude sign-in that may have written a credential, repeat the file check.
-        const check = account.id === "claude" && ["ready", "unconfirmed", "expired"].includes(state) ? " " + claudeFallback.split(". ")[1] : "";
+        // Any Claude sign-in the server started may have reached the
+        // credential write, so every outcome repeats the file check.
+        const check = account.id === "claude" ? " " + claudeFallback.split(". ")[1] : "";
         report(({
           ready: account.provider + " subscription sign-in confirmed.",
           opened: account.harness + " is open. Sign in there.",

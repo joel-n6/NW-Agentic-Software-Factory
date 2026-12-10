@@ -42,7 +42,10 @@ func main() {
 
 func commandSignals(args []string) []os.Signal {
 	signals := []os.Signal{os.Interrupt, syscall.SIGTERM}
-	if isArchiveVerificationCommand(args) {
+	// The console must stop any vendor sign-in it started when its terminal
+	// closes; the harness runs in its own process group and would otherwise
+	// outlive it.
+	if isArchiveVerificationCommand(args) || len(args) > 0 && args[0] == "gui" {
 		signals = append(signals, syscall.SIGHUP)
 	}
 	return signals

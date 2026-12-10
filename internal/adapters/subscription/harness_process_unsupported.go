@@ -5,6 +5,7 @@ package subscription
 import (
 	"context"
 	"errors"
+	"os"
 	"os/exec"
 )
 
@@ -15,6 +16,8 @@ func startHarness(*exec.Cmd) (*harnessGroup, error) {
 }
 
 func (*harnessGroup) settle(context.Context, func() bool) bool { return false }
+
+func lockProfile(string) (*os.File, error) { return nil, ErrUnavailable }
 
 func (*harnessGroup) drain(context.Context) bool { return false }
 

@@ -277,19 +277,101 @@ func signInAllowed(goos, id string) bool {
 	}
 }
 
-// StartLogin opens the vendor's own sign-in. Its arguments, streams and
-// environment are fixed here and carry no input from the caller. before is
-// the status the caller read, and confirmed with the operator, immediately
-// before this call; StartLogin does not read it again.
-func StartLogin(parent context.Context, id, before string) (<-chan string, error) {
-	var name string
-	var args []string
+// Reservation is one provider's sign-in slot. It is taken before the status
+// check that authorizes a sign-in and held until that sign-in ends, so no
+// other sign-in for the provider, in this console or another, can start in
+// between.
+type Reservation struct {
+	id   string
+	lock *os.File
+	once sync.Once
+}
+
+// Reserve claims id's sign-in slot in this process and, for a CLI harness, an
+// exclusive lock on its vendor profile directory that every console run by
+// this account honours. The lock ends with the process if it exits.
+func Reserve(id string) (*Reservation, error) {
 	if !signInAllowed(runtime.GOOS, id) {
 		if id == Claude {
 			return nil, ErrUnavailable
 		}
 		return nil, ErrUnknown
 	}
+	if held(id) {
+		return nil, ErrStopUnconfirmed
+	}
+	if _, busy := pending.LoadOrStore(id, true); busy {
+		return nil, ErrBusy
+	}
+	reservation := &Reservation{id: id}
+	if id != Gemini {
+		directory, ok := profileDirectory(id)
+		if !ok {
+			pending.Delete(id)
+			return nil, ErrUnavailable
+		}
+		lock, err := lockProfile(directory)
+		if err != nil {
+			pending.Delete(id)
+			return nil, err
+		}
+		reservation.lock = lock
+	}
+	return reservation, nil
+}
+
+// Release gives the slot back. It is safe to call more than once, and on nil.
+func (r *Reservation) Release() {
+	if r == nil {
+		return
+	}
+	r.once.Do(func() {
+		if r.lock != nil {
+			// Closing the only descriptor releases the profile lock.
+			_ = r.lock.Close()
+		}
+		pending.Delete(r.id)
+	})
+}
+
+// profileDirectory is the vendor profile a harness reads: its configured
+// directory, or the default under the operator's home directory.
+func profileDirectory(id string) (string, bool) {
+	name, fallback := "CODEX_HOME", ".codex"
+	if id == Claude {
+		name, fallback = "CLAUDE_CONFIG_DIR", ".claude"
+	}
+	if value, ok := os.LookupEnv(name); ok && value != "" {
+		return resolveProfile(name, value)
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || !filepath.IsAbs(home) {
+		return "", false
+	}
+	return filepath.Join(home, fallback), true
+}
+
+// StartLogin opens the vendor's own sign-in. Its arguments, streams and
+// environment are fixed here and carry no input from the caller. It takes
+// ownership of the reservation, which ends with the sign-in or when
+// StartLogin fails. before is the status the caller read, and confirmed with
+// the operator, while holding that reservation; StartLogin does not read it
+// again.
+func StartLogin(parent context.Context, reservation *Reservation, before string) (<-chan string, error) {
+	if reservation == nil {
+		return nil, ErrUnavailable
+	}
+	result, err := startLogin(parent, reservation, before)
+	if err != nil {
+		reservation.Release()
+	}
+	return result, err
+}
+
+func startLogin(parent context.Context, reservation *Reservation, before string) (<-chan string, error) {
+	id := reservation.id
+	var name string
+	var args []string
 	switch id {
 	case Claude:
 		name, args = "claude", []string{"auth", "login", "--claudeai"}
@@ -307,12 +389,6 @@ func StartLogin(parent context.Context, id, before string) (<-chan string, error
 	if err != nil || !filepath.IsAbs(path) {
 		return nil, ErrUnavailable
 	}
-	if held(id) {
-		return nil, ErrStopUnconfirmed
-	}
-	if _, busy := pending.LoadOrStore(id, true); busy {
-		return nil, ErrBusy
-	}
 	// Unless the harness was known to be signed out, a later subscription
 	// readback could describe the earlier credential, so it cannot confirm
 	// this attempt.
@@ -324,7 +400,6 @@ func StartLogin(parent context.Context, id, before string) (<-chan string, error
 	group, err := startHarness(command)
 	if err != nil {
 		cancel()
-		pending.Delete(id)
 		return nil, ErrUnavailable
 	}
 	result := make(chan string, 1)
@@ -402,7 +477,7 @@ func StartLogin(parent context.Context, id, before string) (<-chan string, error
 			stuck.Store(id, true)
 			state = StopUnconfirmed
 		}
-		pending.Delete(id)
+		reservation.Release()
 		result <- state
 	}()
 	return result, nil
@@ -410,8 +485,11 @@ func StartLogin(parent context.Context, id, before string) (<-chan string, error
 
 // environment withholds provider keys and tokens the operator may have
 // exported, so the harness reports and uses only its own stored sign-in.
+// environment is the harness's whole environment. It is never nil: a nil
+// environment would make os/exec pass on the console's own, including any
+// exported provider keys.
 func environment(harness string, interactive bool) []string {
-	var kept []string
+	kept := []string{}
 	for _, name := range environmentNames(runtime.GOOS, harness, interactive) {
 		if value, ok := os.LookupEnv(name); ok {
 			if value, ok = resolveProfile(name, value); ok {

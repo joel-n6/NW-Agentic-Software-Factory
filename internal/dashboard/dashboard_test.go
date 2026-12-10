@@ -298,7 +298,7 @@ func TestSubscriptionSignInReportsVendorOutcomeToTheMatchingAttempt(t *testing.T
 	var connection nativeConnection
 	events := make(chan string, 1)
 	opened := 0
-	open := func(context.Context, string) (<-chan string, error) {
+	open := func(context.Context, *subscription.Reservation, string) (<-chan string, error) {
 		if opened++; opened > 1 {
 			return nil, subscription.ErrBusy
 		}
@@ -308,7 +308,7 @@ func TestSubscriptionSignInReportsVendorOutcomeToTheMatchingAttempt(t *testing.T
 		request := httptest.NewRequest(http.MethodPost, endpoint, nil)
 		request.Header.Set("Origin", "http://"+host)
 		response := httptest.NewRecorder()
-		connection.serveSignIn(response, request, host, t.TempDir(), nil, open)
+		connection.serveSignIn(response, request, host, t.TempDir(), nil, noReservation, open)
 		return response
 	}
 	response := start()
@@ -323,7 +323,7 @@ func TestSubscriptionSignInReportsVendorOutcomeToTheMatchingAttempt(t *testing.T
 		request := httptest.NewRequest(http.MethodGet, endpoint, nil)
 		request.Header.Set("X-Factory-Connect-Attempt", id)
 		response := httptest.NewRecorder()
-		connection.serveSignIn(response, request, host, ".", nil, open)
+		connection.serveSignIn(response, request, host, ".", nil, noReservation, open)
 		return fmt.Sprint(response.Code, " ", strings.TrimSpace(response.Body.String()))
 	}
 	if got := read("999"); !strings.HasPrefix(got, "404 ") {
@@ -702,7 +702,7 @@ func TestSubscriptionSignInChecksStatusOnTheServerBeforeReplacing(t *testing.T) 
 	var connection nativeConnection
 	current, opened := subscription.SignedOut, 0
 	status := func(context.Context) string { return current }
-	open := func(context.Context, string) (<-chan string, error) {
+	open := func(context.Context, *subscription.Reservation, string) (<-chan string, error) {
 		opened++
 		return make(chan string), nil
 	}
@@ -713,7 +713,7 @@ func TestSubscriptionSignInChecksStatusOnTheServerBeforeReplacing(t *testing.T) 
 			request.Header.Add(confirmationHeader, value)
 		}
 		response := httptest.NewRecorder()
-		connection.serveSignIn(response, request, host, t.TempDir(), status, open)
+		connection.serveSignIn(response, request, host, t.TempDir(), status, noReservation, open)
 		return response
 	}
 	// A credential that appeared after the browser's check is not replaced.
@@ -775,7 +775,7 @@ func TestSubscriptionSignInChecksStatusOnTheServerBeforeReplacing(t *testing.T) 
 	request := httptest.NewRequest(http.MethodPost, endpoint, nil)
 	request.Header.Set("Origin", "http://"+host)
 	recorder := httptest.NewRecorder()
-	fresh.serveSignIn(recorder, request, host, t.TempDir(), status, open)
+	fresh.serveSignIn(recorder, request, host, t.TempDir(), status, noReservation, open)
 	if recorder.Code != http.StatusAccepted || opened != 2 {
 		t.Fatalf("signed-out sign-in: %d", recorder.Code)
 	}
@@ -786,7 +786,7 @@ func TestCancelledConfirmationRecheckStartsNoSignIn(t *testing.T) {
 	const endpoint = "http://" + host + signInPath + "claude"
 	var connection nativeConnection
 	opened := 0
-	open := func(context.Context, string) (<-chan string, error) {
+	open := func(context.Context, *subscription.Reservation, string) (<-chan string, error) {
 		opened++
 		return make(chan string), nil
 	}
@@ -805,7 +805,7 @@ func TestCancelledConfirmationRecheckStartsNoSignIn(t *testing.T) {
 			request.Header.Set(confirmationHeader, confirmation)
 		}
 		response := httptest.NewRecorder()
-		connection.serveSignIn(response, request, host, t.TempDir(), status, open)
+		connection.serveSignIn(response, request, host, t.TempDir(), status, noReservation, open)
 		return response
 	}
 	var body struct{ Status, Confirmation string }
@@ -825,7 +825,7 @@ func TestSignInStartsFromTheConfirmedStatus(t *testing.T) {
 	const host = "127.0.0.1:8123"
 	const endpoint = "http://" + host + signInPath + "claude"
 	var got []string
-	open := func(_ context.Context, before string) (<-chan string, error) {
+	open := func(_ context.Context, _ *subscription.Reservation, before string) (<-chan string, error) {
 		got = append(got, before)
 		return make(chan string), nil
 	}
@@ -836,7 +836,7 @@ func TestSignInStartsFromTheConfirmedStatus(t *testing.T) {
 			request.Header.Set(confirmationHeader, confirmation)
 		}
 		response := httptest.NewRecorder()
-		connection.serveSignIn(response, request, host, t.TempDir(), status, open)
+		connection.serveSignIn(response, request, host, t.TempDir(), status, noReservation, open)
 		return response
 	}
 	var replaced nativeConnection
@@ -864,13 +864,13 @@ func TestSignInRefusedWhileAnAttemptIsPending(t *testing.T) {
 	reads := 0
 	status := func(context.Context) string { reads++; return subscription.SignedOut }
 	results := make(chan string, 1)
-	open := func(context.Context, string) (<-chan string, error) { return results, nil }
+	open := func(context.Context, *subscription.Reservation, string) (<-chan string, error) { return results, nil }
 	var connection nativeConnection
 	post := func() int {
 		request := httptest.NewRequest(http.MethodPost, endpoint, nil)
 		request.Header.Set("Origin", "http://"+host)
 		response := httptest.NewRecorder()
-		connection.serveSignIn(response, request, host, t.TempDir(), status, open)
+		connection.serveSignIn(response, request, host, t.TempDir(), status, noReservation, open)
 		return response.Code
 	}
 	if code := post(); code != http.StatusAccepted {
@@ -893,5 +893,39 @@ func TestSignInRefusedWhileAnAttemptIsPending(t *testing.T) {
 	}
 	if code := post(); code != http.StatusAccepted || reads != 2 {
 		t.Fatalf("sign-in after the attempt finished: %d after %d status reads", code, reads)
+	}
+}
+
+// noReservation stands in for the profile reservation in handler tests, which
+// never touch a vendor profile.
+func noReservation() (*subscription.Reservation, error) { return nil, nil }
+
+// The reservation is taken before the status check. A busy reservation
+// refuses the request without reading the harness, and a sign-in the
+// operator must still confirm gives the reservation back.
+func TestSignInReservesBeforeReadingStatus(t *testing.T) {
+	const host = "127.0.0.1:8123"
+	const endpoint = "http://" + host + signInPath + "codex"
+	reads, reserved := 0, 0
+	status := func(context.Context) string { reads++; return subscription.SignedIn }
+	open := func(context.Context, *subscription.Reservation, string) (<-chan string, error) {
+		t.Fatal("sign-in started without confirmation")
+		return nil, nil
+	}
+	post := func(reserve reserveSignIn) int {
+		request := httptest.NewRequest(http.MethodPost, endpoint, nil)
+		request.Header.Set("Origin", "http://"+host)
+		response := httptest.NewRecorder()
+		var connection nativeConnection
+		connection.serveSignIn(response, request, host, t.TempDir(), status, reserve, open)
+		return response.Code
+	}
+	busy := func() (*subscription.Reservation, error) { return nil, subscription.ErrBusy }
+	if code := post(busy); code != http.StatusConflict || reads != 0 {
+		t.Fatalf("busy profile: %d after %d status reads", code, reads)
+	}
+	free := func() (*subscription.Reservation, error) { reserved++; return nil, nil }
+	if code := post(free); code != http.StatusPreconditionRequired || reads != 1 || reserved != 1 {
+		t.Fatalf("replacement warning: %d, %d reads, %d reservations", code, reads, reserved)
 	}
 }

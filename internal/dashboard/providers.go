@@ -167,9 +167,25 @@ const (
 
 type openNativePrompt func(context.Context) (<-chan string, error)
 
-// openSignIn starts a vendor sign-in. before is the status the server read and
-// the operator confirmed immediately before; the sign-in does not read it again.
-type openSignIn func(ctx context.Context, before string) (<-chan string, error)
+// reserveSignIn claims a provider's sign-in slot, across every console run by
+// this account, before the server reads its status.
+type reserveSignIn func() (*subscription.Reservation, error)
+
+// openSignIn starts a vendor sign-in and takes ownership of the reservation.
+// before is the status the server read, while holding it, and the operator
+// confirmed; the sign-in does not read it again.
+type openSignIn func(ctx context.Context, reservation *subscription.Reservation, before string) (<-chan string, error)
+
+func signInError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, subscription.ErrBusy):
+		http.Error(w, "A sign-in for this provider is already open.", http.StatusConflict)
+	case errors.Is(err, subscription.ErrStopUnconfirmed):
+		http.Error(w, "An earlier sign-in for this provider could not be confirmed stopped. Restart the console.", http.StatusConflict)
+	default:
+		http.Error(w, "The vendor sign-in is unavailable on this computer.", http.StatusServiceUnavailable)
+	}
+}
 
 func (connection *nativeConnection) serveOpenAI(w http.ResponseWriter, r *http.Request, host, directory string, open openNativePrompt) {
 	if directory == "" {
@@ -238,7 +254,7 @@ const signInPath = "/api/providers/sign-in/"
 // When status is set, the harness is checked again in this serialized path:
 // unless it reports signed out, the request must return a fresh confirmation.
 func (connection *nativeConnection) serveSignIn(w http.ResponseWriter, r *http.Request, host, directory string,
-	status func(context.Context) string, open openSignIn) {
+	status func(context.Context) string, reserve reserveSignIn, open openSignIn) {
 	if directory == "" || r.Method == http.MethodPost && (len(r.Header.Values("Origin")) != 1 || r.Header.Get("Origin") != "http://"+host) {
 		http.Error(w, "This session cannot open a subscription sign-in.", http.StatusForbidden)
 		return
@@ -268,6 +284,19 @@ func (connection *nativeConnection) serveSignIn(w http.ResponseWriter, r *http.R
 		http.Error(w, "A sign-in for this provider is already open.", http.StatusConflict)
 		return
 	}
+	// The reservation covers the status check below and the sign-in it
+	// authorizes, so another console cannot start one in between.
+	reservation, err := reserve()
+	if err != nil {
+		signInError(w, err)
+		return
+	}
+	opened := false
+	defer func() {
+		if !opened {
+			reservation.Release()
+		}
+	}()
 	current := ""
 	if status != nil {
 		presented := r.Header.Get(confirmationHeader)
@@ -306,15 +335,10 @@ func (connection *nativeConnection) serveSignIn(w http.ResponseWriter, r *http.R
 			return
 		}
 	}
-	result, err := open(r.Context(), current)
+	opened = true
+	result, err := open(r.Context(), reservation, current)
 	if err != nil {
-		if errors.Is(err, subscription.ErrBusy) {
-			http.Error(w, "A sign-in for this provider is already open.", http.StatusConflict)
-		} else if errors.Is(err, subscription.ErrStopUnconfirmed) {
-			http.Error(w, "An earlier sign-in for this provider could not be confirmed stopped. Restart the console.", http.StatusConflict)
-		} else {
-			http.Error(w, "The vendor sign-in is unavailable on this computer.", http.StatusServiceUnavailable)
-		}
+		signInError(w, err)
 		return
 	}
 	connection.follow(w, result, "ready", "unconfirmed", "opened", "expired", subscription.HarnessError, subscription.StopUnconfirmed)

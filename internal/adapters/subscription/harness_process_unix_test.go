@@ -6,7 +6,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"syscall"
 	"testing"
@@ -42,7 +44,7 @@ wait`)
 	var result <-chan string
 	if login {
 		var err error
-		result, err = StartLogin(ctx, Codex, SignedOut)
+		result, err = reserveAndStart(ctx, Codex, SignedOut)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -93,7 +95,7 @@ func TestLoginSupervisesAChildThatOutlivesItsLauncher(t *testing.T) {
 ) &
 exit 0`)
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		result, err := StartLogin(ctx, Codex, SignedOut)
+		result, err := reserveAndStart(ctx, Codex, SignedOut)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -111,7 +113,7 @@ exit 0`)
 			t.Fatalf("sign-in ended as %q while its login child was running", state)
 		default:
 		}
-		if _, err := StartLogin(ctx, Codex, SignedOut); err != ErrBusy {
+		if _, err := reserveAndStart(ctx, Codex, SignedOut); err != ErrBusy {
 			t.Fatalf("second sign-in during a running login child: %v", err)
 		}
 		want := "ready"
@@ -143,7 +145,7 @@ func TestHarnessGroupIsPinnedByAGuardianAndEndsWithTheSignIn(t *testing.T) {
 	record := filepath.Join(t.TempDir(), "record")
 	harness(t, "codex", `case "$*" in *status) echo 'Logged in using ChatGPT' ;;
 *) echo "$$ $(/bin/ps -o pgid= -p $$)" > "`+record+`" ;; esac`)
-	result, err := StartLogin(t.Context(), Codex, SignedOut)
+	result, err := reserveAndStart(t.Context(), Codex, SignedOut)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +163,7 @@ func TestHarnessGroupIsPinnedByAGuardianAndEndsWithTheSignIn(t *testing.T) {
 	if err := syscall.Kill(-pgid, 0); !errors.Is(err, syscall.ESRCH) {
 		t.Fatalf("harness group %d remains after sign-in: %v", pgid, err)
 	}
-	again, err := StartLogin(t.Context(), Codex, SignedOut)
+	again, err := reserveAndStart(t.Context(), Codex, SignedOut)
 	if err != nil {
 		t.Fatalf("provider was not released after a confirmed stop: %v", err)
 	}
@@ -182,7 +184,7 @@ func TestConfirmedSignInLeavesALingeringBrowserAlone(t *testing.T) {
 while [ ! -s "`+browser+`" ]; do /bin/sleep 0.01; done
 echo yes > "`+signedIn+`"
 exit 0`)
-	result, err := StartLogin(t.Context(), Codex, SignedOut)
+	result, err := reserveAndStart(t.Context(), Codex, SignedOut)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +222,7 @@ func TestLoginChildThatClosesItsDescriptorsIsNotStoppedEarly(t *testing.T) {
 ( exec 3>&- </dev/null >/dev/null 2>&1; echo $$ > "`+child+`"
   while [ ! -e "`+release+`" ]; do /bin/sleep 0.01; done; echo yes > "`+done+`" ) &
 exit 0`)
-	result, err := StartLogin(t.Context(), Codex, SignedOut)
+	result, err := reserveAndStart(t.Context(), Codex, SignedOut)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,7 +255,7 @@ func TestReplacementIsNotConfirmedByTheOldSignIn(t *testing.T) {
 	harness(t, "codex", `case "$*" in *status) echo 'Logged in using ChatGPT'; exit 0 ;; esac
 ( while [ ! -e "`+release+`" ]; do /bin/sleep 0.01; done ) &
 exit 0`)
-	result, err := StartLogin(t.Context(), Codex, SignedIn)
+	result, err := reserveAndStart(t.Context(), Codex, SignedIn)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -283,7 +285,7 @@ func TestReplacementWaitsForAChildThatClosedThePipe(t *testing.T) {
 	harness(t, "codex", `case "$*" in *status) echo 'Logged in using ChatGPT'; exit 0 ;; esac
 ( exec 3>&-; while [ ! -e "`+release+`" ]; do /bin/sleep 0.01; done ) &
 exit 0`)
-	result, err := StartLogin(t.Context(), Codex, SignedIn)
+	result, err := reserveAndStart(t.Context(), Codex, SignedIn)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -293,7 +295,7 @@ exit 0`)
 		t.Fatalf("replacement ended as %q while its child still ran", state)
 	default:
 	}
-	if _, err := StartLogin(t.Context(), Codex, SignedIn); !errors.Is(err, ErrBusy) {
+	if _, err := reserveAndStart(t.Context(), Codex, SignedIn); !errors.Is(err, ErrBusy) {
 		t.Fatalf("second sign-in alongside the running child: %v", err)
 	}
 	if err := os.WriteFile(release, nil, 0o600); err != nil {
@@ -302,4 +304,73 @@ exit 0`)
 	if state := <-result; state != Unconfirmed {
 		t.Fatalf("state %q", state)
 	}
+}
+
+// TestHoldProfileHelper runs in a child process for
+// TestProfileReservationSpansConsoles and holds a profile lock until its
+// standard input closes.
+func TestHoldProfileHelper(t *testing.T) {
+	directory := os.Getenv("SUBSCRIPTION_TEST_HOLD_PROFILE")
+	if directory == "" {
+		t.Skip("helper process only")
+	}
+	lock, err := lockProfile(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	os.Stdout.WriteString("locked\n")
+	_, _ = io.Copy(io.Discard, os.Stdin)
+}
+
+// Another console holding the same vendor profile keeps this one from
+// reserving it, before any status check, and the provider is free again once
+// that console lets go.
+func TestProfileReservationSpansConsoles(t *testing.T) {
+	harness(t, "codex", `exit 1`)
+	directory, ok := profileDirectory(Codex)
+	if !ok {
+		t.Fatal("no profile directory")
+	}
+	other := exec.Command(os.Args[0], "-test.run=^TestHoldProfileHelper$")
+	other.Env = append(os.Environ(), "SUBSCRIPTION_TEST_HOLD_PROFILE="+directory)
+	stdin, err := other.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := other.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := other.Start(); err != nil {
+		t.Fatal(err)
+	}
+	ready := make([]byte, len("locked\n"))
+	if _, err := io.ReadFull(stdout, ready); err != nil || string(ready) != "locked\n" {
+		t.Fatalf("helper did not lock the profile: %q %v", ready, err)
+	}
+	for range 2 {
+		if _, err := Reserve(Codex); !errors.Is(err, ErrBusy) {
+			t.Fatalf("reservation while another console holds the profile: %v", err)
+		}
+	}
+	_ = stdin.Close()
+	_, _ = io.Copy(io.Discard, stdout)
+	if err := other.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	reservation, err := Reserve(Codex)
+	if err != nil {
+		t.Fatalf("reservation after the other console let go: %v", err)
+	}
+	if _, err := Reserve(Codex); !errors.Is(err, ErrBusy) {
+		t.Fatalf("second reservation in this console: %v", err)
+	}
+	reservation.Release()
+	reservation.Release()
+	again, err := Reserve(Codex)
+	if err != nil {
+		t.Fatalf("reservation after release: %v", err)
+	}
+	again.Release()
 }

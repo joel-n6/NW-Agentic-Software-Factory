@@ -180,7 +180,11 @@ func handler(prompts *subscriptionPrompts, host, token string, sockets []string,
 					// Opening Antigravity replaces nothing; the CLIs can.
 					status = func(ctx context.Context) string { return prompts.status(ctx, id) }
 				}
-				signIn.serveSignIn(w, r, host, settings, status, func(_ context.Context, before string) (<-chan string, error) { return prompts.start(id, before) })
+				reserve := func() (*subscription.Reservation, error) { return subscription.Reserve(id) }
+				signIn.serveSignIn(w, r, host, settings, status, reserve,
+					func(_ context.Context, reservation *subscription.Reservation, before string) (<-chan string, error) {
+						return prompts.start(reservation, before)
+					})
 				return
 			}
 			if providerConnect {

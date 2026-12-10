@@ -19,7 +19,20 @@ func harness(t *testing.T, name, script string) string {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir)
+	// Keep the profile locks and the harness away from the operator's own
+	// vendor profiles.
+	t.Setenv("CODEX_HOME", filepath.Join(dir, "codex-home"))
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(dir, "claude-home"))
 	return dir
+}
+
+// reserveAndStart takes the provider's reservation and starts a sign-in with it.
+func reserveAndStart(ctx context.Context, id, before string) (<-chan string, error) {
+	reservation, err := Reserve(id)
+	if err != nil {
+		return nil, err
+	}
+	return StartLogin(ctx, reservation, before)
 }
 
 func TestStatusClassifiesVendorReportsWithoutAccountDetails(t *testing.T) {
@@ -84,13 +97,17 @@ func TestHarnessReceivesFixedArgumentsAndNoExportedCredentials(t *testing.T) {
 }
 
 func TestOnlySelectedVendorProfileIsInherited(t *testing.T) {
-	t.Setenv("CODEX_HOME", "/test/codex-profile")
-	t.Setenv("CLAUDE_CONFIG_DIR", "/test/claude-profile")
+	profiles := func() {
+		t.Setenv("CODEX_HOME", "/test/codex-profile")
+		t.Setenv("CLAUDE_CONFIG_DIR", "/test/claude-profile")
+	}
 	harness(t, "codex", `[ "$CODEX_HOME" = /test/codex-profile ] && [ -z "$CLAUDE_CONFIG_DIR" ] && echo 'Logged in using ChatGPT'`)
+	profiles()
 	if got := Status(context.Background(), Codex); got != SignedIn {
 		t.Fatalf("Codex status = %q", got)
 	}
 	harness(t, "claude", `[ "$CLAUDE_CONFIG_DIR" = /test/claude-profile ] && [ -z "$CODEX_HOME" ] && echo '{"loggedIn":true,"authMethod":"claude.ai"}'`)
+	profiles()
 	if got := Status(context.Background(), Claude); got != SignedIn {
 		t.Fatalf("Claude status = %q", got)
 	}
@@ -105,11 +122,11 @@ func TestLoginReportsTheVendorOutcomeAndRefusesASecondPrompt(t *testing.T) {
 		// The synthetic harness waits in login, then reports a subscription.
 		harness(t, "claude", `if [ "$2" = login ]; then [ "$3" = --claudeai ] || exit 9; while [ ! -e "`+gate+`" ]; do /bin/sleep 0.01; done; exit 0; fi
 echo '{"loggedIn":true,"authMethod":"claude.ai"}'`)
-		result, err := StartLogin(t.Context(), Claude, SignedOut)
+		result, err := reserveAndStart(t.Context(), Claude, SignedOut)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := StartLogin(t.Context(), Claude, SignedOut); err != ErrBusy {
+		if _, err := reserveAndStart(t.Context(), Claude, SignedOut); err != ErrBusy {
 			t.Fatalf("second prompt: %v", err)
 		}
 		if err := os.WriteFile(gate, nil, 0o600); err != nil {
@@ -128,11 +145,11 @@ echo '{"loggedIn":true,"authMethod":"claude.ai"}'`)
 	// A second sign-in for the same provider is refused while one is open.
 	gate := filepath.Join(t.TempDir(), "gate")
 	harness(t, "codex", `case "$*" in *status) echo 'Logged in using ChatGPT' ;; *) while [ ! -e "`+gate+`" ]; do /bin/sleep 0.01; done ;; esac`)
-	result, err := StartLogin(t.Context(), Codex, SignedOut)
+	result, err := reserveAndStart(t.Context(), Codex, SignedOut)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := StartLogin(t.Context(), Codex, SignedOut); err != ErrBusy {
+	if _, err := reserveAndStart(t.Context(), Codex, SignedOut); err != ErrBusy {
 		t.Fatalf("second prompt: %v", err)
 	}
 	if err := os.WriteFile(gate, nil, 0o600); err != nil {
@@ -143,7 +160,7 @@ echo '{"loggedIn":true,"authMethod":"claude.ai"}'`)
 	}
 
 	harness(t, "codex", `case "$*" in *status) echo 'Not logged in'; exit 1 ;; *) exit 1 ;; esac`)
-	result, err = StartLogin(t.Context(), Codex, SignedOut)
+	result, err = reserveAndStart(t.Context(), Codex, SignedOut)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +170,7 @@ echo '{"loggedIn":true,"authMethod":"claude.ai"}'`)
 	// A harness that fails and cannot report its state is distinguished from
 	// a sign-in the operator declined.
 	harness(t, "codex", `echo 'Error loading configuration'; exit 1`)
-	if result, err = StartLogin(t.Context(), Codex, SignedOut); err != nil {
+	if result, err = reserveAndStart(t.Context(), Codex, SignedOut); err != nil {
 		t.Fatal(err)
 	}
 	if state := <-result; state != HarnessError {
@@ -164,7 +181,7 @@ echo '{"loggedIn":true,"authMethod":"claude.ai"}'`)
 	harness(t, "codex", `case "$*" in *status) echo 'Not logged in'; exit 1 ;; esac`)
 	short, stop := context.WithTimeout(t.Context(), 1500*time.Millisecond)
 	defer stop()
-	if result, err = StartLogin(short, Codex, SignedOut); err != nil {
+	if result, err = reserveAndStart(short, Codex, SignedOut); err != nil {
 		t.Fatal(err)
 	}
 	if state := <-result; state != "expired" {
@@ -175,7 +192,7 @@ echo '{"loggedIn":true,"authMethod":"claude.ai"}'`)
 	harness(t, "codex", `echo 'Logged in using an API key'`)
 	short2, stop2 := context.WithTimeout(t.Context(), 1500*time.Millisecond)
 	defer stop2()
-	if result, err = StartLogin(short2, Codex, SignedOut); err != nil {
+	if result, err = reserveAndStart(short2, Codex, SignedOut); err != nil {
 		t.Fatal(err)
 	}
 	if state := <-result; state != "expired" {
@@ -184,17 +201,17 @@ echo '{"loggedIn":true,"authMethod":"claude.ai"}'`)
 	// A replacement whose launcher finishes ends unconfirmed, whatever the
 	// harness reports.
 	harness(t, "codex", `echo 'Logged in using ChatGPT'`)
-	if result, err = StartLogin(t.Context(), Codex, OtherCredential); err != nil {
+	if result, err = reserveAndStart(t.Context(), Codex, OtherCredential); err != nil {
 		t.Fatal(err)
 	}
 	if state := <-result; state != Unconfirmed {
 		t.Fatalf("replacement reported %q", state)
 	}
-	if _, err := StartLogin(t.Context(), "unknown", SignedOut); err != ErrUnknown {
+	if _, err := reserveAndStart(t.Context(), "unknown", SignedOut); err != ErrUnknown {
 		t.Fatalf("unknown provider: %v", err)
 	}
 	harness(t, "other", ``)
-	if _, err := StartLogin(t.Context(), Claude, SignedOut); err != ErrUnavailable {
+	if _, err := reserveAndStart(t.Context(), Claude, SignedOut); err != ErrUnavailable {
 		t.Fatalf("missing harness: %v", err)
 	}
 }
@@ -206,14 +223,14 @@ func TestAntigravityIsOpenedButNeverReportedAsSignedIn(t *testing.T) {
 	if got := Status(context.Background(), Gemini); got != Missing {
 		t.Fatalf("absent application: %q", got)
 	}
-	if _, err := StartLogin(t.Context(), Gemini, SignedOut); err != ErrUnavailable {
+	if _, err := reserveAndStart(t.Context(), Gemini, SignedOut); err != ErrUnavailable {
 		t.Fatalf("absent application: %v", err)
 	}
 	if runtime.GOOS == "darwin" {
 		antigravityApp = t.TempDir()
 		record := filepath.Join(t.TempDir(), "record")
 		openCommand = filepath.Join(harness(t, "open", `echo "$@" > "`+record+`"`), "open")
-		result, err := StartLogin(t.Context(), Gemini, SignedOut)
+		result, err := reserveAndStart(t.Context(), Gemini, SignedOut)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -274,7 +291,7 @@ func TestClaudeSignInIsOfferedOnlyOnMacOS(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		record := filepath.Join(t.TempDir(), "record")
 		harness(t, "claude", `echo "$@" > "`+record+`"`)
-		if _, err := StartLogin(t.Context(), Claude, SignedOut); err != ErrUnavailable {
+		if _, err := reserveAndStart(t.Context(), Claude, SignedOut); err != ErrUnavailable {
 			t.Fatalf("Claude sign-in outside macOS: %v", err)
 		}
 		if _, err := os.Stat(record); !os.IsNotExist(err) {
@@ -290,7 +307,7 @@ func TestProviderStaysUnavailableAfterAnUnconfirmedStop(t *testing.T) {
 	if got := Status(t.Context(), Codex); got != StopUnconfirmed {
 		t.Fatalf("status %q", got)
 	}
-	if _, err := StartLogin(t.Context(), Codex, SignedOut); err != ErrStopUnconfirmed {
+	if _, err := reserveAndStart(t.Context(), Codex, SignedOut); err != ErrStopUnconfirmed {
 		t.Fatalf("sign-in after an unconfirmed stop: %v", err)
 	}
 	if got := Status(t.Context(), Claude); got == StopUnconfirmed {
@@ -309,5 +326,25 @@ func TestRelativeProfileDirectoriesAreResolvedForTheHarness(t *testing.T) {
 	}
 	if !slices.Contains(environment("claude", false), "CLAUDE_CONFIG_DIR=/absolute/claude") {
 		t.Fatal("absolute CLAUDE_CONFIG_DIR changed")
+	}
+}
+
+// With none of the allowed variables set, the harness still receives an empty
+// environment rather than inheriting the console's.
+func TestHarnessEnvironmentIsNeverInherited(t *testing.T) {
+	for _, name := range environmentNames("linux", "codex", true) {
+		t.Setenv(name, "")
+		os.Unsetenv(name)
+	}
+	for _, name := range environmentNames("linux", "claude", true) {
+		t.Setenv(name, "")
+		os.Unsetenv(name)
+	}
+	for _, harness := range []string{"claude", "codex", openCommand} {
+		for _, interactive := range []bool{false, true} {
+			if env := environment(harness, interactive); env == nil || len(env) != 0 {
+				t.Fatalf("%s environment %q", harness, env)
+			}
+		}
 	}
 }

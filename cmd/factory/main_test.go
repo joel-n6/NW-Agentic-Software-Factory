@@ -14,12 +14,13 @@ import (
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/fixture"
 )
 
-func TestHangupHandlerIsScopedToReleaseArchiveVerification(t *testing.T) {
+func TestHangupHandlerIsScopedToArchiveVerificationAndTheConsole(t *testing.T) {
 	for _, tc := range []struct {
 		args []string
 		want bool
 	}{
 		{[]string{"release", "verify-archive"}, true},
+		{[]string{"gui"}, true},
 		{[]string{"release", "status"}, false},
 		{[]string{"branch-create"}, false},
 		{nil, false},
