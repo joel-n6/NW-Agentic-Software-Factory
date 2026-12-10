@@ -128,7 +128,13 @@ func dispatchCandidateBuild(ctx context.Context, plan CandidateBuildPlan, jwt io
 				ID uint64 `json:"workflow_run_id"`
 			}
 			endpoint := root + "/actions/workflows/" + strconv.FormatUint(workflow.ID, 10) + "/dispatches"
-			if _, _, why := api.request(ctx, http.MethodPost, endpoint, token, string(body), http.StatusOK, &ack); why != "" || ack.ID == 0 {
+			_, status, why := api.request(ctx, http.MethodPost, endpoint, token, string(body), http.StatusOK, &ack)
+			if status == http.StatusNoContent {
+				// Older dispatch responses confirm acceptance without identifying the run.
+				out.State = "dispatch_acknowledged"
+				return nil
+			}
+			if why != "" || ack.ID == 0 {
 				out.Reason = "dispatch_outcome_unknown"
 				return nil
 			}
