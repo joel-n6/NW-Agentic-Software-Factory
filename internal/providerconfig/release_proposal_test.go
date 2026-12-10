@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -94,7 +95,11 @@ func TestLegacyOffsetProposalKeepsItsSignedSelection(t *testing.T) {
 	}
 	// Earlier records kept the schedule's own offset. Go decodes the
 	// machine's own zone to one shared location, so such records compared
-	// equal across reads on the machine that wrote them.
+	// equal across reads on the machine that wrote them. Fix that machine's
+	// zone to a nonzero offset so the stored bytes are not UTC on any host.
+	host := time.Local
+	time.Local = time.FixedZone("PST", -8*60*60)
+	t.Cleanup(func() { time.Local = host })
 	cutoff := time.Date(2026, 12, 4, 17, 0, 0, 0, time.Local)
 	legacy := ScheduledProposal{
 		SchemaVersion: contracts.Version, Scope: scope, Settings: settings.Revision,
@@ -105,6 +110,9 @@ func TestLegacyOffsetProposalKeepsItsSignedSelection(t *testing.T) {
 	stored, err := json.Marshal(legacy)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !strings.Contains(string(stored), "-08:00") {
+		t.Fatalf("legacy fixture was not stored with its offset: %s", stored)
 	}
 	root, err := openRoot(dir)
 	if err != nil {
