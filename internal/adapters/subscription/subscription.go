@@ -59,6 +59,9 @@ var (
 	pending        sync.Map
 	// stuck holds providers whose harness could not be confirmed stopped.
 	stuck sync.Map
+	// fences order each provider's launches after its status readbacks in
+	// flight, which may yet mark it stuck.
+	fences = map[string]*sync.RWMutex{Claude: {}, Codex: {}, Gemini: {}}
 )
 
 // Account describes one supported subscription and its local sign-in state.
@@ -114,6 +117,12 @@ func Accounts(ctx context.Context) []Account {
 func Status(ctx context.Context, id string) string {
 	if held(id) {
 		return StopUnconfirmed
+	}
+	if fence, ok := fences[id]; ok {
+		// A launch waits for this readback, so it sees any stop it could
+		// not confirm.
+		fence.RLock()
+		defer fence.RUnlock()
 	}
 	state := status(ctx, id)
 	if state == StopUnconfirmed {
@@ -397,7 +406,18 @@ func startLogin(parent context.Context, reservation *Reservation, before string)
 	command := exec.CommandContext(ctx, path, args...)
 	command.Dir, command.Env = "/", environment(name, true)
 	command.WaitDelay = time.Second
+	// Wait for status readbacks in flight, then check the stop guard again:
+	// one of them may have found a harness it could not confirm stopped
+	// after this reservation was taken.
+	fence := fences[id]
+	fence.Lock()
+	if held(id) {
+		fence.Unlock()
+		cancel()
+		return nil, ErrStopUnconfirmed
+	}
 	group, err := startHarness(command)
+	fence.Unlock()
 	if err != nil {
 		cancel()
 		return nil, ErrUnavailable
@@ -418,27 +438,29 @@ func startLogin(parent context.Context, reservation *Reservation, before string)
 		//     unconfirmed once the launcher's processes have all left the
 		//     group, or expires at the timeout. Until then the provider stays
 		//     reserved and the console can still stop the group.
+		//   - a launcher that exits with an error is treated the same way:
+		//     the error does not show that a child it started has stopped
+		//     signing in.
 		// After a confirmed or ended attempt the console stops only its
 		// guardian, leaving any browser or child that closed the pipe alone.
 		// At the timeout the whole group is stopped.
 		confirmed, ended := false, false
-		if err == nil && id != Gemini {
+		switch {
+		case id == Gemini:
+			group.settle(ctx, nil)
+		case err != nil || replacing:
+			group.settle(ctx, nil)
+			ended = ctx.Err() == nil && group.drain(ctx)
+		default:
 			check := func() bool { return Status(ctx, id) == SignedIn }
-			if replacing {
-				group.settle(ctx, nil)
-				ended = ctx.Err() == nil && group.drain(ctx)
-			} else {
-				confirmed = group.settle(ctx, check)
-				for !confirmed && ctx.Err() == nil && !held(id) {
-					select {
-					case <-ctx.Done():
-					case <-time.After(confirmInterval):
-						confirmed = check()
-					}
+			confirmed = group.settle(ctx, check)
+			for !confirmed && ctx.Err() == nil && !held(id) {
+				select {
+				case <-ctx.Done():
+				case <-time.After(confirmInterval):
+					confirmed = check()
 				}
 			}
-		} else {
-			group.settle(ctx, nil)
 		}
 		var stopped bool
 		if confirmed || ended {

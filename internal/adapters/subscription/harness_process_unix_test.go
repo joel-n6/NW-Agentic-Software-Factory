@@ -374,3 +374,82 @@ func TestProfileReservationSpansConsoles(t *testing.T) {
 	}
 	again.Release()
 }
+
+// A launch waits for a status readback already in flight and then checks the
+// stop guard again, so a readback that could not confirm its harness stopped
+// keeps a reservation taken before it from launching.
+func TestLaunchWaitsForStatusReadbacksInFlight(t *testing.T) {
+	dir := t.TempDir()
+	gate, launched := filepath.Join(dir, "gate"), filepath.Join(dir, "launched")
+	harness(t, "codex", `case "$*" in *status) while [ ! -e "`+gate+`" ]; do /bin/sleep 0.01; done; echo 'Not logged in'; exit 1 ;; esac
+echo > "`+launched+`"`)
+	t.Cleanup(func() { stuck.Delete(Codex) })
+	reservation, err := Reserve(Codex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe := make(chan string, 1)
+	go func() { probe <- Status(t.Context(), Codex) }()
+	time.Sleep(100 * time.Millisecond)
+	start := make(chan error, 1)
+	go func() {
+		_, err := StartLogin(t.Context(), reservation, SignedOut)
+		start <- err
+	}()
+	time.Sleep(200 * time.Millisecond)
+	select {
+	case err := <-start:
+		t.Fatalf("launch did not wait for the readback in flight: %v", err)
+	default:
+	}
+	// Stand in for the readback finding a harness it could not stop.
+	stuck.Store(Codex, true)
+	if err := os.WriteFile(gate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	<-probe
+	if err := <-start; !errors.Is(err, ErrStopUnconfirmed) {
+		t.Fatalf("launch after the readback held the provider: %v", err)
+	}
+	if _, err := os.Stat(launched); err == nil {
+		t.Fatal("the sign-in harness started")
+	}
+	if _, busy := pending.Load(Codex); busy {
+		t.Fatal("the refused launch kept its reservation")
+	}
+}
+
+// A launcher that exits with an error after handing the sign-in to a child
+// that closed the tracking descriptor leaves that child supervised, and the
+// provider reserved, until it exits.
+func TestLauncherErrorDoesNotStopASigningInChild(t *testing.T) {
+	confirmInterval = 20 * time.Millisecond
+	t.Cleanup(func() { confirmInterval = time.Second })
+	dir := t.TempDir()
+	release, child := filepath.Join(dir, "release"), filepath.Join(dir, "child")
+	harness(t, "codex", `case "$*" in *status) echo 'Not logged in'; exit 1 ;; esac
+( exec 3>&-; echo $$ > /dev/null; while [ ! -e "`+release+`" ]; do /bin/sleep 0.01; done; echo done > "`+child+`" ) &
+exit 7`)
+	result, err := reserveAndStart(t.Context(), Codex, SignedOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(300 * time.Millisecond)
+	select {
+	case state := <-result:
+		t.Fatalf("sign-in ended as %q while its child still ran", state)
+	default:
+	}
+	if _, err := reserveAndStart(t.Context(), Codex, SignedOut); !errors.Is(err, ErrBusy) {
+		t.Fatalf("second sign-in alongside the running child: %v", err)
+	}
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if state := <-result; state != "failed" {
+		t.Fatalf("state %q", state)
+	}
+	if data, err := os.ReadFile(child); err != nil || string(data) != "done\n" {
+		t.Fatalf("the child was stopped before it finished: %q %v", data, err)
+	}
+}

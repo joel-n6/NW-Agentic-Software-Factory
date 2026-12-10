@@ -105,6 +105,9 @@ function empty(title, message) {
 function setView(name) {
   if (!Object.hasOwn(titles, name)) return;
   if (name === "settings" && !byID("provider-settings").dataset.loaded) refreshProviders();
+  // Returning to Settings re-reads only the subscription rows, keeping any
+  // unsaved edits, so a sign-in made in a terminal shows up.
+  else if (name === "settings" && byID("settings").hidden && signInView) void signInView.refresh();
   for (const key of Object.keys(titles)) byID(key).hidden = key !== name;
   document.querySelectorAll(".nav button").forEach((button) => {
     if (button.dataset.view === name) button.setAttribute("aria-current", "page");
@@ -117,6 +120,10 @@ function setView(name) {
 }
 document.querySelectorAll("[data-view]").forEach((button) =>
   button.addEventListener("click", () => setView(button.dataset.view)));
+// Coming back to the console from a terminal does the same while Settings is shown.
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && !byID("settings").hidden && signInView) void signInView.refresh();
+});
 
 function metric(label, value, symbol, tone) {
   const card = element("div", "metric");
@@ -831,6 +838,9 @@ const signInAttempts = new Set();
 // Replacement confirmations the server issued, by provider. They outlive a
 // redraw of the list, so another provider finishing does not discard one.
 const pendingConfirmations = new Map();
+// Providers whose sign-in the server started and whose credential file the
+// operator has not yet said they checked. The reminder stays on the row.
+const credentialChecks = new Set();
 let signInView = null;
 
 function drawProviderEditor(target, view) {
@@ -943,6 +953,7 @@ function drawProviderEditor(target, view) {
           // Claude Code can fall back to a plaintext file when a Keychain
           // write fails (an accepted exception in ADR-0022), so say so first.
           if (account.id === "claude") row.append(element("p", "subtle", claudeFallback));
+          if (credentialChecks.has(account.id)) row.append(credentialCheck(account));
           row.append(signInControl(account));
         }
         else if (account.status !== "not-installed") {
@@ -956,6 +967,20 @@ function drawProviderEditor(target, view) {
   }
   const claudeFallback = "If Claude Code cannot write to the Keychain, it can save its tokens unencrypted in .credentials.json. " +
     "After signing in, check that ~/.claude/.credentials.json, or the file under CLAUDE_CONFIG_DIR, does not exist.";
+  // Stays on the Claude row after a sign-in the server started, whatever
+  // happened next, until the operator says the file was checked.
+  function credentialCheck(account) {
+    const check = element("div", "sign-in-check");
+    check.setAttribute("role", "status");
+    const done = element("button", "button secondary", "I checked");
+    done.type = "button";
+    done.addEventListener("click", () => {
+      credentialChecks.delete(account.id);
+      check.remove();
+    });
+    check.append(element("p", "sign-in-warning", "A " + account.provider + " sign-in was started. " + claudeFallback.split(". ")[1]), done);
+    return check;
+  }
   // The Codex command names the keyring store the console reads, not Codex's default store.
   const statusCommand = {claude: "claude auth status", codex: "codex -c 'cli_auth_credentials_store=\"keyring\"' login status"};
   signInView = {refresh: refreshSubscriptions, update: subscriptionUpdate};
@@ -1044,6 +1069,10 @@ function drawProviderEditor(target, view) {
         }
         started = true;
         signInAttempts.add(account.id);
+        if (account.id === "claude") {
+          credentialChecks.add(account.id);
+          if (signInView) void signInView.refresh();
+        }
         button.textContent = "Signing in to " + account.provider + "…";
         subscriptionUpdate.textContent = "Finish signing in to " + account.provider + " in the window " + account.harness + " opened.";
         const attempt = response.headers.get("X-Factory-Connect-Attempt");
@@ -1058,9 +1087,6 @@ function drawProviderEditor(target, view) {
           ({state} = await current.json());
         }
         signInAttempts.delete(account.id);
-        // Any Claude sign-in the server started may have reached the
-        // credential write, so every outcome repeats the file check.
-        const check = account.id === "claude" ? " " + claudeFallback.split(". ")[1] : "";
         report(({
           ready: account.provider + " subscription sign-in confirmed.",
           opened: account.harness + " is open. Sign in there.",
@@ -1071,7 +1097,7 @@ function drawProviderEditor(target, view) {
             (statusCommand[account.id] || account.harness) + "` in a terminal to see the cause.",
           "stop-unconfirmed": "The console could not confirm that " + account.harness +
             " stopped. Restart the console before signing in to " + account.provider + " again.",
-        }[state] || "The " + account.provider + " sign-in did not complete.") + check, true);
+        }[state] || "The " + account.provider + " sign-in did not complete."), true);
       } catch {
         report("Could not follow the " + account.provider + " sign-in.");
       } finally {
