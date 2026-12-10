@@ -18,7 +18,7 @@ from tempfile import TemporaryDirectory
 
 REPO = Path(__file__).resolve().parents[1]
 MODULE = "github.com/joel-n6/NW-Agentic-Software-Factory"
-GO_VERSION = "go1.27.4"
+GO_VERSION = "go1.27.5"
 ARCHIVE = "nw-agentic-software-factory-darwin-arm64.tar.gz"
 PROGRAMS = ("factory", "factoryd", "factory-worker", "factory-beads", "factory-spend-authz")
 LICENSE_TOOL = "github.com/google/go-licenses/v2"

@@ -8,7 +8,7 @@ The adjacent checksum covers the compressed archive.
 
 ## Build from clean source
 
-Use a fresh, full checkout of the reviewed commit, Go 1.27.4 for Darwin arm64
+Use a fresh, full checkout of the reviewed commit, Go 1.27.5 for Darwin arm64
 and Python 3.11 or newer with zlib. Populate a Go module cache before running
 the build. It needs the project modules and the dependencies of the already
 pinned `github.com/google/go-licenses/v2@v2.0.1` tool. Running
