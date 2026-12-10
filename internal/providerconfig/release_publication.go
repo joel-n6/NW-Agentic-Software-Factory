@@ -99,7 +99,7 @@ func publicationPlan(policy ReleasePolicy, receipt *CandidateSelectionReceipt, t
 	}
 	p := receipt.Selection.Proposal
 	if !ValidPreviewTag(tag) || !contracts.IsDigest(notes) || build.SchemaVersion != contracts.Version ||
-		build.Repository != p.Repository || build.Revision != p.Revision || policy.Branch != "main" ||
+		!build.Repository.Same(p.Repository) || build.Revision != p.Revision || policy.Branch != "main" ||
 		build.RunID == 0 || build.Attempt == 0 || build.ArtifactID == 0 ||
 		!contracts.IsDigest(build.ArchiveSHA256) || !contracts.IsDigest(build.SBOMSHA256) {
 		return out, ErrInvalid
@@ -108,6 +108,9 @@ func publicationPlan(policy ReleasePolicy, receipt *CandidateSelectionReceipt, t
 	if err != nil {
 		return out, err
 	}
+	// The operator's --repo spelling may differ from the saved pin in case
+	// only. Sign and retain the saved spelling so later readbacks agree.
+	build.Repository = p.Repository
 	publication := ReleasePublication{SchemaVersion: contracts.Version, Purpose: "nwaf-authorize-preview-publication",
 		Scope: p.Scope, Settings: p.Settings, Cutoff: p.Window.Cutoff, Selection: selected,
 		Publisher: policy.ReleasePublisher.Principal, Tag: tag, NotesSHA256: notes, Build: build}

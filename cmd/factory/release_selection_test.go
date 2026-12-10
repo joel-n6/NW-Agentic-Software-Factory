@@ -191,6 +191,17 @@ func TestCandidateSelectionRequiresCurrentSourceReviewsAndSelector(t *testing.T)
 			return providerconfig.ReleasePublicationApproval{Publication: p.Publication,
 				Signature: base64.StdEncoding.EncodeToString(ed25519.Sign(signer, raw))}
 		}
+		recased := archive
+		recased.Repository.Owner, recased.Repository.Name = "Fixture", "Release"
+		if p, err := providerconfig.PlanReleasePublication(dir, scope, settings.Revision, "v0.1.0-alpha.1", notes, recased, clock); err != nil ||
+			p.Publication.Build.Repository != repo {
+			t.Fatalf("a build pinned with different name case was not planned under the saved repository: %+v, %v", p.Publication.Build.Repository, err)
+		}
+		otherID := archive
+		otherID.Repository.ID++
+		if _, err := providerconfig.PlanReleasePublication(dir, scope, settings.Revision, "v0.1.0-alpha.1", notes, otherID, clock); !errors.Is(err, providerconfig.ErrInvalid) {
+			t.Fatalf("a build from another repository ID was planned: %v", err)
+		}
 		approval := makeApproval("v0.1.0-alpha.1", publisherPrivate)
 		refuse := func(approval providerconfig.ReleasePublicationApproval, want error) {
 			t.Helper()

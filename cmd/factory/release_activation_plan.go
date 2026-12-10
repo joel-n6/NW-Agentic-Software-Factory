@@ -63,7 +63,7 @@ func releaseActivationPlan(ctx context.Context, args []string, help io.Writer) (
 		return out, err
 	}
 	proposal := selection.Selection.Proposal
-	if build.Revision != *merge || build.Repository != proposal.Repository {
+	if build.Revision != *merge || !build.Repository.Same(proposal.Repository) {
 		return out, contracts.Reject(contracts.CodeConflict, "the attested build does not match the reviewed repository and merge")
 	}
 	pair, err := github.CandidateArchiveExecutables(ctx, build, *directory)
