@@ -939,7 +939,12 @@ function drawProviderEditor(target, view) {
         row.append(element("legend", "", account.provider),
           element("p", "", subscriptionStatus[account.status] || subscriptionStatus.unconfirmed),
           element("p", "subtle", account.harness + " · " + account.store));
-        if (account.status !== "not-installed" && account.sign_in) row.append(signInControl(account));
+        if (account.status !== "not-installed" && account.sign_in) {
+          // Claude Code can fall back to a plaintext file when a Keychain
+          // write fails (an accepted exception in ADR-0022), so say so first.
+          if (account.id === "claude") row.append(element("p", "subtle", claudeFallback));
+          row.append(signInControl(account));
+        }
         else if (account.status !== "not-installed") {
           row.append(element("p", "subtle", "Sign in with " + account.harness + " directly. The console does not start this sign-in on this platform, because the harness may store its tokens unencrypted."));
         }
@@ -949,6 +954,8 @@ function drawProviderEditor(target, view) {
       subscriptionList.replaceChildren(element("p", "", "Subscription status is unavailable."));
     }
   }
+  const claudeFallback = "If Claude Code cannot write to the Keychain, it can save its tokens unencrypted in .credentials.json. " +
+    "After signing in, check that ~/.claude/.credentials.json, or the file under CLAUDE_CONFIG_DIR, does not exist.";
   // The Codex command names the keyring store the console reads, not Codex's default store.
   const statusCommand = {claude: "claude auth status", codex: "codex -c 'cli_auth_credentials_store=\"keyring\"' login status"};
   signInView = {refresh: refreshSubscriptions, update: subscriptionUpdate};
@@ -1051,7 +1058,9 @@ function drawProviderEditor(target, view) {
           ({state} = await current.json());
         }
         signInAttempts.delete(account.id);
-        report({
+        // After any Claude sign-in that may have written a credential, repeat the file check.
+        const check = account.id === "claude" && ["ready", "unconfirmed", "expired"].includes(state) ? " " + claudeFallback.split(". ")[1] : "";
+        report(({
           ready: account.provider + " subscription sign-in confirmed.",
           opened: account.harness + " is open. Sign in there.",
           unconfirmed: account.harness + " finished, but a subscription sign-in was not confirmed.",
@@ -1061,7 +1070,7 @@ function drawProviderEditor(target, view) {
             (statusCommand[account.id] || account.harness) + "` in a terminal to see the cause.",
           "stop-unconfirmed": "The console could not confirm that " + account.harness +
             " stopped. Restart the console before signing in to " + account.provider + " again.",
-        }[state] || "The " + account.provider + " sign-in did not complete.", true);
+        }[state] || "The " + account.provider + " sign-in did not complete.") + check, true);
       } catch {
         report("Could not follow the " + account.provider + " sign-in.");
       } finally {

@@ -8,15 +8,13 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 )
 
 const stopConfirmTimeout = 3 * time.Second
-
-// confirmInterval spaces status readbacks while a login child outlives its
-// launcher.
-var confirmInterval = time.Second
 
 // harnessGroup pins one vendor harness's process group. A credential-free
 // guardian leads the group and stays unreaped until cleanup ends, so the
@@ -88,6 +86,41 @@ func (g *harnessGroup) settle(ctx context.Context, confirm func() bool) bool {
 			}
 		}
 	}
+}
+
+// drain waits, after the tracking pipe closes, until no process other than
+// the guardian remains in the group, or ctx ends. A child can close the
+// inherited descriptor and keep running, so pipe EOF alone does not show the
+// harness has exited. The guardian keeps the group ID from being reused, so
+// the membership read refers to this harness. drain reports whether the
+// group was seen empty; a membership read that fails counts as not empty.
+func (g *harnessGroup) drain(ctx context.Context) bool {
+	for {
+		if g.empty(ctx) {
+			return true
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(confirmInterval):
+		}
+	}
+}
+
+func (g *harnessGroup) empty(ctx context.Context) bool {
+	guardian := strconv.Itoa(g.guardian.Process.Pid)
+	list := exec.CommandContext(ctx, "/usr/bin/pgrep", "-g", guardian)
+	list.Dir, list.Env = "/", []string{"PATH=/usr/bin:/bin"}
+	output, err := list.Output()
+	if err != nil || ctx.Err() != nil {
+		return false
+	}
+	for _, pid := range strings.Fields(string(output)) {
+		if pid != guardian {
+			return false
+		}
+	}
+	return true
 }
 
 // release ends supervision after a confirmed sign-in without signalling the

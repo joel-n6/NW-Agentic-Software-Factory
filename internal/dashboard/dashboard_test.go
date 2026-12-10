@@ -854,3 +854,44 @@ func TestSignInStartsFromTheConfirmedStatus(t *testing.T) {
 		t.Fatalf("sign-ins started from %q, want %q", got, want)
 	}
 }
+
+// A second request while an attempt is pending is refused before the harness
+// is read, so it cannot act on a status read just before the first attempt
+// saves a credential.
+func TestSignInRefusedWhileAnAttemptIsPending(t *testing.T) {
+	const host = "127.0.0.1:8123"
+	const endpoint = "http://" + host + signInPath + "codex"
+	reads := 0
+	status := func(context.Context) string { reads++; return subscription.SignedOut }
+	results := make(chan string, 1)
+	open := func(context.Context, string) (<-chan string, error) { return results, nil }
+	var connection nativeConnection
+	post := func() int {
+		request := httptest.NewRequest(http.MethodPost, endpoint, nil)
+		request.Header.Set("Origin", "http://"+host)
+		response := httptest.NewRecorder()
+		connection.serveSignIn(response, request, host, t.TempDir(), status, open)
+		return response.Code
+	}
+	if code := post(); code != http.StatusAccepted {
+		t.Fatalf("first sign-in: %d", code)
+	}
+	if code := post(); code != http.StatusConflict || reads != 1 {
+		t.Fatalf("second sign-in while pending: %d after %d status reads", code, reads)
+	}
+	results <- "ready"
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		connection.mu.Lock()
+		state := connection.state
+		connection.mu.Unlock()
+		if state != "pending" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("attempt did not finish")
+		}
+	}
+	if code := post(); code != http.StatusAccepted || reads != 2 {
+		t.Fatalf("sign-in after the attempt finished: %d after %d status reads", code, reads)
+	}
+}

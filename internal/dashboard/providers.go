@@ -262,6 +262,12 @@ func (connection *nativeConnection) serveSignIn(w http.ResponseWriter, r *http.R
 		}{connection.state})
 		return
 	}
+	if connection.state == "pending" {
+		// The attempt reports its outcome only after the adapter has finished
+		// with it, so a status read now could miss the credential it saves.
+		http.Error(w, "A sign-in for this provider is already open.", http.StatusConflict)
+		return
+	}
 	current := ""
 	if status != nil {
 		presented := r.Header.Get(confirmationHeader)

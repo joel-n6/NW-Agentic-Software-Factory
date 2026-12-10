@@ -37,11 +37,18 @@ func TestStatusClassifiesVendorReportsWithoutAccountDetails(t *testing.T) {
 		{Codex, "codex", `echo 'Logged in using ChatGPT' >&2`, SignedIn},
 		{Codex, "codex", `echo 'Logged in using an API key - sk-fixture'`, OtherCredential},
 		{Codex, "codex", `echo 'Not logged in'; exit 1`, SignedOut},
-		{Codex, "codex", `[ "$1" = -c ] && echo 'Not logged in' || echo 'Logged in using ChatGPT'`, OtherStore},
-		{Codex, "codex", `[ "$1" = -c ] && echo 'Not logged in' || echo 'Logged in using an API key - sk-fixture'`, OtherCredential},
-		{Codex, "codex", `[ "$1" = -c ] && echo 'Not logged in' || echo 'unrecognized report'`, Unconfirmed},
-		{Codex, "codex", `[ "$1" = -c ] && echo 'Not logged in' || exit 1`, Unconfirmed},
+		{Codex, "codex", `if [ "$1" = -c ]; then echo 'Not logged in'; exit 1; fi; echo 'Logged in using ChatGPT'`, OtherStore},
+		{Codex, "codex", `if [ "$1" = -c ]; then echo 'Not logged in'; exit 1; fi; echo 'Logged in using an API key - sk-fixture'`, OtherCredential},
+		{Codex, "codex", `if [ "$1" = -c ]; then echo 'Not logged in'; exit 1; fi; echo 'unrecognized report'`, Unconfirmed},
+		{Codex, "codex", `if [ "$1" = -c ]; then echo 'Not logged in'; exit 1; fi; exit 1`, Unconfirmed},
 		{Codex, "codex", `echo 'Error loading configuration'; exit 1`, Unconfirmed},
+		// Only exact status lines with Codex's own exit statuses count.
+		{Codex, "codex", `echo 'Not logged in'; exit 0`, Unconfirmed},
+		{Codex, "codex", `echo 'Logged in using ChatGPT'; exit 1`, Unconfirmed},
+		{Codex, "codex", `echo 'Error: config says Not logged in'; exit 1`, Unconfirmed},
+		{Codex, "codex", `echo 'Not logged in'; echo 'Not logged in'; exit 1`, Unconfirmed},
+		{Codex, "codex", `echo 'warning: update available'; echo 'Not logged in'; exit 1`, SignedOut},
+		{Codex, "codex", `if [ "$1" = -c ]; then echo 'Not logged in'; exit 1; fi; echo 'Error: Logged in check failed'; exit 1`, Unconfirmed},
 		{"unknown", "claude", ``, Unconfirmed},
 	} {
 		harness(t, test.cli, test.script)
@@ -135,7 +142,7 @@ echo '{"loggedIn":true,"authMethod":"claude.ai"}'`)
 		t.Fatalf("state %q", state)
 	}
 
-	harness(t, "codex", `case "$*" in *status) echo 'Not logged in' ;; *) exit 1 ;; esac`)
+	harness(t, "codex", `case "$*" in *status) echo 'Not logged in'; exit 1 ;; *) exit 1 ;; esac`)
 	result, err = StartLogin(t.Context(), Codex, SignedOut)
 	if err != nil {
 		t.Fatal(err)
@@ -154,7 +161,7 @@ echo '{"loggedIn":true,"authMethod":"claude.ai"}'`)
 	}
 	// A launcher that exits cleanly while the harness still reads signed out
 	// stays open until the timeout, because a child may still be signing in.
-	harness(t, "codex", `echo 'Not logged in'`)
+	harness(t, "codex", `case "$*" in *status) echo 'Not logged in'; exit 1 ;; esac`)
 	short, stop := context.WithTimeout(t.Context(), 1500*time.Millisecond)
 	defer stop()
 	if result, err = StartLogin(short, Codex, SignedOut); err != nil {

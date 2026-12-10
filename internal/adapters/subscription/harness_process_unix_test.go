@@ -28,7 +28,7 @@ func checkLauncherCancellation(t *testing.T, login bool) {
 	// login launcher starts the child.
 	answer := ""
 	if login {
-		answer = `case "$*" in *status) echo 'Not logged in'; exit 0 ;; esac
+		answer = `case "$*" in *status) echo 'Not logged in'; exit 1 ;; esac
 `
 	}
 	harness(t, "codex", answer+`(
@@ -85,7 +85,7 @@ func TestLoginSupervisesAChildThatOutlivesItsLauncher(t *testing.T) {
 		dir := t.TempDir()
 		ready, release, done := filepath.Join(dir, "ready"), filepath.Join(dir, "release"), filepath.Join(dir, "done")
 		// The harness reports a sign-in only once its login child finishes.
-		harness(t, "codex", `case "$*" in -c*status) [ -e "`+done+`" ] && echo 'Logged in using ChatGPT' || echo 'Not logged in'; exit 0 ;; *status) echo 'Not logged in'; exit 0 ;; esac
+		harness(t, "codex", `case "$*" in -c*status) if [ -e "`+done+`" ]; then echo 'Logged in using ChatGPT'; exit 0; else echo 'Not logged in'; exit 1; fi ;; *status) echo 'Not logged in'; exit 1 ;; esac
 (
 	echo ready > "`+ready+`"
 	while [ ! -e "`+release+`" ]; do /bin/sleep 0.01; done
@@ -177,7 +177,7 @@ func TestConfirmedSignInLeavesALingeringBrowserAlone(t *testing.T) {
 	t.Cleanup(func() { confirmInterval = time.Second })
 	dir := t.TempDir()
 	browser, signedIn := filepath.Join(dir, "browser"), filepath.Join(dir, "signed-in")
-	harness(t, "codex", `case "$*" in -c*status) [ -e "`+signedIn+`" ] && echo 'Logged in using ChatGPT' || echo 'Not logged in'; exit 0 ;; *status) echo 'Not logged in'; exit 0 ;; esac
+	harness(t, "codex", `case "$*" in -c*status) if [ -e "`+signedIn+`" ]; then echo 'Logged in using ChatGPT'; exit 0; else echo 'Not logged in'; exit 1; fi ;; *status) echo 'Not logged in'; exit 1 ;; esac
 ( echo $$ > /dev/null; /bin/sleep 30 & echo $! > "`+browser+`"; wait ) &
 while [ ! -s "`+browser+`" ]; do /bin/sleep 0.01; done
 echo yes > "`+signedIn+`"
@@ -216,7 +216,7 @@ func TestLoginChildThatClosesItsDescriptorsIsNotStoppedEarly(t *testing.T) {
 	t.Cleanup(func() { confirmInterval = time.Second })
 	dir := t.TempDir()
 	release, done, child := filepath.Join(dir, "release"), filepath.Join(dir, "done"), filepath.Join(dir, "child")
-	harness(t, "codex", `case "$*" in -c*status) [ -e "`+done+`" ] && echo 'Logged in using ChatGPT' || echo 'Not logged in'; exit 0 ;; *status) echo 'Not logged in'; exit 0 ;; esac
+	harness(t, "codex", `case "$*" in -c*status) if [ -e "`+done+`" ]; then echo 'Logged in using ChatGPT'; exit 0; else echo 'Not logged in'; exit 1; fi ;; *status) echo 'Not logged in'; exit 1 ;; esac
 ( exec 3>&- </dev/null >/dev/null 2>&1; echo $$ > "`+child+`"
   while [ ! -e "`+release+`" ]; do /bin/sleep 0.01; done; echo yes > "`+done+`" ) &
 exit 0`)
@@ -268,6 +268,37 @@ exit 0`)
 	}
 	// The harness still reads signed in, but that cannot be told apart from
 	// the earlier sign-in, so the replacement ends unconfirmed.
+	if state := <-result; state != Unconfirmed {
+		t.Fatalf("state %q", state)
+	}
+}
+
+// A replacement stays supervised, and the provider reserved, while a login
+// child that closed the tracking descriptor is still running.
+func TestReplacementWaitsForAChildThatClosedThePipe(t *testing.T) {
+	confirmInterval = 20 * time.Millisecond
+	t.Cleanup(func() { confirmInterval = time.Second })
+	dir := t.TempDir()
+	release := filepath.Join(dir, "release")
+	harness(t, "codex", `case "$*" in *status) echo 'Logged in using ChatGPT'; exit 0 ;; esac
+( exec 3>&-; while [ ! -e "`+release+`" ]; do /bin/sleep 0.01; done ) &
+exit 0`)
+	result, err := StartLogin(t.Context(), Codex, SignedIn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(300 * time.Millisecond)
+	select {
+	case state := <-result:
+		t.Fatalf("replacement ended as %q while its child still ran", state)
+	default:
+	}
+	if _, err := StartLogin(t.Context(), Codex, SignedIn); !errors.Is(err, ErrBusy) {
+		t.Fatalf("second sign-in alongside the running child: %v", err)
+	}
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if state := <-result; state != Unconfirmed {
 		t.Fatalf("state %q", state)
 	}

@@ -127,7 +127,7 @@ func status(ctx context.Context, id string) string {
 	defer cancel()
 	switch id {
 	case Claude:
-		output, ok := observe(ctx, "claude", "auth", "status", "--json")
+		output, _, ok := observe(ctx, "claude", "auth", "status", "--json")
 		if !ok {
 			return output
 		}
@@ -148,37 +148,30 @@ func status(ctx context.Context, id string) string {
 			return OtherCredential
 		}
 	case Codex:
-		output, ok := observe(ctx, "codex", append(codexStore[:len(codexStore):len(codexStore)], "login", "status")...)
+		output, exit, ok := observe(ctx, "codex", append(codexStore[:len(codexStore):len(codexStore)], "login", "status")...)
 		if !ok {
 			return output
 		}
-		switch {
-		case strings.Contains(output, "Not logged in"):
+		switch report := codexReport(output, exit); report {
+		case SignedOut:
 			// Codex reads one credential store at a time. A credential in
 			// its configured store is reported so the operator is not told
 			// an existing sign-in is absent.
-			configured, ok := observe(ctx, "codex", "login", "status")
+			configured, exit, ok := observe(ctx, "codex", "login", "status")
 			switch {
 			case !ok && configured == StopUnconfirmed:
 				return StopUnconfirmed
 			case !ok:
 				// The configured store may still hold a credential.
 				return Unconfirmed
-			case strings.Contains(configured, "Not logged in"):
-				return SignedOut
-			case strings.Contains(configured, "Logged in using ChatGPT"):
-				return OtherStore
-			case strings.Contains(configured, "Logged in"):
-				return OtherCredential
-			default:
-				return Unconfirmed
 			}
-		case strings.Contains(output, "Logged in using ChatGPT"):
-			return SignedIn
-		case strings.Contains(output, "Logged in"):
-			return OtherCredential
+			if report := codexReport(configured, exit); report == SignedIn {
+				return OtherStore
+			} else {
+				return report
+			}
 		default:
-			return Unconfirmed
+			return report
 		}
 	case Gemini:
 		if info, err := os.Stat(antigravityApp); runtime.GOOS != "darwin" || err != nil || !info.IsDir() {
@@ -190,11 +183,46 @@ func status(ctx context.Context, id string) string {
 	}
 }
 
-// observe returns the command output and true, or a status and false.
-func observe(ctx context.Context, name string, args ...string) (string, bool) {
+// codexReport classifies one `codex login status` run. Only the exact status
+// lines Codex prints, each with the exit status it uses, are recognized: a
+// diagnostic that merely contains a status phrase, or a status line with the
+// wrong exit, reads as unconfirmed, because a signed-out reading skips the
+// replacement confirmation.
+func codexReport(output string, exit int) string {
+	report := ""
+	for line := range strings.Lines(output) {
+		line = strings.TrimSpace(line)
+		var found string
+		switch {
+		case line == "Not logged in" && exit == 1:
+			found = SignedOut
+		case line == "Logged in using ChatGPT" && exit == 0:
+			found = SignedIn
+		case strings.HasPrefix(line, "Logged in using ") && exit == 0:
+			found = OtherCredential
+		case strings.Contains(line, "logged in") || strings.Contains(line, "Logged in"):
+			// A status phrase on any other line, or with the wrong exit.
+			return Unconfirmed
+		default:
+			continue
+		}
+		if report != "" {
+			return Unconfirmed
+		}
+		report = found
+	}
+	if report == "" {
+		return Unconfirmed
+	}
+	return report
+}
+
+// observe returns the command output, its exit status and true, or a status
+// and false.
+func observe(ctx context.Context, name string, args ...string) (string, int, bool) {
 	path, err := exec.LookPath(name)
 	if err != nil || !filepath.IsAbs(path) {
-		return Missing, false
+		return Missing, 0, false
 	}
 	var output bytes.Buffer
 	command := exec.CommandContext(ctx, path, args...)
@@ -209,19 +237,24 @@ func observe(ctx context.Context, name string, args ...string) (string, bool) {
 	}
 	group, err := startHarness(command)
 	if err != nil {
-		return Unconfirmed, false
+		return Unconfirmed, 0, false
 	}
 	// A signed-out harness can exit nonzero and still report its state.
 	err = command.Wait()
 	// A status command has no reason to leave anything running.
 	if !group.stop() {
-		return StopUnconfirmed, false
+		return StopUnconfirmed, 0, false
 	}
-	if ctx.Err() != nil || errors.Is(err, exec.ErrWaitDelay) || (err != nil && output.Len() == 0) {
-		return Unconfirmed, false
+	var exited *exec.ExitError
+	if ctx.Err() != nil || err != nil && (!errors.As(err, &exited) || !exited.Exited() || output.Len() == 0) {
+		return Unconfirmed, 0, false
 	}
-	return output.String(), true
+	return output.String(), command.ProcessState.ExitCode(), true
 }
+
+// confirmInterval spaces status and group-membership readbacks while a login
+// child outlives its launcher.
+var confirmInterval = time.Second
 
 // held reports whether a harness for this provider could not be confirmed
 // stopped.
@@ -307,8 +340,9 @@ func StartLogin(parent context.Context, id, before string) (<-chan string, error
 		//     polled until the timeout; any other credential the harness
 		//     reports is the earlier state, not this attempt's outcome;
 		//   - a replacement is never confirmed by status. It ends as
-		//     unconfirmed once the launcher's processes release the pipe, or
-		//     expires at the timeout.
+		//     unconfirmed once the launcher's processes have all left the
+		//     group, or expires at the timeout. Until then the provider stays
+		//     reserved and the console can still stop the group.
 		// After a confirmed or ended attempt the console stops only its
 		// guardian, leaving any browser or child that closed the pipe alone.
 		// At the timeout the whole group is stopped.
@@ -317,7 +351,7 @@ func StartLogin(parent context.Context, id, before string) (<-chan string, error
 			check := func() bool { return Status(ctx, id) == SignedIn }
 			if replacing {
 				group.settle(ctx, nil)
-				ended = ctx.Err() == nil
+				ended = ctx.Err() == nil && group.drain(ctx)
 			} else {
 				confirmed = group.settle(ctx, check)
 				for !confirmed && ctx.Err() == nil && !held(id) {

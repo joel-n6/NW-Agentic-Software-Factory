@@ -104,8 +104,9 @@ def allowed_imports(package):
         return BROKER_IMPORTS
     if package == SUBSCRIPTION:
         # Vendor sign-in runs a fixed harness command. It has no network,
-        # broker, settings, or contract dependency.
-        return CONTRACT_IMPORTS | {"context", "io", "os", "os/exec", "path/filepath", "runtime", "sync", "syscall"}
+        # broker, settings, or contract dependency. strconv formats the
+        # guardian's process group for the membership check.
+        return CONTRACT_IMPORTS | {"context", "io", "os", "os/exec", "path/filepath", "runtime", "strconv", "sync", "syscall"}
     if package == OPERATOR or package.startswith(f"{OPERATOR}/"):
         return OPERATOR_IMPORTS
     if package == LAUNCH_POLICY:

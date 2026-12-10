@@ -16,6 +16,8 @@ func startHarness(*exec.Cmd) (*harnessGroup, error) {
 
 func (*harnessGroup) settle(context.Context, func() bool) bool { return false }
 
+func (*harnessGroup) drain(context.Context) bool { return false }
+
 func (*harnessGroup) release() bool { return false }
 
 func (*harnessGroup) stop() bool { return false }
