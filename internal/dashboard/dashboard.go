@@ -115,7 +115,7 @@ func handler(prompts *subscriptionPrompts, host, token string, sockets []string,
 	evidenceInFlight := make(chan struct{}, 1)
 	reviewInFlight := make(chan struct{}, 1)
 	connect := &nativeConnection{}
-	probe := &subscriptionProbe{context: prompts.context, read: subscription.Accounts}
+	probe := &subscriptionProbe{prompts: prompts, read: subscription.Accounts}
 	signIns := map[string]*nativeConnection{}
 	for _, id := range []string{subscription.Claude, subscription.Codex, subscription.Gemini} {
 		signIns[signInPath+id] = &nativeConnection{}

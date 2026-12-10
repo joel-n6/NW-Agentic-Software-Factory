@@ -39,8 +39,8 @@ func TestStatusClassifiesVendorReportsWithoutAccountDetails(t *testing.T) {
 		{Codex, "codex", `echo 'Not logged in'; exit 1`, SignedOut},
 		{Codex, "codex", `[ "$1" = -c ] && echo 'Not logged in' || echo 'Logged in using ChatGPT'`, OtherStore},
 		{Codex, "codex", `[ "$1" = -c ] && echo 'Not logged in' || echo 'Logged in using an API key - sk-fixture'`, OtherCredential},
-		{Codex, "codex", `[ "$1" = -c ] && echo 'Not logged in' || echo 'unrecognized report'`, SignedOut},
-		{Codex, "codex", `[ "$1" = -c ] && echo 'Not logged in' || exit 1`, SignedOut},
+		{Codex, "codex", `[ "$1" = -c ] && echo 'Not logged in' || echo 'unrecognized report'`, Unconfirmed},
+		{Codex, "codex", `[ "$1" = -c ] && echo 'Not logged in' || exit 1`, Unconfirmed},
 		{Codex, "codex", `echo 'Error loading configuration'; exit 1`, Unconfirmed},
 		{"unknown", "claude", ``, Unconfirmed},
 	} {
@@ -114,7 +114,7 @@ echo '{"loggedIn":true,"authMethod":"claude.ai"}'`)
 		t.Fatal("login did not finish")
 	}
 
-	harness(t, "codex", `[ "$4" = status ] || exit 1; echo 'Not logged in'`)
+	harness(t, "codex", `case "$*" in *status) echo 'Not logged in' ;; *) exit 1 ;; esac`)
 	result, err = StartLogin(t.Context(), Codex)
 	if err != nil {
 		t.Fatal(err)

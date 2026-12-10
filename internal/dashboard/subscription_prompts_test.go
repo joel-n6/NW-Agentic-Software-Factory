@@ -40,7 +40,7 @@ func TestClosingConsoleWaitsForCanceledSubscriptionPrompt(t *testing.T) {
 
 func TestConcurrentStatusRequestsShareOneHarnessProbe(t *testing.T) {
 	started, release := make(chan struct{}, 8), make(chan struct{})
-	probe := &subscriptionProbe{context: t.Context(), read: func(context.Context) []subscription.Account {
+	probe := &subscriptionProbe{prompts: newSubscriptionPrompts(t.Context()), read: func(context.Context) []subscription.Account {
 		started <- struct{}{}
 		<-release
 		return []subscription.Account{{ID: subscription.Claude, Status: subscription.SignedIn}}
@@ -69,5 +69,32 @@ func TestConcurrentStatusRequestsShareOneHarnessProbe(t *testing.T) {
 	// A later request starts a fresh probe instead of reusing a stale result.
 	if accounts := probe.accounts(t.Context()); len(accounts) != 1 || len(started) != 1 {
 		t.Fatalf("later request did not probe again: %v", accounts)
+	}
+}
+
+func TestClosingConsoleWaitsForAStatusProbeAndStartsNoMore(t *testing.T) {
+	prompts := newSubscriptionPrompts(t.Context())
+	started, stopped := make(chan struct{}), make(chan struct{})
+	probe := &subscriptionProbe{prompts: prompts, read: func(ctx context.Context) []subscription.Account {
+		close(started)
+		<-ctx.Done()
+		time.Sleep(50 * time.Millisecond)
+		close(stopped)
+		return []subscription.Account{}
+	}}
+	go probe.accounts(t.Context())
+	<-started
+	prompts.close()
+	select {
+	case <-stopped:
+	default:
+		t.Fatal("console closed before its status probe stopped")
+	}
+	probe.read = func(context.Context) []subscription.Account {
+		t.Error("status probe started after the console closed")
+		return nil
+	}
+	if accounts := probe.accounts(t.Context()); accounts != nil {
+		t.Fatalf("closed console returned %v", accounts)
 	}
 }

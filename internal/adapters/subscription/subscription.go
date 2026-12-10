@@ -138,14 +138,17 @@ func Status(ctx context.Context, id string) string {
 			// an existing sign-in is absent.
 			configured, ok := observe(ctx, "codex", "login", "status")
 			switch {
-			case !ok || strings.Contains(configured, "Not logged in"):
+			case !ok:
+				// The configured store may still hold a credential.
+				return Unconfirmed
+			case strings.Contains(configured, "Not logged in"):
 				return SignedOut
 			case strings.Contains(configured, "Logged in using ChatGPT"):
 				return OtherStore
 			case strings.Contains(configured, "Logged in"):
 				return OtherCredential
 			default:
-				return SignedOut
+				return Unconfirmed
 			}
 		case strings.Contains(output, "Logged in using ChatGPT"):
 			return SignedIn

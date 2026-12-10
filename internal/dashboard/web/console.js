@@ -938,23 +938,39 @@ function drawProviderEditor(target, view) {
   }
   // The Codex command names the keyring store the console reads, not Codex's default store.
   const statusCommand = {claude: "claude auth status", codex: "codex -c 'cli_auth_credentials_store=\"keyring\"' login status"};
+  // Reads the harness state again, because a credential can appear after the page loaded.
+  async function currentStatus(id) {
+    try {
+      const response = await fetch("/api/providers/subscriptions", {headers: {Authorization: "Bearer " + token}, cache: "no-store"});
+      if (!response.ok) return "unconfirmed";
+      return (await response.json()).find((entry) => entry.id === id)?.status || "unconfirmed";
+    } catch {
+      return "unconfirmed";
+    }
+  }
   function signInControl(account) {
-    const replaces = account.verifiable &&
-      ["signed-in", "signed-in-other-store", "other-credential"].includes(account.status);
     const button = element("button", "button secondary",
       !account.verifiable ? "Open " + account.harness : account.status === "signed-in" ? "Sign in again" : "Sign in with " + account.provider);
     button.type = "button";
-    let confirmed = !replaces;
+    let confirmed = !account.verifiable;
     button.addEventListener("click", async () => {
       if (!confirmed) {
-        // A new vendor sign-in can discard the current one before it completes.
-        confirmed = true;
-        button.textContent = "Sign out and sign in again";
-        subscriptionUpdate.textContent = "Starting a new " + account.provider + " sign-in can " +
-          (account.status === "other-credential" ? "discard the credential " + account.harness + " uses now" : "sign " + account.harness + " out") +
-          " on this computer until you finish it" +
-          (account.status === "signed-in" ? "" : ", and its effect on the existing sign-in is untested") + ". Select the button again to continue.";
-        return;
+        // A new vendor sign-in can discard a current credential before it completes.
+        button.disabled = true;
+        const status = await currentStatus(account.id);
+        button.disabled = false;
+        if (!button.isConnected) return;
+        if (status !== "signed-out") {
+          confirmed = true;
+          button.textContent = "Replace and sign in";
+          const risk = {
+            "signed-in": "sign " + account.harness + " out on this computer until you finish it",
+            "signed-in-other-store": "sign " + account.harness + " out on this computer until you finish it, and its effect on the existing sign-in is untested",
+            "other-credential": "discard the credential " + account.harness + " uses now until you finish it",
+          }[status] || "replace a credential the console could not read";
+          subscriptionUpdate.textContent = "Starting a new " + account.provider + " sign-in can " + risk + ". Select the button again to continue.";
+          return;
+        }
       }
       button.disabled = true;
       const endpoint = "/api/providers/sign-in/" + account.id;
