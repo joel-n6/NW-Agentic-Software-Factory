@@ -90,28 +90,49 @@ func TestOnlySelectedVendorProfileIsInherited(t *testing.T) {
 }
 
 func TestLoginReportsTheVendorOutcomeAndRefusesASecondPrompt(t *testing.T) {
-	dir := t.TempDir()
-	gate := filepath.Join(dir, "gate")
-	// The synthetic harness waits in login, then reports a subscription.
-	harness(t, "claude", `if [ "$2" = login ]; then [ "$3" = --claudeai ] || exit 9; while [ ! -e "`+gate+`" ]; do /bin/sleep 0.01; done; exit 0; fi
+	// Claude sign-in is offered only on macOS. TestClaudeSignInIsOfferedOnlyOnMacOS
+	// covers its refusal elsewhere.
+	if runtime.GOOS == "darwin" {
+		dir := t.TempDir()
+		gate := filepath.Join(dir, "gate")
+		// The synthetic harness waits in login, then reports a subscription.
+		harness(t, "claude", `if [ "$2" = login ]; then [ "$3" = --claudeai ] || exit 9; while [ ! -e "`+gate+`" ]; do /bin/sleep 0.01; done; exit 0; fi
 echo '{"loggedIn":true,"authMethod":"claude.ai"}'`)
-	result, err := StartLogin(t.Context(), Claude)
+		result, err := StartLogin(t.Context(), Claude)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := StartLogin(t.Context(), Claude); err != ErrBusy {
+			t.Fatalf("second prompt: %v", err)
+		}
+		if err := os.WriteFile(gate, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case state := <-result:
+			if state != "ready" {
+				t.Fatalf("state %q", state)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("login did not finish")
+		}
+	}
+
+	// A second sign-in for the same provider is refused while one is open.
+	gate := filepath.Join(t.TempDir(), "gate")
+	harness(t, "codex", `case "$*" in *status) echo 'Logged in using ChatGPT' ;; *) while [ ! -e "`+gate+`" ]; do /bin/sleep 0.01; done ;; esac`)
+	result, err := StartLogin(t.Context(), Codex)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := StartLogin(t.Context(), Claude); err != ErrBusy {
+	if _, err := StartLogin(t.Context(), Codex); err != ErrBusy {
 		t.Fatalf("second prompt: %v", err)
 	}
 	if err := os.WriteFile(gate, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case state := <-result:
-		if state != "ready" {
-			t.Fatalf("state %q", state)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("login did not finish")
+	if state := <-result; state != "ready" {
+		t.Fatalf("state %q", state)
 	}
 
 	harness(t, "codex", `case "$*" in *status) echo 'Not logged in' ;; *) exit 1 ;; esac`)

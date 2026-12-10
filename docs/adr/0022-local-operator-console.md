@@ -53,6 +53,8 @@ Attended preview promotion pins the signed build, exact draft, and three retaine
 
 The maintainer requested subscription sign-in from the console for Claude, ChatGPT and Gemini. The console starts only the vendor harness's own sign-in with fixed arguments, outside the browser, and reads back a classified status. Tokens remain in the vendor's credential store. The browser and settings store handle no credential, and the sign-in adds no route or execution authority. Subscription routes still require their own qualification, including where a worker would obtain the credential.
 
+Claude sign-in is started only on macOS, where Claude Code uses the Keychain. Claude Code also includes a `keychain-with-plaintext-fallback` storage mode and can write `.credentials.json` after a Keychain write failure; the console cannot disable that. On 2026-12-10 the maintainer chose to keep macOS Claude sign-in with this residual risk as a documented exception to the F31 no-plaintext-fallback requirement, instead of reporting status only. The fallback has not been reproduced. Revisit if Claude Code offers a Keychain-only mode, or if a plaintext credential file is observed after a console sign-in.
+
 ## Evidence and revisit conditions
 
 Cover session authentication, erroneous or changed enrollments, and the two-repository owner-socket fixture. Before adding browser-based decisions or provider enrollment, review how to bind explicit operator intent to the existing scoped authority and private credential paths. [Operator console](../operator-console.md)
