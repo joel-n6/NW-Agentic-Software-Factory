@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"syscall"
 	"testing"
 	"time"
@@ -512,6 +513,9 @@ exit 0`)
 	if state := <-result; state != StopUnconfirmed {
 		t.Fatalf("state %q", state)
 	}
+	// The retained lock must survive collection of the sign-in's goroutine.
+	runtime.GC()
+	runtime.GC()
 	if lock, err := lockProfile(directory); !errors.Is(err, ErrBusy) {
 		if lock != nil {
 			lock.Close()
@@ -550,5 +554,32 @@ exit 7`)
 	}
 	if state := <-result; state != "failed" {
 		t.Fatalf("replacement state %q", state)
+	}
+}
+
+// A status readback during a reservation that cannot confirm its harness
+// stopped keeps the profile lock when the reservation is released, so another
+// console cannot start beside that harness.
+func TestReservationKeepsTheLockWhenItsReadbackStopIsUnconfirmed(t *testing.T) {
+	harness(t, "codex", `exit 1`)
+	t.Cleanup(func() { stuck.Delete(Codex) })
+	directory, _ := profileDirectory(Codex)
+	reservation, err := Reserve(Codex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Stand in for the server's readback finding a harness it could not stop.
+	stuck.Store(Codex, true)
+	reservation.Release()
+	runtime.GC()
+	runtime.GC()
+	if lock, err := lockProfile(directory); !errors.Is(err, ErrBusy) {
+		if lock != nil {
+			lock.Close()
+		}
+		t.Fatalf("another console could lock the profile: %v", err)
+	}
+	if _, err := Reserve(Codex); !errors.Is(err, ErrStopUnconfirmed) {
+		t.Fatalf("this console: %v", err)
 	}
 }

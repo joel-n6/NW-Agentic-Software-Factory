@@ -65,6 +65,10 @@ var (
 	// fences order each provider's launches after its status readbacks in
 	// flight, which may yet mark it stuck.
 	fences = map[string]*sync.RWMutex{Claude: {}, Codex: {}, Gemini: {}}
+	// retained holds profile locks kept for the rest of the process. The
+	// reference keeps the garbage collector from closing their descriptors.
+	retainedMu sync.Mutex
+	retained   []*os.File
 )
 
 // Account describes one supported subscription and its local sign-in state.
@@ -332,22 +336,25 @@ func Reserve(id string) (*Reservation, error) {
 	return reservation, nil
 }
 
-// retain keeps the profile lock for the rest of this process, after a harness
-// that could not be confirmed stopped, so no other console starts one beside
-// it. This console refuses the provider through the stop guard instead.
-func (r *Reservation) retain() {
-	r.once.Do(func() { pending.Delete(r.id) })
-}
-
 // Release gives the slot back. It is safe to call more than once, and on nil.
+// If a harness for the provider could not be confirmed stopped, by this
+// sign-in or a status readback during it, the profile lock is kept for the
+// rest of the process instead, so no other console starts a sign-in beside
+// that harness; this console refuses the provider through the stop guard.
 func (r *Reservation) Release() {
 	if r == nil {
 		return
 	}
 	r.once.Do(func() {
 		if r.lock != nil {
-			// Closing the only descriptor releases the profile lock.
-			_ = r.lock.Close()
+			if held(r.id) {
+				retainedMu.Lock()
+				retained = append(retained, r.lock)
+				retainedMu.Unlock()
+			} else {
+				// Closing the only descriptor releases the profile lock.
+				_ = r.lock.Close()
+			}
 		}
 		pending.Delete(r.id)
 	})
@@ -520,10 +527,8 @@ func startLogin(parent, request context.Context, reservation *Reservation, befor
 			// Keep the provider unavailable rather than risk two harnesses.
 			stuck.Store(id, true)
 			state = StopUnconfirmed
-			reservation.retain()
-		} else {
-			reservation.Release()
 		}
+		reservation.Release()
 		result <- state
 	}()
 	return result, nil

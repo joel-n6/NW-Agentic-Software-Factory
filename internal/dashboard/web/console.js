@@ -839,8 +839,10 @@ const signInAttempts = new Set();
 // redraw of the list, so another provider finishing does not discard one.
 const pendingConfirmations = new Map();
 // Providers whose sign-in the server started and whose credential file the
-// operator has not yet said they checked. The reminder stays on the row.
-const credentialChecks = new Set();
+// operator has not yet said they checked, with the server's attempt number and
+// whether the server has reported that attempt ended. The reminder stays on
+// the row; it can be acknowledged only after a reported end.
+const credentialChecks = new Map();
 let signInView = null;
 
 function drawProviderEditor(target, view) {
@@ -974,19 +976,47 @@ function drawProviderEditor(target, view) {
     check.setAttribute("role", "status");
     const done = element("button", "button secondary", "I checked");
     done.type = "button";
+    const note = element("p", "sign-in-warning");
     // The file can only be checked meaningfully once the sign-in has ended,
-    // because Claude Code writes its credential at the end.
-    const running = signInAttempts.has(account.id);
-    done.disabled = running;
-    if (running) done.title = "Available when the sign-in ends";
+    // because Claude Code writes its credential at the end. Only the server's
+    // report of the attempt's outcome counts as its end.
+    function show() {
+      const ended = credentialChecks.get(account.id)?.ended;
+      done.disabled = !ended;
+      done.title = ended ? "" : "Available when the sign-in ends";
+      note.textContent = "A " + account.provider + " sign-in was started. " + claudeFallback.split(". ")[1] +
+        (ended ? "" : " Check once the sign-in ends.");
+    }
     done.addEventListener("click", () => {
       credentialChecks.delete(account.id);
       check.remove();
     });
-    check.append(element("p", "sign-in-warning", "A " + account.provider + " sign-in was started. " + claudeFallback.split(". ")[1] +
-      (running ? " Check once the sign-in ends." : "")), done);
+    check.append(note, done);
+    show();
+    // When this page is no longer following the attempt, for example after a
+    // failed poll, ask the server how it ended.
+    async function reconcile() {
+      const tracked = credentialChecks.get(account.id);
+      if (!check.isConnected || !tracked || tracked.ended || signInAttempts.has(account.id)) return;
+      if (tracked.attempt) {
+        try {
+          const response = await fetch("/api/providers/sign-in/" + account.id, {cache: "no-store",
+            headers: {Authorization: "Bearer " + token, "X-Factory-Connect-Attempt": tracked.attempt}});
+          // A later attempt replaces this one only after it ended.
+          if (response.status === 404) tracked.ended = true;
+          else if (response.ok && (await response.json()).state !== "pending") tracked.ended = true;
+        } catch {
+          // Try again below.
+        }
+      }
+      if (tracked.ended) show();
+      else window.setTimeout(reconcile, 3000);
+    }
+    // Start once the row holding this reminder is on the page.
+    window.setTimeout(reconcile, 0);
     return check;
   }
+
   // The Codex command names the keyring store the console reads, not Codex's default store.
   const statusCommand = {claude: "claude auth status", codex: "codex -c 'cli_auth_credentials_store=\"keyring\"' login status"};
   signInView = {refresh: refreshSubscriptions, update: subscriptionUpdate};
@@ -1075,8 +1105,9 @@ function drawProviderEditor(target, view) {
         }
         started = true;
         signInAttempts.add(account.id);
+        const tracked = {attempt: "", ended: false};
         if (account.id === "claude") {
-          credentialChecks.add(account.id);
+          credentialChecks.set(account.id, tracked);
           if (signInView) void signInView.refresh();
         }
         button.textContent = "Signing in to " + account.provider + "…";
@@ -1084,6 +1115,7 @@ function drawProviderEditor(target, view) {
         const attempt = response.headers.get("X-Factory-Connect-Attempt");
         if (!/^\d+$/.test(attempt ?? "")) throw new Error();
         headers["X-Factory-Connect-Attempt"] = attempt;
+        tracked.attempt = attempt;
         const deadline = Date.now() + 320000;
         let state = "pending";
         while (state === "pending" && Date.now() < deadline) {
@@ -1092,6 +1124,7 @@ function drawProviderEditor(target, view) {
           if (!current.ok) throw new Error();
           ({state} = await current.json());
         }
+        if (state !== "pending") tracked.ended = true;
         signInAttempts.delete(account.id);
         report(({
           ready: account.provider + " subscription sign-in confirmed.",
