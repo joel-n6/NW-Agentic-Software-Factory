@@ -42,7 +42,7 @@ wait`)
 	var result <-chan string
 	if login {
 		var err error
-		result, err = StartLogin(ctx, Codex)
+		result, err = StartLogin(ctx, Codex, SignedOut)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -93,7 +93,7 @@ func TestLoginSupervisesAChildThatOutlivesItsLauncher(t *testing.T) {
 ) &
 exit 0`)
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		result, err := StartLogin(ctx, Codex)
+		result, err := StartLogin(ctx, Codex, SignedOut)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -111,7 +111,7 @@ exit 0`)
 			t.Fatalf("sign-in ended as %q while its login child was running", state)
 		default:
 		}
-		if _, err := StartLogin(ctx, Codex); err != ErrBusy {
+		if _, err := StartLogin(ctx, Codex, SignedOut); err != ErrBusy {
 			t.Fatalf("second sign-in during a running login child: %v", err)
 		}
 		want := "ready"
@@ -143,7 +143,7 @@ func TestHarnessGroupIsPinnedByAGuardianAndEndsWithTheSignIn(t *testing.T) {
 	record := filepath.Join(t.TempDir(), "record")
 	harness(t, "codex", `case "$*" in *status) echo 'Logged in using ChatGPT' ;;
 *) echo "$$ $(/bin/ps -o pgid= -p $$)" > "`+record+`" ;; esac`)
-	result, err := StartLogin(t.Context(), Codex)
+	result, err := StartLogin(t.Context(), Codex, SignedOut)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +161,7 @@ func TestHarnessGroupIsPinnedByAGuardianAndEndsWithTheSignIn(t *testing.T) {
 	if err := syscall.Kill(-pgid, 0); !errors.Is(err, syscall.ESRCH) {
 		t.Fatalf("harness group %d remains after sign-in: %v", pgid, err)
 	}
-	again, err := StartLogin(t.Context(), Codex)
+	again, err := StartLogin(t.Context(), Codex, SignedOut)
 	if err != nil {
 		t.Fatalf("provider was not released after a confirmed stop: %v", err)
 	}
@@ -182,7 +182,7 @@ func TestConfirmedSignInLeavesALingeringBrowserAlone(t *testing.T) {
 while [ ! -s "`+browser+`" ]; do /bin/sleep 0.01; done
 echo yes > "`+signedIn+`"
 exit 0`)
-	result, err := StartLogin(t.Context(), Codex)
+	result, err := StartLogin(t.Context(), Codex, SignedOut)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +220,7 @@ func TestLoginChildThatClosesItsDescriptorsIsNotStoppedEarly(t *testing.T) {
 ( exec 3>&- </dev/null >/dev/null 2>&1; echo $$ > "`+child+`"
   while [ ! -e "`+release+`" ]; do /bin/sleep 0.01; done; echo yes > "`+done+`" ) &
 exit 0`)
-	result, err := StartLogin(t.Context(), Codex)
+	result, err := StartLogin(t.Context(), Codex, SignedOut)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,8 +243,8 @@ exit 0`)
 	}
 }
 
-// When a sign-in replaces an existing subscription, a readback while the
-// launcher's child still runs is not taken as the new sign-in.
+// When a sign-in replaces an existing credential, no status readback is taken
+// as the new sign-in, while the launcher's child runs or afterwards.
 func TestReplacementIsNotConfirmedByTheOldSignIn(t *testing.T) {
 	confirmInterval = 20 * time.Millisecond
 	t.Cleanup(func() { confirmInterval = time.Second })
@@ -253,7 +253,7 @@ func TestReplacementIsNotConfirmedByTheOldSignIn(t *testing.T) {
 	harness(t, "codex", `case "$*" in *status) echo 'Logged in using ChatGPT'; exit 0 ;; esac
 ( while [ ! -e "`+release+`" ]; do /bin/sleep 0.01; done ) &
 exit 0`)
-	result, err := StartLogin(t.Context(), Codex)
+	result, err := StartLogin(t.Context(), Codex, SignedIn)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,7 +266,9 @@ exit 0`)
 	if err := os.WriteFile(release, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if state := <-result; state != "ready" {
+	// The harness still reads signed in, but that cannot be told apart from
+	// the earlier sign-in, so the replacement ends unconfirmed.
+	if state := <-result; state != Unconfirmed {
 		t.Fatalf("state %q", state)
 	}
 }

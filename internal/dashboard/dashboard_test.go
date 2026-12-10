@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -297,7 +298,7 @@ func TestSubscriptionSignInReportsVendorOutcomeToTheMatchingAttempt(t *testing.T
 	var connection nativeConnection
 	events := make(chan string, 1)
 	opened := 0
-	open := func(context.Context) (<-chan string, error) {
+	open := func(context.Context, string) (<-chan string, error) {
 		if opened++; opened > 1 {
 			return nil, subscription.ErrBusy
 		}
@@ -701,7 +702,7 @@ func TestSubscriptionSignInChecksStatusOnTheServerBeforeReplacing(t *testing.T) 
 	var connection nativeConnection
 	current, opened := subscription.SignedOut, 0
 	status := func(context.Context) string { return current }
-	open := func(context.Context) (<-chan string, error) {
+	open := func(context.Context, string) (<-chan string, error) {
 		opened++
 		return make(chan string), nil
 	}
@@ -785,7 +786,7 @@ func TestCancelledConfirmationRecheckStartsNoSignIn(t *testing.T) {
 	const endpoint = "http://" + host + signInPath + "claude"
 	var connection nativeConnection
 	opened := 0
-	open := func(context.Context) (<-chan string, error) {
+	open := func(context.Context, string) (<-chan string, error) {
 		opened++
 		return make(chan string), nil
 	}
@@ -815,5 +816,41 @@ func TestCancelledConfirmationRecheckStartsNoSignIn(t *testing.T) {
 	post(ctx, body.Confirmation)
 	if opened != 0 {
 		t.Fatal("a cancelled recheck authorized the replacement")
+	}
+}
+
+// The sign-in receives the status the server checked and the operator
+// confirmed, so nothing reads the harness again after the confirmation.
+func TestSignInStartsFromTheConfirmedStatus(t *testing.T) {
+	const host = "127.0.0.1:8123"
+	const endpoint = "http://" + host + signInPath + "claude"
+	var got []string
+	open := func(_ context.Context, before string) (<-chan string, error) {
+		got = append(got, before)
+		return make(chan string), nil
+	}
+	post := func(connection *nativeConnection, status func(context.Context) string, confirmation string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodPost, endpoint, nil)
+		request.Header.Set("Origin", "http://"+host)
+		if confirmation != "" {
+			request.Header.Set(confirmationHeader, confirmation)
+		}
+		response := httptest.NewRecorder()
+		connection.serveSignIn(response, request, host, t.TempDir(), status, open)
+		return response
+	}
+	var replaced nativeConnection
+	signedIn := func(context.Context) string { return subscription.SignedIn }
+	var body struct{ Status, Confirmation string }
+	_ = json.Unmarshal(post(&replaced, signedIn, "").Body.Bytes(), &body)
+	if response := post(&replaced, signedIn, body.Confirmation); response.Code != http.StatusAccepted {
+		t.Fatalf("confirmed replacement: %d", response.Code)
+	}
+	var fresh nativeConnection
+	post(&fresh, func(context.Context) string { return subscription.SignedOut }, "")
+	var app nativeConnection
+	post(&app, nil, "")
+	if want := []string{subscription.SignedIn, subscription.SignedOut, ""}; !slices.Equal(got, want) {
+		t.Fatalf("sign-ins started from %q, want %q", got, want)
 	}
 }

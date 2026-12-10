@@ -23,7 +23,7 @@ func TestClosingConsoleWaitsForCanceledSubscriptionPrompt(t *testing.T) {
 	t.Setenv("PATH", bin)
 	prompts := newSubscriptionPrompts(t.Context())
 	t.Cleanup(prompts.close)
-	result, err := prompts.start(subscription.Codex)
+	result, err := prompts.start(subscription.Codex, subscription.SignedOut)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,7 +36,7 @@ func TestClosingConsoleWaitsForCanceledSubscriptionPrompt(t *testing.T) {
 	default:
 		t.Fatal("console shutdown did not wait for the prompt")
 	}
-	if _, err := prompts.start(subscription.Codex); err == nil {
+	if _, err := prompts.start(subscription.Codex, subscription.SignedOut); err == nil {
 		t.Fatal("closed console started another prompt")
 	}
 }

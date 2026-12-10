@@ -112,7 +112,7 @@ func Accounts(ctx context.Context) []Account {
 // Status runs only the vendor's status command. Its output is classified and
 // discarded so account details never reach the caller.
 func Status(ctx context.Context, id string) string {
-	if _, held := stuck.Load(id); held {
+	if held(id) {
 		return StopUnconfirmed
 	}
 	state := status(ctx, id)
@@ -223,6 +223,13 @@ func observe(ctx context.Context, name string, args ...string) (string, bool) {
 	return output.String(), true
 }
 
+// held reports whether a harness for this provider could not be confirmed
+// stopped.
+func held(id string) bool {
+	_, ok := stuck.Load(id)
+	return ok
+}
+
 // signInAllowed keeps the console from causing a plaintext credential write.
 // Outside macOS, Claude Code can keep its OAuth tokens in a plaintext file,
 // so only its status is read there.
@@ -238,8 +245,10 @@ func signInAllowed(goos, id string) bool {
 }
 
 // StartLogin opens the vendor's own sign-in. Its arguments, streams and
-// environment are fixed here and carry no input from the caller.
-func StartLogin(parent context.Context, id string) (<-chan string, error) {
+// environment are fixed here and carry no input from the caller. before is
+// the status the caller read, and confirmed with the operator, immediately
+// before this call; StartLogin does not read it again.
+func StartLogin(parent context.Context, id, before string) (<-chan string, error) {
 	var name string
 	var args []string
 	if !signInAllowed(runtime.GOOS, id) {
@@ -265,14 +274,16 @@ func StartLogin(parent context.Context, id string) (<-chan string, error) {
 	if err != nil || !filepath.IsAbs(path) {
 		return nil, ErrUnavailable
 	}
-	if _, held := stuck.Load(id); held {
+	if held(id) {
 		return nil, ErrStopUnconfirmed
 	}
 	if _, busy := pending.LoadOrStore(id, true); busy {
 		return nil, ErrBusy
 	}
-	// A subscription readback taken before this attempt cannot confirm it.
-	replacing := id != Gemini && Status(parent, id) == SignedIn
+	// Unless the harness was known to be signed out, a later subscription
+	// readback could describe the earlier credential, so it cannot confirm
+	// this attempt.
+	replacing := id != Gemini && before != SignedOut
 	ctx, cancel := context.WithTimeout(parent, loginTimeout)
 	command := exec.CommandContext(ctx, path, args...)
 	command.Dir, command.Env = "/", environment(name, true)
@@ -288,52 +299,46 @@ func StartLogin(parent context.Context, id string) (<-chan string, error) {
 		defer close(result)
 		defer cancel()
 		err := command.Wait()
-		// A launcher can exit before the native login it started. Keep the
-		// sign-in open, and under the timeout, until the harness confirms it.
-		// The tracking pipe closing does not prove every child exited, since
-		// a child can close inherited descriptors, so nothing is stopped
-		// early: the harness group is stopped only at the timeout. After a
-		// confirmed sign-in the console stops only its guardian and leaves
-		// any browser the desktop opener started alone.
-		confirmed, other := false, ""
+		// A launcher can exit before the native login it started, and the
+		// tracking pipe closing does not prove every child exited. Neither
+		// vendor's status distinguishes a new sign-in from an earlier one,
+		// so:
+		//   - a new sign-in is confirmed only by a subscription readback,
+		//     polled until the timeout; any other credential the harness
+		//     reports is the earlier state, not this attempt's outcome;
+		//   - a replacement is never confirmed by status. It ends as
+		//     unconfirmed once the launcher's processes release the pipe, or
+		//     expires at the timeout.
+		// After a confirmed or ended attempt the console stops only its
+		// guardian, leaving any browser or child that closed the pipe alone.
+		// At the timeout the whole group is stopped.
+		confirmed, ended := false, false
 		if err == nil && id != Gemini {
-			check := func() bool {
-				switch current := Status(ctx, id); current {
-				case SignedIn:
-					return true
-				case OtherCredential, OtherStore, StopUnconfirmed:
-					// A definite state other than a subscription sign-in.
-					other = current
-				}
-				return false
-			}
-			var during func() bool
-			if !replacing {
-				// While the launcher's children hold the pipe, a replaced
-				// sign-in would still read as signed in.
-				during = check
-			}
-			confirmed = group.settle(ctx, during)
-			for !confirmed && other == "" && ctx.Err() == nil {
-				if confirmed = check(); confirmed || other != "" {
-					break
-				}
-				select {
-				case <-ctx.Done():
-				case <-time.After(confirmInterval):
+			check := func() bool { return Status(ctx, id) == SignedIn }
+			if replacing {
+				group.settle(ctx, nil)
+				ended = ctx.Err() == nil
+			} else {
+				confirmed = group.settle(ctx, check)
+				for !confirmed && ctx.Err() == nil && !held(id) {
+					select {
+					case <-ctx.Done():
+					case <-time.After(confirmInterval):
+						confirmed = check()
+					}
 				}
 			}
 		} else {
 			group.settle(ctx, nil)
 		}
 		var stopped bool
-		if confirmed {
+		if confirmed || ended {
 			stopped = group.release()
 		} else {
 			stopped = group.stop()
 		}
 		var state string
-		readback := other
+		readback := ""
 		read := func() string {
 			if readback == "" {
 				readback = Status(ctx, id)
@@ -354,12 +359,11 @@ func StartLogin(parent context.Context, id string) (<-chan string, error) {
 			state = "failed"
 		case id == Gemini:
 			state = "opened"
-		case read() == SignedIn:
-			state = "ready"
 		default:
+			// The launcher finished, but nothing confirms this attempt.
 			state = Unconfirmed
 		}
-		if !stopped || readback == StopUnconfirmed {
+		if !stopped || held(id) {
 			// Keep the provider unavailable rather than risk two harnesses.
 			stuck.Store(id, true)
 			state = StopUnconfirmed

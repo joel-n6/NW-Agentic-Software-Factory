@@ -98,11 +98,11 @@ func TestLoginReportsTheVendorOutcomeAndRefusesASecondPrompt(t *testing.T) {
 		// The synthetic harness waits in login, then reports a subscription.
 		harness(t, "claude", `if [ "$2" = login ]; then [ "$3" = --claudeai ] || exit 9; while [ ! -e "`+gate+`" ]; do /bin/sleep 0.01; done; exit 0; fi
 echo '{"loggedIn":true,"authMethod":"claude.ai"}'`)
-		result, err := StartLogin(t.Context(), Claude)
+		result, err := StartLogin(t.Context(), Claude, SignedOut)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := StartLogin(t.Context(), Claude); err != ErrBusy {
+		if _, err := StartLogin(t.Context(), Claude, SignedOut); err != ErrBusy {
 			t.Fatalf("second prompt: %v", err)
 		}
 		if err := os.WriteFile(gate, nil, 0o600); err != nil {
@@ -121,11 +121,11 @@ echo '{"loggedIn":true,"authMethod":"claude.ai"}'`)
 	// A second sign-in for the same provider is refused while one is open.
 	gate := filepath.Join(t.TempDir(), "gate")
 	harness(t, "codex", `case "$*" in *status) echo 'Logged in using ChatGPT' ;; *) while [ ! -e "`+gate+`" ]; do /bin/sleep 0.01; done ;; esac`)
-	result, err := StartLogin(t.Context(), Codex)
+	result, err := StartLogin(t.Context(), Codex, SignedOut)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := StartLogin(t.Context(), Codex); err != ErrBusy {
+	if _, err := StartLogin(t.Context(), Codex, SignedOut); err != ErrBusy {
 		t.Fatalf("second prompt: %v", err)
 	}
 	if err := os.WriteFile(gate, nil, 0o600); err != nil {
@@ -136,7 +136,7 @@ echo '{"loggedIn":true,"authMethod":"claude.ai"}'`)
 	}
 
 	harness(t, "codex", `case "$*" in *status) echo 'Not logged in' ;; *) exit 1 ;; esac`)
-	result, err = StartLogin(t.Context(), Codex)
+	result, err = StartLogin(t.Context(), Codex, SignedOut)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +146,7 @@ echo '{"loggedIn":true,"authMethod":"claude.ai"}'`)
 	// A harness that fails and cannot report its state is distinguished from
 	// a sign-in the operator declined.
 	harness(t, "codex", `echo 'Error loading configuration'; exit 1`)
-	if result, err = StartLogin(t.Context(), Codex); err != nil {
+	if result, err = StartLogin(t.Context(), Codex, SignedOut); err != nil {
 		t.Fatal(err)
 	}
 	if state := <-result; state != HarnessError {
@@ -157,25 +157,37 @@ echo '{"loggedIn":true,"authMethod":"claude.ai"}'`)
 	harness(t, "codex", `echo 'Not logged in'`)
 	short, stop := context.WithTimeout(t.Context(), 1500*time.Millisecond)
 	defer stop()
-	if result, err = StartLogin(short, Codex); err != nil {
+	if result, err = StartLogin(short, Codex, SignedOut); err != nil {
 		t.Fatal(err)
 	}
 	if state := <-result; state != "expired" {
 		t.Fatalf("unconfirmed login reported %q", state)
 	}
-	// A definite state other than a subscription ends the sign-in at once.
+	// An earlier credential the harness still reports is not this attempt's
+	// outcome, so a new sign-in keeps waiting.
 	harness(t, "codex", `echo 'Logged in using an API key'`)
-	if result, err = StartLogin(t.Context(), Codex); err != nil {
+	short2, stop2 := context.WithTimeout(t.Context(), 1500*time.Millisecond)
+	defer stop2()
+	if result, err = StartLogin(short2, Codex, SignedOut); err != nil {
+		t.Fatal(err)
+	}
+	if state := <-result; state != "expired" {
+		t.Fatalf("new sign-in with an earlier credential reported %q", state)
+	}
+	// A replacement whose launcher finishes ends unconfirmed, whatever the
+	// harness reports.
+	harness(t, "codex", `echo 'Logged in using ChatGPT'`)
+	if result, err = StartLogin(t.Context(), Codex, OtherCredential); err != nil {
 		t.Fatal(err)
 	}
 	if state := <-result; state != Unconfirmed {
-		t.Fatalf("unverified login reported %q", state)
+		t.Fatalf("replacement reported %q", state)
 	}
-	if _, err := StartLogin(t.Context(), "unknown"); err != ErrUnknown {
+	if _, err := StartLogin(t.Context(), "unknown", SignedOut); err != ErrUnknown {
 		t.Fatalf("unknown provider: %v", err)
 	}
 	harness(t, "other", ``)
-	if _, err := StartLogin(t.Context(), Claude); err != ErrUnavailable {
+	if _, err := StartLogin(t.Context(), Claude, SignedOut); err != ErrUnavailable {
 		t.Fatalf("missing harness: %v", err)
 	}
 }
@@ -187,14 +199,14 @@ func TestAntigravityIsOpenedButNeverReportedAsSignedIn(t *testing.T) {
 	if got := Status(context.Background(), Gemini); got != Missing {
 		t.Fatalf("absent application: %q", got)
 	}
-	if _, err := StartLogin(t.Context(), Gemini); err != ErrUnavailable {
+	if _, err := StartLogin(t.Context(), Gemini, SignedOut); err != ErrUnavailable {
 		t.Fatalf("absent application: %v", err)
 	}
 	if runtime.GOOS == "darwin" {
 		antigravityApp = t.TempDir()
 		record := filepath.Join(t.TempDir(), "record")
 		openCommand = filepath.Join(harness(t, "open", `echo "$@" > "`+record+`"`), "open")
-		result, err := StartLogin(t.Context(), Gemini)
+		result, err := StartLogin(t.Context(), Gemini, SignedOut)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -255,7 +267,7 @@ func TestClaudeSignInIsOfferedOnlyOnMacOS(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		record := filepath.Join(t.TempDir(), "record")
 		harness(t, "claude", `echo "$@" > "`+record+`"`)
-		if _, err := StartLogin(t.Context(), Claude); err != ErrUnavailable {
+		if _, err := StartLogin(t.Context(), Claude, SignedOut); err != ErrUnavailable {
 			t.Fatalf("Claude sign-in outside macOS: %v", err)
 		}
 		if _, err := os.Stat(record); !os.IsNotExist(err) {
@@ -271,7 +283,7 @@ func TestProviderStaysUnavailableAfterAnUnconfirmedStop(t *testing.T) {
 	if got := Status(t.Context(), Codex); got != StopUnconfirmed {
 		t.Fatalf("status %q", got)
 	}
-	if _, err := StartLogin(t.Context(), Codex); err != ErrStopUnconfirmed {
+	if _, err := StartLogin(t.Context(), Codex, SignedOut); err != ErrStopUnconfirmed {
 		t.Fatalf("sign-in after an unconfirmed stop: %v", err)
 	}
 	if got := Status(t.Context(), Claude); got == StopUnconfirmed {

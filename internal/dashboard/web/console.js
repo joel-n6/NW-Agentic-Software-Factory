@@ -828,6 +828,9 @@ function releaseBuildControl(proposal) {
 // Settings view: saving or reloading Settings rebuilds the editor, and the
 // rebuilt view follows the same attempts and shows their outcome.
 const signInAttempts = new Set();
+// Replacement confirmations the server issued, by provider. They outlive a
+// redraw of the list, so another provider finishing does not discard one.
+const pendingConfirmations = new Map();
 let signInView = null;
 
 function drawProviderEditor(target, view) {
@@ -972,41 +975,58 @@ function drawProviderEditor(target, view) {
     }
     // The server checks the harness again before it starts, and returns a
     // single-use confirmation when a credential could be replaced.
-    let confirmation = "";
-    let expiry = 0;
-    function withdraw() {
-      window.clearTimeout(expiry);
-      confirmation = "";
-      warning.textContent = "";
+    function pending() {
+      const held = pendingConfirmations.get(account.id);
+      if (held && held.until > Date.now()) return held;
+      pendingConfirmations.delete(account.id);
+      return null;
     }
+    function show() {
+      const held = pending();
+      warning.textContent = held ? held.text : "";
+      if (!signInAttempts.has(account.id)) button.textContent = held ? "Replace and sign in" : label;
+    }
+    let expiry = 0;
+    function arm() {
+      window.clearTimeout(expiry);
+      const held = pending();
+      // The warning and button go back once the confirmation can no longer be used.
+      if (held) expiry = window.setTimeout(() => { if (button.isConnected) show(); }, held.until - Date.now());
+    }
+    show();
+    arm();
     button.addEventListener("click", async () => {
       button.disabled = true;
       const endpoint = "/api/providers/sign-in/" + account.id;
       const headers = {Authorization: "Bearer " + token};
       const post = {Authorization: "Bearer " + token};
-      if (confirmation) post["X-Factory-Replace-Confirmation"] = confirmation;
-      withdraw();
+      const held = pending();
+      if (held) post["X-Factory-Replace-Confirmation"] = held.token;
+      pendingConfirmations.delete(account.id);
+      window.clearTimeout(expiry);
+      warning.textContent = "";
       let started = false;
       try {
         const response = await fetch(endpoint, {method: "POST", headers: post, cache: "no-store"});
         if (response.status === 428) {
           const {status, confirmation: issued} = await response.json();
           if (typeof issued !== "string" || !issued) throw new Error();
-          confirmation = issued;
-          button.textContent = "Replace and sign in";
           const risk = {
             "signed-in": "sign " + account.harness + " out on this computer until you finish it",
             "signed-in-other-store": "sign " + account.harness + " out on this computer until you finish it, and its effect on the existing sign-in is untested",
             "other-credential": "discard the credential " + account.harness + " uses now until you finish it",
           }[status] || "replace a credential the console could not read";
-          warning.textContent = "Starting a new " + account.provider + " sign-in can " + risk +
-            ". Select the button again within two minutes to continue.";
-          // The server accepts the confirmation for two minutes; the warning
-          // and button go back once it can no longer be used.
-          expiry = window.setTimeout(() => {
-            withdraw();
-            if (button.isConnected && !signInAttempts.has(account.id)) button.textContent = label;
-          }, 115000);
+          // The server accepts the confirmation for two minutes.
+          pendingConfirmations.set(account.id, {token: issued, until: Date.now() + 115000,
+            text: "Starting a new " + account.provider + " sign-in can " + risk +
+              ". Select the button again within two minutes to continue."});
+          if (button.isConnected) {
+            show();
+            arm();
+          } else if (signInView) {
+            // The list was redrawn meanwhile; draw it again to show the warning.
+            void signInView.refresh();
+          }
           return;
         }
         if (!response.ok) {
@@ -1048,7 +1068,7 @@ function drawProviderEditor(target, view) {
         if (started && signInAttempts.delete(account.id)) report("Could not follow the " + account.provider + " sign-in.", true);
         if (button.isConnected && !signInAttempts.has(account.id)) {
           button.disabled = false;
-          if (!confirmation) button.textContent = label;
+          show();
         }
       }
     });
