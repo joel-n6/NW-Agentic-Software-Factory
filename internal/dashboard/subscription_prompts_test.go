@@ -4,8 +4,11 @@ package dashboard
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -101,8 +104,8 @@ func TestClosingConsoleWaitsForAStatusProbeAndStartsNoMore(t *testing.T) {
 
 func TestClosingConsoleWaitsForASignInStatusCheck(t *testing.T) {
 	bin := t.TempDir()
-	started, finished := filepath.Join(bin, "started"), filepath.Join(bin, "finished")
-	script := "#!/bin/sh\ntrap '/bin/sleep 0.2; echo done > " + finished + "; exit 0' TERM\necho > " + started +
+	started := filepath.Join(bin, "started")
+	script := "#!/bin/sh\necho $$ > " + started + ".tmp && /bin/mv " + started + ".tmp " + started +
 		"\nwhile :; do /bin/sleep 0.01; done\n"
 	if err := os.WriteFile(filepath.Join(bin, "codex"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
@@ -119,11 +122,27 @@ func TestClosingConsoleWaitsForASignInStatusCheck(t *testing.T) {
 			t.Fatal("status check did not start")
 		}
 	}
+	data, err := os.ReadFile(started)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pid int
+	if _, err := fmt.Sscan(string(data), &pid); err != nil || pid <= 1 {
+		t.Fatalf("status harness pid %q: %v", data, err)
+	}
 	prompts.close()
+	// Shutdown returns only after the status harness has been stopped and
+	// reaped. The readback's result reaches this test just afterwards.
+	if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
+		t.Fatalf("status harness %d still exists after the console closed: %v", pid, err)
+	}
 	select {
-	case <-done:
-	default:
-		t.Fatal("console closed before its sign-in status check returned")
+	case got := <-done:
+		if got != subscription.Unconfirmed {
+			t.Fatalf("interrupted status check reported %q", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("status check did not return after the console closed")
 	}
 	if got := prompts.status(t.Context(), subscription.Codex); got != subscription.Unconfirmed {
 		t.Fatalf("status check ran after the console closed: %q", got)
