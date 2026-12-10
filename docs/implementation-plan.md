@@ -12,6 +12,10 @@ The first deliverable is a runnable fixture, followed by a local alpha that can 
 | Portable beta · F12 | The same delivery and recovery suite passes with two pinned native harness and provider tuples on the supported host. | Codex/OpenAI first, Claude Code/Claude second |
 | Extended profiles | Each profile publishes its own supported tuple, failure tests, setup and disable procedures. F14 gates the four-provider claim, F13 gates operation across hosts, and F10 gates unattended promotion and Beads closure. | Opt-in installation, rollout and support independent of the alpha |
 
+Manual release-candidate archive verification follows the trusted native
+GitHub CLI boundary in [ADR-0021](adr/0021-trusted-release-verifier.md). It is
+an operator procedure, not a new F11 admission or F27 activation prerequisite.
+
 The delivery path is F01 → F02 → isolated execution and recovery → F18 → F09 → F11. F11 requires F26 and one passing live route. F22 takes the credential-free supervisor through the first planned live gateway qualification. A passing F30 direct qualification can also meet the route gate. F05 qualifies local policy controls without a live endpoint, so that work can precede F22. Work on roles and context can start after F02. The backlog lists required issues under `dependsOn`. An issue with `requiresOneOf` also requires at least one listed alternative. Direct access, MCP, shared gateway rollout, Beads/Dolt and remote hosts qualify independently. The local Git bundle handoff uses no GitHub credential. F09 still qualifies the optional draft adapter for the F11 release.
 
 ## First implementation increment

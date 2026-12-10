@@ -16,10 +16,13 @@ import (
 func releaseCommand(ctx context.Context, args []string, help io.Writer) (any, error) {
 	var result control.ReleaseGeneration
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" {
-		fmt.Fprintln(help, "Usage: factory release <status|activate|rollback|verify-merge> [options]")
+		fmt.Fprintln(help, "Usage: factory release <status|activate|rollback|verify-merge|verify-archive> [options]")
 		return result, flag.ErrHelp
 	}
 	operation := args[0]
+	if operation == "verify-archive" {
+		return releaseVerifyArchive(ctx, args[1:], help)
+	}
 	if operation == "verify-merge" {
 		return releaseVerifyMerge(ctx, args[1:], help)
 	}
