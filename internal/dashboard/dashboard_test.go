@@ -349,7 +349,7 @@ func TestSubscriptionReadbackReturnsOnlyClassifiedStatus(t *testing.T) {
 	serveSubscriptions(response, httptest.NewRequest(http.MethodGet, "/api/providers/subscriptions", nil), t.TempDir(), read)
 	var accounts []map[string]any
 	if err := json.Unmarshal(response.Body.Bytes(), &accounts); err != nil || response.Code != http.StatusOK ||
-		len(accounts) != 1 || len(accounts[0]) != 6 || accounts[0]["status"] != "signed-in" {
+		len(accounts) != 1 || len(accounts[0]) != 7 || accounts[0]["status"] != "signed-in" {
 		t.Fatalf("unexpected subscription readback: %s, %v", response.Body, err)
 	}
 }

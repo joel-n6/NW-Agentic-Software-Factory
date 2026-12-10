@@ -61,8 +61,10 @@ type Account struct {
 	// Store names where the vendor keeps the resulting tokens.
 	Store string `json:"store"`
 	// Verifiable is false when the vendor offers no local status command.
-	Verifiable bool   `json:"verifiable"`
-	Status     string `json:"status"`
+	Verifiable bool `json:"verifiable"`
+	// SignIn is false where the console must not start this sign-in.
+	SignIn bool   `json:"sign_in"`
+	Status string `json:"status"`
 }
 
 // The keyring setting keeps ChatGPT tokens out of Codex's plaintext auth file.
@@ -78,9 +80,9 @@ func accountsFor(goos string) []Account {
 		claude, codex = "Claude Code credential store (macOS Keychain)", "Codex keyring store (macOS Keychain)"
 	}
 	return []Account{
-		{ID: Claude, Provider: "Claude", Harness: "Claude Code", Store: claude, Verifiable: true},
-		{ID: Codex, Provider: "ChatGPT", Harness: "Codex", Store: codex, Verifiable: true},
-		{ID: Gemini, Provider: "Gemini", Harness: "Antigravity", Store: "Antigravity application"},
+		{ID: Claude, Provider: "Claude", Harness: "Claude Code", Store: claude, Verifiable: true, SignIn: signInAllowed(goos, Claude)},
+		{ID: Codex, Provider: "ChatGPT", Harness: "Codex", Store: codex, Verifiable: true, SignIn: signInAllowed(goos, Codex)},
+		{ID: Gemini, Provider: "Gemini", Harness: "Antigravity", Store: "Antigravity application", SignIn: signInAllowed(goos, Gemini)},
 	}
 }
 
@@ -199,11 +201,31 @@ func observe(ctx context.Context, name string, args ...string) (string, bool) {
 	return output.String(), true
 }
 
+// signInAllowed keeps the console from causing a plaintext credential write.
+// Outside macOS, Claude Code can keep its OAuth tokens in a plaintext file,
+// so only its status is read there.
+func signInAllowed(goos, id string) bool {
+	switch id {
+	case Claude:
+		return goos == "darwin"
+	case Codex, Gemini:
+		return true
+	default:
+		return false
+	}
+}
+
 // StartLogin opens the vendor's own sign-in. Its arguments, streams and
 // environment are fixed here and carry no input from the caller.
 func StartLogin(parent context.Context, id string) (<-chan string, error) {
 	var name string
 	var args []string
+	if !signInAllowed(runtime.GOOS, id) {
+		if id == Claude {
+			return nil, ErrUnavailable
+		}
+		return nil, ErrUnknown
+	}
 	switch id {
 	case Claude:
 		name, args = "claude", []string{"auth", "login", "--claudeai"}

@@ -207,3 +207,26 @@ func TestStoreLabelsNameTheKeychainOnlyOnMacOS(t *testing.T) {
 		t.Fatalf("macOS Codex store label: %q", store)
 	}
 }
+
+func TestClaudeSignInIsOfferedOnlyOnMacOS(t *testing.T) {
+	for _, account := range accountsFor("linux") {
+		if account.ID == Claude && account.SignIn || account.ID == Codex && !account.SignIn {
+			t.Fatalf("Linux sign-in availability: %+v", account)
+		}
+	}
+	for _, account := range accountsFor("darwin") {
+		if !account.SignIn {
+			t.Fatalf("macOS sign-in unavailable: %+v", account)
+		}
+	}
+	if runtime.GOOS != "darwin" {
+		record := filepath.Join(t.TempDir(), "record")
+		harness(t, "claude", `echo "$@" > "`+record+`"`)
+		if _, err := StartLogin(t.Context(), Claude); err != ErrUnavailable {
+			t.Fatalf("Claude sign-in outside macOS: %v", err)
+		}
+		if _, err := os.Stat(record); !os.IsNotExist(err) {
+			t.Fatal("Claude Code was started outside macOS")
+		}
+	}
+}

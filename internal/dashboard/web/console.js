@@ -929,7 +929,10 @@ function drawProviderEditor(target, view) {
         row.append(element("legend", "", account.provider),
           element("p", "", subscriptionStatus[account.status] || subscriptionStatus.unconfirmed),
           element("p", "subtle", account.harness + " · " + account.store));
-        if (account.status !== "not-installed") row.append(signInControl(account));
+        if (account.status !== "not-installed" && account.sign_in) row.append(signInControl(account));
+        else if (account.status !== "not-installed") {
+          row.append(element("p", "subtle", "Sign in with " + account.harness + " directly. The console does not start this sign-in on this platform, because the harness may store its tokens unencrypted."));
+        }
         subscriptionList.append(row);
       }
     } catch {
