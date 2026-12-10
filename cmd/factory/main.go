@@ -138,6 +138,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			limit = 65 * time.Second
 		case "dispatch-build":
 			limit = 2 * time.Minute
+		case "plan-preview-draft":
+			limit = 40 * time.Second
+		case "stage-preview":
+			// Budget both remote prechecks and the bounded draft effect.
+			limit = 80 * time.Second
 		case "promote-preview":
 			limit = time.Minute
 		case "upload-preview-asset":
