@@ -39,6 +39,10 @@ type releaseProposalReadback struct {
 	ApprovedPublisher string                             `json:"approved_publisher,omitempty"`
 }
 
+// settingsBodyTimeout bounds how long a Settings change may take to arrive
+// after its headers.
+var settingsBodyTimeout = 10 * time.Second
+
 func serveProviders(w http.ResponseWriter, r *http.Request, host, directory string) {
 	view := providerView{
 		Configured: directory != "", Settings: providerconfig.Snapshot{Config: providerconfig.Empty()},
@@ -56,7 +60,23 @@ func serveProviders(w http.ResponseWriter, r *http.Request, host, directory stri
 			return
 		}
 		const maxRequest = jsoninput.MaxBytes
+		// MaxBytesReader bounds size, not time. Bound the body read so a
+		// stalled client releases its connection. After a complete read,
+		// clear the deadline so it cannot cancel the request while the save
+		// runs. After a failed read, keep it: the server drains an unread
+		// body before replying, and that drain must not wait forever.
+		control := http.NewResponseController(w)
+		if err := control.SetReadDeadline(time.Now().Add(settingsBodyTimeout)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+			http.Error(w, "Provider settings could not be read.", http.StatusInternalServerError)
+			return
+		}
 		body, readErr := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequest))
+		if readErr == nil {
+			if err := control.SetReadDeadline(time.Time{}); err != nil && !errors.Is(err, http.ErrNotSupported) {
+				http.Error(w, "Provider settings could not be read.", http.StatusInternalServerError)
+				return
+			}
+		}
 		var change struct {
 			providerconfig.Snapshot
 			Approvals []providerconfig.PolicyApproval `json:"policy_approvals,omitempty"`

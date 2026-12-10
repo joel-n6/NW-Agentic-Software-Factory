@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
@@ -104,8 +105,16 @@ func RetainLocalReview(ctx context.Context, path string, review reviewevidence.V
 			return nil
 		}
 		previous, err := reviewevidence.ReadSignedStatement(*policy.LocalReviews, saved.Raw, saved.Signature, now)
-		if err != nil || !previous.ReviewedAt.Before(statement.ReviewedAt) {
+		switch {
+		case err == nil && !previous.ReviewedAt.Before(statement.ReviewedAt):
 			return ErrConflict
+		case err != nil:
+			// The current authority cannot verify the retained record, for
+			// example after a signer rotation. Keep it for audit under its
+			// own name, then let the verified disposition take the slot.
+			if err := supersedeLocalReview(ctx, root, name, *saved); err != nil {
+				return err
+			}
 		}
 	}
 	raw, err := json.Marshal(localReviewRecord{Raw: review.Raw, Signature: review.Signature})
@@ -113,6 +122,15 @@ func RetainLocalReview(ctx context.Context, path string, review reviewevidence.V
 		return ErrInvalid
 	}
 	return writePrivate(ctx, root, name, raw)
+}
+
+func supersedeLocalReview(ctx context.Context, root *os.Root, name string, saved localReviewRecord) error {
+	raw, err := json.Marshal(saved)
+	if err != nil || len(raw) > maxBytes {
+		return ErrInvalid
+	}
+	audit := strings.TrimSuffix(name, ".json") + "-superseded-" + contracts.SHA256(raw) + ".json"
+	return writePrivate(ctx, root, audit, raw)
 }
 
 func ReadLocalReview(path string, snapshot Snapshot, proposal ScheduledProposal, now time.Time) (*LocalReviewSummary, error) {
