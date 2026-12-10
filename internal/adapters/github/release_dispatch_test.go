@@ -16,14 +16,15 @@ import (
 
 func TestDispatchCandidateBuildIsScopedAndAttemptsOnlyOnce(t *testing.T) {
 	for _, tc := range []struct {
-		name               string
-		broad, moved, lost bool
-		expected           string
+		name                          string
+		broad, moved, lost, noContent bool
+		expected                      string
 	}{
-		{"one acknowledged build", false, false, false, "dispatch_acknowledged"},
-		{"ambiguous response", false, false, true, "dispatch_outcome_unknown"},
-		{"broader permissions", true, false, false, "dedicated_installation_permissions_changed"},
-		{"advanced main", false, true, false, "protected_source_changed"},
+		{"one acknowledged build", false, false, false, false, "dispatch_acknowledged"},
+		{"acknowledged without run details", false, false, false, true, "dispatch_acknowledged"},
+		{"ambiguous response", false, false, true, false, "dispatch_outcome_unknown"},
+		{"broader permissions", true, false, false, false, "dedicated_installation_permissions_changed"},
+		{"advanced main", false, true, false, false, "protected_source_changed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, pr := inputs(t)
@@ -92,6 +93,10 @@ func TestDispatchCandidateBuildIsScopedAndAttemptsOnlyOnce(t *testing.T) {
 					if tc.lost {
 						panic(http.ErrAbortHandler)
 					}
+					if tc.noContent {
+						w.WriteHeader(http.StatusNoContent)
+						return
+					}
 					fmt.Fprint(w, `{"workflow_run_id":50,"html_url":"https://unexpected.example"}`)
 				default:
 					t.Errorf("unexpected API request: %s", r.URL.Path)
@@ -128,7 +133,10 @@ func TestDispatchCandidateBuildIsScopedAndAttemptsOnlyOnce(t *testing.T) {
 			if !reserved || posts.Load() != 1 || second.Reason != "prior_dispatch_reserved" || revocations.Load() != 2 {
 				t.Fatalf("duplicate dispatch or missing token cleanup: %+v, %+v", first, second)
 			}
-			if !tc.lost && (first.RunID != 50 || first.RunURL != "https://github.com/"+pr.Owner+"/"+pr.Repository+"/actions/runs/50") {
+			if tc.noContent && (first.RunID != 0 || first.RunURL != "") {
+				t.Fatalf("invented run identity for no-content response: %+v", first)
+			}
+			if !tc.lost && !tc.noContent && (first.RunID != 50 || first.RunURL != "https://github.com/"+pr.Owner+"/"+pr.Repository+"/actions/runs/50") {
 				t.Fatalf("acknowledged run identity lost: %+v", first)
 			}
 		})
