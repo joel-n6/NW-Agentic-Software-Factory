@@ -530,8 +530,10 @@ The trial followed [ADR-0020](adr/0020-retire-disposable-publication-trial.md)
 on the original two disposable repositories. The [public evidence record](evidence/2026-12-09-publication-trial.json)
 retains the cutover ref snapshots, corroborated historical PR inventory,
 effective rules, later historical approval and token expiry, and scoped App
-permissions. The protected fixture-workflow updates went through human
-review and merge before either candidate was enrolled. [Test-a setup PR](https://github.com/joel-n6/factory-publish-test-a/pull/3)
+permissions. The pre-cutover record proves per-repository issuer and token
+scope for both targets. The complete pre-cutover installation inventory
+remains unverified. The protected fixture-workflow updates went through
+human review and merge before either candidate was enrolled. [Test-a setup PR](https://github.com/joel-n6/factory-publish-test-a/pull/3)
 · [Test-b setup PR](https://github.com/joel-n6/factory-publish-test-b/pull/3)
 
 | Target | Protected enrollment base | Verified candidate | Workflow evidence |
@@ -545,6 +547,8 @@ database before approving the GitHub writes. The scoped App created two
 immutable candidate branches and two drafts. The factory independently read
 back each effect, recorded token revocation, and retained the two push and
 two draft reservations in the fresh journal with its digest witness.
+The public evidence record includes the witness digest and a redacted
+projection of the four reservation identities and observed effects.
 
 All four workflow receipts returned success from `factory draft-workflow`
 for the pinned run and attempt. Read-only retries after the public API

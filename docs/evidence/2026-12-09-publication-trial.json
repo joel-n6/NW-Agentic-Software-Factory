@@ -272,6 +272,79 @@
       "pull_requests": "write"
     },
     "metadata_probe_revoked": true,
-    "temporary_workflows_permission_removed": true
+    "temporary_workflows_permission_removed": true,
+    "before_cutover": {
+      "same_installation_confirmed_for_each_probe": true,
+      "per_repository_scoped_token_probes": [
+        {
+          "repository_id": 1482475953,
+          "observed_at": "2026-12-08T05:02:00.672079Z",
+          "scoped_token_permission": "contents:write",
+          "revocation_status": "revoked"
+        },
+        {
+          "repository_id": 1482476142,
+          "observed_at": "2026-12-08T05:02:02.434387Z",
+          "scoped_token_permission": "contents:write",
+          "revocation_status": "revoked"
+        }
+      ],
+      "complete_installation_repository_inventory": "unverified"
+    },
+    "after_cutover_before_temporary_workflows_access": {
+      "checked_at": "2026-12-09T22:08:32.135043+00:00",
+      "repository_ids": [
+        1482475953,
+        1482476142
+      ],
+      "permissions": {
+        "contents": "write",
+        "metadata": "read",
+        "pull_requests": "write"
+      },
+      "metadata_probe_revoked": true
+    }
+  },
+  "fresh_publication_checkpoint": {
+    "raw_private_journal_sha256": "f5f4cee2d3d33c7a1d4d5c606a305d0ba88b44131fc89abeec76e95b00060aab",
+    "witness_verified": true,
+    "reservations": [
+      {
+        "effect": "push",
+        "repository_id": 1482475953,
+        "base_branch": "main",
+        "head_branch": "factory-fixture/ab-20261209-5f1bba346178-8e81837592d5",
+        "dispatch_status": "attempted",
+        "observed_effect": "branch_observed",
+        "token_revocation_status": "revoked"
+      },
+      {
+        "effect": "push",
+        "repository_id": 1482476142,
+        "base_branch": "main",
+        "head_branch": "factory-fixture/ab-20261209-5f1bba346178-7fca02cba5c0",
+        "dispatch_status": "attempted",
+        "observed_effect": "branch_observed",
+        "token_revocation_status": "revoked"
+      },
+      {
+        "effect": "draft",
+        "repository_id": 1482475953,
+        "base_branch": "main",
+        "head_branch": "factory-fixture/ab-20261209-5f1bba346178-8e81837592d5",
+        "dispatch_status": "attempted",
+        "observed_effect": "draft_observed",
+        "token_revocation_status": "revoked"
+      },
+      {
+        "effect": "draft",
+        "repository_id": 1482476142,
+        "base_branch": "main",
+        "head_branch": "factory-fixture/ab-20261209-5f1bba346178-7fca02cba5c0",
+        "dispatch_status": "attempted",
+        "observed_effect": "draft_observed",
+        "token_revocation_status": "revoked"
+      }
+    ]
   }
 }
