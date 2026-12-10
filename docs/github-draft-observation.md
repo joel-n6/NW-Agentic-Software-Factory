@@ -515,9 +515,49 @@ against an independently retained checkpoint before enabling writes.
 Retain these files if you switch back to an older factory release. [Recovery set](postgres-recovery.md#keep-a-complete-recovery-set)
 
 Local TLS tests exercise draft creation and reconciliation with synthetic
-credentials. Live App publication and observation of both event receipts on
-the two disposable repositories are still qualification work. The operator
-uses GitHub for readiness, review and protected merge.
+credentials. The [live publication trial](#december-9-two-repository-publication-trial)
+exercised the installed App publisher and verified both workflow events on
+each disposable repository. The operator uses GitHub for readiness, review
+and protected merge.
+
+## December 9 two-repository publication trial
+
+The fresh macOS arm64 installation used the factory at
+`5c68fdc896fc0a83d05cc57e9df893f4858afbaab1722cf9f7df3bdd404c0582`.
+The operator verified its archive and attestations from the
+[hosted build](https://github.com/joel-n6/NW-Agentic-Software-Factory/actions/runs/48336686738).
+The trial followed [ADR-0020](adr/0020-retire-disposable-publication-trial.md)
+on the original two disposable repositories. The protected fixture-workflow
+updates went through human review and merge before either candidate was
+enrolled. [Test-a setup PR](https://github.com/joel-n6/factory-publish-test-a/pull/3)
+· [Test-b setup PR](https://github.com/joel-n6/factory-publish-test-b/pull/3)
+
+| Target | Protected enrollment base | Verified candidate | Workflow evidence |
+| --- | --- | --- | --- |
+| [Test-a draft #4](https://github.com/joel-n6/factory-publish-test-a/pull/4) | `eedc6a4d5d98a85047798f276eb72fc647814eaa` | `8e81837592d5e9c5102025d4341fb8522d963390` | [Push](https://github.com/joel-n6/factory-publish-test-a/actions/runs/48422953842) · [PR opened](https://github.com/joel-n6/factory-publish-test-a/actions/runs/48428775490) |
+| [Test-b draft #4](https://github.com/joel-n6/factory-publish-test-b/pull/4) | `9722b1d68e8e226b1d6ecd4dc6c6a4c7309a62b1` | `7fca02cba5c073c10438d85c475847dcb1233fcf` | [Push](https://github.com/joel-n6/factory-publish-test-b/actions/runs/48422980813) · [PR opened](https://github.com/joel-n6/factory-publish-test-b/actions/runs/48428804886) |
+
+Both synthetic model runs passed eight isolated checks. The operator approved
+the exact local handoffs and restored both from a separate copy of Temporal's
+database before approving the GitHub writes. The scoped App created two
+immutable candidate branches and two drafts. The factory independently read
+back each effect, recorded token revocation, and retained the two push and
+two draft reservations in the fresh journal with its digest witness.
+
+All four workflow receipts returned success from `factory draft-workflow`
+for the pinned run and attempt. Read-only retries after the public API
+quota reset recovered the previously unconfirmed receipts. The hosted PR
+job logs reported `pull_request: opened`. Authenticated GitHub readback
+confirmed both PRs were open drafts before and after their checks, with no
+readiness transitions in either timeline. Both protected bases stayed at the
+setup merge commits. A later cold restore followed by `draft-feedback --reviews`
+returned `check_succeeded` and `no_exact_review` on both drafts.
+
+This verifies the fresh trial through draft creation and workflow observation.
+The maintainer kept both candidate PRs as drafts. Their readiness and
+protected human merge, live corrective publication, and first-trial journal
+continuity remain unverified by this evidence. Duplicate and ambiguous
+publication requests are covered by local fixtures.
 
 ## Read the two actual workflow receipts
 

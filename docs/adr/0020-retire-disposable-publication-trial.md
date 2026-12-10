@@ -57,5 +57,6 @@ recovery mode.
 
 Qualification requires live readback of the active restrictions, exact
 published refs, draft identity, and both workflow events on each repository.
-If policy cannot isolate a new prefix without bypassing protection, stop at
-local handoff.
+The [December 9 trial](../github-draft-observation.md#december-9-two-repository-publication-trial)
+records the fresh publication and workflow readback. If policy cannot isolate
+a new prefix without bypassing protection, stop at local handoff.
