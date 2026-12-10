@@ -166,11 +166,7 @@ func observe(ctx context.Context, name string, args ...string) (string, bool) {
 
 // StartLogin opens the vendor's own sign-in. Its arguments, streams and
 // environment are fixed here and carry no input from the caller.
-func StartLogin(id string) (<-chan string, error) {
-	return startLogin(context.Background(), id)
-}
-
-func startLogin(parent context.Context, id string) (<-chan string, error) {
+func StartLogin(parent context.Context, id string) (<-chan string, error) {
 	var name string
 	var args []string
 	switch id {
@@ -179,7 +175,7 @@ func startLogin(parent context.Context, id string) (<-chan string, error) {
 	case Codex:
 		name, args = "codex", append(codexStore[:len(codexStore):len(codexStore)], "login")
 	case Gemini:
-		if Status(context.Background(), Gemini) != AppManaged {
+		if Status(parent, Gemini) != AppManaged {
 			return nil, ErrUnavailable
 		}
 		name, args = openCommand, []string{antigravityApp}
@@ -215,7 +211,7 @@ func startLogin(parent context.Context, id string) (<-chan string, error) {
 			state = "failed"
 		case id == Gemini:
 			state = "opened"
-		case Status(context.Background(), id) == SignedIn:
+		case Status(ctx, id) == SignedIn:
 			state = "ready"
 		default:
 			state = Unconfirmed

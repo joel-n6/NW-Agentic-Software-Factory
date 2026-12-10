@@ -88,8 +88,10 @@ func Serve(ctx context.Context, sockets []string, demo bool, settings string, ev
 	}
 	defer listener.Close()
 	host := listener.Addr().String()
+	prompts := newSubscriptionPrompts(ctx)
+	defer prompts.close()
 	server := &http.Server{
-		Handler:           handler(host, token, sockets, demo, settings, operator.List, evidence, preview),
+		Handler:           handler(prompts, host, token, sockets, demo, settings, operator.List, evidence, preview),
 		ReadHeaderTimeout: 3 * time.Second,
 		WriteTimeout:      47 * time.Second,
 		IdleTimeout:       8 * time.Second,
@@ -108,7 +110,7 @@ func Serve(ctx context.Context, sockets []string, demo bool, settings string, ev
 	return err
 }
 
-func handler(host, token string, sockets []string, demo bool, settings string, list listWork, evidence EvidenceSource, preview PreviewSource) http.Handler {
+func handler(prompts *subscriptionPrompts, host, token string, sockets []string, demo bool, settings string, list listWork, evidence EvidenceSource, preview PreviewSource) http.Handler {
 	inFlight := make(chan struct{}, 1)
 	evidenceInFlight := make(chan struct{}, 1)
 	reviewInFlight := make(chan struct{}, 1)
@@ -172,7 +174,7 @@ func handler(host, token string, sockets []string, demo bool, settings string, l
 			}
 			if signIn != nil {
 				id := strings.TrimPrefix(r.URL.Path, signInPath)
-				signIn.serveSignIn(w, r, host, settings, func(context.Context) (<-chan string, error) { return subscription.StartLogin(id) })
+				signIn.serveSignIn(w, r, host, settings, func(context.Context) (<-chan string, error) { return prompts.start(id) })
 				return
 			}
 			if providerConnect {

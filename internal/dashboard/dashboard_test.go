@@ -25,7 +25,7 @@ import (
 
 func TestBrowserSessionAuthorization(t *testing.T) {
 	const host = "127.0.0.1:8123"
-	router := handler(host, "fixture-session", nil, true, "", nil, EvidenceSource{}, PreviewSource{})
+	router := handler(newSubscriptionPrompts(t.Context()), host, "fixture-session", nil, true, "", nil, EvidenceSource{}, PreviewSource{})
 	for _, check := range []struct {
 		name, method, host, path, token string
 		status                          int
@@ -124,7 +124,7 @@ func TestWorkHistoryContinuationRemainsBoundToItsEnrollment(t *testing.T) {
 		}
 		return page, nil
 	}
-	router := handler(host, "fixture-session", []string{"first.sock", "second.sock"}, false, "", list, EvidenceSource{}, PreviewSource{})
+	router := handler(newSubscriptionPrompts(t.Context()), host, "fixture-session", []string{"first.sock", "second.sock"}, false, "", list, EvidenceSource{}, PreviewSource{})
 	get := func(query string, authenticated bool, want int) *httptest.ResponseRecorder {
 		t.Helper()
 		request := httptest.NewRequest(http.MethodGet, "http://"+host+"/api/work"+query, nil)
@@ -175,7 +175,7 @@ func TestProviderReadbackUsesOwnerSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	const host = "127.0.0.1:8123"
-	router := handler(host, "fixture-session", nil, false, dir, nil, EvidenceSource{}, PreviewSource{})
+	router := handler(newSubscriptionPrompts(t.Context()), host, "fixture-session", nil, false, dir, nil, EvidenceSource{}, PreviewSource{})
 	request := httptest.NewRequest("GET", "http://"+host+"/api/providers", nil)
 	request.Header.Set("Authorization", "Bearer fixture-session")
 	response := httptest.NewRecorder()
@@ -205,7 +205,7 @@ func TestConnectOpenAIRejectsCredentialsAndCrossOriginRequests(t *testing.T) {
 		{http.MethodPost, "session", "http://" + host, "?key=" + syntheticKey, "", http.StatusBadRequest},
 		{http.MethodPost, "session", "http://" + host, "", syntheticKey, http.StatusBadRequest},
 	} {
-		router := handler(host, "session", nil, false, t.TempDir(), nil, EvidenceSource{}, PreviewSource{})
+		router := handler(newSubscriptionPrompts(t.Context()), host, "session", nil, false, t.TempDir(), nil, EvidenceSource{}, PreviewSource{})
 		request := httptest.NewRequest(test.method, "http://"+host+endpoint+test.query, strings.NewReader(test.body))
 		request.Header.Set("Origin", test.origin)
 		request.Header.Set("Authorization", "Bearer "+test.token)
@@ -278,7 +278,7 @@ func TestSubscriptionSignInRejectsCredentialsParametersAndCrossOriginRequests(t 
 		if test.settings {
 			settings = t.TempDir()
 		}
-		router := handler(host, "session", nil, false, settings, nil, EvidenceSource{}, PreviewSource{})
+		router := handler(newSubscriptionPrompts(t.Context()), host, "session", nil, false, settings, nil, EvidenceSource{}, PreviewSource{})
 		request := httptest.NewRequest(test.method, "http://"+host+test.path+test.query, strings.NewReader(test.body))
 		request.Header.Set("Origin", test.origin)
 		request.Header.Set("Authorization", "Bearer "+test.token)
@@ -443,7 +443,7 @@ func TestProviderSaveRequiresCurrentSameOriginSession(t *testing.T) {
 	}
 	const host = "127.0.0.1:8123"
 	const origin = "http://" + host
-	router := handler(host, "fixture-session", nil, false, dir, nil, EvidenceSource{}, PreviewSource{})
+	router := handler(newSubscriptionPrompts(t.Context()), host, "fixture-session", nil, false, dir, nil, EvidenceSource{}, PreviewSource{})
 	settings := providerconfig.Snapshot{Config: providerconfig.Empty()}
 	settings.Config.Connections = []providerconfig.Connection{{ID: "fixture", RouteID: providerconfig.SyntheticRoute, Enabled: true}}
 	settings.Config.Repositories = []providerconfig.Repository{
@@ -484,7 +484,7 @@ func TestProviderSaveRequiresCurrentSameOriginSession(t *testing.T) {
 		}
 	}
 	// A new console session reads the same preferences through the owner store.
-	reopened := handler(host, "restarted-session", nil, false, dir, nil, EvidenceSource{}, PreviewSource{})
+	reopened := handler(newSubscriptionPrompts(t.Context()), host, "restarted-session", nil, false, dir, nil, EvidenceSource{}, PreviewSource{})
 	request := httptest.NewRequest("GET", origin+"/api/providers", nil)
 	request.Header.Set("Authorization", "Bearer restarted-session")
 	response := httptest.NewRecorder()
@@ -533,7 +533,7 @@ func TestBrowserPolicyApprovalUsesThePreviousEditor(t *testing.T) {
 	}{Snapshot: providerconfig.Snapshot{Revision: first.Revision, Config: config}}
 	const host = "127.0.0.1:8123"
 	const origin = "http://" + host
-	router := handler(host, "fixture-session", nil, false, dir, nil, EvidenceSource{}, PreviewSource{})
+	router := handler(newSubscriptionPrompts(t.Context()), host, "fixture-session", nil, false, dir, nil, EvidenceSource{}, PreviewSource{})
 	call := func(method, requestOrigin string) *httptest.ResponseRecorder {
 		t.Helper()
 		data, err := json.Marshal(change)
@@ -575,7 +575,7 @@ func TestBrowserPolicyApprovalUsesThePreviousEditor(t *testing.T) {
 
 func TestCandidateEvidenceReadsExactDemoSourceOnDemand(t *testing.T) {
 	const host = "127.0.0.1:8123"
-	router := handler(host, "fixture-session", nil, true, "", nil, EvidenceSource{}, PreviewSource{})
+	router := handler(newSubscriptionPrompts(t.Context()), host, "fixture-session", nil, true, "", nil, EvidenceSource{}, PreviewSource{})
 	run := demoSnapshot(time.Now().UTC()).Sources[0].Runs[0]
 	requestURL := "/api/work/review?source=1&request=" + run.RequestSHA256 +
 		"&run=" + run.Run.RunID + "&candidate=" + run.CandidateRevision
@@ -617,7 +617,7 @@ func TestDeliveryPreviewRequiresSessionAndReadsSelectedSource(t *testing.T) {
 		}
 		return map[string]string{"state": "WAITING_PLAN"}, nil
 	}
-	router := handler(host, "fixture-session", []string{"/private/first.sock", "/private/second.sock"}, false,
+	router := handler(newSubscriptionPrompts(t.Context()), host, "fixture-session", []string{"/private/first.sock", "/private/second.sock"}, false,
 		"", nil, EvidenceSource{}, PreviewSource{Requests: []string{digest}, Read: read})
 	for _, check := range []struct {
 		name, path string
@@ -661,7 +661,7 @@ func TestProviderSettingsRejectAndDoNotEchoRawCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler := handler("127.0.0.1:8123", "fixture-session", nil, false, dir, nil, EvidenceSource{}, PreviewSource{})
+	handler := handler(newSubscriptionPrompts(t.Context()), "127.0.0.1:8123", "fixture-session", nil, false, dir, nil, EvidenceSource{}, PreviewSource{})
 	for _, field := range []string{"credential_ref", "api_key", "endpoint"} {
 		t.Run(field, func(t *testing.T) {
 			connection := map[string]any{"id": "fixture", "route_id": providerconfig.BrokerRoute, "enabled": true,

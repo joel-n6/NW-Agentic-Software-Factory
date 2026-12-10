@@ -32,7 +32,7 @@ wait`)
 	var result <-chan string
 	if login {
 		var err error
-		result, err = startLogin(ctx, Codex)
+		result, err = StartLogin(ctx, Codex)
 		if err != nil {
 			t.Fatal(err)
 		}

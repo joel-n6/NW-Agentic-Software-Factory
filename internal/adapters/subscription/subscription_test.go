@@ -90,11 +90,11 @@ func TestLoginReportsTheVendorOutcomeAndRefusesASecondPrompt(t *testing.T) {
 	// The synthetic harness waits in login, then reports a subscription.
 	harness(t, "claude", `if [ "$2" = login ]; then [ "$3" = --claudeai ] || exit 9; while [ ! -e "`+gate+`" ]; do /bin/sleep 0.01; done; exit 0; fi
 echo '{"loggedIn":true,"authMethod":"claude.ai"}'`)
-	result, err := StartLogin(Claude)
+	result, err := StartLogin(t.Context(), Claude)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := StartLogin(Claude); err != ErrBusy {
+	if _, err := StartLogin(t.Context(), Claude); err != ErrBusy {
 		t.Fatalf("second prompt: %v", err)
 	}
 	if err := os.WriteFile(gate, nil, 0o600); err != nil {
@@ -110,7 +110,7 @@ echo '{"loggedIn":true,"authMethod":"claude.ai"}'`)
 	}
 
 	harness(t, "codex", `[ "$3" = login ] && exit 1; echo 'Not logged in'`)
-	result, err = StartLogin(Codex)
+	result, err = StartLogin(t.Context(), Codex)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,17 +118,17 @@ echo '{"loggedIn":true,"authMethod":"claude.ai"}'`)
 		t.Fatalf("declined login reported %q", state)
 	}
 	harness(t, "codex", `echo 'Not logged in'`)
-	if result, err = StartLogin(Codex); err != nil {
+	if result, err = StartLogin(t.Context(), Codex); err != nil {
 		t.Fatal(err)
 	}
 	if state := <-result; state != Unconfirmed {
 		t.Fatalf("unverified login reported %q", state)
 	}
-	if _, err := StartLogin("unknown"); err != ErrUnknown {
+	if _, err := StartLogin(t.Context(), "unknown"); err != ErrUnknown {
 		t.Fatalf("unknown provider: %v", err)
 	}
 	harness(t, "other", ``)
-	if _, err := StartLogin(Claude); err != ErrUnavailable {
+	if _, err := StartLogin(t.Context(), Claude); err != ErrUnavailable {
 		t.Fatalf("missing harness: %v", err)
 	}
 }
@@ -140,14 +140,14 @@ func TestAntigravityIsOpenedButNeverReportedAsSignedIn(t *testing.T) {
 	if got := Status(context.Background(), Gemini); got != Missing {
 		t.Fatalf("absent application: %q", got)
 	}
-	if _, err := StartLogin(Gemini); err != ErrUnavailable {
+	if _, err := StartLogin(t.Context(), Gemini); err != ErrUnavailable {
 		t.Fatalf("absent application: %v", err)
 	}
 	if runtime.GOOS == "darwin" {
 		antigravityApp = t.TempDir()
 		record := filepath.Join(t.TempDir(), "record")
 		openCommand = filepath.Join(harness(t, "open", `echo "$@" > "`+record+`"`), "open")
-		result, err := StartLogin(Gemini)
+		result, err := StartLogin(t.Context(), Gemini)
 		if err != nil {
 			t.Fatal(err)
 		}
