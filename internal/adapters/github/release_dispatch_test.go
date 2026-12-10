@@ -110,7 +110,11 @@ func TestDispatchCandidateBuildIsScopedAndAttemptsOnlyOnce(t *testing.T) {
 			reserved := false
 			try := func() CandidateBuildDispatch {
 				got, err := dispatchCandidateBuild(t.Context(), plan, strings.NewReader("eyJhbGciOiJSUzI1NiJ9.e30.YQ"),
-					func(context.Context) (bool, error) {
+					func(ctx context.Context) (bool, error) {
+						deadline, ok := ctx.Deadline()
+						if !ok || time.Until(deadline) <= timeout {
+							t.Fatalf("dispatch reservation inherited the shorter scope deadline: %v", deadline)
+						}
 						fresh := !reserved
 						reserved = true
 						return fresh, nil

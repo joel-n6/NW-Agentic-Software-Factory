@@ -287,12 +287,13 @@ func withVerifiedRepositoryApp(ctx context.Context, t Target, p AppInstallationT
 	out.State, out.Reason = "verified", "app_scope_verified_and_revoked"
 	if execute != nil {
 		effectContext := ctx
-		if effect == "push" || effect == "release-asset" || effect == "release-promote" {
-			// Scope verification has its own deadline. The branch dispatcher
-			// still needs a fresh ref check and a bounded Git command.
-			// Release transfers and promotion use the remaining effect window.
+		switch effect {
+		case "push", "candidate-build", "review-check", "release-draft", "release-asset", "release-promote":
+			// Scope verification has its own deadline. These effects use
+			// the remaining effect window, bounded by the token's expiry.
+			checkedAt := now()
 			var stop context.CancelFunc
-			effectContext, stop = context.WithTimeout(dispatchContext, t.Deadline.Sub(now()))
+			effectContext, stop = context.WithTimeout(dispatchContext, min(t.Deadline.Sub(checkedAt), expiry.Sub(checkedAt)))
 			defer stop()
 		}
 		if err := execute(effectContext, &requests, minted.Token, expiry); err != nil {
