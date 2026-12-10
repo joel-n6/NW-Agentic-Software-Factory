@@ -30,6 +30,8 @@ untracked and hidden index inputs. It checks out the exact commit into its own
 scratch directory, verifies cached modules, normalizes archive metadata and
 checks that every packaged executable carries the requested commit and target.
 Compare two independent builds with the same Go distribution and zlib version.
+The [release candidate workflow](release-candidate-attestations.md) checks
+both archive and checksum bytes before creating the SPDX inventory.
 The packager fixes gzip compression at level 6 across supported Python
 versions. Archive member timestamps, ownership, modes and order are fixed.
 
@@ -374,6 +376,21 @@ also reports the verified generation and its executable hashes in
 `release_generation`. The check follows the exact binary aliases on earlier
 signed flat installations. Live model use, persistent recovery and factory
 self-development have separate qualification gates.
+
+For a candidate that includes the operator console, add `--check-console`.
+The check starts the installed `factory gui`, reads its embedded assets and
+compares both redacted exports with the CLI. The receipt includes a `console`
+record with the number of verified exports and the access checks. The
+console's temporary access code stays in memory during the check.
+
+Add `--check-reinstall` to exercise the uninstall and recovery steps in the
+disposable evaluation. The check stops the pollers, verifies both completed
+runs, and stops Temporal before parking the evaluation. It installs the
+verified binaries at the now-vacant path and checks for a new installation ID
+and an empty history location. It then puts the original evaluation back,
+starts its SQLite service, and verifies the original release selection, Git
+directory identities, and both runs against their checkpoints. The JSON
+receipt reports these results under `reinstall`.
 [Implementation plan](implementation-plan.md)
 
 Add `--check-owner-socket` to inspect both completed tasks through their

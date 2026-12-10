@@ -24,7 +24,7 @@ type Worker struct {
 	Binding worker.DispatchBinding
 }
 
-func Prepare(t testing.TB, launch contracts.LaunchRef, task *contracts.PublicTaskInput, issued, expires time.Time) Worker {
+func Prepare(t testing.TB, launch contracts.LaunchRef, task *contracts.PublicTaskInput, issued, expires time.Time, selection *contracts.ProviderSelection) Worker {
 	t.Helper()
 	if os.Geteuid() == 0 {
 		t.Skip("broker worker fixture requires a non-root controller")
@@ -46,7 +46,7 @@ func Prepare(t testing.TB, launch contracts.LaunchRef, task *contracts.PublicTas
 		IssuedAt: issued, Deadline: expires, OutputLimit: 2048, PolicySHA256: pin, CredentialBroker: true,
 		ProfileSHA256: lima.ReviewedNativeProfileSHA256(),
 		Prepared:      &contracts.PreparedProfile{ManifestSHA256: pin, SubjectRevision: "fixture-base", ConfigSHA256: pin},
-		PublicTask:    task,
+		PublicTask:    task, Provider: selection,
 	}
 	if task != nil {
 		request.Kind = contracts.KindPublicTaskCodex

@@ -1,0 +1,1555 @@
+"use strict";
+
+const icons = {
+  grid: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
+  layers: '<path d="m12 3 9 5-9 5-9-5 9-5Zm-9 9 9 5 9-5M3 16l9 5 9-5"/>',
+  checklist: '<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V2h6v2M9 12l2 2 4-4"/>',
+  settings: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M5 19l2-2M17 7l2-2"/><circle cx="12" cy="12" r="8"/>',
+  lock: '<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 1 1 8 0v3m-4 5v2"/>',
+  refresh: '<path d="M20 11a8 8 0 1 0-2 6m2-12v6h-6"/>',
+  arrow: '<path d="M4 12h15m-6-6 6 6-6 6"/>',
+  next: '<path d="m9 5 7 7-7 7"/>',
+  search: '<circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 5 5"/>',
+  pulse: '<path d="M2 12h5l3-7 4 14 3-7h5"/>',
+  check: '<path d="m5 12 4 4 10-10"/>',
+  alert: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5m0 4h.01"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l4 2"/>',
+  close: '<path d="m6 6 12 12M6 18 18 6"/>',
+  link: '<path d="m10 13 4-4m-6 6-2 2a3 3 0 0 1-4-4l4-4a3 3 0 0 1 4 0m4 0 2-2a3 3 0 0 1 4 4l-4 4a3 3 0 0 1-4 0"/>',
+};
+
+const byID = (id) => document.getElementById(id);
+const element = (tag, className, text) => {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text != null) node.textContent = text;
+  return node;
+};
+const drawIcon = (node, name) => {
+  node.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + icons[name] + '</svg>';
+};
+const icon = (name, className) => {
+  const node = element("span", className);
+  node.dataset.icon = name;
+  drawIcon(node, name);
+  return node;
+};
+document.querySelectorAll("[data-icon]").forEach((node) => drawIcon(node, node.dataset.icon));
+
+let token = null;
+// Discard any bearer stored by an earlier console build.
+window.sessionStorage.removeItem("factory-console-session");
+const dateFormat = new Intl.DateTimeFormat(undefined, {dateStyle: "medium", timeStyle: "short"});
+const titles = {overview: "Overview", runs: "Runs", review: "Review queue", settings: "Settings"};
+const statuses = {
+  "queued": ["Queued", ""], "running": ["Running", "blue"], "stopping": ["Stopping", "amber"],
+  "waiting-for-input": ["Needs input", "amber"], "waiting-for-review": ["Needs review", "amber"],
+  "waiting-for-checks": ["Verifying", "blue"], "quarantined": ["Unconfirmed", "red"],
+  "failed": ["Failed", "red"], "stopped": ["Stopped", ""], "succeeded": ["Succeeded", "green"],
+  "handed-off": ["Handed off", "green"],
+};
+const activeStates = new Set(["queued", "running", "waiting-for-checks", "stopping"]);
+const attentionStates = ["quarantined", "failed", "waiting-for-input", "waiting-for-review"];
+const finishedStates = new Set(["succeeded", "handed-off"]);
+const session = {data: null, refreshed: null, error: "", busy: false, repository: "", page: 0,
+  historyLoading: false, historyExpanded: false};
+const pageSize = 10;
+const maxHistoryRows = 256;
+const repositorySelectors = ["overview-repo", "repo-filter", "review-repo"];
+
+function status(runState) {
+  const [label, tone] = Object.hasOwn(statuses, runState) ? statuses[runState] : ["Unconfirmed", "red"];
+  return element("span", "badge " + tone, label);
+}
+function formattedDate(value) {
+  return value ? dateFormat.format(new Date(value)) : "—";
+}
+function timeAgo(value) {
+  const count = Math.max(0, Math.floor((Date.now() - new Date(value).getTime()) / 60000));
+  if (count < 1) return "Just now";
+  if (count < 60) return count + "m ago";
+  if (count < 1440) return Math.floor(count / 60) + "h ago";
+  return Math.floor(count / 1440) + "d ago";
+}
+function taskLabel(id) {
+  const label = id.replaceAll("-", " ");
+  return label.charAt(0).toUpperCase() + label.slice(1);
+}
+function repoLabel(source) {
+  return source.scope?.repository_id || "Connection " + source.id;
+}
+function repoContext(source) {
+  const label = repoLabel(source);
+  const matching = session.data?.sources.filter((candidate) => repoLabel(candidate) === label);
+  if (matching?.length > 1 && source.scope) {
+    const scope = source.scope;
+    const duplicateProject = matching.filter((candidate) => candidate.scope?.project_id === scope.project_id).length > 1;
+    return [scope.project_id, label, ...(duplicateProject ? [scope.source_id] : [])].join(" / ");
+  }
+  return label;
+}
+function selectedSources() {
+  return (session.data?.sources || []).filter((source) => !session.repository || String(source.id) === session.repository);
+}
+function collectedRuns() {
+  return selectedSources().flatMap((source) =>
+    source.runs.map((run) => ({run, source})))
+    .sort((a, b) => Date.parse(b.run.issued_at) - Date.parse(a.run.issued_at) ||
+      a.source.id - b.source.id || a.run.submission_id.localeCompare(b.run.submission_id));
+}
+function empty(title, message) {
+  const node = element("div", "empty");
+  node.append(element("strong", "", title), element("span", "", message));
+  return node;
+}
+function setView(name) {
+  if (!Object.hasOwn(titles, name)) return;
+  if (name === "settings" && !byID("provider-settings").dataset.loaded) refreshProviders();
+  for (const key of Object.keys(titles)) byID(key).hidden = key !== name;
+  document.querySelectorAll(".nav button").forEach((button) => {
+    if (button.dataset.view === name) button.setAttribute("aria-current", "page");
+    else button.removeAttribute("aria-current");
+  });
+  byID("breadcrumb").textContent = titles[name];
+  document.title = titles[name] + " | Factory Console";
+  byID("main").focus();
+  window.scrollTo(0, 0);
+}
+document.querySelectorAll("[data-view]").forEach((button) =>
+  button.addEventListener("click", () => setView(button.dataset.view)));
+
+function metric(label, value, symbol, tone) {
+  const card = element("div", "metric");
+  const heading = element("div", "metric-label");
+  heading.append(icon(symbol, "metric-icon " + tone), element("span", "", label));
+  card.append(heading, element("div", "metric-value", value));
+  return card;
+}
+function renderMetrics(items, ready) {
+  const metricCount = (predicate) => ready ? items.filter(({run}) => predicate(run.state)).length : "—";
+  byID("metrics").replaceChildren(
+    metric("Active", metricCount((state) => activeStates.has(state)), "pulse", ""),
+    metric("Needs review", metricCount((state) => state === "waiting-for-review"), "checklist", "warning"),
+    metric("Completed", metricCount((state) => finishedStates.has(state)), "check", "success"),
+    metric("Failed or unconfirmed", metricCount((state) => state === "failed" || state === "quarantined"), "alert", "danger"),
+  );
+}
+
+function table(items, recent = false) {
+  const wrap = element("div", "table-scroll");
+  const grid = element("table");
+  grid.setAttribute("aria-label", recent ? "Recent runs" : "Run history");
+  const header = grid.createTHead().insertRow();
+  const headings = recent ? ["Task", "Status", "Submitted"] : ["Task", "Repository", "Status", "Submitted"];
+  for (const text of headings) {
+    const cell = element("th", "", text);
+    cell.scope = "col";
+    header.append(cell);
+  }
+  const body = grid.createTBody();
+  for (const item of items) {
+    const {run, source} = item;
+    const row = body.insertRow();
+    const task = row.insertCell();
+    const open = element("button", "task-button", taskLabel(run.task_id));
+    open.type = "button";
+    open.addEventListener("click", () => showDetail(item));
+    task.append(open, element("span", "subtle", recent ? repoContext(source) : run.submission_id));
+    if (!recent) row.insertCell().textContent = repoContext(source);
+    row.insertCell().append(status(run.state));
+    const date = element("time", "time", timeAgo(run.issued_at));
+    date.dateTime = run.issued_at;
+    date.title = formattedDate(run.issued_at);
+    row.insertCell().append(date);
+  }
+  wrap.append(grid);
+  return wrap;
+}
+
+function renderOverview(items, ready) {
+  renderMetrics(items, ready);
+  byID("recent").replaceChildren(items.length ? table(items.slice(0, 6), true) :
+    empty(ready ? "No submissions yet" : "No run readback", ready ? "Admitted work will appear here." : "Connect a repository or open a demo session."));
+  const attention = items.filter(({run}) => attentionStates.includes(run.state)).sort((a, b) =>
+    attentionStates.indexOf(a.run.state) - attentionStates.indexOf(b.run.state));
+  const list = element("div", "attention-list");
+  for (const item of attention.slice(0, 5)) {
+    const trigger = element("button", "attention-item");
+    trigger.type = "button";
+    const description = element("span");
+    description.append(element("strong", "", taskLabel(item.run.task_id)),
+      element("span", "subtle", statuses[item.run.state][0] + " · " + repoContext(item.source)));
+    trigger.append(icon(item.run.state === "waiting-for-review" ? "checklist" : "alert"), description, icon("next"));
+    trigger.addEventListener("click", () => showDetail(item));
+    list.append(trigger);
+  }
+  byID("attention").replaceChildren(attention.length ? list :
+    empty(ready ? "No attention items" : "Waiting for data", ready ? "The loaded runs have no outstanding attention items." : "Review and input requests appear here after readback."));
+}
+
+function updateRepositorySelectors(sources) {
+  const selected = sources.find((source) => String(source.id) === session.repository);
+  for (const id of repositorySelectors) {
+    const select = byID(id);
+    select.replaceChildren(new Option("All repositories", ""));
+    for (const source of sources) {
+      if (source.scope) select.add(new Option(repoContext(source), source.id));
+      else if (source === selected) select.add(new Option("Connection " + source.id + " · unavailable", source.id));
+    }
+    select.value = session.repository;
+  }
+  byID("overview-scope").textContent = selected
+    ? "Showing run activity for " + repoContext(selected) + "."
+    : "Run activity across connected repositories.";
+}
+for (const id of repositorySelectors) {
+  byID(id).addEventListener("change", (event) => {
+    session.repository = event.target.value;
+    session.page = 0;
+    render();
+  });
+}
+for (const [value, [label]] of Object.entries(statuses)) byID("state-filter").add(new Option(label, value));
+for (const id of ["run-search", "state-filter"]) {
+  byID(id).addEventListener(id === "run-search" ? "input" : "change", () => {
+    session.page = 0;
+    renderRuns(collectedRuns());
+  });
+}
+function renderRuns(items) {
+  const query = byID("run-search").value.trim().toLowerCase();
+  const selectedState = byID("state-filter").value;
+  const filtered = items.filter(({run, source}) => {
+    return (!selectedState || run.state === selectedState) &&
+      [run.task_id, taskLabel(run.task_id), repoContext(source), run.submission_id, run.run?.run_id]
+        .some((value) => value?.toLowerCase().includes(query));
+  });
+  session.page = Math.max(0, Math.min(session.page, Math.ceil(filtered.length / pageSize) - 1));
+  const first = session.page * pageSize;
+  byID("runs-table").replaceChildren(filtered.length ? table(filtered.slice(first, first + pageSize)) :
+    empty(items.length ? "No matching runs" : "No runs to show", items.length ? "Try clearing the search or filters." : "Run history appears after a repository reports admitted work."));
+  const pagination = byID("pagination");
+  pagination.hidden = filtered.length <= pageSize;
+  const buttons = element("div");
+  for (const [label, delta] of [["Previous", -1], ["Next", 1]]) {
+    const button = element("button", "button secondary", label);
+    button.type = "button";
+    button.disabled = delta < 0 ? first === 0 : first + pageSize >= filtered.length;
+    button.addEventListener("click", () => { session.page += delta; renderRuns(items); });
+    buttons.append(button);
+  }
+  pagination.replaceChildren(element("span", "", (first + 1) + "–" + Math.min(first + pageSize, filtered.length) + " of " + filtered.length + " loaded"), buttons);
+}
+
+function renderHistoryControls(sources) {
+  const continuations = sources.filter((source) => source.continuation);
+  const feedback = byID("history-feedback");
+  const buttons = continuations.filter((source) => source.runs.length < maxHistoryRows).map((source) => {
+    const button = element("button", "button secondary", "Load more for " + repoContext(source));
+    button.type = "button";
+    button.dataset.historySource = source.id;
+    button.disabled = session.historyLoading || session.busy;
+    button.addEventListener("click", () => loadHistory(source));
+    return button;
+  });
+  byID("history-buttons").replaceChildren(...buttons);
+  byID("history-more").hidden = !buttons.length && !feedback.textContent;
+}
+
+async function loadHistory(source) {
+  if (session.historyLoading || session.busy || !source.continuation) return;
+  session.historyLoading = true;
+  byID("refresh").disabled = true;
+  const feedback = byID("history-feedback");
+  feedback.textContent = "Reading more runs for " + repoContext(source) + "…";
+  renderHistoryControls(selectedSources());
+  const cursor = source.continuation;
+  try {
+    const query = new URLSearchParams({source: source.id, after: cursor.after, enrollment: cursor.enrollment});
+    const response = await fetch("/api/work?" + query, {headers: {Authorization: "Bearer " + token}, cache: "no-store"});
+    if (!response.ok) throw new Error((await response.text()).trim() || "Run history is unavailable.");
+    const page = await response.json();
+    if (page.id !== source.id || ["project_id", "repository_id", "source_id"].some(key => page.scope?.[key] !== source.scope?.[key]) ||
+        (page.continuation && page.continuation.enrollment !== cursor.enrollment)) {
+      throw new Error("The enrollment changed. Refresh the run list before continuing.");
+    }
+    source.runs.push(...page.runs);
+    source.continuation = page.continuation;
+    session.historyExpanded = true;
+    feedback.textContent = page.runs.length ? "Loaded " + page.runs.length + " more runs for " + repoContext(source) + "."
+      : "No more runs for " + repoContext(source) + ".";
+  } catch (error) {
+    feedback.textContent = error.message;
+  } finally {
+    session.historyLoading = false;
+    byID("refresh").disabled = false;
+    render();
+    if (!byID("runs").hidden && document.activeElement === document.body) {
+      (document.querySelector('[data-history-source="' + source.id + '"]') || byID("run-search")).focus();
+    }
+  }
+}
+
+function renderReviews(items, ready, incomplete) {
+  const queue = items.filter(({run}) => run.state === "waiting-for-review");
+  const total = (session.data?.sources || []).reduce((count, source) =>
+    count + source.runs.filter((run) => run.state === "waiting-for-review").length, 0);
+  byID("review-count").hidden = !total;
+  byID("review-count").textContent = total;
+  byID("review-list").replaceChildren(...queue.map((item) => {
+    const card = element("article", "card review-row");
+    const summary = element("div");
+    summary.append(status(item.run.state), element("h2", "", taskLabel(item.run.task_id)),
+      element("span", "subtle", repoContext(item.source) + " · " + item.run.submission_id),
+      element("p", "", item.run.reason));
+    const button = element("button", "button secondary", "Inspect candidate");
+    button.type = "button";
+    button.addEventListener("click", () => showDetail(item));
+    card.append(summary, button);
+    return card;
+  }));
+  if (!queue.length) {
+    const card = element("div", "card");
+    card.append(ready && !incomplete
+      ? empty("No candidates awaiting review", "This scope has no reported candidates waiting for a decision.")
+      : empty("No candidates in the available readback", "Refresh to check for updates from the selected repositories."));
+    byID("review-list").append(card);
+  }
+}
+function renderSettings() {
+  const sources = session.data?.sources || [];
+  byID("sources").replaceChildren(...sources.map((source) => {
+    const row = element("div", "source-row");
+    const description = element("div");
+    description.append(element("strong", "", repoLabel(source)),
+      element("span", "subtle", source.error || (source.scope.project_id + " / " + source.scope.source_id)));
+    const state = element("span", "badge " + (source.error ? "amber" : "green"),
+      source.error ? "Incomplete" : session.data.mode === "demo" ? "Sample" : "Connected");
+    row.append(description, state);
+    return row;
+  }));
+  if (!sources.length) byID("sources").append(element("p", "", "No operator connection has reported data."));
+  byID("last-refresh").textContent = session.refreshed ? "Last readback " + formattedDate(session.refreshed) : "Waiting for first readback";
+}
+
+function settingsField(label, control) {
+  const field = element("label", "provider-field");
+  control.setAttribute("aria-label", label);
+  field.append(element("span", "", label), control);
+  return field;
+}
+
+function readinessControl(connection, revision, checkOnLoad) {
+  const control = element("div", "provider-buttons");
+  const button = element("button", "button secondary", "Check saved connection");
+  button.type = "button";
+  const result = element("span", "subtle");
+  result.setAttribute("role", "status");
+  async function check() {
+    button.disabled = true;
+    result.textContent = "Checking locally…";
+    try {
+      const query = new URLSearchParams({connection: connection.id, revision});
+      const response = await fetch("/api/providers/readiness?" + query, {headers: {Authorization: "Bearer " + token}, cache: "no-store"});
+      if (!response.ok) throw new Error(response.status === 409 ? "Settings changed. Reload and retry." : "Readiness check unavailable.");
+      const report = await response.json();
+      const messages = {
+        "disabled": "Disabled",
+        "fixture-no-credential": "No credential needed for this fixture",
+        "keychain-readable": "Keychain credential readable",
+        "keychain-unavailable": "Keychain credential unavailable",
+        "broker-unreachable": "Local broker unavailable",
+      };
+      result.textContent = (messages[report.local_status] || "Unknown state") + " · " + formattedDate(report.checked_at);
+    } catch (error) {
+      result.textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  }
+  button.addEventListener("click", check);
+  control.append(button, result);
+  if (checkOnLoad && connection.enabled && connection.credential_ref === "macos-broker:openai") void check();
+  return control;
+}
+
+function releaseReviewControl(proposal) {
+  const group = element("div", "provider-repositories");
+  const button = element("button", "button secondary", "Check pull request reviews");
+  button.type = "button";
+  const output = element("div", "provider-repositories");
+  output.setAttribute("aria-live", "polite");
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    output.textContent = "Reading code review and security review…";
+    const query = new URLSearchParams({
+      project: proposal.scope.project_id, repository: proposal.scope.repository_id,
+      source: proposal.scope.source_id, revision: proposal.settings_revision,
+    });
+    try {
+      const response = await fetch("/api/releases/reviews?" + query, {
+        headers: {Authorization: "Bearer " + token}, cache: "no-store",
+      });
+      if (!response.ok) throw new Error((await response.text()).trim() || "Reviews could not be read.");
+      const report = await response.json();
+      if (report.integration_sha !== proposal.revision || report.head_sha !== proposal.pull_head ||
+          report.pull_id !== proposal.pull_id) throw new Error("The review report describes a different proposal. Reload Settings.");
+      const states = {check_succeeded: "Passed", check_failed: "Failed", pending: "Pending",
+        missing: "Missing", inconclusive: "Skipped or neutral", unconfirmed: "Unconfirmed",
+        ambiguous: "Multiple runs", timed_out: "Timed out", action_required: "Action required"};
+      output.replaceChildren(
+        element("strong", "", report.state === "reviews_passed" ? "Both review checks passed" : "Review evidence incomplete"),
+        element("p", "", "Reviewed PR head " + report.head_sha),
+      );
+      for (const [label, result] of [["Code review", report.code], ["Security review", report.security]]) {
+        const row = element("div", "release-preview");
+        row.append(element("strong", "", label + " · " + (states[result.state] || "Unconfirmed")),
+          element("p", "", result.expected.name + " · GitHub App " + result.expected.app_id));
+        if (result.check?.completed_at) row.append(element("p", "", "Completed " + formattedDate(result.check.completed_at)));
+        if (result.evidence) {
+          const link = element("a", "", "View check on GitHub");
+          link.href = result.evidence;
+          link.target = "_blank";
+          link.rel = "noreferrer";
+          row.append(link);
+        }
+        output.append(row);
+      }
+    } catch (error) {
+      output.textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  });
+  group.append(button, output);
+  return group;
+}
+
+function mergeProtectionControl(scope, revision) {
+  const group = element("div", "release-preview");
+  const button = element("button", "button secondary", "Check saved merge protection");
+  button.type = "button";
+  const output = element("div", "evidence-feedback");
+  output.setAttribute("role", "status");
+  const reasons = {
+    required_approval_missing: "GitHub must require at least one approving review.",
+    last_push_approval_missing: "Require someone other than the last pusher to approve.",
+    stale_review_dismissal_missing: "Dismiss stale approvals after a new push.",
+    review_thread_resolution_missing: "Require review conversations to be resolved.",
+    up_to_date_checks_missing: "Require the branch to be up to date with its base.",
+    branch_deletion_rule_missing: "Block deletion of the integration branch.",
+    force_push_rule_missing: "Block force pushes to the integration branch.",
+    pull_request_rule_missing: "Require a pull request before merging.",
+    review_check_producers_not_configured: "Save the exact code and security review producer identities.",
+    pinned_code_review_check_missing_or_conflicting: "Require the saved code review check from its pinned App.",
+    pinned_security_review_check_missing_or_conflicting: "Require the saved security review check from its pinned App.",
+    configured_merge_method_disallowed: "GitHub must allow the saved merge method.",
+    protected_branch_changed_during_readback: "The branch or its rules changed during readback. Check again.",
+  };
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    output.textContent = "Reading active GitHub branch rules…";
+    try {
+      const query = new URLSearchParams({project: scope.project_id, repository: scope.repository_id,
+        source: scope.source_id, revision});
+      const response = await fetch("/api/releases/merge-protection?" + query, {
+        headers: {Authorization: "Bearer " + token}, cache: "no-store",
+      });
+      if (!response.ok) throw new Error((await response.text()).trim() || "Merge protection could not be read.");
+      const report = await response.json();
+      output.replaceChildren(element("strong", "", report.state === "rules_observed" ?
+        "Required public rules observed" : "Merge protection needs attention"));
+      output.append(element("p", "", report.repository.owner + "/" + report.repository.name + " · " + report.branch));
+      if (report.reasons.length) {
+        const list = element("ul", "protection-findings");
+        for (const reason of report.reasons) {
+          list.append(element("li", "", Object.hasOwn(reasons, reason) ? reasons[reason] : "GitHub protection could not be confirmed (" + reason + ")."));
+        }
+        output.append(list);
+      }
+      output.append(element("p", "", "The repository owner still needs to verify bypass permissions and independent reviewer access."));
+    } catch (error) {
+      output.textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  });
+  group.append(button, output);
+  return group;
+}
+
+function releaseGitHubEditor(policy) {
+  function toggle(label, checked) {
+    const input = Object.assign(element("input"), {type: "checkbox", checked});
+    const control = element("label", "switch-row");
+    control.append(element("span", "", label), input);
+    return {input, control};
+  }
+
+  function text(value, maxLength, options = {}) {
+    return Object.assign(element("input"), {value: value || "", required: true, maxLength, spellcheck: false}, options);
+  }
+
+  function numericID(value) {
+    return text(value, 20, {inputMode: "numeric", pattern: "[1-9][0-9]{0,19}"});
+  }
+
+  const control = element("fieldset", "provider-connection");
+  const enabled = toggle("Pin a public GitHub repository", Boolean(policy.github));
+  const owner = text(policy.github?.owner, 39);
+  const name = text(policy.github?.name, 100);
+  const repositoryID = numericID(policy.github?.id);
+  const repository = element("fieldset", "release-fields");
+  repository.append(settingsField("GitHub owner", owner), settingsField("GitHub repository name", name),
+    settingsField("Repository ID", repositoryID));
+
+  const attachReviews = toggle("Pin code and security review checks", Boolean(policy.reviews));
+  const checks = element("fieldset", "release-fields");
+  const codeName = text(policy.reviews?.code.name, 128);
+  const codeApp = numericID(policy.reviews?.code.app_id);
+  const securityName = text(policy.reviews?.security.name, 128);
+  const securityApp = numericID(policy.reviews?.security.app_id);
+  checks.append(settingsField("Code review check name", codeName), settingsField("Code review App ID", codeApp),
+    settingsField("Security review check name", securityName), settingsField("Security review App ID", securityApp));
+  const review = element("fieldset", "provider-connection");
+  review.append(element("legend", "", "Review producers"), attachReviews.control, checks);
+  const pinReviewer = toggle("Pin the independent reviewer", Boolean(policy.independent_reviewer));
+  const reviewerLogin = text(policy.independent_reviewer?.login, 39);
+  const reviewerID = numericID(policy.independent_reviewer?.id);
+  const identity = element("fieldset", "release-fields");
+  identity.append(settingsField("Independent reviewer GitHub login", reviewerLogin),
+    settingsField("Independent reviewer account ID", reviewerID));
+  const humanReview = element("fieldset", "provider-connection");
+  humanReview.append(element("legend", "", "Independent human review"), pinReviewer.control, identity);
+  repository.append(review, humanReview);
+  control.append(element("legend", "", "GitHub source"), enabled.control, repository);
+  return {
+    control,
+    read() {
+      repository.disabled = repository.hidden = !enabled.input.checked;
+      checks.disabled = checks.hidden = !attachReviews.input.checked;
+      identity.disabled = identity.hidden = !pinReviewer.input.checked;
+      if (!enabled.input.checked) return {};
+      const source = {github: {owner: owner.value, name: name.value, id: repositoryID.value}};
+      if (attachReviews.input.checked) {
+        source.reviews = {code: {name: codeName.value, app_id: codeApp.value},
+          security: {name: securityName.value, app_id: securityApp.value}};
+      }
+      if (pinReviewer.input.checked) {
+        source.independent_reviewer = {login: reviewerLogin.value, id: reviewerID.value};
+      }
+      return source;
+    },
+  };
+}
+
+function releaseEditor(repository, calendar, readback, revision) {
+  const scope = repository.scope;
+  const outer = element("fieldset", "provider-connection");
+  outer.append(element("legend", "", [scope.project_id, scope.repository_id, scope.source_id].join(" / ")));
+  const policy = repository.release || {branch: "main", strategy: "squash", pilot_windows: 0};
+  const schedule = policy.schedule || {every_weeks: 1, first_date: "", cutoff: "17:00", time_zone: "UTC"};
+
+  function input(type, value, options = {}) {
+    return Object.assign(element("input"), {type, value, required: true}, options);
+  }
+
+  const enabled = input("checkbox", "", {checked: Boolean(repository.release), required: false});
+  const enabledLabel = element("label", "switch-row");
+  enabledLabel.append(element("span", "", "Set release preferences"), enabled);
+  const fields = element("fieldset", "release-fields");
+  const branch = input("text", policy.branch, {maxLength: 128});
+  const strategy = element("select");
+  for (const [label, value] of [["Squash merge", "squash"], ["Merge commit", "merge"], ["Rebase merge", "rebase"]]) {
+    strategy.add(new Option(label, value));
+  }
+  strategy.value = policy.strategy;
+  const mode = element("select");
+  mode.add(new Option("Manual cuts", "manual"));
+  mode.add(new Option("Scheduled previews", "scheduled"));
+  mode.value = policy.schedule ? "scheduled" : "manual";
+  const pilot = input("number", policy.pilot_windows, {min: 0, max: 12});
+  const scheduleFields = element("fieldset", "release-fields");
+  const cadence = input("number", schedule.every_weeks, {min: 1, max: 4});
+  const first = input("date", schedule.first_date, {min: "2000-01-01", max: "9999-12-31"});
+  const cutoff = input("time", schedule.cutoff);
+  const zone = input("text", schedule.time_zone, {maxLength: 64, placeholder: "America/Los_Angeles"});
+  scheduleFields.append(settingsField("Repeat every (weeks)", cadence), settingsField("First cutoff date", first),
+    settingsField("Local cutoff time", cutoff), settingsField("Time zone (IANA or UTC)", zone));
+  const preview = element("p", "release-preview");
+  fields.append(settingsField("Integration branch", branch), settingsField("Integration strategy", strategy),
+    settingsField("Preview cuts", mode), settingsField("Pilot windows (0 turns it off)", pilot), scheduleFields, preview);
+  const githubSource = releaseGitHubEditor(policy);
+  const policyEditor = releaseAuthorityEditor("Policy changes", "Assign a policy editor", "Policy editor", policy.policy_editor);
+  const localReviewer = releaseAuthorityEditor("Local review dispositions", "Assign a local review signer", "Local review signer", policy.local_reviews);
+  const candidateSelector = releaseAuthorityEditor("Candidate selection", "Assign a candidate selector", "Selector", policy.candidate_selector);
+  const releasePublisher = releaseAuthorityEditor("Release publication", "Assign a release publisher", "Publisher", policy.release_publisher);
+  fields.append(githubSource.control, policyEditor.control, localReviewer.control, candidateSelector.control, releasePublisher.control);
+  outer.append(enabledLabel, fields);
+  if (policy.github) outer.append(mergeProtectionControl(scope, revision));
+  if (calendar?.mode === "scheduled") {
+    const saved = element("div", "release-preview");
+    const formatWindow = (window) => {
+      let date = window.cutoff;
+      try {
+        date = new Intl.DateTimeFormat(undefined, {
+          dateStyle: "medium", timeStyle: "short", timeZone: calendar.time_zone,
+        }).format(new Date(window.cutoff));
+      } catch {
+        // The server's exact cutoff is usable even if browser tzdata differs.
+      }
+      return "#" + window.number + " · " + date + " " + calendar.time_zone + (window.pilot ? " · Pilot" : "");
+    };
+    if (calendar.latest) saved.append(element("p", "", "Latest saved cutoff " + formatWindow(calendar.latest)));
+    if (calendar.next) saved.append(element("p", "", "Next saved cutoff " + formatWindow(calendar.next)));
+    outer.append(saved);
+  } else if (calendar?.mode === "unconfirmed") {
+    outer.append(element("p", "release-preview", "The saved release cutoff could not be calculated."));
+  }
+  if (readback?.proposal) {
+    const proposal = readback.proposal;
+    const card = element("div", "release-preview");
+    const source = element("a", "", "PR #" + proposal.pull_number);
+    source.href = "https://github.com/" + encodeURIComponent(proposal.repository.owner) + "/" +
+      encodeURIComponent(proposal.repository.name) + "/pull/" + encodeURIComponent(proposal.pull_number);
+    source.target = "_blank";
+    source.rel = "noreferrer";
+    let status = "Release source awaiting review";
+    if (readback.state === "earlier_settings") status = "Proposal saved under earlier settings";
+    else if (readback.selection_state === "selected") status = "Selected by " + readback.selected_by;
+    else if (readback.selection_state === "unconfirmed") status = "Candidate selection could not be verified";
+    card.append(element("p", "", status), element("code", "", proposal.revision), document.createTextNode(" · "), source);
+    if (readback.selection_state === "selected" && proposal.branch === "main") card.append(releaseBuildControl(proposal));
+    if (readback.approved_tag) {
+      const publication = element("div", "release-preview");
+      publication.append(element("strong", "", "Preview publication authorized"),
+        element("p", "", readback.approved_tag + " · " + readback.approved_publisher),
+        releasePublicationControl(proposal, readback.approved_tag));
+      card.append(publication);
+    } else if (readback.publication_state === "unconfirmed") {
+      card.append(element("p", "", "The saved publication approval could not be verified."));
+    }
+    if (readback.state === "retained" && policy.reviews) card.append(releaseReviewControl(proposal));
+    if (readback.local_review && readback.local_review.pull_head === proposal.pull_head) {
+      const local = readback.local_review;
+      const results = element("div", "release-preview");
+      const decision = (value) => value === "accepted" ? "Accepted" : "Changes required";
+      results.append(element("strong", "", "Signed local reviews"),
+        element("p", "", "Code review · " + decision(local.code)),
+        element("p", "", "Security review · " + decision(local.security)),
+        element("p", "", "Signed by " + local.principal + " · " + formattedDate(local.reviewed_at)));
+      if (local.state === "earlier_settings") {
+        results.append(element("p", "", "Recorded under earlier repository settings."));
+      }
+      if (local.state === "recorded_after_merge") {
+        results.append(element("p", "", "Recorded after this PR merged."));
+      }
+      card.append(results);
+    } else if (readback.local_review_state === "unconfirmed") {
+      card.append(element("p", "", "The retained local review could not be verified."));
+    } else if (policy.local_reviews) {
+      card.append(element("p", "", "No signed local reviews retained for this PR head."));
+    } else if (!policy.reviews) {
+      card.append(element("p", "", "Review sources have not been configured for this repository."));
+    }
+    outer.append(card);
+  } else if (readback?.state === "unconfirmed") {
+    outer.append(element("p", "release-preview", "The retained release proposal could not be read."));
+  }
+
+  function update() {
+    fields.disabled = fields.hidden = !enabled.checked;
+    const scheduled = mode.value === "scheduled";
+    scheduleFields.disabled = scheduleFields.hidden = !scheduled;
+    if (!enabled.checked) {
+      delete repository.release;
+      return;
+    }
+    repository.release = {branch: branch.value, strategy: strategy.value, pilot_windows: pilot.valueAsNumber};
+    const source = githubSource.read();
+    Object.assign(repository.release, source);
+    const editor = policyEditor.read(true);
+    const reviewer = localReviewer.read(Boolean(source.github));
+    const selector = candidateSelector.read(Boolean(source.reviews));
+    const publisher = releasePublisher.read(Boolean(selector));
+    if (editor) repository.release.policy_editor = editor;
+    if (reviewer) repository.release.local_reviews = reviewer;
+    if (selector) repository.release.candidate_selector = selector;
+    if (publisher) repository.release.release_publisher = publisher;
+    const windows = pilot.valueAsNumber === 1 ? "release window." : "release windows.";
+    const pilotText = pilot.valueAsNumber > 0 ? "Pilot for " + pilot.value + " " + windows : "Pilot off.";
+    if (scheduled) {
+      repository.release.schedule = {
+        every_weeks: cadence.valueAsNumber, first_date: first.value, cutoff: cutoff.value, time_zone: zone.value,
+      };
+    }
+    const timing = !scheduled ? "Manual preview cuts." : !first.value || !cutoff.value || !zone.value || !cadence.value ?
+      "Complete the schedule to preview the cutoff." :
+      "First cutoff " + first.value + " at " + cutoff.value + " " + zone.value +
+      ". Repeats every " + cadence.value + (cadence.valueAsNumber === 1 ? " week." : " weeks.");
+    preview.textContent = timing + " " + pilotText;
+  }
+
+  outer.addEventListener("input", update);
+  outer.addEventListener("change", update);
+  update();
+  return outer;
+}
+
+function releasePublicationControl(proposal, tag) {
+  const group = element("div", "provider-repositories");
+  const button = element("button", "button secondary", "Check published release");
+  button.type = "button";
+  const output = element("div", "provider-repositories");
+  output.setAttribute("role", "status");
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    output.textContent = "Checking the GitHub release…";
+    const query = new URLSearchParams({project: proposal.scope.project_id, repository: proposal.scope.repository_id,
+      source: proposal.scope.source_id, revision: proposal.settings_revision});
+    try {
+      const response = await fetch("/api/releases/publication?" + query, {
+        headers: {Authorization: "Bearer " + token}, cache: "no-store",
+      });
+      if (!response.ok) throw new Error((await response.text()).trim() || "Publication could not be confirmed.");
+      const report = await response.json();
+      if (report.tag !== tag || report.revision !== proposal.revision || report.repository.id !== proposal.repository.id) {
+        throw new Error("The readback describes a different release.");
+      }
+      const holds = {
+        public_release_unavailable: "GitHub has no public release for this tag.",
+        preview_identity_unconfirmed: "GitHub did not confirm a prerelease published after the approval.",
+        release_notes_differ: "The published notes differ from the approval.",
+        release_tag_points_to_different_commit: "The public tag points to a different commit.",
+        release_asset_set_differs: "The published file list differs from the approved release.",
+        release_asset_digest_unconfirmed: "The published file digests do not match the approval.",
+      };
+      if (report.state !== "publication_observed") {
+        output.textContent = holds[report.reason] || "GitHub publication could not be confirmed.";
+        return;
+      }
+      const link = element("a", "", "View published preview on GitHub");
+      link.href = report.url;
+      link.target = "_blank";
+      link.rel = "noreferrer";
+      output.replaceChildren(element("p", "", "The public preview matches the signed approval."), link);
+    } catch (error) {
+      output.textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  });
+  group.append(button, output);
+  return group;
+}
+
+function releaseAuthorityEditor(title, description, label, saved) {
+  const control = element("fieldset", "provider-connection");
+  const enabled = Object.assign(element("input"), {type: "checkbox", checked: Boolean(saved)});
+  const checkbox = element("label", "switch-row");
+  checkbox.append(element("span", "", description), enabled);
+  const principal = Object.assign(element("input"), {value: saved?.principal || "", required: true, maxLength: 63, spellcheck: false});
+  const key = Object.assign(element("input"), {
+    value: saved?.public_key || "", required: true, maxLength: 44, minLength: 44, autocomplete: "off", spellcheck: false,
+  });
+  const details = element("fieldset", "release-fields provider-connection");
+  details.append(settingsField(label + " principal", principal), settingsField(label + " Ed25519 public key (Base64)", key));
+  control.append(element("legend", "", title), checkbox, details);
+  return {
+    control,
+    read(available) {
+      control.hidden = control.disabled = !available;
+      details.hidden = details.disabled = !enabled.checked;
+      if (available && enabled.checked) return {principal: principal.value.trim(), public_key: key.value.trim()};
+    },
+  };
+}
+
+function releaseBuildControl(proposal) {
+  const group = element("fieldset", "provider-connection");
+  group.append(element("legend", "", "Candidate build"));
+  const run = Object.assign(element("input"), {inputMode: "numeric", maxLength: 20});
+  const attempt = Object.assign(element("input"), {inputMode: "numeric", maxLength: 20, value: "1"});
+  const button = element("button", "button secondary", "Check build attempt");
+  button.type = "button";
+  const output = element("div", "provider-repositories");
+  output.setAttribute("role", "status");
+  const invalidate = () => output.replaceChildren();
+  run.addEventListener("input", invalidate);
+  attempt.addEventListener("input", invalidate);
+  button.addEventListener("click", async () => {
+    const runID = run.value.trim(), attemptID = attempt.value.trim();
+    if (![runID, attemptID].every((n) => /^[1-9]\d{0,19}$/.test(n))) {
+      output.textContent = "Enter the numeric run ID and attempt number from GitHub Actions.";
+      return;
+    }
+    button.disabled = run.readOnly = attempt.readOnly = true;
+    output.textContent = "Reading the selected build attempt…";
+    const query = new URLSearchParams({project: proposal.scope.project_id, repository: proposal.scope.repository_id,
+      source: proposal.scope.source_id, revision: proposal.settings_revision, run: runID, attempt: attemptID});
+    try {
+      const response = await fetch("/api/releases/build?" + query, {
+        headers: {Authorization: "Bearer " + token}, cache: "no-store",
+      });
+      if (!response.ok) throw new Error((await response.text()).trim() || "The build could not be read.");
+      const report = await response.json();
+      if (report.revision !== proposal.revision || report.run_id !== runID || report.attempt !== attemptID) {
+        throw new Error("The build report describes a different candidate or attempt.");
+      }
+      const holds = {
+        candidate_run_incomplete: "The workflow attempt is still in progress.",
+        candidate_run_identity_unconfirmed: "The workflow attempt could not be attributed to this selection.",
+        candidate_run_success_unconfirmed: "GitHub has not confirmed a successful candidate build.",
+        candidate_artifact_not_unique: "GitHub did not report one matching artifact.",
+        candidate_artifact_unavailable: "The candidate artifact is no longer available.",
+      };
+      output.replaceChildren(element("p", "", report.state === "artifact_observed"
+        ? "Matching build artifact found. Verify its attestations before use."
+        : holds[report.reason] || "Build evidence is unconfirmed."));
+      if (report.artifact_name) output.append(element("p", "", report.artifact_name + " · ID " + report.artifact_id));
+      if (report.run_url) {
+        const link = element("a", "", "View attempt on GitHub");
+        link.href = report.run_url;
+        link.target = "_blank";
+        link.rel = "noreferrer";
+        output.append(link);
+      }
+    } catch (error) {
+      output.textContent = error.message;
+    } finally {
+      button.disabled = run.readOnly = attempt.readOnly = false;
+    }
+  });
+  group.append(settingsField("Actions run ID", run), settingsField("Attempt number", attempt), button, output);
+  return group;
+}
+
+function drawProviderEditor(target, view) {
+  const {configured, settings, routes, connect_openai: canConnect, release_calendars: calendars = [], release_proposals: proposals = []} = view;
+  if (!configured) {
+    target.replaceChildren(element("p", "", "Start the console with an owner settings directory to edit factory settings."));
+    return;
+  }
+  const draft = structuredClone(settings.config);
+  const form = element("form", "provider-form");
+  form.autocomplete = "off";
+  const list = element("div", "provider-list");
+  const update = element("p", "provider-message");
+  update.setAttribute("role", "status");
+  const add = element("button", "button secondary", "Add connection");
+  add.type = "button";
+  const save = element("button", "button primary", "Save settings");
+  save.type = "submit";
+  const reload = element("button", "button secondary", "Reload");
+  reload.type = "button";
+  reload.addEventListener("click", refreshProviders);
+  add.addEventListener("click", () => {
+    draft.connections.push({id: "", route_id: routes[0].id, enabled: true});
+    renderConnections();
+    [...list.querySelectorAll("input[required]")].at(-1)?.focus();
+  });
+
+  const connect = element("button", "button secondary", "Connect OpenAI");
+  connect.type = "button";
+  const openAIRoute = routes.find((route) => route.credential_ref === "macos-broker:openai");
+  connect.addEventListener("click", async () => {
+    connect.disabled = true;
+    const endpoint = "/api/providers/connect-openai";
+    const headers = {Authorization: "Bearer " + token};
+    try {
+      const response = await fetch(endpoint, {method: "POST", headers, cache: "no-store"});
+      if (!response.ok) {
+        update.textContent = response.status === 409 ? "The macOS prompt is already open." : "Could not open the macOS prompt.";
+        return;
+      }
+      update.textContent = "Finish in the macOS prompt.";
+      const attempt = response.headers.get("X-Factory-Connect-Attempt");
+      if (!/^\d+$/.test(attempt ?? "")) throw new Error();
+      headers["X-Factory-Connect-Attempt"] = attempt;
+      const deadline = Date.now() + 240000;
+      let state = "pending";
+      while (state === "pending" && Date.now() < deadline && connect.isConnected) {
+        await new Promise((resolve) => window.setTimeout(resolve, 1000));
+        if (!connect.isConnected) return;
+        const current = await fetch(endpoint, {headers, cache: "no-store"});
+        if (!current.ok) throw new Error();
+        ({state} = await current.json());
+      }
+      if (state !== "ready") {
+        update.textContent = {
+          canceled: "Connection canceled.",
+          unconfirmed: "Saved in Keychain. Broker access is unconfirmed.",
+          failed: "OpenAI key was not saved.",
+          pending: "The macOS prompt is still open.",
+        }[state] || "Could not verify the OpenAI connection.";
+        return;
+      }
+      if (!draft.connections.some((item) => item.route_id === openAIRoute.id)) {
+        const used = new Set(draft.connections.map((item) => item.id));
+        let id = "openai";
+        for (let suffix = 2; used.has(id); suffix++) id = "openai-" + suffix;
+        draft.connections.push({id, route_id: openAIRoute.id, credential_ref: openAIRoute.credential_ref, enabled: true});
+        renderConnections();
+        update.textContent = "Keychain credential readable. Save settings to add the connection.";
+      } else {
+        update.textContent = "Keychain credential readable.";
+      }
+    } catch {
+      update.textContent = "Could not open the macOS prompt.";
+    } finally {
+      connect.disabled = false;
+    }
+  });
+
+  function renderConnections(checkOnLoad = false) {
+    list.replaceChildren();
+    for (const connection of draft.connections) {
+      const row = element("fieldset", "provider-connection");
+      row.append(element("legend", "", connection.id || "New connection"));
+      const id = element("input");
+      id.value = connection.id;
+      id.required = true;
+      id.maxLength = 32;
+      id.pattern = "[a-z][a-z0-9\\-]{0,31}";
+      id.readOnly = Boolean(settings.config.connections.find((entry) => entry.id === connection.id));
+      id.addEventListener("input", () => { connection.id = id.value; });
+      const routeSelect = element("select");
+      for (const route of routes) routeSelect.add(new Option(route.provider + " · " + route.model, route.id));
+      routeSelect.value = connection.route_id;
+      const routeSummary = element("p", "subtle");
+      const describe = () => {
+        const route = routes.find((entry) => entry.id === routeSelect.value);
+        routeSummary.textContent = route.harness + " · " + route.transport + " · " + route.authentication + " · " + route.qualification;
+        connection.route_id = route.id;
+        if (route.credential_ref) connection.credential_ref = route.credential_ref;
+        else delete connection.credential_ref;
+      };
+      routeSelect.addEventListener("change", describe);
+      describe();
+      const enabled = element("input");
+      enabled.type = "checkbox";
+      enabled.checked = connection.enabled;
+      enabled.addEventListener("change", () => { connection.enabled = enabled.checked; });
+      const active = element("label", "switch-row");
+      active.append(element("span", "", "Enabled in settings"), enabled);
+      row.append(settingsField("Connection ID", id), settingsField("Model route", routeSelect), routeSummary, active);
+      const saved = settings.config.connections.find((entry) => entry.id === connection.id);
+      if (saved) row.append(readinessControl(saved, settings.revision, checkOnLoad));
+      list.append(row);
+    }
+  }
+
+  const repositories = element("div", "provider-repositories");
+  for (const repository of draft.repositories) {
+    const allowed = element("select");
+    allowed.add(new Option("No selection", ""));
+    for (const id of repository.allowed) allowed.add(new Option(id, id));
+    allowed.value = repository.selection || "";
+    allowed.addEventListener("change", () => { repository.selection = allowed.value; });
+    const label = repository.scope.project_id + " / " + repository.scope.repository_id + " / " + repository.scope.source_id;
+    repositories.append(settingsField(label, allowed));
+  }
+  renderConnections(true);
+  const releases = element("section", "provider-repositories");
+  releases.append(element("h3", "", "Releases & reviews"),
+    element("p", "", "Save the release process you want for each repository. GitHub branch protection and review gates are managed separately. Preview cuts require an operator."));
+  if (!draft.repositories.length) releases.append(element("p", "", "Add a repository scope through the CLI to set its release preferences."));
+  for (const repository of draft.repositories) {
+    const matchesScope = ({scope}) => scope.project_id === repository.scope.project_id &&
+      scope.repository_id === repository.scope.repository_id && scope.source_id === repository.scope.source_id;
+    releases.append(releaseEditor(repository, calendars.find(matchesScope), proposals.find(matchesScope), settings.revision));
+  }
+  const policySignatures = [];
+  if (settings.config.repositories.some((repository) => repository.release?.policy_editor)) {
+    const previewPolicy = element("button", "button secondary", "Preview policy approvals");
+    previewPolicy.type = "button";
+    const approvals = element("div", "provider-repositories");
+    approvals.setAttribute("aria-live", "polite");
+    previewPolicy.addEventListener("click", async () => {
+      if (!form.reportValidity()) return;
+      previewPolicy.disabled = true;
+      approvals.textContent = "Checking the draft against saved policies…";
+      policySignatures.length = 0;
+      try {
+        const response = await fetch("/api/providers", {
+          method: "POST", headers: {Authorization: "Bearer " + token, "Content-Type": "application/json"},
+          body: JSON.stringify({revision: settings.revision, config: draft}),
+        });
+        if (!response.ok) throw new Error((await response.text()).trim());
+        const plan = await response.json();
+        approvals.replaceChildren();
+        if (!plan.length) approvals.textContent = "No signature is required for this draft.";
+        for (const {change, principal, message_base64} of plan) {
+          const item = element("fieldset", "provider-connection");
+          const scope = change.scope;
+          item.append(element("legend", "", [scope.project_id, scope.repository_id, scope.source_id].join(" / ")),
+            element("p", "", "Signature required from " + principal + ". Preview again if you edit the draft."));
+          const message = element("textarea");
+          message.readOnly = true;
+          message.rows = 3;
+          message.value = message_base64;
+          const signature = element("input");
+          signature.type = "text";
+          signature.maxLength = 88;
+          signature.autocomplete = "off";
+          signature.spellcheck = false;
+          policySignatures.push({scope, signature});
+          item.append(settingsField("Message to sign (Base64)", message), settingsField("Signature (Base64)", signature));
+          approvals.append(item);
+        }
+      } catch (error) {
+        approvals.textContent = error.message || "The policy draft could not be previewed.";
+      } finally {
+        previewPolicy.disabled = false;
+      }
+    });
+    releases.append(previewPolicy, approvals);
+  }
+  const buttons = element("div", "provider-buttons");
+  buttons.append(reload, save);
+  const connections = element("section", "provider-list");
+  connections.append(element("h3", "", "Provider connections"), list, add);
+  if (canConnect && openAIRoute) connections.append(connect);
+  if (draft.repositories.length) {
+    connections.append(element("h4", "", "Repository model selection"), repositories);
+  }
+  form.append(connections, releases, buttons, update);
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    save.disabled = true;
+    reload.disabled = true;
+    update.textContent = "Saving factory settings…";
+    try {
+      const response = await fetch("/api/providers", {
+        method: "PUT", headers: {Authorization: "Bearer " + token, "Content-Type": "application/json"},
+        body: JSON.stringify({revision: settings.revision, config: draft,
+          policy_approvals: policySignatures.filter(({signature}) => signature.value.trim())
+            .map(({scope, signature}) => ({scope, signature: signature.value.trim()}))}),
+      });
+      if (!response.ok) throw new Error((await response.text()).trim() || "The settings could not be saved.");
+      drawProviderEditor(target, await response.json());
+      target.querySelector(".provider-message").textContent = "Factory settings saved.";
+    } catch (error) {
+      update.textContent = error.message;
+    } finally {
+      save.disabled = false;
+      reload.disabled = false;
+    }
+  });
+  target.replaceChildren(form);
+}
+
+async function refreshProviders() {
+  const target = byID("provider-settings");
+  if (!token) {
+    target.textContent = "Connect with the terminal access code to read provider settings.";
+    return;
+  }
+  try {
+    const response = await fetch("/api/providers", {headers: {Authorization: "Bearer " + token}, cache: "no-store"});
+    if (!response.ok) throw new Error("Provider settings are unavailable.");
+    drawProviderEditor(target, await response.json());
+    target.dataset.loaded = "true";
+  } catch {
+    if (!target.dataset.loaded) target.textContent = "Factory settings are unavailable.";
+    else {
+      const message = target.querySelector(".provider-message");
+      if (message) message.textContent = "Factory settings could not be reloaded.";
+    }
+  }
+}
+
+const reviewStates = {
+  passed: ["Passed", "green"], failed: ["Failed", "red"], stopped: ["Stopped", "red"],
+  unconfirmed: ["Unconfirmed", "amber"], unavailable: ["Unavailable", ""],
+  not_run: ["Not run", "amber"], skipped: ["Skipped", "amber"], pending: ["Pending", "blue"],
+};
+const reviewDecisions = {
+  hold: "Hold for evidence", awaiting_owner_review: "Awaiting owner decision",
+  local_handoff_recorded: "Local handoff recorded",
+  owner_approved_handoff_pending: "Owner approved · handoff pending",
+  owner_approved_handoff_unconfirmed: "Owner approved · handoff unconfirmed",
+};
+
+function candidateReview(run, source, signal) {
+  const panel = element("section", "review-evidence");
+  panel.setAttribute("aria-label", "Reviewer report");
+  const heading = element("div", "evidence-heading");
+  const load = element("button", "button secondary", "Load report");
+  load.type = "button";
+  heading.append(element("h3", "", "Reviewer report"), load);
+  const feedback = element("p", "evidence-feedback", "See the recorded checks and inspect the verified diff when available.");
+  feedback.setAttribute("role", "status");
+  const results = element("div", "evidence-results");
+  panel.append(heading, feedback, results);
+
+  async function read(evidence) {
+    const query = new URLSearchParams({source: source.id, request: run.request_sha256, run: run.run.run_id,
+      candidate: run.candidate_revision || ""});
+    if (evidence) query.set("evidence", evidence);
+    const response = await fetch("/api/work/review?" + query, {
+      headers: {Authorization: "Bearer " + token}, cache: "no-store", signal,
+    });
+    if (response.status === 404 || response.status === 409 || response.status === 429) {
+      throw new Error((await response.text()).trim());
+    }
+    if (!response.ok) throw new Error("The local console could not read the report.");
+    return response.json();
+  }
+
+  load.addEventListener("click", async () => {
+    load.disabled = true;
+    results.replaceChildren();
+    feedback.textContent = "Checking the exact candidate and retained evidence…";
+    try {
+      const report = await read();
+      if (signal.aborted) return;
+      feedback.textContent = [reviewDecisions[report.decision] || "Review status unavailable",
+        report.attempt && "Attempt " + report.attempt].filter(Boolean).join(" · ");
+      load.textContent = "Refresh report";
+      const checks = element("ul", "evidence-checks");
+      for (const check of report.checks) {
+        const [label, tone] = Object.hasOwn(reviewStates, check.status) ? reviewStates[check.status] : reviewStates.unconfirmed;
+        const row = element("li", "evidence-check");
+        const summary = element("div", "evidence-check-title");
+        summary.append(element("strong", "", check.name), element("span", "badge " + tone, label));
+        row.append(summary, element("p", "", check.detail));
+        checks.append(row);
+      }
+      results.append(checks);
+
+      if (!["review-source", "retained-handoff"].includes(report.diff.access)) return;
+      const diff = element("div", "candidate-diff");
+      const title = element("div", "evidence-heading");
+      const open = element("button", "button secondary", "View verified diff");
+      open.type = "button";
+      title.append(element("code", "", report.diff.file), open);
+      const message = element("p", "evidence-feedback");
+      message.setAttribute("role", "status");
+      const patch = element("pre", "diff-source");
+      patch.tabIndex = 0;
+      patch.hidden = true;
+      patch.setAttribute("aria-label", "Verified unified diff");
+      diff.append(title, message, patch);
+      results.append(diff);
+      open.addEventListener("click", async () => {
+        if (!patch.hidden) {
+          patch.hidden = true;
+          patch.replaceChildren();
+          open.textContent = "View verified diff";
+          open.setAttribute("aria-expanded", "false");
+          message.textContent = "";
+          return;
+        }
+        open.disabled = true;
+        message.textContent = "Rechecking source access…";
+        try {
+          const sourceReport = await read(report.diff.review_evidence_sha256);
+          if (signal.aborted || !diff.isConnected) return;
+          if (!sourceReport.unified_diff) throw new Error("The exact diff is unavailable.");
+          const lines = document.createDocumentFragment();
+          for (const line of sourceReport.unified_diff.replace(/\n$/, "").split("\n")) {
+            lines.append(element("span", line.startsWith("+") ? "diff-add" : line.startsWith("-") ? "diff-remove" :
+              line.startsWith("@") ? "diff-hunk" : "", line + "\n"));
+          }
+          patch.replaceChildren(lines);
+          patch.hidden = false;
+          open.textContent = "Hide diff";
+          open.setAttribute("aria-expanded", "true");
+          message.textContent = sourceReport.unified_diff_escaped ? "Control characters are displayed as escapes." : "Verified source read back.";
+        } catch (error) {
+          if (!signal.aborted) message.textContent = error.message;
+        } finally {
+          open.disabled = false;
+        }
+      });
+      open.setAttribute("aria-expanded", "false");
+    } catch (error) {
+      if (!signal.aborted) feedback.textContent = error.message;
+    } finally {
+      load.disabled = false;
+    }
+  });
+  return panel;
+}
+
+let detailRequest;
+
+function deliveryPreview(run, source, signal) {
+  const panel = element("section", "review-evidence");
+  panel.setAttribute("aria-label", "Delivery preview");
+  const header = element("div", "evidence-heading");
+  const load = element("button", "button secondary", "Load preview");
+  load.type = "button";
+  header.append(element("h3", "", "Delivery preview"), load);
+  const status = element("p", "evidence-feedback");
+  status.setAttribute("role", "status");
+  panel.append(header, status);
+  const detail = element("div");
+  panel.append(detail);
+  const actions = {
+    review_exact_launch_plan: "Review the exact launch plan",
+    review_saved_launch_request: "Review the saved launch request",
+    review_stored_launch_grant: "Review the stored launch grant",
+    inspect_dispatch_state_before_any_new_approval: "Inspect dispatch state before any new approval",
+    inspect_private_plan: "Inspect the private plan",
+    inspect_saved_launch_request: "Inspect the saved launch request",
+    inspect_current_owner_status: "Inspect current owner status",
+  };
+  const effects = {
+    private_snapshot_only: "Private candidate snapshot",
+    separate_publication_approval: "Separate publication approval required",
+    denied: "Denied",
+    unconfirmed: "Unconfirmed",
+  };
+  const quoteStates = {
+    reviewed_one_call_quote: "Reviewed quote · spending authorization not checked",
+    preview_only_quote: "Estimate only · cannot authorize spending",
+    quote_outside_window: "Outside the valid spending window",
+    running_request_unconfirmed: "Running request unconfirmed",
+    synthetic_no_provider_spend: "Synthetic route · no provider charge",
+  };
+  load.addEventListener("click", async () => {
+    load.disabled = true;
+    detail.replaceChildren();
+    status.textContent = "Checking the exact run and its delivery records…";
+    try {
+      const query = new URLSearchParams({source: source.id, request: run.request_sha256, run: run.run.run_id});
+      const response = await fetch("/api/work/preview?" + query, {
+        headers: {Authorization: "Bearer " + token}, cache: "no-store", signal,
+      });
+      if (!response.ok) throw new Error((await response.text()).trim() || "Delivery preview is unavailable.");
+      const report = await response.json();
+      if (signal.aborted) return;
+      if (report.manifest_sha256 !== run.request_sha256 || report.run?.run_id !== run.run.run_id ||
+          ["project_id", "repository_id", "source_id"].some(key => report.scope?.[key] !== source.scope?.[key])) {
+        throw new Error("The delivery preview describes a different run or repository.");
+      }
+      const spend = report.spend;
+      const ceiling = spend.one_call_ceiling_micro_usd;
+      let quote;
+      const hasQuote = spend.state === "preview_only_quote" || spend.state === "reviewed_one_call_quote";
+      if (hasQuote && Number.isSafeInteger(ceiling) && ceiling >= 0) {
+        const exact = BigInt(ceiling);
+        quote = "$" + String(exact / 1000000n) + "." + String(exact % 1000000n).padStart(6, "0");
+      }
+      const quoteStatus = Object.hasOwn(quoteStates, spend.state) ? quoteStates[spend.state] : "Quote unavailable";
+      const expiry = [spend.quote_expires_at, spend.terms_expires_at, report.launch_deadline]
+        .map(value => Date.parse(value)).filter(Number.isFinite);
+      const builder = report.builder;
+      const writes = report.allowed_effects;
+      const fields = [
+        ["Next decision", actions[report.next_human_decision] || "Inspect current owner status"],
+        ["Harness", builder.harness === "codex" ? "Codex " + builder.harness_version : "Unconfirmed"],
+        ["Model", builder.model], ["Route", taskLabel(builder.route)],
+        ["One-call spending ceiling", quote ? quote + " · " + quoteStatus : quoteStatus],
+        ["Launch deadline", report.launch_deadline && formattedDate(report.launch_deadline)],
+        ["Quote window ends", quote && expiry.length > 0 && formattedDate(Math.min(...expiry))],
+        ["Spend balance", "Not inspected"], ["Dispatch readiness", "Not inspected"],
+        ["Candidate file", writes.candidate_file], ["Candidate write", effects[writes.candidate_write]],
+        ["Source checkout write", effects[writes.source_checkout_write]], ["GitHub write", effects[writes.github_write]],
+        ["Task source write", effects[writes.task_source_write]],
+      ];
+      const list = element("dl", "preview-facts");
+      for (const [label, value] of fields) {
+        if (!value) continue;
+        const row = element("div");
+        row.append(element("dt", "", label), element("dd", "", value));
+        list.append(row);
+      }
+      detail.append(list);
+      if (report.required_local_checks.length) {
+        const checks = element("ul", "evidence-checks preview-checks");
+        for (const check of report.required_local_checks) checks.append(element("li", "evidence-check", check.name));
+        detail.append(element("h4", "preview-check-heading", "Required local checks"), checks);
+      }
+      status.textContent = "Preview of the enrolled run · Checked " + formattedDate(Date.now());
+      load.textContent = "Refresh preview";
+    } catch (error) {
+      if (!signal.aborted) status.textContent = error.message;
+    } finally {
+      load.disabled = false;
+    }
+  });
+  return panel;
+}
+
+async function readRunEvidence(run, source, signal) {
+  const query = new URLSearchParams({source: source.id, request: run.request_sha256,
+    run: run.run.run_id, artifact: run.artifact_sha256});
+  const response = await fetch("/api/work/export?" + query, {
+    headers: {Authorization: "Bearer " + token}, cache: "no-store", signal,
+  });
+  const body = await response.text();
+  if (signal.aborted) return;
+  if (!response.ok) throw new Error(body.trim() || "Evidence is unavailable.");
+  const report = JSON.parse(body);
+  if (report.evidence_sha256 !== run.artifact_sha256 || report.run?.run_id !== run.run.run_id ||
+      report.run?.workflow_id !== run.run.workflow_id || report.state !== "SUCCEEDED" ||
+      ["project_id", "repository_id", "source_id"].some(key => report.scope?.[key] !== source.scope?.[key])) {
+    throw new Error("The export describes a different run or repository.");
+  }
+  return {body, report};
+}
+
+function evidenceDownload(run, source, signal) {
+  const demo = session.data.mode === "demo";
+  const actions = element("div", "evidence-heading");
+  const download = element("button", "button secondary", demo ? "Download sample evidence" : "Download redacted evidence");
+  download.type = "button";
+  const feedback = element("p", "evidence-feedback");
+  feedback.setAttribute("role", "status");
+  actions.append(download, feedback);
+  download.addEventListener("click", async () => {
+    download.disabled = true;
+    feedback.textContent = "Checking retained evidence…";
+    try {
+      const evidence = await readRunEvidence(run, source, signal);
+      if (!evidence || signal.aborted) return;
+      const url = URL.createObjectURL(new Blob([evidence.body], {type: "application/json"}));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = demo ? "factory-demo-evidence.json" : "factory-evidence.json";
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      feedback.textContent = "Evidence download requested.";
+    } catch (error) {
+      if (!signal.aborted) feedback.textContent = error.message;
+    } finally {
+      download.disabled = false;
+    }
+  });
+  return actions;
+}
+
+function originalHandoff(run, source, signal) {
+  const prior = run.original_handoff;
+  const section = element("section", "review-evidence");
+  section.setAttribute("aria-label", "Original handoff");
+  const heading = element("div", "evidence-heading");
+  heading.append(element("h3", "", "Original handoff"));
+  const feedback = element("p", "evidence-feedback");
+  feedback.setAttribute("role", "status");
+  const identity = element("p", "evidence-feedback");
+  identity.append("Child run ", element("code", "", prior.run.run_id));
+  section.append(heading, identity, feedback);
+  if (!session.data?.evidence_requests?.includes(run.request_sha256)) {
+    feedback.textContent = "Start the console with this task’s evidence manifest to open the original handoff.";
+    return section;
+  }
+  const open = element("button", "button secondary", "Open original run");
+  open.type = "button";
+  heading.append(open);
+  open.addEventListener("click", async () => {
+    open.disabled = true;
+    feedback.textContent = "Verifying the original handoff…";
+    const original = {run: prior.run, artifact_sha256: prior.artifact_sha256, request_sha256: run.request_sha256,
+      task_id: run.task_id, submission_id: run.submission_id, issued_at: run.issued_at};
+    try {
+      const evidence = await readRunEvidence(original, source, signal);
+      if (!evidence || signal.aborted) return;
+      const report = evidence.report;
+      if (report.kind !== "delivery" || report.original_run || !report.delivery?.candidate_revision) {
+        throw new Error("The retained record could not confirm the original handoff.");
+      }
+      showDetail({source, run: {...original, state: "handed-off", candidate_revision: report.delivery.candidate_revision,
+        reason: "The owner socket verified the retained handoff."}}, {run, source});
+    } catch (error) {
+      if (!signal.aborted) feedback.textContent = error.message;
+    } finally {
+      open.disabled = false;
+    }
+  });
+  return section;
+}
+
+function showDetail({run, source}, repair = null) {
+  detailRequest?.abort();
+  detailRequest = new AbortController();
+  const content = byID("detail-content");
+  const evidence = [
+    ["Candidate revision", run.candidate_revision], ["Evidence digest", run.evidence_sha256],
+    ["Artifact digest", run.artifact_sha256], ["Clarification digest", run.question_sha256],
+  ].filter(([, value]) => value);
+  const fields = [
+    ["Project", source.scope?.project_id], ["Repository", repoLabel(source)], ["Task ID", run.task_id],
+    ["Task source", source.scope?.source_id],
+    ["Submission", run.submission_id], ["Child run ID", run.run?.run_id], ["Workflow ID", run.run?.workflow_id],
+    ["Submitted", formattedDate(run.issued_at)], ["Decision or run deadline", run.deadline && formattedDate(run.deadline)],
+    ["Request digest", run.request_sha256],
+  ];
+  const list = element("dl");
+  for (const [label, value] of fields) {
+    if (!value) continue;
+    const row = element("div");
+    row.append(element("dt", "", label), element("dd", "", value));
+    list.append(row);
+  }
+  const heading = element("h2", "", taskLabel(run.task_id));
+  heading.id = "detail-title";
+  content.replaceChildren(status(run.state), heading, element("p", "detail-scope", repoContext(source)),
+    element("p", "", run.reason));
+  if (repair) {
+    const back = element("button", "button secondary", "Back to corrective run");
+    back.type = "button";
+    back.addEventListener("click", () => showDetail(repair));
+    content.append(back);
+  }
+  if (run.original_handoff) content.append(originalHandoff(run, source, detailRequest.signal));
+  if (!repair && run.run?.run_id && session.data?.preview_requests?.includes(run.request_sha256)) {
+    content.append(deliveryPreview(run, source, detailRequest.signal));
+  }
+  if (run.run?.run_id && (run.candidate_revision || run.state === "failed") &&
+      (session.data?.mode !== "demo" || run.candidate_revision)) {
+    content.append(candidateReview(run, source, detailRequest.signal));
+  }
+  if (finishedStates.has(run.state) && run.run?.run_id && run.artifact_sha256 &&
+      session.data?.evidence_requests?.includes(run.request_sha256)) {
+    content.append(evidenceDownload(run, source, detailRequest.signal));
+  }
+  if (run.permitted_next_actions?.length) {
+    const tags = element("div", "action-tags");
+    tags.append(...run.permitted_next_actions.map((action) => element("span", "", taskLabel(action))));
+    content.append(element("h3", "", "Permitted actions at last readback"), tags,
+      element("p", "", "Use the factory CLI with the original manifest and child run ID for an operator action."));
+  }
+  if (evidence.length) {
+    const refs = element("dl", "evidence-list");
+    const feedback = element("p", "copy-feedback");
+    feedback.setAttribute("role", "status");
+    for (const [label, value] of evidence) {
+      const row = element("div");
+      const definition = element("dd");
+      definition.append(element("code", "", value));
+      const copy = element("button", "button secondary", "Copy");
+      copy.type = "button";
+      copy.setAttribute("aria-label", "Copy " + label.toLowerCase());
+      copy.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(value);
+          feedback.textContent = label + " copied.";
+        } catch {
+          feedback.textContent = "Select and copy the value directly.";
+        }
+      });
+      definition.append(copy);
+      row.append(element("dt", "", label), definition);
+      refs.append(row);
+    }
+    content.append(element("h3", "", "Candidate evidence"), refs, feedback);
+  }
+  content.append(element("h3", "", "Run identity"), list);
+  if (!byID("detail").open) byID("detail").showModal();
+  byID("close-detail").focus();
+}
+byID("detail").addEventListener("close", () => {
+  if (!byID("detail").open) {
+    detailRequest?.abort();
+    byID("detail-content").replaceChildren();
+  }
+});
+byID("close-detail").addEventListener("click", () => byID("detail").close());
+
+function render() {
+  const attention = [];
+  const sources = session.data?.sources || [];
+  const scopedSources = selectedSources();
+  const ready = scopedSources.some((source) => source.scope);
+  const connected = sources.some((source) => source.scope);
+  const incomplete = Boolean(session.error) || scopedSources.some((source) => source.error || source.continuation);
+  const values = collectedRuns();
+  const unavailable = sources.filter((source) => source.error).length;
+  const demo = session.data?.mode === "demo";
+  if (session.error) attention.push(session.error);
+  if (unavailable) attention.push(unavailable + " of " + sources.length + " connections supplied incomplete data.");
+  if (scopedSources.some((source) => source.continuation && source.runs.length < maxHistoryRows)) attention.push("More history is available in Runs.");
+  if (scopedSources.some((source) => source.continuation && source.runs.length >= maxHistoryRows)) attention.push("The browser history limit was reached. Use the CLI for additional runs.");
+  if (session.historyExpanded && byID("auto-refresh").checked) attention.push("Auto-refresh pauses while browsing additional history.");
+  if (demo) attention.push("Demo data. These runs are examples.");
+  const notice = byID("notice");
+  notice.hidden = !attention.length;
+  notice.textContent = attention.join(" ");
+  const connection = byID("connection");
+  const label = session.error ? "Readback unavailable" : demo ? "Demo mode" : unavailable ?
+    (connected ? "Partial readback" : "Disconnected") : connected ? "Live readback" : "Connecting";
+  connection.dataset.tone = session.error || unavailable ? "warn" : demo ? "demo" : connected ? "good" : "";
+  connection.querySelector("b").textContent = label;
+  byID("mode-label").textContent = demo ? "Sample workspace" : "Operator access";
+  byID("snapshot-label").textContent = session.refreshed ? "Last readback " + formattedDate(session.refreshed) : "Read-only operator view";
+  renderOverview(values, ready);
+  updateRepositorySelectors(sources);
+  renderRuns(values);
+  renderHistoryControls(scopedSources);
+  renderReviews(values, ready, incomplete);
+  renderSettings();
+}
+
+async function refresh() {
+  if (session.busy || session.historyLoading) return;
+  if (!token) {
+    session.error = "Connect using the access code printed by factory gui.";
+    render();
+    return;
+  }
+  session.busy = true;
+  byID("refresh").disabled = true;
+  try {
+    const response = await fetch("/api/work", {headers: {Authorization: "Bearer " + token}, cache: "no-store"});
+    if (!response.ok) throw new Error(response.status === 401 ? "The console declined that access code." : "Could not refresh the operator view. Try again.");
+    session.data = await response.json();
+    if (session.historyExpanded) session.page = 0;
+    session.historyExpanded = false;
+    byID("history-feedback").textContent = "";
+    session.refreshed = new Date();
+    session.error = "";
+    byID("announcement").textContent = "Run list refreshed.";
+    return true;
+  } catch (error) {
+    session.error = error instanceof TypeError ? "Could not reach the local console. Check its terminal." : error.message;
+    if (session.refreshed) session.error += " The previous readback is displayed.";
+    byID("announcement").textContent = session.error;
+  } finally {
+    session.busy = false;
+    byID("refresh").disabled = false;
+    render();
+  }
+}
+const accessForm = byID("console-access-form");
+accessForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const input = byID("access-code");
+  const feedback = byID("access-feedback");
+  const connect = accessForm.querySelector("button");
+  if (connect.disabled) return;
+  const code = input.value.trim();
+  input.value = "";
+  if (!/^[A-Za-z0-9_-]{43}$/.test(code)) {
+    feedback.textContent = "Enter the full access code from the terminal.";
+    input.focus();
+    return;
+  }
+  connect.disabled = true;
+  feedback.textContent = "Connecting…";
+  token = code;
+  if (await refresh()) {
+    feedback.textContent = "";
+    byID("console-access").hidden = true;
+    byID("console-workspace").hidden = false;
+    byID("main").focus();
+  } else {
+    token = null;
+    feedback.textContent = session.error;
+    input.focus();
+  }
+  connect.disabled = false;
+});
+
+const refreshSwitch = byID("auto-refresh");
+refreshSwitch.checked = window.sessionStorage.getItem("factory-auto-refresh") === "yes";
+refreshSwitch.addEventListener("change", () => {
+  window.sessionStorage.setItem("factory-auto-refresh", refreshSwitch.checked ? "yes" : "no");
+  render();
+});
+window.setInterval(() => { if (refreshSwitch.checked && !document.hidden && !session.historyExpanded) refresh(); }, 30000);
+byID("refresh").addEventListener("click", refresh);
+render();

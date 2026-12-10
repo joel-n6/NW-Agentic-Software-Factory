@@ -173,3 +173,22 @@ func TestDraftApprovalBindsInstalledHandoff(t *testing.T) {
 		})
 	}
 }
+
+func TestBranchPreflightRequiresPinsAndRefusesWriteFlags(t *testing.T) {
+	base := []string{"--enrollment", "/unused", "--receipt", "/unused", "--manifest", "/unused", "--checkpoint", "/unused",
+		"--candidate-root", "/unused", "--intent", "/unused"}
+	for _, test := range []struct {
+		extra   []string
+		message string
+	}{
+		{message: "requires --intent-sha256 and --installation"},
+		{extra: []string{"--app-jwt-stdin"}, message: "supply --enrollment"},
+		{extra: []string{"--approval", "/unused"}, message: "supply --enrollment"},
+	} {
+		_, err := createPublicationCommand(t.Context(), "branch-preflight", append(append([]string{}, base...), test.extra...),
+			&bytes.Buffer{}, nil, &control.Installation{ID: strings.Repeat("6", 64)})
+		if err == nil || !strings.Contains(err.Error(), test.message) {
+			t.Fatalf("unexpected preflight result: %v", err)
+		}
+	}
+}

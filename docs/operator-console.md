@@ -1,0 +1,376 @@
+# Factory operator console
+
+The optional browser console shows the factory's run state across local repository enrollments. The overview surfaces active runs, candidates awaiting review, completed handoffs and unresolved work. Choose a repository in Overview, Runs, or Review queue to carry that scope across all three views. Runs can also filter by status or search by task and run ID. The review queue shows candidates waiting for a decision. Open a run to see the controller's permitted next actions and copy exact candidate revisions and evidence digests when available.
+
+## Try the console
+
+From a source checkout, build the current CLI and run the synthetic demo:
+
+```sh
+mkdir -p bin
+go build -o ./bin/factory ./cmd/factory
+./bin/factory gui --demo
+```
+
+Open the loopback URL printed in the terminal and paste the separate access code into the console. Keep the process running while you use the console. The demo works without Temporal, provider credentials or repositories.
+
+## Inspect your factory
+
+Start the repository pollers with their enrolled owner sockets as described in the [operator runbook](operator.md). Pass one or more of those socket paths when starting the console:
+
+```sh
+./bin/factory gui --socket "$first_operator_socket" --socket "$second_operator_socket"
+```
+
+Each connection is shown under its actual project and repository. The console reads up to 32 submissions per socket at first and sorts the loaded records by submission time. In **Runs**, use **Load more** for a repository to read its next batch in submission-ID order. Search, filters, and the review queue use the loaded records. The browser checks the enrollment on each batch and keeps up to 256 records per repository. Use [the paginated CLI](operator.md#list-enrolled-work) beyond that limit.
+
+Refresh on demand or enable visible-tab auto-refresh in **Settings**. Auto-refresh pauses after you load additional history. A successful manual refresh returns to the first batch and resumes auto-refresh if enabled. Review and cancellation actions still use the [owner commands](operator.md), with the original manifest and exact child run ID. Enroll provider credentials through the [macOS credential broker](credential-broker.md). The settings screen shows socket readback and refresh preferences. It can also edit and read named connections through the same store as the CLI.
+
+The console binds to an ephemeral IPv4 loopback port. The terminal prints a separate random access code. The console clears the code field after submission and keeps the authenticated bearer in page memory for authorization headers. Enter the code again after reloading the page. Keep the terminal output private. Stop the process with Ctrl+C to end access. The private work API serves the existing read-only operator view. When launched with an owner settings directory, the same-origin Settings API can save provider metadata against the current revision.
+
+## Read candidate evidence
+
+Open **Review queue**, choose a candidate, and select **Load report**. The report uses the same ranked checks as the [CLI reviewer report](operator.md#read-the-reviewer-report). Each result explains what the factory could confirm. External CI and individual test results are shown as unavailable when the local record lacks that detail. Load the report again to refresh the evidence.
+
+Select **View verified diff** to request the source for the exact candidate and review digest. The factory checks that access is still open or that the handoff evidence is still retained. The browser displays the diff as private text. Use the owner CLI for decisions and handoff.
+
+Earlier daemons can still verify the Git source for an open review. The console holds the report and marks the current owner decision and retained verifier evidence as unconfirmed until a daemon can check those records.
+
+The sample report and diff are available in demo mode. For live work, pass the original candidate manifest when starting the console. Repeat `--evidence-manifest` for up to 32 tasks across the supplied sockets. `--review-manifest` is an alias.
+
+```sh
+./bin/factory gui --socket "$operator_socket" --evidence-manifest "$manifest"
+```
+
+The console reads these manifests at startup and matches the request digest to the selected child run through its enrolled socket. The browser receives the reviewer report and only requests source on demand. It never receives the manifest or its path.
+
+For a successful run with a supplied manifest, open the run and select **Download redacted evidence**. The owner socket verifies retained evidence before returning the same JSON record as [`factory operator export`](operator.md#export-redacted-evidence). The download contains scope and run identifiers, the base revision and the evidence digest. Delivery records include the candidate revision and recorded verification and bundle digests. Check that the identifiers are appropriate before sharing. In demo mode, open **Verify checkpoint recovery** to download a sample.
+
+For a corrective run after draft feedback, select **Open original run** to
+inspect the earlier handoff. The owner socket verifies that handoff using the
+same manifest and its original child run ID. You can then load its reviewer
+report and download its redacted evidence. **Back to corrective run** returns
+to the current candidate. If original evidence is unavailable, the console
+keeps the corrective run open and reports the failed readback.
+
+## Preview an admitted delivery
+
+Open a run in **Runs** and select **Load preview**. The view shows the enrolled
+harness, model and route, available one-call quote, local checks, permitted
+writes and next owner decision. The browser labels preview-only estimates
+and reviewed quotes separately. The displayed quote window ends at the
+earliest recorded quote, spending terms, or launch deadline.
+The preview records when it was checked and leaves spend balance, spending
+authorization, and dispatch readiness unconfirmed. Make launch and
+spending decisions through the owner CLI.
+
+Pass a private JSON file with `--delivery-preview` to enable this view for an
+exact manifest. Use absolute local paths and the same inputs as
+[`factory delivery pre-run`](delivery-fixture.md). Repeat the flag for up to
+32 tasks across the selected sockets.
+
+```json
+{
+  "schema_version": 1,
+  "manifest": "/private/lab/manifest.json",
+  "evidence": {
+    "enrollment": "/private/lab/enrollment.json",
+    "delivery_config": "/private/lab/delivery.json"
+  }
+}
+```
+
+The `evidence` object can also supply `prepared_attempt`, or the reviewed
+pair `spend_enrollment` and `spend_enrollment_sha256`. The console checks
+those records through the same pre-run path as the CLI and displays the
+quote when supported. Its browser response contains the bounded preview,
+including the manifest and run identities. It omits the private input paths.
+In demo mode, use **Document operator setup** to try the sample.
+
+## Manage provider settings
+
+Choose a private directory on persistent storage and reuse the same absolute path each time you launch the console. On macOS, an installation can keep it under Application Support:
+
+```sh
+settings_dir="$HOME/Library/Application Support/NW Agentic Software Factory/settings"
+mkdir -p -m 700 "$settings_dir"
+./bin/factory settings show --settings "$settings_dir"
+./bin/factory gui --settings "$settings_dir"
+```
+
+This opens Settings without starting a repository poller. Add the enrolled `--socket` flags to see and review work from those repositories. Use the same settings directory after signing out or rebooting to reopen saved connections. Enter the new console access code printed at startup. A saved OpenAI connection reuses its System Keychain entry when the broker can read it. Keep the settings directory with your installation backups. The settings file holds a broker reference.
+
+In the console, use **Add connection** to name a route, or edit a saved connection. Repository selectors show their owner-configured allowlists. Review the selections and use **Save settings** to record the revision. Define repository allowlists through the CLI.
+
+Use `factory settings validate --input settings.json` to check a prospective document and `factory settings save --settings "$settings_dir" --input settings.json --revision "$expected_revision"` to save it. Use the revision from `show` and omit `--revision` for the first save. The input is the `config` object emitted by `show`. A stale revision is rejected. The `factory providers` and `gui --provider-settings` spellings also work.
+
+Each connection accepts a factory-defined route and only its recognized credential reference. Provision keys through the broker's dedicated Keychain workflow. For a reviewed public-file delivery configuration, opt in with `provider_settings_root` set to the private settings directory. Preparation requires an enabled connection for the exact repository and binds the settings revision in the launch request. Changing the selection or disabling the connection blocks new worker reservations for older plans. Changes scoped to another repository leave that repository’s plan valid.
+
+The OpenAI connection matches only the pinned, broker-backed Codex/Luna profile and the initial funded public-file attempt. The broker grant and managed launch grant still require separate approvals for the exact request. Disabling a connection blocks fresh worker reservations. To close spending and request cleanup for an existing worker reservation, use [broker revocation and cancellation](credential-broker.md#cancel-a-funded-launch). A dispatch already committed by the broker can still complete. The synthetic Settings-to-broker exercise and disposable Keychain test passed separately. Qualification in one installed run that includes the macOS broker account, its actual socket, and the isolated guest remains open under [F31](implementation-plan.md#provider-connections-in-settings).
+
+Settings checks enabled, saved OpenAI connections when you open the page. Use **Check saved connection** or `factory settings check --settings "$settings_dir" --connection "$connection_id" --revision "$saved_revision"` to repeat the check. The result records the exact revision and timestamp and reports whether the local broker can read its Keychain item. The check runs through the authenticated controller socket without making a provider request or holding a spending reservation.
+
+## Plan releases and reviews
+
+In **Settings → Releases & reviews**, enable release preferences for a repository scope. Select the integration branch and merge strategy. Choose manual preview cuts or enter a first cutoff, time zone, and interval of one to four weeks. Enter the number of release opportunities for the pilot, or enter zero to disable it. Review the cutoff summary and save. The console and CLI record the same `repositories[].release` object in the installation owner's settings file.
+
+In a two-repository console rehearsal, one repository saved its preview
+cadence, pilot windows, independent reviewer, and policy editor. A later
+unsigned policy edit was refused. The same edit succeeded with the saved
+editor's signature. Both repositories showed their exact saved policies
+after restarting the console.
+
+For a saved schedule, the console shows the latest and next cutoff as of load or reload. The cutoff keeps its local weekday and time across daylight saving changes. If a clock change skips the chosen time, the cutoff moves to the first valid instant after the gap. If the time repeats, the later occurrence counts. The pilot counts scheduled opportunities from the first cutoff, including windows the operator chooses to skip.
+
+```sh
+factory release window --settings "$settings_dir" \
+  --project "$project_id" --repository "$repository_id" --source "$source_id"
+```
+
+The command returns the same calculation with the repository scope and saved settings revision. Use it to see when to inspect the protected branch for the next preview.
+
+### Require a signature for policy edits
+
+In **Releases & reviews**, use **Assign a policy editor** under **Policy changes**. Enter the principal and standard Base64 encoding of their Ed25519 public key. The CLI uses the equivalent `release.policy_editor` object. Once set, the previous editor must sign any release policy change, including replacement or removal of their own key. The settings store permits one release policy per pinned GitHub repository.
+
+In the console, edit the proposal in **Releases & reviews**, then select **Preview policy approvals**. The preview identifies each current signer and shows the exact bytes to sign as Base64. Decode the message, sign it outside the factory with the editor's Ed25519 key, and paste the Base64 signature for that scope. Review the draft again if it changes before saving. Other repositories and provider-only edits can save without that signature.
+
+The equivalent CLI preview is `factory settings plan --settings "$settings_dir" --revision "$saved_revision" --input settings.json`. Each preview shows `message_base64` and the previous editor. Save with `factory settings save` and the same arguments plus `--policy-approvals approvals.json`. The approvals file is a JSON array with one `scope` and Base64 `signature` per changed governed repository. [Signing with Ed25519](github-draft-observation.md#sign-both-local-review-dispositions)
+
+### Propose a release source
+
+Under **GitHub source**, enable **Pin a public GitHub repository** for the exact scope and enter the reviewed owner, name, and numeric repository ID. The CLI uses the equivalent `release.github` object with a decimal string `id`. For a scheduled proposal, use the settings revision and `latest.number` reported by `release window`:
+
+```sh
+factory release propose --settings "$settings_dir" \
+  --project "$project_id" --repository "$repository_id" --source "$source_id" \
+  --revision "$settings_revision" --window "$latest_window"
+```
+
+The command reports `proposed_for_review` when GitHub associates the protected default tip with a single merged PR and that merge was recorded by the requested cutoff. It reads the PR separately, checks the active PR rule permits the configured strategy, and rechecks the tip, settings revision, and window before reporting. A later merge holds that window because the [candidate workflow](release-candidate-attestations.md) builds the current protected tip. The timestamp is the actual observation time. The command performs public GitHub reads and is suitable for invoking from a scheduler. [GitHub commit association API](https://docs.github.com/en/rest/commits/commits?apiVersion=2026-03-10#list-pull-requests-associated-with-a-commit)
+
+In the December 6, 2026 read-only trial, a disposable local schedule proposed factory revision `1a805fb92ef6ef10cab832eec8da4a99bdca598a8299d8a374d6b0917ccc87f8` from protected `main` for the 19:29 UTC cutoff. GitHub reported the associated merge at 13:45:46 UTC. [Factory PR #101](https://github.com/joel-n6/NW-Agentic-Software-Factory/pull/101)
+
+### Watch saved release windows
+
+```sh
+factory release watch --settings "$settings_dir" \
+  --project "$project_id" --repository "$repository_id" --source "$source_id"
+```
+
+The foreground watcher wakes for the next cutoff or after 15 minutes, whichever comes first. It checks the latest window each time it runs. Start it separately for each repository you want to watch, or use `--once` from an existing scheduler. It saves the first proposal for each repository scope and cutoff in the private settings directory. Restarting or running two watchers preserves that first proposal. Use **Reload** in Settings to see the retained source and its associated PR. If settings changed since the proposal was recorded, the console labels the older proposal and the watcher holds it. Keep the settings directory to preserve the proposal records.
+
+### Read the proposed source's reviews
+
+Set `release.reviews.code` and `release.reviews.security` in the reviewed repository settings JSON. Each entry has an exact check `name` and a decimal string `app_id` for the dedicated producer. Set these pins before starting the watcher for the applicable window. For the retained source, use **Check pull request reviews** in Settings or run:
+
+```sh
+factory release saved-reviews --settings "$settings_dir" \
+  --project "$project_id" --repository "$repository_id" --source "$source_id" \
+  --revision "$settings_revision"
+```
+
+The report links the separate code and security results to the original PR head, along with the result, producer, and completion time. The proposed integration commit has its own revision. A review completed after the merge cannot satisfy the historical readback. Findings are available through the individual check links. Operators confirm the proposed revision, protected-branch requirements and review evidence before dispatching a build.
+
+The factory repository requires successful Codex code review and Codex Security review on the exact PR head in addition to GitHub's required checks. [The structured GitHub check adapter](github-draft-observation.md#inspect-two-review-checks-for-one-pr) supports only dedicated check producers. The CLI can also [inspect local Codex code and security review artifacts](github-draft-observation.md#inspect-local-codex-code-and-security-reviews), verify [signed operator dispositions](github-draft-observation.md#sign-both-local-review-dispositions), and [check the open PR before merge](github-draft-observation.md#check-the-open-pr-before-merge). Use `factory release retain-disposition` with the same flags as `verify-disposition` to save the verified statement for readback. In **Releases & reviews**, reload the saved proposal to see separate local decisions for its exact PR head. The console checks the signature and labels decisions recorded after the merge or under earlier settings. Merge and publication authority remain tracked in the [release settings issue](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/94).
+
+Use **Pin code and security review checks** to save each exact check name and App ID. If using signed local dispositions, **Assign a local review signer** pins the signer's principal and public key. Saving these identities configures factory evidence checks. Manage the corresponding required checks and human review rules in GitHub.
+
+To require an independent approval for preview selection, use **Pin the
+independent reviewer** and enter the reviewed GitHub login and numeric account
+ID. This is the `release.independent_reviewer` setting. The factory checks
+that account's approval on the exact PR head before merge during candidate
+selection and build dispatch. The check applies to every preview selection
+for that repository. The factory uses the signed-in GitHub CLI to confirm
+the merge identity if the public response omits it. The saved reviewer also
+supplies the default for the self-development preflight and merge readback.
+Check the approval before merging with the [open PR preflight](github-draft-observation.md#check-the-open-pr-before-merge).
+
+### Select a scheduled candidate
+
+With the repository and both review producers configured, use **Assign a candidate selector** in **Settings → Releases & reviews**. Enter the principal and its raw Ed25519 public key in standard Base64. The equivalent JSON field is `release.candidate_selector`. If a policy editor is configured, changes to the selector require that editor's signature.
+
+```sh
+factory release plan-candidate-selection --settings "$settings_dir" \
+  --project "$project_id" --repository "$repository_id" --source "$source_id" \
+  --revision "$settings_revision"
+```
+
+The command verifies that the retained proposal still matches the protected default tip and that both pinned checks passed for the original PR head by the time it merged. It shows the candidate, window, check IDs, signer, and `message_base64`. Decode that message and sign the bytes outside the factory with the selector's Ed25519 key. Save the signature as a JSON string containing standard Base64. Repeat the same command with `select-candidate` and add `--signature signature.json`. [Signing with Ed25519](github-draft-observation.md#sign-both-local-review-dispositions)
+
+The selection command re-reads GitHub and verifies the current settings, retained proposal, and window before recording the signed selection. A different check, moved tip, changed settings, or expired window holds the selection. Reload Settings to see who selected the retained candidate. Build dispatch and release publication require separate decisions.
+
+### Dispatch the selected build
+
+The factory can dispatch a selected candidate through a dedicated GitHub App on the public build repository. The App requires repository **Actions: write** and **Metadata: read**, with the installation scoped to selected repositories. Supply the reviewed `schema_version`, `app_id`, `installation_id`, and `account_id` in a JSON file. The three numeric IDs are decimal strings. The protected `main` branch must contain the candidate workflow that accepts `release_intent`.
+
+```sh
+factory release plan-build --settings "$settings_dir" \
+  --project "$project_id" --repository "$repository_id" --source "$source_id" \
+  --revision "$settings_revision" --installation "$app_installation_json"
+```
+
+Review the displayed plan and retain its SHA-256 and intent. Repeat those arguments with `dispatch-build` and add `--plan-sha256 "$approved_plan_sha256"`. Pipe the App JWT from your authorized signer to standard input. The dispatcher rechecks the selection, the two review results and protected tip, reserves one attempt for the repository and cutoff, and submits the exact revision to the candidate workflow. It revokes the installation token after the attempt.
+
+An acknowledged dispatch returns the run ID. If the response is lost, find the run in GitHub Actions by its exact `nwaf-build-…` intent, then inspect that run and attempt. The reservation remains active after a restart. Repeating the command cannot dispatch a second run for the same repository and cutoff. Keep the receipt in the private settings directory when restoring the installation. [GitHub workflow dispatch API](https://docs.github.com/en/rest/actions/workflows#create-a-workflow-dispatch-event)
+
+### Inspect the selected build
+
+After dispatching the protected macOS candidate workflow, enter the GitHub Actions run ID and attempt in the selected candidate’s **Candidate build** panel. The equivalent CLI is:
+
+```sh
+factory release build-status --settings "$settings_dir" \
+  --project "$project_id" --repository "$repository_id" --source "$source_id" \
+  --revision "$settings_revision" --run-id "$run_id" --attempt "$attempt"
+```
+
+The readback requires the current signed selection and a workflow run created after it was recorded. It matches the public repository, workflow, branch, revision, successful attempt, and one unexpired artifact. If the factory reserved a dispatch for that window, the run title must also match the retained intent. An older selection record that has no recording time cannot attribute a build. The reported artifact digest covers GitHub's outer ZIP file. Use `factory release verify-build` with the same scope, revision and run arguments and add `--download-dir "$candidate_dir"` to verify the archive and SBOM from that artifact. [Verify the candidate attestations](release-candidate-attestations.md#verify-a-selected-build-with-the-factory-cli) · [GitHub workflow attempt API](https://docs.github.com/en/rest/actions/workflow-runs#get-a-workflow-run-attempt) · [GitHub artifact API](https://docs.github.com/en/rest/actions/artifacts#list-workflow-run-artifacts)
+
+### Check merge protection before self-development
+
+In **Settings → Releases & reviews**, choose **Check saved merge protection** for a repository with a pinned public GitHub identity. This reads the active rules at the saved integration branch and checks the approval count, last-push approval, stale approval dismissal, conversation resolution, strict checks, branch controls, merge method, and the configured code and security check producers.
+
+```sh
+factory release merge-protection-status --settings "$settings_dir" \
+  --project "$project_id" --repository "$repository_id" --source "$source_id" \
+  --revision "$settings_revision"
+```
+
+The report shows which requirements need attention. To check bypass permissions, rerun the CLI command with `--verify-bypass` while signed into GitHub CLI with access to the active rulesets. The factory reads each ruleset twice using GET requests and requires an explicit empty bypass list. It holds the check when a bypass actor exists, access is missing, or the inventory changes. GitHub returns bypass details only to callers with write access to the ruleset. The browser uses public data and leaves this check to the owner CLI. Before the trial, repeat the command with `--reviewer "$reviewer_login" --contributor "$contributor_login"` to check that the named GitHub user has write access and a different numeric account ID from the planned contributor. Confirm that an independent person controls the reviewer account and is available for the trial. Keep the preflight results with the self-development qualification record, then capture the reviewer’s actual approval on the trial PR head. [GitHub collaborator permissions](https://docs.github.com/en/rest/collaborators/collaborators#get-repository-permissions-for-a-user) [GitHub active rules API](https://docs.github.com/en/rest/repos/rules#get-rules-for-a-branch) · [GitHub ruleset details](https://docs.github.com/en/rest/repos/rules#get-a-repository-ruleset)
+
+At factory revision `5c0e68a`, a December 7, 2026 readback found protected
+`main`, an empty ruleset bypass list, and four required GitHub Actions
+checks. The ruleset required zero GitHub approvals and had no required check
+from either of the two AI review producers. The approved exact-commit local
+review fallback for PR #102 was an operator decision during the connector
+outage. The self-development gate still needs GitHub to enforce independent
+human approval and the two pinned AI review check identities on the actual
+trial. If the connector remains unavailable, rehearse publishing signed
+local review dispositions through a dedicated Checks App before requiring
+its two check names. [PR #102](https://github.com/joel-n6/NW-Agentic-Software-Factory/pull/102) · [Preview public review checks](github-draft-observation.md#preview-public-review-checks)
+
+### Record independent approval on a merged PR
+
+After the self-development trial PR merges, use the repository scope and numeric reviewer ID from the preflight. Pin the exact candidate and integration commits independently.
+
+```sh
+factory release human-merge-status --settings "$settings_dir" \
+  --project "$project_id" --repository "$repository_id" --source "$source_id" \
+  --revision "$settings_revision" --pull "$pull_number" --pull-id "$pull_id" \
+  --candidate "$candidate_sha" --merge "$merge_sha" --reviewer-id "$reviewer_id"
+```
+
+The report binds the repository and PR IDs, saved scope and settings revision, review ID, candidate and merge commits, and submission and merge times. It requires the named reviewer to differ from the PR author and to have a current approval for the exact candidate that was submitted before the recorded merge. The report holds when review and merge ordering is ambiguous. Some public GitHub responses omit the merge commit. For those PRs, add `--verify-merge-identity` while signed into GitHub CLI to read the merge field from the legacy API. The lookup must match the public PR head, repository, and merge time. Keep it beside the branch-policy observation, the two AI review results and the local `factory release verify-merge` proof for the reviewed Git bundle. [GitHub review inventory](https://docs.github.com/en/rest/pulls/reviews#list-reviews-for-a-pull-request) · [GitHub pull request details](https://docs.github.com/en/rest/pulls/pulls#get-a-pull-request)
+
+### Collect the self-development merge evidence
+
+While the reviewed merge is the protected tip, collect the merge evidence in one read-only command. Sign in to GitHub CLI so the factory can verify bypass lists, reviewer access, and the merge identity.
+
+```sh
+factory release self-development-evidence --settings "$settings_dir" \
+  --project "$project_id" --repository "$repository_id" --source "$source_id" \
+  --revision "$settings_revision" --pull "$pull_number" --pull-id "$pull_id" \
+  --reviewer "$reviewer_login" --contributor "$pr_author_login" \
+  --checkout "$trusted_checkout" --bundle "$reviewed_bundle" --bundle-sha256 "$bundle_sha256" \
+  --base "$reviewed_base" --candidate "$candidate_sha" --merge "$merge_sha"
+```
+
+The report ties current protection, the named reviewer’s pre-merge approval, and both successful AI checks to the same pull request and candidate. It verifies the bundle against the integration commit and rereads protection and reviewer access before reporting a match. The merge-commit strategy checks both parents and the tree. The squash strategy checks the enrolled base parent and exact reviewed tree while using GitHub’s pull request record to establish which candidate was squashed.
+
+Keep this report with the pre-merge protection record, live factory run, and qualification review. The build, artifact provenance, activation, rollback, and post-activation smoke require their own evidence before the self-development gate passes.
+
+### Plan activation from the reviewed build
+
+When the reviewed build is available, prepare executable pins for the exact generation you intend to replace.
+
+```sh
+factory release plan-activation --settings "$settings_dir" \
+  --project "$project_id" --repository "$repository_id" --source "$source_id" \
+  --revision "$settings_revision" --merge "$merge_sha" \
+  --run-id "$run_id" --attempt "$attempt" --download-dir "$candidate_dir" \
+  --root "$installation" --expect-generation "$current_generation"
+```
+
+The command verifies the selected archive and SBOM attestations again. It reads the two executable hashes from a private snapshot of the verified archive, checks the archived revision and checksums, and confirms that the installation selection and signed build selection stayed current. It prints the two hashes and observed installation generation for review.
+
+To activate the verified bytes, follow the existing [generation switch procedure](fixture.md#switch-the-installed-release). Use the plan’s two executable hashes and observed generation. The switch independently checks the staged executables and expected generation. Keep the plan and resulting generation with the merge, build, and post-activation checks.
+
+### Authorize preview publication
+
+After assigning a candidate selector, enable **Assign a release publisher** in **Settings → Releases & reviews**. Enter the publisher principal and raw Ed25519 public key in standard Base64. The equivalent JSON field is `release.release_publisher`. The previous policy editor approves the change when that authority is configured. Keep the private signing key with the publisher.
+
+```sh
+factory release plan-publication --settings "$settings_dir" \
+  --project "$project_id" --repository "$repository_id" --source "$source_id" \
+  --revision "$settings_revision" --run-id "$run_id" --attempt "$attempt" \
+  --download-dir "$candidate_dir" --tag "$preview_tag" --notes "$release_notes"
+```
+
+Use a prerelease tag such as `v0.1.0-alpha.1`. Review the notes and the displayed tag, selected commit, and archive and SBOM hashes. Decode and sign `message_base64` outside the factory. Save the signature as a JSON string in standard Base64. Repeat the same arguments with `authorize-publication` and add `--signature signature.json`. Both commands verify the build, attestations and original review checks. A change to the notes, tag, build attempt, archive or SBOM needs a fresh signature. [Signing with Ed25519](github-draft-observation.md#sign-both-local-review-dispositions)
+
+The factory retains the first signed approval for the repository and window. Keep the settings directory, reviewed notes and candidate files together for audit and recovery. Reload Settings to see the authorized tag and publisher.
+
+### Stage a draft preview
+
+An authorized operator creates the approved tag on the verified commit using the repository's normal tag rules. Use a dedicated GitHub App with **Contents: write** and **Metadata: read**, installed for selected repositories. Use its reviewed installation JSON and numeric bot account ID.
+
+```sh
+factory release plan-preview-draft --settings "$settings_dir" \
+  --project "$project_id" --repository "$repository_id" --source "$source_id" \
+  --revision "$settings_revision" --installation "$app_installation_json" \
+  --bot-id "$app_bot_id" --notes "$release_notes"
+```
+
+Review the plan and retain its SHA-256. Repeat the arguments with `stage-preview` and add `--plan-sha256 "$approved_plan_sha256"`. Pipe the App JWT from your authorized signer to standard input. The factory checks the existing tag and creates an unpublished prerelease using the signed notes. It reserves one attempt per repository and tag. A repeat after a lost response reads back a matching App-authored draft under that reservation. Keep the reservation with the settings backup. [GitHub release creation API](https://docs.github.com/en/rest/releases/releases#create-a-release)
+
+The command reports and retains the draft ID. Upload each approved file separately before making the release public.
+
+### Upload a preview asset
+
+Run the preview with the retained draft ID, the directory used for verification, and one of `archive`, `checksum`, or `sbom`:
+
+```sh
+factory release plan-preview-asset --settings "$settings_dir" \
+  --project "$project_id" --repository "$repository_id" --source "$source_id" \
+  --revision "$settings_revision" --release-id "$draft_id" \
+  --download-dir "$candidate_dir" --asset archive
+```
+
+Review the plan and repeat the arguments with `upload-preview-asset` and `--plan-sha256 "$approved_plan_sha256"`. Pipe the same dedicated App's JWT to standard input. The factory rechecks that the draft, tag and file digest match the signed approval, then uploads a private snapshot of the approved bytes. Review and run the other two asset plans the same way.
+
+The upload record allows one attempt per asset name and staged release. If the response is lost, repeating that exact plan checks GitHub for an asset with the approved digest and matching App attribution. The settings store retains each verified asset ID. An incompatible asset or unknown outcome holds the request. Repeat a previously verified upload to retain its ID if you used an older build. [GitHub release asset API](https://docs.github.com/en/rest/releases/assets#upload-a-release-asset)
+
+### Promote a staged preview
+
+Prepare a promotion plan after the factory has retained all three asset IDs. Review the draft ID, tag, selected revision, notes digest, and each asset ID and digest.
+
+```sh
+factory release plan-preview-promotion --settings "$settings_dir" \
+  --project "$project_id" --repository "$repository_id" --source "$source_id" \
+  --revision "$settings_revision" --release-id "$draft_id"
+```
+
+Arrange exclusive control of writes to the draft, tag, and assets for the duration of the command. GitHub does not provide an atomic condition spanning those resources. With that window in place, repeat the arguments using `promote-preview --plan-sha256 "$approved_plan_sha256" --exclusive-write-window` and pipe the staging App's JWT to standard input. The factory checks the signed draft and retained uploads immediately before publishing it as a prerelease. It checks the public release and the same asset IDs afterward. [GitHub release update API](https://docs.github.com/en/rest/releases/releases#update-a-release) · [GitHub conditional request guidance](https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api#use-conditional-requests-if-appropriate)
+
+A durable reservation allows one publication request per repository and release ID. If the response is lost or GitHub has yet to show the release publicly, repeat the same approved command while the release window is current. The reserved attempt reads public state without using App credentials. Preserve the reservation on any unresolved outcome.
+
+### Check the public preview
+
+After publication, select **Check published release** beside the authorized tag or run:
+
+```sh
+factory release publication-status --settings "$settings_dir" \
+  --project "$project_id" --repository "$repository_id" --source "$source_id" \
+  --revision "$settings_revision"
+```
+
+The check reads the public GitHub Release by the approved tag. It requires the tag to resolve to the selected commit, the release to be a prerelease published after the approval was recorded, and the notes to match the signed digest. It compares GitHub's reported digests and file names for the archive, checksum and SPDX inventory. A missing, extra or changed file holds verification. Older undated approval records still display in Settings and cannot establish publication order. The readback reports whether GitHub marked the release immutable. [GitHub release API](https://docs.github.com/en/rest/releases/releases#get-a-release-by-tag-name) · [GitHub asset API](https://docs.github.com/en/rest/releases/assets#list-release-assets)
+
+## Verify locally
+
+The Go tests exercise browser session authorization, bounds and enrollment changes. Broker tests read the synthetic credential through the broker boundary, verify that a rotated credential cannot satisfy an older grant, and inspect the resulting broker state, worker journals and restored Settings metadata for the fixture key values. The integration fixture starts the real CLI console and reads two disposable factory enrollments with colliding local task IDs.
+
+```sh
+go test -race ./internal/dashboard
+go test -tags integration -run '^TestOperatorWorkView$' -count=1 -v ./test/integration
+```

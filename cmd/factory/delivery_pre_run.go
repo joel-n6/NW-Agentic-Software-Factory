@@ -13,6 +13,14 @@ import (
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/spend"
 )
 
+type preRunFiles struct {
+	Enrollment   string `json:"enrollment"`
+	Config       string `json:"delivery_config"`
+	Prepared     string `json:"prepared_attempt,omitempty"`
+	Budget       string `json:"spend_enrollment,omitempty"`
+	BudgetDigest string `json:"spend_enrollment_sha256,omitempty"`
+}
+
 func preRunCommand(ctx context.Context, args []string, help io.Writer) (control.DeliveryPreRun, error) {
 	flags := flag.NewFlagSet("pre-run", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
@@ -38,25 +46,30 @@ func preRunCommand(ctx context.Context, args []string, help io.Writer) (control.
 		(*budget == "") != (*budgetDigest == "") || *budget != "" && !contracts.IsDigest(*budgetDigest) {
 		return control.DeliveryPreRun{}, contracts.Reject(contracts.CodeInvalid, "pre-run requires an enrollment, delivery config and manifest; supply a socket and run ID together, and a reviewed spend enrollment and digest only for that run")
 	}
-	e, err := control.LoadEnrollment(*enrollment)
-	if err != nil {
-		return control.DeliveryPreRun{}, err
-	}
-	var cfg control.ClampDeliveryConfig
-	if err := jsoninput.Load(*config, &cfg); err != nil {
-		return control.DeliveryPreRun{}, err
-	}
 	m, err := control.LoadManifest(*manifest)
 	if err != nil {
 		return control.DeliveryPreRun{}, err
 	}
+	return readPreRun(ctx, preRunFiles{Enrollment: *enrollment, Config: *config, Prepared: *prepared,
+		Budget: *budget, BudgetDigest: *budgetDigest}, m, *socket, *runID)
+}
+
+func readPreRun(ctx context.Context, files preRunFiles, m contracts.Manifest, socket, runID string) (control.DeliveryPreRun, error) {
+	e, err := control.LoadEnrollment(files.Enrollment)
+	if err != nil {
+		return control.DeliveryPreRun{}, err
+	}
+	var cfg control.ClampDeliveryConfig
+	if err := jsoninput.Load(files.Config, &cfg); err != nil {
+		return control.DeliveryPreRun{}, err
+	}
 	var a *contracts.Admission
 	var readStatus func(context.Context) (contracts.Admission, error)
-	if *socket != "" {
+	if socket != "" {
 		request := operator.Request{SchemaVersion: contracts.Version,
-			Operation: operator.Status, RunID: *runID, Manifest: m}
+			Operation: operator.Status, RunID: runID, Manifest: m}
 		readStatus = func(ctx context.Context) (contracts.Admission, error) {
-			return operator.Call(ctx, *socket, request)
+			return operator.Call(ctx, socket, request)
 		}
 		status, err := readStatus(ctx)
 		if err != nil {
@@ -65,11 +78,11 @@ func preRunCommand(ctx context.Context, args []string, help io.Writer) (control.
 		a = &status
 	}
 	var loadInputs func() (control.PreRunInputs, error)
-	if *prepared != "" || *budget != "" {
+	if files.Prepared != "" || files.Budget != "" {
 		loadInputs = func() (control.PreRunInputs, error) {
 			var out control.PreRunInputs
-			if *budget != "" {
-				terms, err := spend.LoadPinnedPendingEnrollmentMetadata(*budget, *budgetDigest)
+			if files.Budget != "" {
+				terms, err := spend.LoadPinnedPendingEnrollmentMetadata(files.Budget, files.BudgetDigest)
 				switch {
 				case err == nil:
 					out.Spend = &terms
@@ -77,8 +90,8 @@ func preRunCommand(ctx context.Context, args []string, help io.Writer) (control.
 					return control.PreRunInputs{}, err
 				}
 			}
-			if *prepared != "" {
-				preview, err := control.LoadDeliveryPreparation(*prepared)
+			if files.Prepared != "" {
+				preview, err := control.LoadDeliveryPreparation(files.Prepared)
 				switch {
 				case err == nil:
 					out.Preparation = &preview

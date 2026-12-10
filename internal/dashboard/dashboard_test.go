@@ -1,0 +1,596 @@
+package dashboard
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/providerconfig"
+)
+
+func TestBrowserSessionAuthorization(t *testing.T) {
+	const host = "127.0.0.1:8123"
+	router := handler(host, "fixture-session", nil, true, "", nil, EvidenceSource{}, PreviewSource{})
+	for _, check := range []struct {
+		name, method, host, path, token string
+		status                          int
+	}{
+		{"shell", "GET", host, "/", "", http.StatusOK},
+		{"wrong host", "GET", "example.invalid", "/api/work", "fixture-session", http.StatusMisdirectedRequest},
+		{"missing token", "GET", host, "/api/work", "", http.StatusUnauthorized},
+		{"no token for providers", "GET", host, "/api/providers", "", http.StatusUnauthorized},
+		{"no token for release reviews", "GET", host, "/api/releases/reviews", "", http.StatusUnauthorized},
+		{"no token for release build", "GET", host, "/api/releases/build", "", http.StatusUnauthorized},
+		{"release build cannot dispatch", "POST", host, "/api/releases/build", "fixture-session", http.StatusMethodNotAllowed},
+		{"no token for publication", "GET", host, "/api/releases/publication", "", http.StatusUnauthorized},
+		{"publication status cannot write", "POST", host, "/api/releases/publication", "fixture-session", http.StatusMethodNotAllowed},
+		{"no token for merge protection", "GET", host, "/api/releases/merge-protection", "", http.StatusUnauthorized},
+		{"merge protection cannot write", "POST", host, "/api/releases/merge-protection", "fixture-session", http.StatusMethodNotAllowed},
+		{"merge protection requires saved scope", "GET", host, "/api/releases/merge-protection", "fixture-session", http.StatusBadRequest},
+		{"wrong token", "GET", host, "/api/work", "wrong", http.StatusUnauthorized},
+		{"token in query", "GET", host, "/api/work?token=fixture-session", "", http.StatusUnauthorized},
+		{"mutation", "POST", host, "/api/work", "fixture-session", http.StatusMethodNotAllowed},
+		{"no file browsing", "GET", host, "/api/../AGENTS.md", "fixture-session", http.StatusNotFound},
+		{"demo", "GET", host, "/api/work", "fixture-session", http.StatusOK},
+	} {
+		t.Run(check.name, func(t *testing.T) {
+			request := httptest.NewRequest(check.method, "http://"+check.host+check.path, nil)
+			if check.token != "" {
+				request.Header.Set("Authorization", "Bearer "+check.token)
+			}
+			response := httptest.NewRecorder()
+			router.ServeHTTP(response, request)
+			if response.Code != check.status || response.Header().Get("Cache-Control") != "no-store" ||
+				response.Header().Get("Access-Control-Allow-Origin") != "" {
+				t.Fatalf("response %d %v", response.Code, response.Header())
+			}
+			if check.name == "demo" {
+				var report snapshot
+				if err := json.Unmarshal(response.Body.Bytes(), &report); err != nil || report.Mode != "demo" ||
+					len(report.Sources) != 3 || len(report.Sources[0].Runs) == 0 {
+					t.Fatalf("missing labeled demo fixture: %v", err)
+				}
+			}
+		})
+	}
+}
+
+func TestReadSourceReportsUnavailableAndDoesNotMixEnrollments(t *testing.T) {
+	unavailable := readSource(t.Context(), 1, "disposable", func(context.Context, string, string) (contracts.OperatorWorkPage, error) {
+		return contracts.OperatorWorkPage{}, errors.New("private path")
+	}, historyCursor{})
+	if unavailable.Scope != nil || unavailable.Error == "" || unavailable.Error == "private path" {
+		t.Fatalf("unverified source or raw error escaped: %+v", unavailable)
+	}
+
+	fixture := demoSnapshot(time.Now().UTC().Truncate(time.Second))
+	scope := fixture.Sources[0].Scope
+	runs := fixture.Sources[0].Runs
+	for len(runs) < contracts.OperatorPageSize {
+		work := runs[len(runs)-1]
+		work.SubmissionID += "a"
+		runs = append(runs, work)
+	}
+	result := readSource(t.Context(), 1, "disposable", func(_ context.Context, _ string, after string) (contracts.OperatorWorkPage, error) {
+		if after != "" {
+			return contracts.OperatorWorkPage{SchemaVersion: contracts.Version, Scope: *scope, EpochID: "new-epoch", Items: []contracts.OperatorWork{}}, nil
+		}
+		return contracts.OperatorWorkPage{SchemaVersion: contracts.Version, Scope: *scope, EpochID: "old-epoch", Items: runs,
+			NextAfter: runs[len(runs)-1].SubmissionID}, nil
+	}, historyCursor{})
+	if result.Scope != nil || len(result.Runs) != 0 || result.Error != "The enrollment changed during refresh. Try again." {
+		t.Fatalf("a refresh mixed unverified work: %+v", result)
+	}
+}
+
+func TestWorkHistoryContinuationRemainsBoundToItsEnrollment(t *testing.T) {
+	const host = "127.0.0.1:8123"
+	sample := demoSnapshot(time.Now().UTC().Truncate(time.Second))
+	var repos = map[string]int{"first.sock": 0, "second.sock": 1}
+	template := sample.Sources[0].Runs[0]
+	runs := make([]contracts.OperatorWork, maxPages*contracts.OperatorPageSize+3)
+	for i := range runs {
+		runs[i] = template
+		runs[i].SubmissionID = fmt.Sprintf("submission-%03d", i+1)
+	}
+	epoch := "original-epoch"
+	list := func(_ context.Context, socket, after string) (contracts.OperatorWorkPage, error) {
+		page := contracts.OperatorWorkPage{SchemaVersion: contracts.Version, Scope: *sample.Sources[repos[socket]].Scope,
+			EpochID: epoch, Items: []contracts.OperatorWork{}}
+		for _, item := range runs {
+			if item.SubmissionID <= after {
+				continue
+			}
+			if len(page.Items) == contracts.OperatorPageSize {
+				page.NextAfter = page.Items[len(page.Items)-1].SubmissionID
+				break
+			}
+			page.Items = append(page.Items, item)
+		}
+		return page, nil
+	}
+	router := handler(host, "fixture-session", []string{"first.sock", "second.sock"}, false, "", list, EvidenceSource{}, PreviewSource{})
+	get := func(query string, authenticated bool, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodGet, "http://"+host+"/api/work"+query, nil)
+		if authenticated {
+			request.Header.Set("Authorization", "Bearer fixture-session")
+		}
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, request)
+		if response.Code != want {
+			t.Fatalf("wanted %d, received %d: %s", want, response.Code, response.Body)
+		}
+		return response
+	}
+	var initial snapshot
+	if err := json.Unmarshal(get("", true, http.StatusOK).Body.Bytes(), &initial); err != nil || len(initial.Sources) != 2 {
+		t.Fatalf("invalid initial work list: %v", err)
+	}
+	first := initial.Sources[0]
+	if first.Continuation == nil || len(first.Runs) != len(runs)-3 || first.Continuation.After != first.Runs[len(first.Runs)-1].SubmissionID {
+		t.Fatal("initial source lost its exact continuation")
+	}
+	query := url.Values{"source": {"1"}, "after": {first.Continuation.After}, "enrollment": {first.Continuation.Enrollment}}
+	get("?"+query.Encode(), false, http.StatusUnauthorized)
+	var rest source
+	if err := json.Unmarshal(get("?"+query.Encode(), true, http.StatusOK).Body.Bytes(), &rest); err != nil ||
+		rest.Scope == nil || *rest.Scope != *first.Scope || rest.Continuation != nil || len(rest.Runs) != 3 ||
+		rest.Runs[0].SubmissionID != runs[len(runs)-3].SubmissionID || rest.Runs[2].SubmissionID != runs[len(runs)-1].SubmissionID {
+		t.Fatalf("missing or misordered continuation: %+v, %v", rest, err)
+	}
+	query.Set("source", "2")
+	get("?"+query.Encode(), true, http.StatusConflict)
+	query.Set("source", "1")
+	epoch = "changed-epoch"
+	get("?"+query.Encode(), true, http.StatusConflict)
+	query.Set("after", "../private")
+	get("?"+query.Encode(), true, http.StatusBadRequest)
+}
+
+func TestProviderReadbackUsesOwnerSettings(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	config := providerconfig.Empty()
+	config.Connections = []providerconfig.Connection{{ID: "fixture", RouteID: providerconfig.SyntheticRoute, Enabled: true}}
+	saved, err := providerconfig.Save(t.Context(), dir, "", config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const host = "127.0.0.1:8123"
+	router := handler(host, "fixture-session", nil, false, dir, nil, EvidenceSource{}, PreviewSource{})
+	request := httptest.NewRequest("GET", "http://"+host+"/api/providers", nil)
+	request.Header.Set("Authorization", "Bearer fixture-session")
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, request)
+	var view struct {
+		Configured bool
+		Settings   providerconfig.Snapshot
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &view); err != nil || response.Code != http.StatusOK ||
+		!view.Configured || view.Settings.Revision != saved.Revision || len(view.Settings.Config.Connections) != 1 ||
+		view.Settings.Config.Connections[0] != config.Connections[0] {
+		t.Fatalf("console did not read the saved owner settings: %v", err)
+	}
+}
+
+func TestConnectOpenAIRejectsCredentialsAndCrossOriginRequests(t *testing.T) {
+	const host = "127.0.0.1:8123"
+	const endpoint = "/api/providers/connect-openai"
+	const syntheticKey = "sk-fixture-key-must-stay-out-of-the-browser"
+	for _, test := range []struct {
+		method, token, origin, query, body string
+		want                               int
+	}{
+		{http.MethodGet, "session", "", "", "", http.StatusNotFound},
+		{http.MethodPost, "", "http://" + host, "", "", http.StatusUnauthorized},
+		{http.MethodPost, "session", "http://example.invalid", "", "", http.StatusForbidden},
+		{http.MethodPost, "session", "http://" + host, "?key=" + syntheticKey, "", http.StatusBadRequest},
+		{http.MethodPost, "session", "http://" + host, "", syntheticKey, http.StatusBadRequest},
+	} {
+		router := handler(host, "session", nil, false, t.TempDir(), nil, EvidenceSource{}, PreviewSource{})
+		request := httptest.NewRequest(test.method, "http://"+host+endpoint+test.query, strings.NewReader(test.body))
+		request.Header.Set("Origin", test.origin)
+		request.Header.Set("Authorization", "Bearer "+test.token)
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, request)
+		if response.Code != test.want || response.Header().Get("Cache-Control") != "no-store" ||
+			strings.Contains(response.Body.String(), syntheticKey) {
+			t.Fatalf("unexpected prompt response: %s status %d, wanted %d", test.method, response.Code, test.want)
+		}
+	}
+}
+
+func TestConnectOpenAIReportsOnlyTheMatchingAttempt(t *testing.T) {
+	const host = "127.0.0.1:8123"
+	const endpoint = "http://" + host + "/api/providers/connect-openai"
+	var connection nativeConnection
+	events := make(chan string, 1)
+	open := func(context.Context) (<-chan string, error) { return events, nil }
+	start := httptest.NewRequest(http.MethodPost, endpoint, nil)
+	start.Header.Set("Origin", "http://"+host)
+	response := httptest.NewRecorder()
+	connection.serveOpenAI(response, start, host, t.TempDir(), open)
+	attempt := response.Header().Get("X-Factory-Connect-Attempt")
+	if response.Code != http.StatusAccepted || attempt == "" || response.Body.Len() != 0 {
+		t.Fatalf("native attempt was not acknowledged: status %d", response.Code)
+	}
+	read := func(id string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodGet, endpoint, nil)
+		request.Header.Set("X-Factory-Connect-Attempt", id)
+		response := httptest.NewRecorder()
+		connection.serveOpenAI(response, request, host, ".", open)
+		return response
+	}
+	if response := read("999"); response.Code != http.StatusNotFound {
+		t.Fatalf("foreign attempt should be unavailable: status %d", response.Code)
+	}
+	if response := read(attempt); response.Code != http.StatusOK || response.Body.String() != "{\"state\":\"pending\"}\n" {
+		t.Fatalf("new attempt did not report pending: status %d", response.Code)
+	}
+	events <- "canceled"
+	for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); {
+		if response := read(attempt); response.Code == http.StatusOK && response.Body.String() == "{\"state\":\"canceled\"}\n" {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal("native cancellation did not reach the console")
+}
+
+func TestSettingsOnlyConsoleReadsSavedConnectionAfterRestart(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	config := providerconfig.Empty()
+	config.Connections = []providerconfig.Connection{
+		{ID: "openai", RouteID: providerconfig.BrokerRoute, CredentialRef: providerconfig.BrokerKeyRef, Enabled: true},
+	}
+	saved, err := providerconfig.Save(t.Context(), dir, "", config)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	firstCode := checkSavedConnection(t, dir, saved, "")
+	checkSavedConnection(t, dir, saved, firstCode)
+}
+
+func checkSavedConnection(t *testing.T, dir string, saved providerconfig.Snapshot, previousCode string) string {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	output, writer := io.Pipe()
+	stopped := make(chan error, 1)
+	go func() {
+		err := Serve(ctx, nil, false, dir, EvidenceSource{}, PreviewSource{}, writer)
+		writer.CloseWithError(err)
+		stopped <- err
+	}()
+	defer func() {
+		cancel()
+		output.Close()
+		if err := <-stopped; err != nil {
+			t.Error(err)
+		}
+	}()
+	startup := bufio.NewScanner(output)
+	if !startup.Scan() {
+		t.Fatalf("console did not start: %v", startup.Err())
+	}
+	base := strings.TrimPrefix(startup.Text(), "Factory console: ")
+	if !startup.Scan() {
+		t.Fatal("console did not print an access code")
+	}
+	code := strings.TrimPrefix(startup.Text(), "Access code: ")
+	if !startup.Scan() {
+		t.Fatal("console did not finish printing startup instructions")
+	}
+	client := &http.Client{Timeout: 5 * time.Second}
+	getSettings := func(accessCode string) *http.Response {
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"api/providers", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Authorization", "Bearer "+accessCode)
+		response, err := client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return response
+	}
+	if previousCode != "" {
+		previous := getSettings(previousCode)
+		previous.Body.Close()
+		if previous.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("restarted console accepted the previous access code: status %d", previous.StatusCode)
+		}
+	}
+	response := getSettings(code)
+	defer response.Body.Close()
+	var view struct {
+		Configured bool
+		Settings   providerconfig.Snapshot
+	}
+	err := json.NewDecoder(response.Body).Decode(&view)
+	if err != nil || response.StatusCode != http.StatusOK || !view.Configured ||
+		view.Settings.Revision != saved.Revision || len(view.Settings.Config.Connections) != 1 ||
+		view.Settings.Config.Connections[0] != saved.Config.Connections[0] {
+		t.Fatalf("settings-only console did not load the saved connection: status %d, error %v", response.StatusCode, err)
+	}
+	return code
+}
+
+func TestProviderSaveRequiresCurrentSameOriginSession(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	const host = "127.0.0.1:8123"
+	const origin = "http://" + host
+	router := handler(host, "fixture-session", nil, false, dir, nil, EvidenceSource{}, PreviewSource{})
+	settings := providerconfig.Snapshot{Config: providerconfig.Empty()}
+	settings.Config.Connections = []providerconfig.Connection{{ID: "fixture", RouteID: providerconfig.SyntheticRoute, Enabled: true}}
+	settings.Config.Repositories = []providerconfig.Repository{
+		{
+			Scope:   contracts.Scope{ProjectID: "fixture", RepositoryID: "repo-a", SourceID: "native"},
+			Allowed: []string{"fixture"}, Selection: "fixture",
+			Release: &providerconfig.ReleasePolicy{Branch: "main", Strategy: "squash", PilotWindows: 3,
+				Schedule: &providerconfig.PreviewSchedule{EveryWeeks: 1, FirstDate: "2026-12-11", Cutoff: "15:30", TimeZone: "America/Los_Angeles"}},
+		},
+		{
+			Scope:   contracts.Scope{ProjectID: "fixture", RepositoryID: "repo-b", SourceID: "native"},
+			Allowed: []string{},
+			Release: &providerconfig.ReleasePolicy{Branch: "develop", Strategy: "rebase"},
+		},
+	}
+	data, err := json.Marshal(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, check := range []struct {
+		origin, token string
+		want          int
+	}{
+		{origin, "", http.StatusUnauthorized},
+		{"", "fixture-session", http.StatusForbidden},
+		{"http://example.invalid", "fixture-session", http.StatusForbidden},
+		{origin, "fixture-session", http.StatusOK},
+		{origin, "fixture-session", http.StatusConflict},
+	} {
+		request := httptest.NewRequest("PUT", origin+"/api/providers", bytes.NewReader(data))
+		request.Header.Set("Origin", check.origin)
+		request.Header.Set("Authorization", "Bearer "+check.token)
+		request.Header.Set("Content-Type", "application/json")
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, request)
+		if response.Code != check.want {
+			t.Fatalf("save returned %d, expected %d", response.Code, check.want)
+		}
+	}
+	// A new console session reads the same preferences through the owner store.
+	reopened := handler(host, "restarted-session", nil, false, dir, nil, EvidenceSource{}, PreviewSource{})
+	request := httptest.NewRequest("GET", origin+"/api/providers", nil)
+	request.Header.Set("Authorization", "Bearer restarted-session")
+	response := httptest.NewRecorder()
+	reopened.ServeHTTP(response, request)
+	var view providerView
+	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &view) != nil {
+		t.Fatalf("settings readback failed: %d", response.Code)
+	}
+	got, err := json.Marshal(view.Settings.Config.Repositories)
+	want, _ := json.Marshal(settings.Config.Repositories)
+	if err != nil || !bytes.Equal(got, want) {
+		t.Fatal("reopened settings changed repository preferences")
+	}
+	calendars := view.ReleaseCalendars
+	if len(calendars) != 2 || calendars[0].Scope != view.Settings.Config.Repositories[0].Scope ||
+		calendars[0].Mode != "scheduled" || calendars[0].Revision != view.Settings.Revision ||
+		calendars[1].Mode != "manual" || calendars[1].Next != nil {
+		t.Fatalf("settings report lost the scoped release calendars: %+v", calendars)
+	}
+}
+
+func TestBrowserPolicyApprovalUsesThePreviousEditor(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	public, secret, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := contracts.Scope{ProjectID: "fixture", RepositoryID: "repo", SourceID: "native"}
+	config := providerconfig.Empty()
+	config.Repositories = []providerconfig.Repository{{Scope: scope, Allowed: []string{}, Release: &providerconfig.ReleasePolicy{
+		Branch: "main", Strategy: "squash", PolicyEditor: &contracts.LocalReviewAuthority{
+			Principal: "operator", PublicKey: base64.StdEncoding.EncodeToString(public),
+		},
+	}}}
+	first, err := providerconfig.Save(t.Context(), dir, "", config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.Repositories[0].Release.PilotWindows = 3
+	change := struct {
+		providerconfig.Snapshot
+		Approvals []providerconfig.PolicyApproval `json:"policy_approvals,omitempty"`
+	}{Snapshot: providerconfig.Snapshot{Revision: first.Revision, Config: config}}
+	const host = "127.0.0.1:8123"
+	const origin = "http://" + host
+	router := handler(host, "fixture-session", nil, false, dir, nil, EvidenceSource{}, PreviewSource{})
+	call := func(method, requestOrigin string) *httptest.ResponseRecorder {
+		t.Helper()
+		data, err := json.Marshal(change)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequest(method, origin+"/api/providers", bytes.NewReader(data))
+		r.Header.Set("Origin", requestOrigin)
+		r.Header.Set("Authorization", "Bearer fixture-session")
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, r)
+		return w
+	}
+	if w := call(http.MethodPost, "http://foreign.invalid"); w.Code != http.StatusForbidden {
+		t.Fatal("foreign origin could preview a policy change")
+	}
+	w := call(http.MethodPost, origin)
+	var plan []providerconfig.PolicyChangePreview
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &plan) != nil || len(plan) != 1 {
+		t.Fatalf("policy preview failed: %d %s", w.Code, w.Body.String())
+	}
+	if w := call(http.MethodPut, origin); w.Code != http.StatusForbidden {
+		t.Fatal("unsigned browser settings save was accepted")
+	}
+	message, err := base64.StdEncoding.DecodeString(plan[0].Message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	change.Approvals = []providerconfig.PolicyApproval{{Scope: scope,
+		Signature: base64.StdEncoding.EncodeToString(ed25519.Sign(secret, message))}}
+	if w := call(http.MethodPut, origin); w.Code != http.StatusOK {
+		t.Fatalf("signed browser settings save was refused: %d %s", w.Code, w.Body.String())
+	}
+	if w := call(http.MethodPut, origin); w.Code != http.StatusConflict {
+		t.Fatal("stale browser signature was accepted twice")
+	}
+}
+
+func TestCandidateEvidenceReadsExactDemoSourceOnDemand(t *testing.T) {
+	const host = "127.0.0.1:8123"
+	router := handler(host, "fixture-session", nil, true, "", nil, EvidenceSource{}, PreviewSource{})
+	run := demoSnapshot(time.Now().UTC()).Sources[0].Runs[0]
+	requestURL := "/api/work/review?source=1&request=" + run.RequestSHA256 +
+		"&run=" + run.Run.RunID + "&candidate=" + run.CandidateRevision
+	for _, check := range []struct {
+		path     string
+		token    string
+		status   int
+		wantDiff bool
+	}{
+		{requestURL, "", http.StatusUnauthorized, false},
+		{requestURL, "fixture-session", http.StatusOK, false},
+		{requestURL + "&evidence=" + run.EvidenceSHA256, "fixture-session", http.StatusOK, true},
+		{requestURL + "&evidence=" + run.RequestSHA256, "fixture-session", http.StatusNotFound, false},
+	} {
+		request := httptest.NewRequest(http.MethodGet, "http://"+host+check.path, nil)
+		if check.token != "" {
+			request.Header.Set("Authorization", "Bearer "+check.token)
+		}
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, request)
+		if response.Code != check.status || bytes.Contains(response.Body.Bytes(), []byte("unified_diff")) != check.wantDiff {
+			t.Fatalf("expected status %d and diff=%t, received %d %s", check.status, check.wantDiff, response.Code, response.Body)
+		}
+	}
+}
+
+func TestDeliveryPreviewRequiresSessionAndReadsSelectedSource(t *testing.T) {
+	const host = "127.0.0.1:8123"
+	const digest = "1111111111111111111111111111111111111111111111111111111111111111"
+	const route = "/api/work/preview?source=2&request=" + digest + "&run="
+	var reads int
+	read := func(_ context.Context, socket, request, run string) (any, error) {
+		reads++
+		if socket != "/private/second.sock" || request != digest {
+			t.Fatalf("unexpected preview scope %q %q", socket, request)
+		}
+		if run != "selected-run" {
+			return nil, errors.New("private evidence path")
+		}
+		return map[string]string{"state": "WAITING_PLAN"}, nil
+	}
+	router := handler(host, "fixture-session", []string{"/private/first.sock", "/private/second.sock"}, false,
+		"", nil, EvidenceSource{}, PreviewSource{Requests: []string{digest}, Read: read})
+	for _, check := range []struct {
+		name, path string
+		session    bool
+		status     int
+		wantReads  int
+	}{
+		{"anonymous", route + "selected-run", false, http.StatusUnauthorized, 0},
+		{"unknown source", "/api/work/preview?source=3&request=" + digest + "&run=selected-run", true, http.StatusBadRequest, 0},
+		{"selected source", route + "selected-run", true, http.StatusOK, 1},
+		{"different run", route + "wrong-run", true, http.StatusConflict, 2},
+	} {
+		t.Run(check.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodGet, "http://"+host+check.path, nil)
+			if check.session {
+				request.Header.Set("Authorization", "Bearer fixture-session")
+			}
+			response := httptest.NewRecorder()
+			router.ServeHTTP(response, request)
+			if response.Code != check.status || reads != check.wantReads {
+				t.Fatalf("got status %d and %d reads, want %d and %d", response.Code, reads, check.status, check.wantReads)
+			}
+			if bytes.Contains(response.Body.Bytes(), []byte("private evidence path")) {
+				t.Fatal("private diagnostic escaped the preview endpoint")
+			}
+		})
+	}
+}
+
+func TestProviderSettingsRejectAndDoNotEchoRawCredentials(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	const origin = "http://127.0.0.1:8123"
+	const marker = "sk-synthetic-browser-custody-123456789"
+	config := providerconfig.Empty()
+	config.Connections = []providerconfig.Connection{{ID: "fixture", RouteID: providerconfig.BrokerRoute,
+		CredentialRef: providerconfig.BrokerKeyRef, Enabled: true}}
+	saved, err := providerconfig.Save(t.Context(), dir, "", config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := handler("127.0.0.1:8123", "fixture-session", nil, false, dir, nil, EvidenceSource{}, PreviewSource{})
+	for _, field := range []string{"credential_ref", "api_key", "endpoint"} {
+		t.Run(field, func(t *testing.T) {
+			connection := map[string]any{"id": "fixture", "route_id": providerconfig.BrokerRoute, "enabled": true,
+				"credential_ref": providerconfig.BrokerKeyRef}
+			connection[field] = marker
+			if field == "endpoint" {
+				connection[field] = "https://user:" + marker + "@example.invalid"
+			}
+			raw, err := json.Marshal(map[string]any{
+				"revision": saved.Revision,
+				"config":   map[string]any{"schema_version": contracts.Version, "connections": []any{connection}, "repositories": []any{}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			request := httptest.NewRequest(http.MethodPut, origin+"/api/providers", bytes.NewReader(raw))
+			request.Header.Set("Authorization", "Bearer fixture-session")
+			request.Header.Set("Origin", origin)
+			request.Header.Set("Content-Type", "application/json")
+			reply := httptest.NewRecorder()
+			handler.ServeHTTP(reply, request)
+			if reply.Code != http.StatusBadRequest || bytes.Contains(reply.Body.Bytes(), []byte(marker)) ||
+				reply.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("provider data was accepted or reflected, status %d", reply.Code)
+			}
+			current, err := providerconfig.Load(dir)
+			if err != nil || current.Revision != saved.Revision {
+				t.Fatalf("rejected request changed the saved settings: %v", err)
+			}
+		})
+	}
+}

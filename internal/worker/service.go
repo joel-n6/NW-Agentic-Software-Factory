@@ -34,6 +34,9 @@ type Service struct {
 	// CapacitySHA256 requires the exact enrolled policy for every fresh launch.
 	// Recovery of an existing launch uses its verified, immutable identity.
 	CapacitySHA256 string
+	// GuardReservation can serialize a fresh journal reservation with an
+	// external gate. It does not run for a previously reserved launch.
+	GuardReservation func(context.Context, contracts.LaunchRequest, func() error) error
 	// Authorize decides a fresh managed launch after Prepare. Reconciliation
 	// uses the durable authorization for the original request.
 	Authorize func(context.Context, contracts.LaunchRequest) (*contracts.LaunchAuthorization, error)
