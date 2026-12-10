@@ -30,6 +30,9 @@ const (
 	Unconfirmed     = "unconfirmed"
 	Missing         = "not-installed"
 	AppManaged      = "app-managed"
+	// OtherStore is a subscription sign-in held in the harness's configured
+	// credential store instead of the keyring store the console uses.
+	OtherStore = "signed-in-other-store"
 
 	// HarnessError is a sign-in outcome: the harness exited with an error
 	// and its status command is unreadable too.
@@ -122,6 +125,12 @@ func Status(ctx context.Context, id string) string {
 		}
 		switch {
 		case strings.Contains(output, "Not logged in"):
+			// Codex reads one credential store at a time. A subscription
+			// sign-in in its configured store is reported separately so the
+			// operator is not told an existing sign-in is absent.
+			if configured, ok := observe(ctx, "codex", "login", "status"); ok && strings.Contains(configured, "Logged in using ChatGPT") {
+				return OtherStore
+			}
 			return SignedOut
 		case strings.Contains(output, "Logged in using ChatGPT"):
 			return SignedIn

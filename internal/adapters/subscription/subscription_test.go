@@ -36,6 +36,9 @@ func TestStatusClassifiesVendorReportsWithoutAccountDetails(t *testing.T) {
 		{Codex, "codex", `echo 'Logged in using ChatGPT' >&2`, SignedIn},
 		{Codex, "codex", `echo 'Logged in using an API key - sk-fixture'`, OtherCredential},
 		{Codex, "codex", `echo 'Not logged in'; exit 1`, SignedOut},
+		{Codex, "codex", `[ "$1" = -c ] && echo 'Not logged in' || echo 'Logged in using ChatGPT'`, OtherStore},
+		{Codex, "codex", `[ "$1" = -c ] && echo 'Not logged in' || echo 'Logged in using an API key - sk-fixture'`, SignedOut},
+		{Codex, "codex", `[ "$1" = -c ] && echo 'Not logged in' || exit 1`, SignedOut},
 		{Codex, "codex", `echo 'Error loading configuration'; exit 1`, Unconfirmed},
 		{"unknown", "claude", ``, Unconfirmed},
 	} {

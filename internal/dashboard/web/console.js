@@ -911,6 +911,7 @@ function drawProviderEditor(target, view) {
   const subscriptionStatus = {
     "signed-in": "Signed in with a subscription",
     "signed-out": "Signed out",
+    "signed-in-other-store": "Signed in with a subscription in the harness’s own credential store, not the Keychain store used here",
     "other-credential": "Signed in with a different credential, such as an API key",
     "unconfirmed": "Sign-in state could not be read. The harness may be failing to start",
     "not-installed": "Harness not installed for this account",
@@ -937,9 +938,9 @@ function drawProviderEditor(target, view) {
   }
   const statusCommand = {claude: "claude auth status", codex: "codex login status"};
   function signInControl(account) {
-    const replaces = account.verifiable && account.status === "signed-in";
+    const replaces = account.verifiable && (account.status === "signed-in" || account.status === "signed-in-other-store");
     const button = element("button", "button secondary",
-      !account.verifiable ? "Open " + account.harness : replaces ? "Sign in again" : "Sign in with " + account.provider);
+      !account.verifiable ? "Open " + account.harness : account.status === "signed-in" ? "Sign in again" : "Sign in with " + account.provider);
     button.type = "button";
     let confirmed = !replaces;
     button.addEventListener("click", async () => {
@@ -948,7 +949,8 @@ function drawProviderEditor(target, view) {
         confirmed = true;
         button.textContent = "Sign out and sign in again";
         subscriptionUpdate.textContent = "Starting a new " + account.provider + " sign-in can sign " + account.harness +
-          " out on this computer until you finish it. Select the button again to continue.";
+          " out on this computer until you finish it" +
+          (account.status === "signed-in" ? "" : ", and its effect on the existing sign-in is untested") + ". Select the button again to continue.";
         return;
       }
       button.disabled = true;
