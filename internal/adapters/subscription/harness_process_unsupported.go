@@ -4,4 +4,4 @@ package subscription
 
 import "os/exec"
 
-func configureLoginProcess(*exec.Cmd) bool { return false }
+func configureHarnessProcess(*exec.Cmd) bool { return false }

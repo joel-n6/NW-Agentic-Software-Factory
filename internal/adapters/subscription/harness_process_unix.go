@@ -9,7 +9,7 @@ import (
 	"syscall"
 )
 
-func configureLoginProcess(command *exec.Cmd) bool {
+func configureHarnessProcess(command *exec.Cmd) bool {
 	// npm-installed Codex launches the native login in a child process.
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	command.Cancel = func() error {

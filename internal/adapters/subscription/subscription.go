@@ -144,6 +144,9 @@ func observe(ctx context.Context, name string, args ...string) (string, bool) {
 	command := exec.CommandContext(ctx, path, args...)
 	command.Dir, command.Env = "/", environment(name)
 	command.WaitDelay = time.Second
+	if !configureHarnessProcess(command) {
+		return Unconfirmed, false
+	}
 	command.Stdout = &limited{&output}
 	if name == "claude" {
 		// Claude emits JSON on stdout and can put warnings on stderr.
@@ -192,7 +195,7 @@ func startLogin(parent context.Context, id string) (<-chan string, error) {
 	command := exec.CommandContext(ctx, path, args...)
 	command.Dir, command.Env = "/", environment(name)
 	command.WaitDelay = time.Second
-	if !configureLoginProcess(command) || command.Start() != nil {
+	if !configureHarnessProcess(command) || command.Start() != nil {
 		cancel()
 		pending.Delete(id)
 		return nil, ErrUnavailable

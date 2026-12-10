@@ -10,7 +10,13 @@ import (
 	"time"
 )
 
-func TestLoginCancellationStopsLauncherChild(t *testing.T) {
+func TestHarnessCancellationStopsLauncherChild(t *testing.T) {
+	t.Run("login", func(t *testing.T) { checkLauncherCancellation(t, true) })
+	t.Run("status", func(t *testing.T) { checkLauncherCancellation(t, false) })
+}
+
+func checkLauncherCancellation(t *testing.T, login bool) {
+	t.Helper()
 	dir := t.TempDir()
 	ready := filepath.Join(dir, "ready")
 	release := filepath.Join(dir, "release")
@@ -23,9 +29,17 @@ func TestLoginCancellationStopsLauncherChild(t *testing.T) {
 wait`)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	result, err := startLogin(ctx, Codex)
-	if err != nil {
-		t.Fatal(err)
+	var result <-chan string
+	if login {
+		var err error
+		result, err = startLogin(ctx, Codex)
+		if err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		status := make(chan string, 1)
+		go func() { status <- Status(ctx, Codex) }()
+		result = status
 	}
 	for {
 		if _, err := os.Stat(ready); err == nil {
@@ -38,8 +52,12 @@ wait`)
 		}
 	}
 	cancel()
-	if state := <-result; state != "expired" {
-		t.Fatalf("canceled login reported %q", state)
+	want := Unconfirmed
+	if login {
+		want = "expired"
+	}
+	if state := <-result; state != want {
+		t.Fatalf("canceled harness reported %q, want %q", state, want)
 	}
 	if err := os.WriteFile(release, nil, 0o600); err != nil {
 		t.Fatal(err)
