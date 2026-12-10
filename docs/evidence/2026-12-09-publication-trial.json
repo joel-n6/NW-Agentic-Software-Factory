@@ -1,0 +1,277 @@
+{
+  "date": "2026-12-09",
+  "factory_revision": "5c68fdc896fc0a83d05cc57e9df893f4858afbaab1722cf9f7df3bdd404c0582",
+  "build_run": 48336686738,
+  "build_attempt": 1,
+  "prior_trial": {
+    "original_journal_continuity": "unverified",
+    "later_branch_reservations_verified": 2,
+    "later_draft_reservations": 0,
+    "historical_pr_inventory_method": "retained pre-cutover inventory; rule creation times and current public PR history corroborate which PRs existed when the rules were applied",
+    "fresh_installation_started_with_empty_verified_journal": true
+  },
+  "targets": [
+    {
+      "repository": "joel-n6/factory-publish-test-a",
+      "repository_id": 1482475953,
+      "cutover": {
+        "creation_ruleset": {
+          "id": 29140041,
+          "created_at": "2026-12-09T12:50:06.658-08:00",
+          "enforcement": "active",
+          "bypass_actors": [],
+          "conditions": {
+            "ref_name": {
+              "exclude": [
+                "refs/heads/factory-fixture/ab-20261209-5f1bba346178-*"
+              ],
+              "include": [
+                "refs/heads/factory-fixture/**/*"
+              ]
+            }
+          }
+        },
+        "retired_ref_rules": [
+          {
+            "type": "update",
+            "ruleset_id": 28680141
+          },
+          {
+            "type": "deletion",
+            "ruleset_id": 28680141
+          },
+          {
+            "type": "creation",
+            "ruleset_id": 29140041
+          }
+        ],
+        "fresh_ref_rules": [
+          {
+            "type": "update",
+            "ruleset_id": 28680141
+          },
+          {
+            "type": "deletion",
+            "ruleset_id": 28680141
+          }
+        ],
+        "refs_before": [
+          {
+            "head": "febaf7fd42c8536266d09a29dc1852d614af3d5c",
+            "name": "factory-fixture/alpha-febaf7fd42c8",
+            "protected": true
+          },
+          {
+            "head": "257365b1979dbdec292d6463aa5efa23cdfcbcd9",
+            "name": "factory-fixture/pr-receipts-257365b1979d",
+            "protected": true
+          },
+          {
+            "head": "fd9c31d4dd6a07de1c33e9c94d27c64f80093772",
+            "name": "main",
+            "protected": true
+          }
+        ],
+        "refs_after": [
+          {
+            "head": "febaf7fd42c8536266d09a29dc1852d614af3d5c",
+            "name": "factory-fixture/alpha-febaf7fd42c8",
+            "protected": true
+          },
+          {
+            "head": "257365b1979dbdec292d6463aa5efa23cdfcbcd9",
+            "name": "factory-fixture/pr-receipts-257365b1979d",
+            "protected": true
+          },
+          {
+            "head": "fd9c31d4dd6a07de1c33e9c94d27c64f80093772",
+            "name": "main",
+            "protected": true
+          }
+        ],
+        "prs_at_cutover": [
+          {
+            "number": 1,
+            "created_at": "2026-12-07T18:51:48Z",
+            "closed_at": "2026-12-07T19:57:58Z",
+            "merged_at": "2026-12-07T19:57:58Z",
+            "head_sha": "febaf7fd42c8536266d09a29dc1852d614af3d5c",
+            "head_ref": "factory-fixture/alpha-febaf7fd42c8"
+          }
+        ],
+        "no_open_prs_at_cutover": true,
+        "later_historical_push_approval_expires_at": "2026-12-08T06:10:44Z",
+        "later_historical_push_token_expires_at": "2026-12-08T07:06:50Z",
+        "later_historical_push_token_revocation": "revoked"
+      },
+      "publication": {
+        "base_sha": "eedc6a4d5d98a85047798f276eb72fc647814eaa",
+        "head_sha": "8e81837592d5e9c5102025d4341fb8522d963390",
+        "head_branch": "factory-fixture/ab-20261209-5f1bba346178-8e81837592d5",
+        "draft_number": 4,
+        "open_draft_before_and_after_check": true,
+        "readiness_transitions": 0,
+        "workflows": [
+          {
+            "event": "push",
+            "run_id": 48422953842,
+            "attempt": 1,
+            "job_id": 148728872187,
+            "check_id": 148728872187,
+            "check_app_id": 15368,
+            "factory_observation": "success",
+            "event_signal": "factory-fixture event=push action= run=48422953842 attempt=1 repository=1482475953 ref=refs/heads/factory-fixture/ab-20261209-5f1bba346178-8e81837592d5"
+          },
+          {
+            "event": "pull_request",
+            "run_id": 48428775490,
+            "attempt": 1,
+            "job_id": 148749404706,
+            "check_id": 148749404706,
+            "check_app_id": 15368,
+            "factory_observation": "success",
+            "event_signal": "factory-fixture event=pull_request action=opened run=48428775490 attempt=1 repository=1482475953 ref=refs/pull/4/merge"
+          }
+        ]
+      }
+    },
+    {
+      "repository": "joel-n6/factory-publish-test-b",
+      "repository_id": 1482476142,
+      "cutover": {
+        "creation_ruleset": {
+          "id": 29140046,
+          "created_at": "2026-12-09T12:50:09.511-08:00",
+          "enforcement": "active",
+          "bypass_actors": [],
+          "conditions": {
+            "ref_name": {
+              "exclude": [
+                "refs/heads/factory-fixture/ab-20261209-5f1bba346178-*"
+              ],
+              "include": [
+                "refs/heads/factory-fixture/**/*"
+              ]
+            }
+          }
+        },
+        "retired_ref_rules": [
+          {
+            "type": "update",
+            "ruleset_id": 28680145
+          },
+          {
+            "type": "deletion",
+            "ruleset_id": 28680145
+          },
+          {
+            "type": "creation",
+            "ruleset_id": 29140046
+          }
+        ],
+        "fresh_ref_rules": [
+          {
+            "type": "update",
+            "ruleset_id": 28680145
+          },
+          {
+            "type": "deletion",
+            "ruleset_id": 28680145
+          }
+        ],
+        "refs_before": [
+          {
+            "head": "cd09ec1aea29f971eec235b7fdc89bb92ff632e5",
+            "name": "factory-fixture/alpha-cd09ec1aea29",
+            "protected": true
+          },
+          {
+            "head": "a3a2464e72a8d7b355db108a0bdca82f148a2a11",
+            "name": "factory-fixture/pr-receipts-a3a2464e72a8",
+            "protected": true
+          },
+          {
+            "head": "85a461e565ca27df31154e1e21b9e939b2caeaec",
+            "name": "main",
+            "protected": true
+          }
+        ],
+        "refs_after": [
+          {
+            "head": "cd09ec1aea29f971eec235b7fdc89bb92ff632e5",
+            "name": "factory-fixture/alpha-cd09ec1aea29",
+            "protected": true
+          },
+          {
+            "head": "a3a2464e72a8d7b355db108a0bdca82f148a2a11",
+            "name": "factory-fixture/pr-receipts-a3a2464e72a8",
+            "protected": true
+          },
+          {
+            "head": "85a461e565ca27df31154e1e21b9e939b2caeaec",
+            "name": "main",
+            "protected": true
+          }
+        ],
+        "prs_at_cutover": [
+          {
+            "number": 1,
+            "created_at": "2026-12-07T18:52:39Z",
+            "closed_at": "2026-12-07T19:59:20Z",
+            "merged_at": "2026-12-07T19:59:20Z",
+            "head_sha": "cd09ec1aea29f971eec235b7fdc89bb92ff632e5",
+            "head_ref": "factory-fixture/alpha-cd09ec1aea29"
+          }
+        ],
+        "no_open_prs_at_cutover": true,
+        "later_historical_push_approval_expires_at": "2026-12-08T06:11:18Z",
+        "later_historical_push_token_expires_at": "2026-12-08T07:07:24Z",
+        "later_historical_push_token_revocation": "revoked"
+      },
+      "publication": {
+        "base_sha": "9722b1d68e8e226b1d6ecd4dc6c6a4c7309a62b1",
+        "head_sha": "7fca02cba5c073c10438d85c475847dcb1233fcf",
+        "head_branch": "factory-fixture/ab-20261209-5f1bba346178-7fca02cba5c0",
+        "draft_number": 4,
+        "open_draft_before_and_after_check": true,
+        "readiness_transitions": 0,
+        "workflows": [
+          {
+            "event": "push",
+            "run_id": 48422980813,
+            "attempt": 1,
+            "job_id": 148728970383,
+            "check_id": 148728970383,
+            "check_app_id": 15368,
+            "factory_observation": "success",
+            "event_signal": "factory-fixture event=push action= run=48422980813 attempt=1 repository=1482476142 ref=refs/heads/factory-fixture/ab-20261209-5f1bba346178-7fca02cba5c0"
+          },
+          {
+            "event": "pull_request",
+            "run_id": 48428804886,
+            "attempt": 1,
+            "job_id": 148749509265,
+            "check_id": 148749509265,
+            "check_app_id": 15368,
+            "factory_observation": "success",
+            "event_signal": "factory-fixture event=pull_request action=opened run=48428804886 attempt=1 repository=1482476142 ref=refs/pull/4/merge"
+          }
+        ]
+      }
+    }
+  ],
+  "publisher_scope": {
+    "checked_at": "2026-12-09T22:31:37.315369+00:00",
+    "public_repository_ids": [
+      1482475953,
+      1482476142
+    ],
+    "permissions": {
+      "contents": "write",
+      "metadata": "read",
+      "pull_requests": "write"
+    },
+    "metadata_probe_revoked": true,
+    "temporary_workflows_permission_removed": true
+  }
+}

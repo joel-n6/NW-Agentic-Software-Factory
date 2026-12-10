@@ -527,9 +527,11 @@ The fresh macOS arm64 installation used the factory at
 The operator verified its archive and attestations from the
 [hosted build](https://github.com/joel-n6/NW-Agentic-Software-Factory/actions/runs/48336686738).
 The trial followed [ADR-0020](adr/0020-retire-disposable-publication-trial.md)
-on the original two disposable repositories. The protected fixture-workflow
-updates went through human review and merge before either candidate was
-enrolled. [Test-a setup PR](https://github.com/joel-n6/factory-publish-test-a/pull/3)
+on the original two disposable repositories. The [public evidence record](evidence/2026-12-09-publication-trial.json)
+retains the cutover ref snapshots, corroborated historical PR inventory,
+effective rules, later historical approval and token expiry, and scoped App
+permissions. The protected fixture-workflow updates went through human
+review and merge before either candidate was enrolled. [Test-a setup PR](https://github.com/joel-n6/factory-publish-test-a/pull/3)
 · [Test-b setup PR](https://github.com/joel-n6/factory-publish-test-b/pull/3)
 
 | Target | Protected enrollment base | Verified candidate | Workflow evidence |
@@ -546,8 +548,9 @@ two draft reservations in the fresh journal with its digest witness.
 
 All four workflow receipts returned success from `factory draft-workflow`
 for the pinned run and attempt. Read-only retries after the public API
-quota reset recovered the previously unconfirmed receipts. The hosted PR
-job logs reported `pull_request: opened`. Authenticated GitHub readback
+quota reset recovered the previously unconfirmed receipts. The evidence
+record retains all four exact hosted event lines, job and check IDs, and run
+attempts. The hosted PR job logs reported `pull_request: opened`. Authenticated GitHub readback
 confirmed both PRs were open drafts before and after their checks, with no
 readiness transitions in either timeline. Both protected bases stayed at the
 setup merge commits. A later cold restore followed by `draft-feedback --reviews`
