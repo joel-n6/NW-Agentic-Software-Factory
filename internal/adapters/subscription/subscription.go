@@ -142,7 +142,7 @@ func observe(ctx context.Context, name string, args ...string) (string, bool) {
 	}
 	var output bytes.Buffer
 	command := exec.CommandContext(ctx, path, args...)
-	command.Dir, command.Env = "/", environment(name)
+	command.Dir, command.Env = "/", environment(name, false)
 	command.WaitDelay = time.Second
 	if !configureHarnessProcess(command) {
 		return Unconfirmed, false
@@ -193,7 +193,7 @@ func startLogin(parent context.Context, id string) (<-chan string, error) {
 	}
 	ctx, cancel := context.WithTimeout(parent, loginTimeout)
 	command := exec.CommandContext(ctx, path, args...)
-	command.Dir, command.Env = "/", environment(name)
+	command.Dir, command.Env = "/", environment(name, true)
 	command.WaitDelay = time.Second
 	if !configureHarnessProcess(command) || command.Start() != nil {
 		cancel()
@@ -226,8 +226,12 @@ func startLogin(parent context.Context, id string) (<-chan string, error) {
 
 // environment withholds provider keys and tokens the operator may have
 // exported, so the harness reports and uses only its own stored sign-in.
-func environment(harness string) []string {
+func environment(harness string, interactive bool) []string {
 	names := []string{"HOME", "PATH", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "SHELL"}
+	if interactive && runtime.GOOS == "linux" {
+		// The vendor CLI uses the operator's desktop session to open the browser.
+		names = append(names, "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "XDG_CURRENT_DESKTOP")
+	}
 	switch harness {
 	case "claude":
 		names = append(names, "CLAUDE_CONFIG_DIR")

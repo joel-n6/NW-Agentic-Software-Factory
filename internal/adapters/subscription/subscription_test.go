@@ -161,3 +161,20 @@ func TestAntigravityIsOpenedButNeverReportedAsSignedIn(t *testing.T) {
 		}
 	}
 }
+
+func TestLinuxDesktopEnvironmentIsOnlyPassedToInteractiveSignIn(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux desktop environment applies only on Linux")
+	}
+	t.Setenv("DISPLAY", ":42")
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/synthetic/bus")
+	t.Setenv("OPENAI_API_KEY", "fixture-secret")
+	for _, interactive := range []bool{false, true} {
+		env := strings.Join(environment("codex", interactive), "\n")
+		if strings.Contains(env, "DISPLAY=:42") != interactive ||
+			strings.Contains(env, "DBUS_SESSION_BUS_ADDRESS=unix:path=/synthetic/bus") != interactive ||
+			strings.Contains(env, "fixture-secret") {
+			t.Fatalf("incorrect environment for interactive=%v", interactive)
+		}
+	}
+}
