@@ -393,7 +393,7 @@ echo > "`+launched+`"`)
 	time.Sleep(100 * time.Millisecond)
 	start := make(chan error, 1)
 	go func() {
-		_, err := StartLogin(t.Context(), reservation, SignedOut)
+		_, err := StartLogin(t.Context(), t.Context(), reservation, SignedOut)
 		start <- err
 	}()
 	time.Sleep(200 * time.Millisecond)
@@ -451,5 +451,104 @@ exit 7`)
 	}
 	if data, err := os.ReadFile(child); err != nil || string(data) != "done\n" {
 		t.Fatalf("the child was stopped before it finished: %q %v", data, err)
+	}
+}
+
+// A request that ends while its launch waits behind a status readback starts
+// nothing, and gives the reservation back.
+func TestAbandonedRequestDoesNotLaunch(t *testing.T) {
+	dir := t.TempDir()
+	gate, launched := filepath.Join(dir, "gate"), filepath.Join(dir, "launched")
+	harness(t, "codex", `case "$*" in *status) while [ ! -e "`+gate+`" ]; do /bin/sleep 0.01; done; echo 'Not logged in'; exit 1 ;; esac
+echo > "`+launched+`"`)
+	reservation, err := Reserve(Codex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe := make(chan string, 1)
+	go func() { probe <- Status(t.Context(), Codex) }()
+	time.Sleep(100 * time.Millisecond)
+	request, abandon := context.WithCancel(t.Context())
+	start := make(chan error, 1)
+	go func() {
+		_, err := StartLogin(t.Context(), request, reservation, SignedIn)
+		start <- err
+	}()
+	time.Sleep(200 * time.Millisecond)
+	abandon()
+	if err := os.WriteFile(gate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	<-probe
+	if err := <-start; !errors.Is(err, ErrAbandoned) {
+		t.Fatalf("launch after the request ended: %v", err)
+	}
+	if _, err := os.Stat(launched); err == nil {
+		t.Fatal("the sign-in harness started")
+	}
+	again, err := Reserve(Codex)
+	if err != nil {
+		t.Fatalf("abandoned launch kept the reservation: %v", err)
+	}
+	again.Release()
+}
+
+// A sign-in whose harness could not be confirmed stopped keeps the profile
+// lock, so another console cannot start a sign-in beside it.
+func TestUnconfirmedStopKeepsTheProfileLock(t *testing.T) {
+	confirmInterval = 20 * time.Millisecond
+	t.Cleanup(func() { confirmInterval = time.Second; stuck.Delete(Codex) })
+	harness(t, "codex", `case "$*" in *status) echo 'Not logged in'; exit 1 ;; esac
+( exec 3>&-; while :; do /bin/sleep 0.05; done ) &
+exit 0`)
+	directory, _ := profileDirectory(Codex)
+	result, err := reserveAndStart(t.Context(), Codex, SignedOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond)
+	// Stand in for a readback that could not confirm a harness stopped.
+	stuck.Store(Codex, true)
+	if state := <-result; state != StopUnconfirmed {
+		t.Fatalf("state %q", state)
+	}
+	if lock, err := lockProfile(directory); !errors.Is(err, ErrBusy) {
+		if lock != nil {
+			lock.Close()
+		}
+		t.Fatalf("another console could lock the profile: %v", err)
+	}
+	if _, busy := pending.Load(Codex); busy {
+		t.Fatal("the provider stayed pending in this console")
+	}
+}
+
+// A launcher that fails after its child completes a new sign-in, for a
+// harness signed out beforehand, reports the sign-in once every process has
+// exited.
+func TestLauncherErrorAfterANewSignInIsConfirmed(t *testing.T) {
+	confirmInterval = 20 * time.Millisecond
+	t.Cleanup(func() { confirmInterval = time.Second })
+	dir := t.TempDir()
+	signedIn := filepath.Join(dir, "signed-in")
+	harness(t, "codex", `case "$*" in -c*status) if [ -e "`+signedIn+`" ]; then echo 'Logged in using ChatGPT'; exit 0; else echo 'Not logged in'; exit 1; fi ;; *status) echo 'Not logged in'; exit 1 ;; esac
+( exec 3>&-; /bin/sleep 0.2; echo > "`+signedIn+`" ) &
+exit 7`)
+	result, err := reserveAndStart(t.Context(), Codex, SignedOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state := <-result; state != "ready" {
+		t.Fatalf("state %q", state)
+	}
+	// A replacement with the same launcher failure stays unconfirmed.
+	if err := os.Remove(signedIn); err != nil {
+		t.Fatal(err)
+	}
+	if result, err = reserveAndStart(t.Context(), Codex, SignedIn); err != nil {
+		t.Fatal(err)
+	}
+	if state := <-result; state != "failed" {
+		t.Fatalf("replacement state %q", state)
 	}
 }

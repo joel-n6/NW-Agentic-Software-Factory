@@ -22,15 +22,16 @@ func newSubscriptionPrompts(parent context.Context) *subscriptionPrompts {
 }
 
 // start takes ownership of the reservation, releasing it if the console has
-// already closed.
-func (p *subscriptionPrompts) start(reservation *subscription.Reservation, before string) (<-chan string, error) {
+// already closed. Nothing launches once request has ended; the sign-in then
+// runs within the console lifetime.
+func (p *subscriptionPrompts) start(request context.Context, reservation *subscription.Reservation, before string) (<-chan string, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if err := p.context.Err(); err != nil {
 		reservation.Release()
 		return nil, err
 	}
-	results, err := subscription.StartLogin(p.context, reservation, before)
+	results, err := subscription.StartLogin(p.context, request, reservation, before)
 	if err != nil {
 		return nil, err
 	}

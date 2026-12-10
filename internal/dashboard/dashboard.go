@@ -182,8 +182,8 @@ func handler(prompts *subscriptionPrompts, host, token string, sockets []string,
 				}
 				reserve := func() (*subscription.Reservation, error) { return subscription.Reserve(id) }
 				signIn.serveSignIn(w, r, host, settings, status, reserve,
-					func(_ context.Context, reservation *subscription.Reservation, before string) (<-chan string, error) {
-						return prompts.start(reservation, before)
+					func(request context.Context, reservation *subscription.Reservation, before string) (<-chan string, error) {
+						return prompts.start(request, reservation, before)
 					})
 				return
 			}

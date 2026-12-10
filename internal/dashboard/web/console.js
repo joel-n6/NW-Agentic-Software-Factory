@@ -974,11 +974,17 @@ function drawProviderEditor(target, view) {
     check.setAttribute("role", "status");
     const done = element("button", "button secondary", "I checked");
     done.type = "button";
+    // The file can only be checked meaningfully once the sign-in has ended,
+    // because Claude Code writes its credential at the end.
+    const running = signInAttempts.has(account.id);
+    done.disabled = running;
+    if (running) done.title = "Available when the sign-in ends";
     done.addEventListener("click", () => {
       credentialChecks.delete(account.id);
       check.remove();
     });
-    check.append(element("p", "sign-in-warning", "A " + account.provider + " sign-in was started. " + claudeFallback.split(". ")[1]), done);
+    check.append(element("p", "sign-in-warning", "A " + account.provider + " sign-in was started. " + claudeFallback.split(". ")[1] +
+      (running ? " Check once the sign-in ends." : "")), done);
     return check;
   }
   // The Codex command names the keyring store the console reads, not Codex's default store.

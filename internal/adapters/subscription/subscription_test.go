@@ -32,7 +32,7 @@ func reserveAndStart(ctx context.Context, id, before string) (<-chan string, err
 	if err != nil {
 		return nil, err
 	}
-	return StartLogin(ctx, reservation, before)
+	return StartLogin(ctx, context.Background(), reservation, before)
 }
 
 func TestStatusClassifiesVendorReportsWithoutAccountDetails(t *testing.T) {

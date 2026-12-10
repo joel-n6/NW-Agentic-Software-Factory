@@ -53,6 +53,9 @@ var (
 	// be running. The provider stays unavailable until the console restarts.
 	ErrStopUnconfirmed = errors.New("an earlier harness for this provider could not be confirmed stopped")
 	ErrUnavailable     = errors.New("the vendor sign-in is unavailable")
+	// ErrAbandoned means the request that authorized the sign-in ended
+	// before it could launch.
+	ErrAbandoned = errors.New("the sign-in request ended before launch")
 
 	antigravityApp = "/Applications/Antigravity.app"
 	openCommand    = "/usr/bin/open"
@@ -329,6 +332,13 @@ func Reserve(id string) (*Reservation, error) {
 	return reservation, nil
 }
 
+// retain keeps the profile lock for the rest of this process, after a harness
+// that could not be confirmed stopped, so no other console starts one beside
+// it. This console refuses the provider through the stop guard instead.
+func (r *Reservation) retain() {
+	r.once.Do(func() { pending.Delete(r.id) })
+}
+
 // Release gives the slot back. It is safe to call more than once, and on nil.
 func (r *Reservation) Release() {
 	if r == nil {
@@ -365,19 +375,20 @@ func profileDirectory(id string) (string, bool) {
 // ownership of the reservation, which ends with the sign-in or when
 // StartLogin fails. before is the status the caller read, and confirmed with
 // the operator, while holding that reservation; StartLogin does not read it
-// again.
-func StartLogin(parent context.Context, reservation *Reservation, before string) (<-chan string, error) {
+// again. request is the operator's request: if it has ended by the moment of
+// launch, nothing starts. The sign-in itself runs within parent.
+func StartLogin(parent, request context.Context, reservation *Reservation, before string) (<-chan string, error) {
 	if reservation == nil {
 		return nil, ErrUnavailable
 	}
-	result, err := startLogin(parent, reservation, before)
+	result, err := startLogin(parent, request, reservation, before)
 	if err != nil {
 		reservation.Release()
 	}
 	return result, err
 }
 
-func startLogin(parent context.Context, reservation *Reservation, before string) (<-chan string, error) {
+func startLogin(parent, request context.Context, reservation *Reservation, before string) (<-chan string, error) {
 	id := reservation.id
 	var name string
 	var args []string
@@ -415,6 +426,12 @@ func startLogin(parent context.Context, reservation *Reservation, before string)
 		fence.Unlock()
 		cancel()
 		return nil, ErrStopUnconfirmed
+	}
+	if request.Err() != nil {
+		// The operator abandoned the request while the launch waited.
+		fence.Unlock()
+		cancel()
+		return nil, ErrAbandoned
 	}
 	group, err := startHarness(command)
 	fence.Unlock()
@@ -482,6 +499,11 @@ func startLogin(parent context.Context, reservation *Reservation, before string)
 			state = "ready"
 		case ctx.Err() != nil:
 			state = "expired"
+		case err != nil && !replacing && id != Gemini && read() == SignedIn:
+			// The launcher failed, but every process it started has exited
+			// and the harness, signed out beforehand, now holds a
+			// subscription.
+			state = "ready"
 		case err != nil && read() == Unconfirmed:
 			// The harness cannot report its own state either, so it most
 			// likely stopped before any sign-in began.
@@ -498,8 +520,10 @@ func startLogin(parent context.Context, reservation *Reservation, before string)
 			// Keep the provider unavailable rather than risk two harnesses.
 			stuck.Store(id, true)
 			state = StopUnconfirmed
+			reservation.retain()
+		} else {
+			reservation.Release()
 		}
-		reservation.Release()
 		result <- state
 	}()
 	return result, nil

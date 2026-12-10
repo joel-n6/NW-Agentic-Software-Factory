@@ -28,7 +28,7 @@ func TestClosingConsoleWaitsForCanceledSubscriptionPrompt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := prompts.start(reservation, subscription.SignedOut)
+	result, err := prompts.start(t.Context(), reservation, subscription.SignedOut)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +47,7 @@ func TestClosingConsoleWaitsForCanceledSubscriptionPrompt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("profile still reserved after shutdown: %v", err)
 	}
-	if _, err := prompts.start(reservation, subscription.SignedOut); err == nil {
+	if _, err := prompts.start(t.Context(), reservation, subscription.SignedOut); err == nil {
 		t.Fatal("closed console started another prompt")
 	}
 	if again, err := subscription.Reserve(subscription.Codex); err != nil {
