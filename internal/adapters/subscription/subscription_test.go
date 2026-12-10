@@ -348,3 +348,21 @@ func TestHarnessEnvironmentIsNeverInherited(t *testing.T) {
 		}
 	}
 }
+
+// Status output past the cap is not a complete report, so it reads as
+// unconfirmed even when its beginning looks like one.
+func TestTruncatedStatusIsUnconfirmed(t *testing.T) {
+	harness(t, "codex", `echo 'Not logged in'; /usr/bin/head -c 70000 /dev/zero | /usr/bin/tr '\0' x; echo; exit 1`)
+	if got := Status(context.Background(), Codex); got != Unconfirmed {
+		t.Fatalf("Codex status = %q", got)
+	}
+	harness(t, "claude", `echo '{"loggedIn":false}'; /usr/bin/head -c 70000 /dev/zero | /usr/bin/tr '\0' ' '; exit 1`)
+	if got := Status(context.Background(), Claude); got != Unconfirmed {
+		t.Fatalf("Claude status = %q", got)
+	}
+	// Output within the cap is still classified.
+	harness(t, "codex", `echo 'Not logged in'; exit 1`)
+	if got := Status(context.Background(), Codex); got != SignedOut {
+		t.Fatalf("Codex status = %q", got)
+	}
+}

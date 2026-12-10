@@ -1060,6 +1060,8 @@ function drawProviderEditor(target, view) {
     }
     function show() {
       const held = pending();
+      // Only the button that displays the warning may send its confirmation.
+      if (held) held.shownBy = button;
       warning.textContent = held ? held.text : "";
       if (!signInAttempts.has(account.id)) button.textContent = held ? "Replace and sign in" : label;
     }
@@ -1078,7 +1080,10 @@ function drawProviderEditor(target, view) {
       const headers = {Authorization: "Bearer " + token};
       const post = {Authorization: "Bearer " + token};
       const held = pending();
-      if (held) post["X-Factory-Replace-Confirmation"] = held.token;
+      // A confirmation stored while this button was drawn without its
+      // warning, for example during a redraw, is not sent: the server warns
+      // again instead.
+      if (held && held.shownBy === button) post["X-Factory-Replace-Confirmation"] = held.token;
       pendingConfirmations.delete(account.id);
       window.clearTimeout(expiry);
       warning.textContent = "";
@@ -1142,7 +1147,10 @@ function drawProviderEditor(target, view) {
             " stopped. Restart the console before signing in to " + account.provider + " again.",
         }[state] || "The " + account.provider + " sign-in did not complete."), true);
       } catch {
-        report("Could not follow the " + account.provider + " sign-in.");
+        // If the request failed before its reply arrived, the server may
+        // still have started the sign-in: redraw the rows so they read its
+        // status and any file check it left.
+        report("Could not follow the " + account.provider + " sign-in.", !started);
       } finally {
         if (started && signInAttempts.delete(account.id)) report("Could not follow the " + account.provider + " sign-in.", true);
         if (button.isConnected && !signInAttempts.has(account.id)) {

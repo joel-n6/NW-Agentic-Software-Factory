@@ -244,7 +244,8 @@ func observe(ctx context.Context, name string, args ...string) (string, int, boo
 	command := exec.CommandContext(ctx, path, args...)
 	command.Dir, command.Env = "/", environment(name, false)
 	command.WaitDelay = time.Second
-	command.Stdout = &limited{&output}
+	sink := &limited{buffer: &output}
+	command.Stdout = sink
 	if name == "claude" {
 		// Claude emits JSON on stdout and can put warnings on stderr.
 		command.Stderr = io.Discard
@@ -262,7 +263,9 @@ func observe(ctx context.Context, name string, args ...string) (string, int, boo
 		return StopUnconfirmed, 0, false
 	}
 	var exited *exec.ExitError
-	if ctx.Err() != nil || err != nil && (!errors.As(err, &exited) || !exited.Exited() || output.Len() == 0) {
+	// Output past the cap was discarded, so what remains is not a complete
+	// report and cannot be classified.
+	if ctx.Err() != nil || sink.truncated || err != nil && (!errors.As(err, &exited) || !exited.Exited() || output.Len() == 0) {
 		return Unconfirmed, 0, false
 	}
 	return output.String(), command.ProcessState.ExitCode(), true
@@ -588,11 +591,16 @@ func resolveProfile(name, value string) (string, bool) {
 	return absolute, err == nil
 }
 
-type limited struct{ buffer *bytes.Buffer }
+// limited keeps at most maxOutput bytes and records whether it discarded any.
+type limited struct {
+	buffer    *bytes.Buffer
+	truncated bool
+}
 
 func (w *limited) Write(data []byte) (int, error) {
 	if room := maxOutput - w.buffer.Len(); room < len(data) {
 		w.buffer.Write(data[:max(room, 0)])
+		w.truncated = true
 		return len(data), nil
 	}
 	return w.buffer.Write(data)
