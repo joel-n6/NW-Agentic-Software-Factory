@@ -33,6 +33,10 @@ const (
 	// OtherStore is a subscription sign-in held in the harness's configured
 	// credential store instead of the keyring store the console uses.
 	OtherStore = "signed-in-other-store"
+	// UnreadFile means both stores Codex reads report it signed out, but its
+	// profile still holds a credential file the console does not read. A
+	// keyring sign-in deletes that file.
+	UnreadFile = "unread-credential-file"
 
 	// HarnessError is a sign-in outcome: the harness exited with an error
 	// and its status command is unreadable too.
@@ -181,11 +185,16 @@ func status(ctx context.Context, id string) string {
 				// The configured store may still hold a credential.
 				return Unconfirmed
 			}
-			if report := codexReport(configured, exit); report == SignedIn {
+			switch report := codexReport(configured, exit); {
+			case report == SignedIn:
 				return OtherStore
-			} else {
+			case report != SignedOut:
 				return report
 			}
+			// When Codex itself is configured for the keyring, both readbacks
+			// read the keyring, and an earlier file-store sign-in goes unseen.
+			// Its file's presence, never its contents, is checked here.
+			return codexFileState()
 		default:
 			return report
 		}
@@ -269,6 +278,20 @@ func observe(ctx context.Context, name string, args ...string) (string, int, boo
 		return Unconfirmed, 0, false
 	}
 	return output.String(), command.ProcessState.ExitCode(), true
+}
+
+// codexFileState is SignedOut only when the Codex profile holds no auth.json.
+func codexFileState() string {
+	directory, ok := profileDirectory(Codex)
+	if !ok {
+		return Unconfirmed
+	}
+	if _, err := os.Lstat(filepath.Join(directory, "auth.json")); err == nil {
+		return UnreadFile
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return Unconfirmed
+	}
+	return SignedOut
 }
 
 // confirmInterval spaces status and group-membership readbacks while a login
@@ -531,12 +554,18 @@ func startLogin(parent, request context.Context, reservation *Reservation, befor
 			// The launcher finished, but nothing confirms this attempt.
 			state = Unconfirmed
 		}
-		if !stopped || held(id) {
+		if !stopped {
 			// Keep the provider unavailable rather than risk two harnesses.
 			stuck.Store(id, true)
+		}
+		// Release waits for status readbacks in flight before it keeps or
+		// unlocks the profile. The outcome is decided after it, on the same
+		// view: a readback that could not confirm its harness stopped makes
+		// this attempt stop-unconfirmed too.
+		reservation.Release()
+		if held(id) {
 			state = StopUnconfirmed
 		}
-		reservation.Release()
 		result <- state
 	}()
 	return result, nil

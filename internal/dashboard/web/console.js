@@ -928,6 +928,7 @@ function drawProviderEditor(target, view) {
     "signed-in": "Signed in with a subscription",
     "signed-out": "Signed out",
     "signed-in-other-store": "Signed in with a subscription in the harness’s own credential store, not the Keychain store used here",
+    "unread-credential-file": "Signed out of the Keychain store, but the harness’s profile still holds a credential file the console does not read",
     "other-credential": "Signed in with a different credential, such as an API key",
     "unconfirmed": "Sign-in state could not be read. The harness may be failing to start",
     "not-installed": "Harness not installed for this account",
@@ -950,12 +951,15 @@ function drawProviderEditor(target, view) {
           // Claude Code can fall back to a plaintext file when a Keychain
           // write fails (an accepted exception in ADR-0022), so say so first.
           if (account.id === "claude") row.append(element("p", "subtle", claudeFallback));
-          if (account.id === "claude") row.append(credentialCheck(account));
           row.append(signInControl(account));
         }
         else if (account.status !== "not-installed") {
           row.append(element("p", "subtle", "Sign in with " + account.harness + " directly. The console does not start this sign-in on this platform, because the harness may store its tokens unencrypted."));
         }
+        // A file check the server keeps for an earlier Claude sign-in stays
+        // on the row whatever the harness's state now, even if it was removed:
+        // removing Claude Code does not remove its credential file.
+        if (account.id === "claude") row.insertBefore(credentialCheck(account), row.querySelector(".sign-in-control"));
         subscriptionList.append(row);
       }
     } catch {
@@ -1097,6 +1101,7 @@ function drawProviderEditor(target, view) {
             "signed-in": "sign " + account.harness + " out on this computer until you finish it",
             "signed-in-other-store": "sign " + account.harness + " out on this computer until you finish it, and its effect on the existing sign-in is untested",
             "other-credential": "discard the credential " + account.harness + " uses now until you finish it",
+            "unread-credential-file": "delete the credential file " + account.harness + " keeps in its profile",
           }[status] || "replace a credential the console could not read";
           // The server accepts the confirmation for two minutes.
           pendingConfirmations.set(account.id, {token: issued, until: Date.now() + 115000,

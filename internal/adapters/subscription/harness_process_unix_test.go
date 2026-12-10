@@ -625,3 +625,65 @@ func TestReleaseWaitsForStatusReadbacksInFlight(t *testing.T) {
 		t.Fatalf("another console could lock the profile: %v", err)
 	}
 }
+
+// A status readback still running when a sign-in ends, which then cannot
+// confirm its harness stopped, makes the sign-in's outcome stop-unconfirmed
+// as well as keeping the profile locked.
+func TestLateUnconfirmedReadbackDecidesTheOutcome(t *testing.T) {
+	confirmInterval = 20 * time.Millisecond
+	t.Cleanup(func() { confirmInterval = time.Second; stuck.Delete(Codex) })
+	dir := t.TempDir()
+	gate, signedIn, probing := filepath.Join(dir, "gate"), filepath.Join(dir, "signed-in"), filepath.Join(dir, "probing")
+	// Status readbacks answer at once, except one marked by the probing file,
+	// which waits for the gate.
+	harness(t, "codex", `case "$*" in -c*status) if [ -e "`+probing+`" ]; then /bin/rm -f "`+probing+`"; while [ ! -e "`+gate+`" ]; do /bin/sleep 0.01; done; fi
+  if [ -e "`+signedIn+`" ]; then echo 'Logged in using ChatGPT'; exit 0; else echo 'Not logged in'; exit 1; fi ;;
+*status) echo 'Not logged in'; exit 1 ;; esac
+while [ ! -e "`+gate+`.login" ]; do /bin/sleep 0.01; done
+echo > "`+signedIn+`"`)
+	directory, _ := profileDirectory(Codex)
+	result, err := reserveAndStart(t.Context(), Codex, SignedOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Start a Settings readback that will still be running when the sign-in
+	// is confirmed.
+	if err := os.WriteFile(probing, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	probe := make(chan string, 1)
+	go func() { probe <- Status(t.Context(), Codex) }()
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(probing); err != nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("readback did not start")
+		}
+	}
+	if err := os.WriteFile(gate+".login", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(300 * time.Millisecond)
+	select {
+	case state := <-result:
+		t.Fatalf("outcome %q reported before the readback in flight finished", state)
+	default:
+	}
+	// Stand in for the readback finding a harness it could not stop.
+	stuck.Store(Codex, true)
+	if err := os.WriteFile(gate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	<-probe
+	if state := <-result; state != StopUnconfirmed {
+		t.Fatalf("outcome %q", state)
+	}
+	runtime.GC()
+	if lock, err := lockProfile(directory); !errors.Is(err, ErrBusy) {
+		if lock != nil {
+			lock.Close()
+		}
+		t.Fatalf("another console could lock the profile: %v", err)
+	}
+}

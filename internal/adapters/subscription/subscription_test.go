@@ -366,3 +366,24 @@ func TestTruncatedStatusIsUnconfirmed(t *testing.T) {
 		t.Fatalf("Codex status = %q", got)
 	}
 }
+
+// A Codex profile whose readbacks both report signed out but that still holds
+// auth.json, for example because Codex itself is configured for the keyring,
+// is not reported signed out, so replacing it asks for confirmation.
+func TestCodexAuthFileIsNotReportedSignedOut(t *testing.T) {
+	harness(t, "codex", `echo 'Not logged in'; exit 1`)
+	directory, _ := profileDirectory(Codex)
+	if got := Status(context.Background(), Codex); got != SignedOut {
+		t.Fatalf("empty profile: %q", got)
+	}
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// The file is never read, so its contents do not matter.
+	if err := os.WriteFile(filepath.Join(directory, "auth.json"), nil, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	if got := Status(context.Background(), Codex); got != UnreadFile {
+		t.Fatalf("profile with auth.json: %q", got)
+	}
+}
