@@ -115,6 +115,7 @@ func handler(prompts *subscriptionPrompts, host, token string, sockets []string,
 	evidenceInFlight := make(chan struct{}, 1)
 	reviewInFlight := make(chan struct{}, 1)
 	connect := &nativeConnection{}
+	probe := &subscriptionProbe{context: prompts.context, read: subscription.Accounts}
 	signIns := map[string]*nativeConnection{}
 	for _, id := range []string{subscription.Claude, subscription.Codex, subscription.Gemini} {
 		signIns[signInPath+id] = &nativeConnection{}
@@ -169,7 +170,7 @@ func handler(prompts *subscriptionPrompts, host, token string, sockets []string,
 				return
 			}
 			if r.URL.Path == "/api/providers/subscriptions" {
-				serveSubscriptions(w, r, settings, subscription.Accounts)
+				serveSubscriptions(w, r, settings, probe.accounts)
 				return
 			}
 			if signIn != nil {

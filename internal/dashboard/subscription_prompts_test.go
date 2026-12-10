@@ -3,9 +3,11 @@
 package dashboard
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/subscription"
 )
@@ -33,5 +35,39 @@ func TestClosingConsoleWaitsForCanceledSubscriptionPrompt(t *testing.T) {
 	}
 	if _, err := prompts.start(subscription.Codex); err == nil {
 		t.Fatal("closed console started another prompt")
+	}
+}
+
+func TestConcurrentStatusRequestsShareOneHarnessProbe(t *testing.T) {
+	started, release := make(chan struct{}, 8), make(chan struct{})
+	probe := &subscriptionProbe{context: t.Context(), read: func(context.Context) []subscription.Account {
+		started <- struct{}{}
+		<-release
+		return []subscription.Account{{ID: subscription.Claude, Status: subscription.SignedIn}}
+	}}
+	results := make(chan []subscription.Account, 4)
+	for range 4 {
+		go func() { results <- probe.accounts(t.Context()) }()
+	}
+	<-started
+	// A request that ends early neither waits nor cancels the shared probe.
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+	if accounts := probe.accounts(gone); accounts != nil {
+		t.Fatalf("ended request received %v", accounts)
+	}
+	time.Sleep(50 * time.Millisecond)
+	close(release)
+	for range 4 {
+		if accounts := <-results; len(accounts) != 1 || accounts[0].Status != subscription.SignedIn {
+			t.Fatalf("shared readback: %v", accounts)
+		}
+	}
+	if len(started) != 0 {
+		t.Fatalf("%d extra harness probes started", len(started))
+	}
+	// A later request starts a fresh probe instead of reusing a stale result.
+	if accounts := probe.accounts(t.Context()); len(accounts) != 1 || len(started) != 1 {
+		t.Fatalf("later request did not probe again: %v", accounts)
 	}
 }

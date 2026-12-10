@@ -262,8 +262,13 @@ func serveSubscriptions(w http.ResponseWriter, r *http.Request, directory string
 		http.Error(w, "Subscription status takes no parameters.", http.StatusBadRequest)
 		return
 	}
+	accounts := read(r.Context())
+	if accounts == nil {
+		http.Error(w, "Subscription status is unavailable.", http.StatusServiceUnavailable)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(read(r.Context()))
+	_ = json.NewEncoder(w).Encode(accounts)
 }
 
 func serveProviderReadiness(w http.ResponseWriter, r *http.Request, directory string) {

@@ -68,10 +68,18 @@ type Account struct {
 // The keyring setting keeps ChatGPT tokens out of Codex's plaintext auth file.
 var codexStore = []string{"-c", `cli_auth_credentials_store="keyring"`}
 
-func accounts() []Account {
+func accounts() []Account { return accountsFor(runtime.GOOS) }
+
+// accountsFor names each store for the platform. Outside macOS the factory
+// does not know which backend Claude Code selects.
+func accountsFor(goos string) []Account {
+	claude, codex := "Claude Code credential store", "Codex keyring store (system keyring)"
+	if goos == "darwin" {
+		claude, codex = "Claude Code credential store (macOS Keychain)", "Codex keyring store (macOS Keychain)"
+	}
 	return []Account{
-		{ID: Claude, Provider: "Claude", Harness: "Claude Code", Store: "Claude Code credential store (macOS Keychain)", Verifiable: true},
-		{ID: Codex, Provider: "ChatGPT", Harness: "Codex", Store: "Codex keyring store (macOS Keychain)", Verifiable: true},
+		{ID: Claude, Provider: "Claude", Harness: "Claude Code", Store: claude, Verifiable: true},
+		{ID: Codex, Provider: "ChatGPT", Harness: "Codex", Store: codex, Verifiable: true},
 		{ID: Gemini, Provider: "Gemini", Harness: "Antigravity", Store: "Antigravity application"},
 	}
 }
@@ -125,13 +133,20 @@ func Status(ctx context.Context, id string) string {
 		}
 		switch {
 		case strings.Contains(output, "Not logged in"):
-			// Codex reads one credential store at a time. A subscription
-			// sign-in in its configured store is reported separately so the
-			// operator is not told an existing sign-in is absent.
-			if configured, ok := observe(ctx, "codex", "login", "status"); ok && strings.Contains(configured, "Logged in using ChatGPT") {
+			// Codex reads one credential store at a time. A credential in
+			// its configured store is reported so the operator is not told
+			// an existing sign-in is absent.
+			configured, ok := observe(ctx, "codex", "login", "status")
+			switch {
+			case !ok || strings.Contains(configured, "Not logged in"):
+				return SignedOut
+			case strings.Contains(configured, "Logged in using ChatGPT"):
 				return OtherStore
+			case strings.Contains(configured, "Logged in"):
+				return OtherCredential
+			default:
+				return SignedOut
 			}
-			return SignedOut
 		case strings.Contains(output, "Logged in using ChatGPT"):
 			return SignedIn
 		case strings.Contains(output, "Logged in"):
@@ -171,6 +186,10 @@ func observe(ctx context.Context, name string, args ...string) (string, bool) {
 	}
 	// A signed-out harness can exit nonzero and still report its state.
 	err = command.Run()
+	if command.Process != nil {
+		// A status command has no reason to leave anything running.
+		stopHarnessGroup(command.Process.Pid)
+	}
 	if ctx.Err() != nil || errors.Is(err, exec.ErrWaitDelay) || (err != nil && output.Len() == 0) {
 		return Unconfirmed, false
 	}
@@ -216,6 +235,9 @@ func StartLogin(parent context.Context, id string) (<-chan string, error) {
 		defer close(result)
 		defer cancel()
 		err := command.Wait()
+		// A launcher can exit before the native login it started. Keep the
+		// sign-in open, and under the timeout, until its group is empty.
+		superviseGroup(ctx, command.Process.Pid)
 		var state string
 		switch {
 		case ctx.Err() != nil:
@@ -237,6 +259,19 @@ func StartLogin(parent context.Context, id string) (<-chan string, error) {
 		result <- state
 	}()
 	return result, nil
+}
+
+// superviseGroup waits for processes a launcher left in its group and stops
+// them when ctx ends.
+func superviseGroup(ctx context.Context, pid int) {
+	for harnessGroupAlive(pid) {
+		select {
+		case <-ctx.Done():
+			stopHarnessGroup(pid)
+			return
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
 }
 
 // environment withholds provider keys and tokens the operator may have

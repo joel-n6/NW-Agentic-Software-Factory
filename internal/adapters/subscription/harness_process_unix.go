@@ -21,3 +21,13 @@ func configureHarnessProcess(command *exec.Cmd) bool {
 	}
 	return true
 }
+
+// harnessGroupAlive reports whether any process remains in the group the
+// harness launcher led, including after the launcher itself has exited.
+func harnessGroupAlive(pid int) bool { return syscall.Kill(-pid, 0) == nil }
+
+func stopHarnessGroup(pid int) {
+	if harnessGroupAlive(pid) {
+		_ = syscall.Kill(-pid, syscall.SIGKILL)
+	}
+}

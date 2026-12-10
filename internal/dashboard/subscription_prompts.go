@@ -49,3 +49,40 @@ func (p *subscriptionPrompts) close() {
 	p.mu.Unlock()
 	p.active.Wait()
 }
+
+// subscriptionProbe shares one status readback among concurrent requests, so
+// reloads and extra tabs cannot multiply harness processes.
+type subscriptionProbe struct {
+	context context.Context
+	read    func(context.Context) []subscription.Account
+	mu      sync.Mutex
+	running chan struct{}
+	latest  []subscription.Account
+}
+
+// accounts returns the shared readback, or nil when the request ends first.
+func (p *subscriptionProbe) accounts(request context.Context) []subscription.Account {
+	p.mu.Lock()
+	if p.running == nil {
+		done := make(chan struct{})
+		p.running = done
+		go func() {
+			// The probe belongs to the console, not to the first requester.
+			latest := p.read(p.context)
+			p.mu.Lock()
+			p.latest, p.running = latest, nil
+			p.mu.Unlock()
+			close(done)
+		}()
+	}
+	done := p.running
+	p.mu.Unlock()
+	select {
+	case <-done:
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return p.latest
+	case <-request.Done():
+		return nil
+	}
+}

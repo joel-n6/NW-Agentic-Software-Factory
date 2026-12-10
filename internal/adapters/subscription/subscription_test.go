@@ -38,7 +38,8 @@ func TestStatusClassifiesVendorReportsWithoutAccountDetails(t *testing.T) {
 		{Codex, "codex", `echo 'Logged in using an API key - sk-fixture'`, OtherCredential},
 		{Codex, "codex", `echo 'Not logged in'; exit 1`, SignedOut},
 		{Codex, "codex", `[ "$1" = -c ] && echo 'Not logged in' || echo 'Logged in using ChatGPT'`, OtherStore},
-		{Codex, "codex", `[ "$1" = -c ] && echo 'Not logged in' || echo 'Logged in using an API key - sk-fixture'`, SignedOut},
+		{Codex, "codex", `[ "$1" = -c ] && echo 'Not logged in' || echo 'Logged in using an API key - sk-fixture'`, OtherCredential},
+		{Codex, "codex", `[ "$1" = -c ] && echo 'Not logged in' || echo 'unrecognized report'`, SignedOut},
 		{Codex, "codex", `[ "$1" = -c ] && echo 'Not logged in' || exit 1`, SignedOut},
 		{Codex, "codex", `echo 'Error loading configuration'; exit 1`, Unconfirmed},
 		{"unknown", "claude", ``, Unconfirmed},
@@ -193,5 +194,16 @@ func TestLinuxStatusReachesTheSessionKeyringWithoutDesktopOrCredentialVariables(
 	t.Setenv("OPENAI_API_KEY", "fixture-secret")
 	if env := strings.Join(environment("codex", true), "\n"); strings.Contains(env, "fixture-secret") {
 		t.Fatal("exported credential reached the harness environment")
+	}
+}
+
+func TestStoreLabelsNameTheKeychainOnlyOnMacOS(t *testing.T) {
+	for _, account := range accountsFor("linux") {
+		if strings.Contains(account.Store, "macOS") {
+			t.Fatalf("Linux store label names macOS: %+v", account)
+		}
+	}
+	if store := accountsFor("darwin")[1].Store; !strings.Contains(store, "macOS Keychain") {
+		t.Fatalf("macOS Codex store label: %q", store)
 	}
 }

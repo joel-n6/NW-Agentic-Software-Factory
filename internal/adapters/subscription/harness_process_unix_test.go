@@ -67,3 +67,61 @@ wait`)
 		t.Fatalf("vendor child survived cancellation: %v", err)
 	}
 }
+
+// A launcher that exits before the native login it started must not end the
+// sign-in or put the login out of reach of cancellation.
+func TestLoginSupervisesAChildThatOutlivesItsLauncher(t *testing.T) {
+	for _, cancelFirst := range []bool{false, true} {
+		dir := t.TempDir()
+		ready, release, done := filepath.Join(dir, "ready"), filepath.Join(dir, "release"), filepath.Join(dir, "done")
+		harness(t, "codex", `if [ "$4" = status ]; then echo 'Logged in using ChatGPT'; exit 0; fi
+(
+	echo ready > "`+ready+`"
+	while [ ! -e "`+release+`" ]; do /bin/sleep 0.01; done
+	echo finished > "`+done+`"
+) &
+exit 0`)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		result, err := StartLogin(ctx, Codex)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			if _, err := os.Stat(ready); err == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("native login child did not start")
+			}
+		}
+		time.Sleep(200 * time.Millisecond)
+		select {
+		case state := <-result:
+			t.Fatalf("sign-in ended as %q while its login child was running", state)
+		default:
+		}
+		if _, err := StartLogin(ctx, Codex); err != ErrBusy {
+			t.Fatalf("second sign-in during a running login child: %v", err)
+		}
+		want := "ready"
+		if cancelFirst {
+			cancel()
+			want = "expired"
+		} else if err := os.WriteFile(release, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if state := <-result; state != want {
+			t.Fatalf("sign-in reported %q, want %q", state, want)
+		}
+		cancel()
+		if cancelFirst {
+			if err := os.WriteFile(release, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(150 * time.Millisecond)
+			if _, err := os.Stat(done); !os.IsNotExist(err) {
+				t.Fatalf("login child survived cancellation: %v", err)
+			}
+		}
+	}
+}
