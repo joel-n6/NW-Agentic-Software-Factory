@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -177,19 +178,20 @@ func TestAntigravityIsOpenedButNeverReportedAsSignedIn(t *testing.T) {
 	}
 }
 
-func TestLinuxDesktopEnvironmentIsOnlyPassedToInteractiveSignIn(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("Linux desktop environment applies only on Linux")
-	}
-	t.Setenv("DISPLAY", ":42")
-	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/synthetic/bus")
-	t.Setenv("OPENAI_API_KEY", "fixture-secret")
+func TestLinuxStatusReachesTheSessionKeyringWithoutDesktopOrCredentialVariables(t *testing.T) {
 	for _, interactive := range []bool{false, true} {
-		env := strings.Join(environment("codex", interactive), "\n")
-		if strings.Contains(env, "DISPLAY=:42") != interactive ||
-			strings.Contains(env, "DBUS_SESSION_BUS_ADDRESS=unix:path=/synthetic/bus") != interactive ||
-			strings.Contains(env, "fixture-secret") {
-			t.Fatalf("incorrect environment for interactive=%v", interactive)
+		names := environmentNames("linux", "codex", interactive)
+		if !slices.Contains(names, "DBUS_SESSION_BUS_ADDRESS") || !slices.Contains(names, "XDG_RUNTIME_DIR") ||
+			slices.Contains(names, "DISPLAY") != interactive || slices.Contains(names, "XAUTHORITY") != interactive ||
+			slices.Contains(names, "OPENAI_API_KEY") || slices.Contains(names, "CODEX_API_KEY") {
+			t.Fatalf("incorrect Linux environment for interactive=%v: %v", interactive, names)
 		}
+	}
+	if names := environmentNames("darwin", "claude", true); slices.Contains(names, "DBUS_SESSION_BUS_ADDRESS") || slices.Contains(names, "DISPLAY") {
+		t.Fatalf("macOS harness received Linux session variables: %v", names)
+	}
+	t.Setenv("OPENAI_API_KEY", "fixture-secret")
+	if env := strings.Join(environment("codex", true), "\n"); strings.Contains(env, "fixture-secret") {
+		t.Fatal("exported credential reached the harness environment")
 	}
 }

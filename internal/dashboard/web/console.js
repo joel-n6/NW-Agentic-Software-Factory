@@ -936,9 +936,11 @@ function drawProviderEditor(target, view) {
       subscriptionList.replaceChildren(element("p", "", "Subscription status is unavailable."));
     }
   }
-  const statusCommand = {claude: "claude auth status", codex: "codex login status"};
+  // The Codex command names the keyring store the console reads, not Codex's default store.
+  const statusCommand = {claude: "claude auth status", codex: "codex -c 'cli_auth_credentials_store=\"keyring\"' login status"};
   function signInControl(account) {
-    const replaces = account.verifiable && (account.status === "signed-in" || account.status === "signed-in-other-store");
+    const replaces = account.verifiable &&
+      ["signed-in", "signed-in-other-store", "other-credential"].includes(account.status);
     const button = element("button", "button secondary",
       !account.verifiable ? "Open " + account.harness : account.status === "signed-in" ? "Sign in again" : "Sign in with " + account.provider);
     button.type = "button";
@@ -948,8 +950,9 @@ function drawProviderEditor(target, view) {
         // A new vendor sign-in can discard the current one before it completes.
         confirmed = true;
         button.textContent = "Sign out and sign in again";
-        subscriptionUpdate.textContent = "Starting a new " + account.provider + " sign-in can sign " + account.harness +
-          " out on this computer until you finish it" +
+        subscriptionUpdate.textContent = "Starting a new " + account.provider + " sign-in can " +
+          (account.status === "other-credential" ? "discard the credential " + account.harness + " uses now" : "sign " + account.harness + " out") +
+          " on this computer until you finish it" +
           (account.status === "signed-in" ? "" : ", and its effect on the existing sign-in is untested") + ". Select the button again to continue.";
         return;
       }

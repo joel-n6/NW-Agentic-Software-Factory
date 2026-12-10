@@ -242,10 +242,25 @@ func StartLogin(parent context.Context, id string) (<-chan string, error) {
 // environment withholds provider keys and tokens the operator may have
 // exported, so the harness reports and uses only its own stored sign-in.
 func environment(harness string, interactive bool) []string {
+	var kept []string
+	for _, name := range environmentNames(runtime.GOOS, harness, interactive) {
+		if value, ok := os.LookupEnv(name); ok {
+			kept = append(kept, name+"="+value)
+		}
+	}
+	return kept
+}
+
+func environmentNames(goos, harness string, interactive bool) []string {
 	names := []string{"HOME", "PATH", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "SHELL"}
-	if interactive && runtime.GOOS == "linux" {
-		// The vendor CLI uses the operator's desktop session to open the browser.
-		names = append(names, "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "XDG_CURRENT_DESKTOP")
+	if goos == "linux" {
+		// The harness reaches the session keyring over the session bus, for
+		// status as well as sign-in.
+		names = append(names, "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")
+		if interactive {
+			// The vendor CLI uses the operator's desktop session to open the browser.
+			names = append(names, "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_CURRENT_DESKTOP")
+		}
 	}
 	switch harness {
 	case "claude":
@@ -253,13 +268,7 @@ func environment(harness string, interactive bool) []string {
 	case "codex":
 		names = append(names, "CODEX_HOME")
 	}
-	var kept []string
-	for _, name := range names {
-		if value, ok := os.LookupEnv(name); ok {
-			kept = append(kept, name+"="+value)
-		}
-	}
-	return kept
+	return names
 }
 
 type limited struct{ buffer *bytes.Buffer }
