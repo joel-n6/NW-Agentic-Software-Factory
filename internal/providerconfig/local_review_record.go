@@ -3,6 +3,8 @@ package providerconfig
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -104,17 +106,22 @@ func RetainLocalReview(ctx context.Context, path string, review reviewevidence.V
 		if bytes.Equal(saved.Raw, review.Raw) && bytes.Equal(saved.Signature, review.Signature) {
 			return nil
 		}
-		previous, err := reviewevidence.ReadSignedStatement(*policy.LocalReviews, saved.Raw, saved.Signature, now)
-		switch {
-		case err == nil && !previous.ReviewedAt.Before(statement.ReviewedAt):
-			return ErrConflict
-		case err != nil:
-			// The current authority cannot verify the retained record, for
-			// example after a signer rotation. Keep it for audit under its
-			// own name, then let the verified disposition take the slot.
-			if err := supersedeLocalReview(ctx, root, name, *saved); err != nil {
-				return err
+		// Only the signature decides whether the current authority signed
+		// the retained record. A record it signed keeps the ordering rule
+		// even if it now fails another check, such as a timestamp ahead of
+		// a stale clock in an overlapping retain.
+		key, _ := base64.StdEncoding.Strict().DecodeString(policy.LocalReviews.PublicKey)
+		if ed25519.Verify(key, saved.Raw, saved.Signature) {
+			var previous reviewevidence.LocalReviewStatement
+			if json.Unmarshal(saved.Raw, &previous) != nil || previous.ReviewedAt.IsZero() ||
+				!previous.ReviewedAt.Before(statement.ReviewedAt) {
+				return ErrConflict
 			}
+		} else if err := supersedeLocalReview(ctx, root, name, *saved); err != nil {
+			// The current authority did not sign the retained record, for
+			// example after a signer rotation. It is kept for audit under its
+			// own name, and the verified disposition takes the slot.
+			return err
 		}
 	}
 	raw, err := json.Marshal(localReviewRecord{Raw: review.Raw, Signature: review.Signature})

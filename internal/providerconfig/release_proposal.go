@@ -41,9 +41,11 @@ func (p ScheduledProposal) valid() bool {
 		!p.ObservedAt.Before(p.Window.Cutoff)
 }
 
-// canonical stores proposal instants in UTC. Records are compared as whole
-// values, and decoding a non-UTC offset yields a fresh *time.Location on each
-// read, so equal instants would otherwise compare unequal.
+// canonical stores new proposal instants in UTC. Records are compared as
+// whole values, and decoding an offset that is neither UTC nor the machine's
+// own zone yields a fresh *time.Location on each read, so equal instants
+// would otherwise compare unequal. Only new records are converted: a retained
+// record keeps its stored encoding, which signed selections cover.
 func (p ScheduledProposal) canonical() ScheduledProposal {
 	p.Window.Cutoff, p.MergedAt, p.ObservedAt = p.Window.Cutoff.UTC(), p.MergedAt.UTC(), p.ObservedAt.UTC()
 	return p
@@ -142,7 +144,6 @@ func readProposal(root *os.Root, scope contracts.Scope, cutoff time.Time) (*Sche
 		proposal.Scope != scope || !proposal.Window.Cutoff.Equal(cutoff) {
 		return nil, ErrInvalid
 	}
-	proposal = proposal.canonical()
 	return &proposal, nil
 }
 

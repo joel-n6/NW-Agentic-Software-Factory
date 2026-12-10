@@ -168,6 +168,19 @@ func TestRetainLocalReviewAfterSignerRotation(t *testing.T) {
 	if audit != 1 {
 		t.Fatalf("expected the old record kept once for audit, found %d", audit)
 	}
+	// A newer record the current key signed must not be displaced by an
+	// overlapping retain whose clock is still behind it, even though that
+	// stale clock makes the newer record look future-dated.
+	newest := now.Add(time.Minute)
+	if err := RetainLocalReview(t.Context(), dir, review(rotated.Revision, newest, "accepted", newPrivate), newest); err != nil {
+		t.Fatal(err)
+	}
+	if err := RetainLocalReview(t.Context(), dir, review(rotated.Revision, now.Add(-time.Second), "changes_required", newPrivate), now); !errors.Is(err, ErrConflict) {
+		t.Fatalf("a stale clock let an older disposition replace a newer one: %v", err)
+	}
+	if display, err := ReadLocalReview(dir, rotated, proposal, newest); err != nil || display == nil || display.Code != "accepted" {
+		t.Fatalf("the newer disposition was lost: %+v, %v", display, err)
+	}
 	// An older disposition from the current key still cannot displace a
 	// record that the current key verifies.
 	if err := RetainLocalReview(t.Context(), dir, review(rotated.Revision, now.Add(-3*time.Minute), "changes_required", newPrivate), now); !errors.Is(err, ErrConflict) {

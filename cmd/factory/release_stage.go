@@ -80,7 +80,7 @@ func releaseStage(ctx context.Context, operation string, args []string, help io.
 		if err != nil {
 			return nil, err
 		}
-		if build.State != "artifact_observed" || build.Repository != p.Build.Repository || build.Revision != p.Build.Revision ||
+		if build.State != "artifact_observed" || !build.Repository.Same(p.Build.Repository) || build.Revision != p.Build.Revision ||
 			build.ArtifactID != p.Build.ArtifactID {
 			return nil, contracts.Reject(contracts.CodeConflict, "the release approval's build artifact is unavailable or changed")
 		}
