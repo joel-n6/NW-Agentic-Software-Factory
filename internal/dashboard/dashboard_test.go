@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/subscription"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/providerconfig"
 )
@@ -252,6 +253,105 @@ func TestConnectOpenAIReportsOnlyTheMatchingAttempt(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 	t.Fatal("native cancellation did not reach the console")
+}
+
+func TestSubscriptionSignInRejectsCredentialsParametersAndCrossOriginRequests(t *testing.T) {
+	const host = "127.0.0.1:8123"
+	const syntheticToken = "fixture-token-must-stay-out-of-the-browser"
+	for _, test := range []struct {
+		method, path, token, origin, query, body string
+		settings                                 bool
+		want                                     int
+	}{
+		{http.MethodGet, signInPath + "claude", "session", "", "", "", true, http.StatusNotFound},
+		{http.MethodPost, signInPath + "claude", "", "http://" + host, "", "", true, http.StatusUnauthorized},
+		{http.MethodPost, signInPath + "codex", "session", "http://example.invalid", "", "", true, http.StatusForbidden},
+		{http.MethodPost, signInPath + "codex", "session", "http://" + host, "", "", false, http.StatusForbidden},
+		{http.MethodPost, signInPath + "gemini", "session", "http://" + host, "?token=" + syntheticToken, "", true, http.StatusBadRequest},
+		{http.MethodPost, signInPath + "claude", "session", "http://" + host, "", syntheticToken, true, http.StatusBadRequest},
+		{http.MethodPost, signInPath + "unknown", "session", "http://" + host, "", "", true, http.StatusMethodNotAllowed},
+		{http.MethodGet, "/api/providers/subscriptions", "", "", "", "", true, http.StatusUnauthorized},
+		{http.MethodGet, "/api/providers/subscriptions", "session", "", "", "", false, http.StatusForbidden},
+		{http.MethodGet, "/api/providers/subscriptions", "session", "", "?id=" + syntheticToken, "", true, http.StatusBadRequest},
+	} {
+		settings := ""
+		if test.settings {
+			settings = t.TempDir()
+		}
+		router := handler(host, "session", nil, false, settings, nil, EvidenceSource{}, PreviewSource{})
+		request := httptest.NewRequest(test.method, "http://"+host+test.path+test.query, strings.NewReader(test.body))
+		request.Header.Set("Origin", test.origin)
+		request.Header.Set("Authorization", "Bearer "+test.token)
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, request)
+		if response.Code != test.want || response.Header().Get("Cache-Control") != "no-store" ||
+			strings.Contains(response.Body.String(), syntheticToken) {
+			t.Fatalf("unexpected sign-in response: %s %s status %d, wanted %d", test.method, test.path, response.Code, test.want)
+		}
+	}
+}
+
+func TestSubscriptionSignInReportsVendorOutcomeToTheMatchingAttempt(t *testing.T) {
+	const host = "127.0.0.1:8123"
+	const endpoint = "http://" + host + signInPath + "claude"
+	var connection nativeConnection
+	events := make(chan string, 1)
+	opened := 0
+	open := func(context.Context) (<-chan string, error) {
+		if opened++; opened > 1 {
+			return nil, subscription.ErrBusy
+		}
+		return events, nil
+	}
+	start := func() *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodPost, endpoint, nil)
+		request.Header.Set("Origin", "http://"+host)
+		response := httptest.NewRecorder()
+		connection.serveSignIn(response, request, host, t.TempDir(), open)
+		return response
+	}
+	response := start()
+	attempt := response.Header().Get("X-Factory-Connect-Attempt")
+	if response.Code != http.StatusAccepted || attempt == "" || response.Body.Len() != 0 {
+		t.Fatalf("sign-in attempt was not acknowledged: status %d", response.Code)
+	}
+	if response := start(); response.Code != http.StatusConflict {
+		t.Fatalf("second sign-in should be refused: status %d", response.Code)
+	}
+	read := func(id string) string {
+		request := httptest.NewRequest(http.MethodGet, endpoint, nil)
+		request.Header.Set("X-Factory-Connect-Attempt", id)
+		response := httptest.NewRecorder()
+		connection.serveSignIn(response, request, host, ".", open)
+		return fmt.Sprint(response.Code, " ", strings.TrimSpace(response.Body.String()))
+	}
+	if got := read("999"); !strings.HasPrefix(got, "404 ") {
+		t.Fatalf("foreign attempt should be unavailable: %s", got)
+	}
+	if got := read(attempt); got != `200 {"state":"pending"}` {
+		t.Fatalf("new attempt did not report pending: %s", got)
+	}
+	// A state outside the reviewed set, such as vendor output, is not relayed.
+	events <- "owner@example.invalid"
+	for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		if read(attempt) == `200 {"state":"failed"}` {
+			return
+		}
+	}
+	t.Fatal("vendor outcome did not reach the console")
+}
+
+func TestSubscriptionReadbackReturnsOnlyClassifiedStatus(t *testing.T) {
+	read := func(context.Context) []subscription.Account {
+		return []subscription.Account{{ID: subscription.Claude, Provider: "Claude", Harness: "Claude Code", Verifiable: true, Status: subscription.SignedIn}}
+	}
+	response := httptest.NewRecorder()
+	serveSubscriptions(response, httptest.NewRequest(http.MethodGet, "/api/providers/subscriptions", nil), t.TempDir(), read)
+	var accounts []map[string]any
+	if err := json.Unmarshal(response.Body.Bytes(), &accounts); err != nil || response.Code != http.StatusOK ||
+		len(accounts) != 1 || len(accounts[0]) != 6 || accounts[0]["status"] != "signed-in" {
+		t.Fatalf("unexpected subscription readback: %s, %v", response.Body, err)
+	}
 }
 
 func TestSettingsOnlyConsoleReadsSavedConnectionAfterRestart(t *testing.T) {

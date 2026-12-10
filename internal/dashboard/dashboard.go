@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/broker"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/subscription"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/operator"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/providerconfig"
@@ -112,6 +113,10 @@ func handler(host, token string, sockets []string, demo bool, settings string, l
 	evidenceInFlight := make(chan struct{}, 1)
 	reviewInFlight := make(chan struct{}, 1)
 	connect := &nativeConnection{}
+	signIns := map[string]*nativeConnection{}
+	for _, id := range []string{subscription.Claude, subscription.Codex, subscription.Gemini} {
+		signIns[signInPath+id] = &nativeConnection{}
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -122,7 +127,8 @@ func handler(host, token string, sockets []string, demo bool, settings string, l
 			http.Error(w, "This console requires its exact loopback address.", http.StatusMisdirectedRequest)
 			return
 		}
-		providerConnect := r.URL.Path == "/api/providers/connect-openai"
+		signIn := signIns[r.URL.Path]
+		providerConnect := r.URL.Path == "/api/providers/connect-openai" || signIn != nil
 		providerEdit := r.URL.Path == "/api/providers" && (r.Method == http.MethodPut || r.Method == http.MethodPost)
 		if r.Method != http.MethodGet && !providerEdit && !(providerConnect && r.Method == http.MethodPost) {
 			w.Header().Set("Allow", http.MethodGet)
@@ -130,7 +136,8 @@ func handler(host, token string, sockets []string, demo bool, settings string, l
 			return
 		}
 		evidenceRead := r.URL.Path == "/api/work/review" || r.URL.Path == "/api/work/preview" || r.URL.Path == "/api/work/export"
-		if r.URL.Path == "/api/work" || r.URL.Path == "/api/providers" || r.URL.Path == "/api/providers/readiness" || providerConnect || evidenceRead ||
+		if r.URL.Path == "/api/work" || r.URL.Path == "/api/providers" || r.URL.Path == "/api/providers/readiness" ||
+			r.URL.Path == "/api/providers/subscriptions" || providerConnect || evidenceRead ||
 			r.URL.Path == "/api/releases/reviews" || r.URL.Path == "/api/releases/build" || r.URL.Path == "/api/releases/publication" || r.URL.Path == "/api/releases/merge-protection" {
 			if len(r.Header.Values("Authorization")) != 1 ||
 				subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+token)) != 1 {
@@ -157,6 +164,15 @@ func handler(host, token string, sockets []string, demo bool, settings string, l
 			}
 			if r.URL.Path == "/api/providers/readiness" {
 				serveProviderReadiness(w, r, settings)
+				return
+			}
+			if r.URL.Path == "/api/providers/subscriptions" {
+				serveSubscriptions(w, r, settings, subscription.Accounts)
+				return
+			}
+			if signIn != nil {
+				id := strings.TrimPrefix(r.URL.Path, signInPath)
+				signIn.serveSignIn(w, r, host, settings, func(context.Context) (<-chan string, error) { return subscription.StartLogin(id) })
 				return
 			}
 			if providerConnect {

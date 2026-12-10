@@ -110,6 +110,22 @@ The OpenAI connection matches only the pinned, broker-backed Codex/Luna profile 
 
 Settings checks enabled, saved OpenAI connections when you open the page. Use **Check saved connection** or `factory settings check --settings "$settings_dir" --connection "$connection_id" --revision "$saved_revision"` to repeat the check. The result records the exact revision and timestamp and reports whether the local broker can read its Keychain item. The check runs through the authenticated controller socket without making a provider request or holding a spending reservation.
 
+### Sign in to provider subscriptions
+
+**Settings → Subscription sign-in** lists Claude, ChatGPT and Gemini with the harness each vendor supports for its subscription. The section appears when the console starts with a settings directory.
+
+| Subscription | Harness | What the button does | Token store |
+| --- | --- | --- | --- |
+| Claude | Claude Code | Runs `claude auth login --claudeai` | Claude Code's credential store (macOS Keychain) |
+| ChatGPT | Codex | Runs `codex login` with `cli_auth_credentials_store="keyring"` | Codex keyring store (macOS Keychain) |
+| Gemini | Antigravity | Opens the Antigravity application | Antigravity |
+
+Choose **Sign in** and finish in the browser window or application the harness opens. The console then repeats the harness's own status command and reports one of: signed in with a subscription, signed out, signed in with a different credential such as an API key, unreadable, or not installed. Antigravity offers no sign-in or status command, so the console only opens it and cannot confirm its state.
+
+The browser sends no credential, account name or parameter, and the console returns none. Each request needs the session bearer and the exact console origin. The harness runs as the operator with fixed arguments and without exported provider keys or tokens. The factory does not read, copy or store the resulting tokens, and the settings file gains no entry. One sign-in per provider can be open at a time and expires after five minutes.
+
+A subscription sign-in is a local observation. It adds no route, grants no dispatch authority, and is not yet usable for factory runs. Qualify each subscription route for its exact harness, model, transport and authentication mode before making it selectable, as [F31](implementation-plan.md#provider-connections-in-settings) requires. Synthetic harness fixtures cover status classification, fixed arguments, the withheld environment and the browser boundary. On the development host, the status readback was observed for all three accounts. A complete live sign-in through the console has not been exercised.
+
 ## Plan releases and reviews
 
 In **Settings → Releases & reviews**, enable release preferences for a repository scope. Select the integration branch and merge strategy. Choose manual preview cuts or enter a first cutoff, time zone, and interval of one to four weeks. Enter the number of release opportunities for the pilot, or enter zero to disable it. Review the cutoff summary and save. The console and CLI record the same `repositories[].release` object in the installation owner's settings file.

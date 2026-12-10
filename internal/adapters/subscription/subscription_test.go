@@ -1,0 +1,149 @@
+package subscription
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+)
+
+// harness installs a synthetic vendor CLI as the only program on PATH.
+func harness(t *testing.T, name, script string) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	return dir
+}
+
+func TestStatusClassifiesVendorReportsWithoutAccountDetails(t *testing.T) {
+	for _, test := range []struct{ id, cli, script, want string }{
+		{Claude, "claude", `echo '{"loggedIn":true,"authMethod":"claude.ai","email":"owner@example.invalid"}'`, SignedIn},
+		{Claude, "claude", `echo '{"loggedIn":true,"authMethod":"api_key"}'`, OtherCredential},
+		{Claude, "claude", `echo '{"loggedIn":false}'; exit 1`, SignedOut},
+		{Claude, "claude", `echo 'not json'`, Unconfirmed},
+		{Claude, "claude", `exit 3`, Unconfirmed},
+		{Claude, "other", ``, Missing},
+		{Codex, "codex", `echo 'Logged in using ChatGPT' >&2`, SignedIn},
+		{Codex, "codex", `echo 'Logged in using an API key - sk-fixture'`, OtherCredential},
+		{Codex, "codex", `echo 'Not logged in'; exit 1`, SignedOut},
+		{Codex, "codex", `echo 'Error loading configuration'; exit 1`, Unconfirmed},
+		{"unknown", "claude", ``, Unconfirmed},
+	} {
+		harness(t, test.cli, test.script)
+		if got := Status(context.Background(), test.id); got != test.want {
+			t.Errorf("%s with %q: status %q, wanted %q", test.id, test.script, got, test.want)
+		}
+	}
+}
+
+func TestTimedOutStatusDiscardsPartialSuccess(t *testing.T) {
+	harness(t, "codex", "echo 'Logged in using ChatGPT'; exec /bin/sleep 5")
+	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	defer cancel()
+	if got := Status(ctx, Codex); got != Unconfirmed {
+		t.Fatalf("timed-out harness status = %q, want %q", got, Unconfirmed)
+	}
+}
+
+func TestHarnessReceivesFixedArgumentsAndNoExportedCredentials(t *testing.T) {
+	record := filepath.Join(t.TempDir(), "record")
+	script := `{ echo "$@"; /usr/bin/env; } > "` + record + `"; echo 'Logged in using ChatGPT'`
+	harness(t, "codex", script)
+	t.Setenv("OPENAI_API_KEY", "sk-fixture-must-not-reach-the-harness")
+	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "fixture-token-must-not-reach-the-harness")
+	if got := Status(context.Background(), Codex); got != SignedIn {
+		t.Fatalf("status %q", got)
+	}
+	seen, err := os.ReadFile(record)
+	if err != nil || !strings.HasPrefix(string(seen), "-c cli_auth_credentials_store=\"keyring\" login status\n") ||
+		strings.Contains(string(seen), "fixture") {
+		t.Fatalf("harness saw unexpected input: %q, %v", seen, err)
+	}
+}
+
+func TestLoginReportsTheVendorOutcomeAndRefusesASecondPrompt(t *testing.T) {
+	dir := t.TempDir()
+	gate := filepath.Join(dir, "gate")
+	// The synthetic harness waits in login, then reports a subscription.
+	harness(t, "claude", `if [ "$2" = login ]; then [ "$3" = --claudeai ] || exit 9; while [ ! -e "`+gate+`" ]; do /bin/sleep 0.01; done; exit 0; fi
+echo '{"loggedIn":true,"authMethod":"claude.ai"}'`)
+	result, err := StartLogin(Claude)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := StartLogin(Claude); err != ErrBusy {
+		t.Fatalf("second prompt: %v", err)
+	}
+	if err := os.WriteFile(gate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case state := <-result:
+		if state != "ready" {
+			t.Fatalf("state %q", state)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("login did not finish")
+	}
+
+	harness(t, "codex", `[ "$3" = login ] && exit 1; echo 'Not logged in'`)
+	result, err = StartLogin(Codex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state := <-result; state != "failed" {
+		t.Fatalf("declined login reported %q", state)
+	}
+	harness(t, "codex", `echo 'Not logged in'`)
+	if result, err = StartLogin(Codex); err != nil {
+		t.Fatal(err)
+	}
+	if state := <-result; state != Unconfirmed {
+		t.Fatalf("unverified login reported %q", state)
+	}
+	if _, err := StartLogin("unknown"); err != ErrUnknown {
+		t.Fatalf("unknown provider: %v", err)
+	}
+	harness(t, "other", ``)
+	if _, err := StartLogin(Claude); err != ErrUnavailable {
+		t.Fatalf("missing harness: %v", err)
+	}
+}
+
+func TestAntigravityIsOpenedButNeverReportedAsSignedIn(t *testing.T) {
+	previousApp, previousOpen := antigravityApp, openCommand
+	t.Cleanup(func() { antigravityApp, openCommand = previousApp, previousOpen })
+	antigravityApp = filepath.Join(t.TempDir(), "absent.app")
+	if got := Status(context.Background(), Gemini); got != Missing {
+		t.Fatalf("absent application: %q", got)
+	}
+	if _, err := StartLogin(Gemini); err != ErrUnavailable {
+		t.Fatalf("absent application: %v", err)
+	}
+	if runtime.GOOS == "darwin" {
+		antigravityApp = t.TempDir()
+		record := filepath.Join(t.TempDir(), "record")
+		openCommand = filepath.Join(harness(t, "open", `echo "$@" > "`+record+`"`), "open")
+		result, err := StartLogin(Gemini)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if state := <-result; state != "opened" {
+			t.Fatalf("state %q", state)
+		}
+		if seen, _ := os.ReadFile(record); string(seen) != antigravityApp+"\n" {
+			t.Fatalf("open received %q", seen)
+		}
+		for _, account := range Accounts(context.Background()) {
+			if account.ID == Gemini && (account.Verifiable || account.Status != AppManaged) {
+				t.Fatalf("unexpected account: %+v", account)
+			}
+		}
+	}
+}

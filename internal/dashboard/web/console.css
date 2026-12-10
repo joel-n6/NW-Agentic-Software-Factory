@@ -217,6 +217,8 @@ dialog::backdrop { background: #141e3559; }
 .provider-buttons { display: flex; gap: 7px; flex-wrap: wrap; }
 .provider-buttons .primary { margin-left: auto; }
 .provider-message:empty { display: none; }
+.sign-in-message:empty { display: none; }
+.provider-connection > .button { justify-self: start; }
 .provider-form h3 { color: var(--ink); font-size: 14px; margin: 0; }
 .provider-form > .button { justify-self: start; }
 .provider-form > section { border-top: 1px solid var(--border); margin-top: 6px; padding-top: 14px; }

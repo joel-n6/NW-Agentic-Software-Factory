@@ -7,11 +7,13 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/broker"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/subscription"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/jsoninput"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/providerconfig"
@@ -188,14 +190,17 @@ func (connection *nativeConnection) serveOpenAI(w http.ResponseWriter, r *http.R
 		}
 		return
 	}
+	connection.follow(w, result, "ready", "unconfirmed", "canceled")
+}
+
+// follow records a started native attempt. The caller holds the lock.
+func (connection *nativeConnection) follow(w http.ResponseWriter, result <-chan string, reportable ...string) {
 	connection.attempt++
 	attempt := connection.attempt
 	connection.state = "pending"
 	go func() {
 		state := <-result
-		switch state {
-		case "ready", "unconfirmed", "canceled":
-		default:
+		if !slices.Contains(reportable, state) {
 			state = "failed"
 		}
 		connection.mu.Lock()
@@ -206,6 +211,59 @@ func (connection *nativeConnection) serveOpenAI(w http.ResponseWriter, r *http.R
 	}()
 	w.Header().Set("X-Factory-Connect-Attempt", strconv.FormatUint(attempt, 10))
 	w.WriteHeader(http.StatusAccepted)
+}
+
+const signInPath = "/api/providers/sign-in/"
+
+// serveSignIn starts a vendor's own subscription sign-in outside the browser
+// and reports its outcome. The request carries no credential or parameter.
+func (connection *nativeConnection) serveSignIn(w http.ResponseWriter, r *http.Request, host, directory string, open openNativePrompt) {
+	if directory == "" || r.Method == http.MethodPost && (len(r.Header.Values("Origin")) != 1 || r.Header.Get("Origin") != "http://"+host) {
+		http.Error(w, "This session cannot open a subscription sign-in.", http.StatusForbidden)
+		return
+	}
+	if r.ContentLength != 0 || len(r.TransferEncoding) != 0 || r.URL.RawQuery != "" {
+		http.Error(w, "Finish signing in with the vendor.", http.StatusBadRequest)
+		return
+	}
+	connection.mu.Lock()
+	defer connection.mu.Unlock()
+	if r.Method == http.MethodGet {
+		attempt := r.Header.Get("X-Factory-Connect-Attempt")
+		if connection.attempt == 0 || len(r.Header.Values("X-Factory-Connect-Attempt")) != 1 ||
+			attempt != strconv.FormatUint(connection.attempt, 10) {
+			http.Error(w, "Sign-in attempt is unavailable.", http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(struct {
+			State string `json:"state"`
+		}{connection.state})
+		return
+	}
+	result, err := open(r.Context())
+	if err != nil {
+		if errors.Is(err, subscription.ErrBusy) {
+			http.Error(w, "A sign-in for this provider is already open.", http.StatusConflict)
+		} else {
+			http.Error(w, "The vendor sign-in is unavailable on this computer.", http.StatusServiceUnavailable)
+		}
+		return
+	}
+	connection.follow(w, result, "ready", "unconfirmed", "opened", "expired")
+}
+
+func serveSubscriptions(w http.ResponseWriter, r *http.Request, directory string, read func(context.Context) []subscription.Account) {
+	if directory == "" {
+		http.Error(w, "This session has no provider settings directory.", http.StatusForbidden)
+		return
+	}
+	if r.URL.RawQuery != "" {
+		http.Error(w, "Subscription status takes no parameters.", http.StatusBadRequest)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(read(r.Context()))
 }
 
 func serveProviderReadiness(w http.ResponseWriter, r *http.Request, directory string) {

@@ -1,0 +1,235 @@
+// Package subscription starts a vendor's own subscription sign-in and
+// observes its result. Tokens stay in the vendor harness's credential store.
+// The factory never reads, relays, or persists them.
+package subscription
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	Claude = "claude"
+	Codex  = "codex"
+	Gemini = "gemini"
+
+	// Local observations. None of them qualifies a route for execution.
+	SignedIn        = "signed-in"
+	SignedOut       = "signed-out"
+	OtherCredential = "other-credential"
+	Unconfirmed     = "unconfirmed"
+	Missing         = "not-installed"
+	AppManaged      = "app-managed"
+
+	statusTimeout = 8 * time.Second
+	loginTimeout  = 5 * time.Minute
+	maxOutput     = 64 << 10
+)
+
+var (
+	ErrUnknown     = errors.New("unknown subscription provider")
+	ErrBusy        = errors.New("a sign-in for this provider is already open")
+	ErrUnavailable = errors.New("the vendor sign-in is unavailable")
+
+	antigravityApp = "/Applications/Antigravity.app"
+	openCommand    = "/usr/bin/open"
+	pending        sync.Map
+)
+
+// Account describes one supported subscription and its local sign-in state.
+type Account struct {
+	ID       string `json:"id"`
+	Provider string `json:"provider"`
+	Harness  string `json:"harness"`
+	// Store names where the vendor keeps the resulting tokens.
+	Store string `json:"store"`
+	// Verifiable is false when the vendor offers no local status command.
+	Verifiable bool   `json:"verifiable"`
+	Status     string `json:"status"`
+}
+
+// The keyring setting keeps ChatGPT tokens out of Codex's plaintext auth file.
+var codexStore = []string{"-c", `cli_auth_credentials_store="keyring"`}
+
+func accounts() []Account {
+	return []Account{
+		{ID: Claude, Provider: "Claude", Harness: "Claude Code", Store: "Claude Code credential store (macOS Keychain)", Verifiable: true},
+		{ID: Codex, Provider: "ChatGPT", Harness: "Codex", Store: "Codex keyring store (macOS Keychain)", Verifiable: true},
+		{ID: Gemini, Provider: "Gemini", Harness: "Antigravity", Store: "Antigravity application"},
+	}
+}
+
+// Accounts reports every supported subscription with its current status.
+func Accounts(ctx context.Context) []Account {
+	list := accounts()
+	var wait sync.WaitGroup
+	for i := range list {
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			list[i].Status = Status(ctx, list[i].ID)
+		}()
+	}
+	wait.Wait()
+	return list
+}
+
+// Status runs only the vendor's status command. Its output is classified and
+// discarded so account details never reach the caller.
+func Status(ctx context.Context, id string) string {
+	ctx, cancel := context.WithTimeout(ctx, statusTimeout)
+	defer cancel()
+	switch id {
+	case Claude:
+		output, ok := observe(ctx, "claude", "auth", "status", "--json")
+		if !ok {
+			return output
+		}
+		var report struct {
+			LoggedIn   bool   `json:"loggedIn"`
+			AuthMethod string `json:"authMethod"`
+		}
+		switch {
+		case json.Unmarshal([]byte(output), &report) != nil:
+			return Unconfirmed
+		case !report.LoggedIn:
+			return SignedOut
+		case report.AuthMethod == "claude.ai":
+			return SignedIn
+		default:
+			return OtherCredential
+		}
+	case Codex:
+		output, ok := observe(ctx, "codex", append(codexStore[:len(codexStore):len(codexStore)], "login", "status")...)
+		if !ok {
+			return output
+		}
+		switch {
+		case strings.Contains(output, "Not logged in"):
+			return SignedOut
+		case strings.Contains(output, "Logged in using ChatGPT"):
+			return SignedIn
+		case strings.Contains(output, "Logged in"):
+			return OtherCredential
+		default:
+			return Unconfirmed
+		}
+	case Gemini:
+		if info, err := os.Stat(antigravityApp); runtime.GOOS != "darwin" || err != nil || !info.IsDir() {
+			return Missing
+		}
+		return AppManaged
+	default:
+		return Unconfirmed
+	}
+}
+
+// observe returns the command output and true, or a status and false.
+func observe(ctx context.Context, name string, args ...string) (string, bool) {
+	path, err := exec.LookPath(name)
+	if err != nil || !filepath.IsAbs(path) {
+		return Missing, false
+	}
+	var output bytes.Buffer
+	command := exec.CommandContext(ctx, path, args...)
+	command.Dir, command.Env = "/", environment()
+	command.WaitDelay = time.Second
+	command.Stdout = &limited{&output}
+	command.Stderr = command.Stdout
+	// A signed-out harness can exit nonzero and still report its state.
+	err = command.Run()
+	if ctx.Err() != nil || errors.Is(err, exec.ErrWaitDelay) || (err != nil && output.Len() == 0) {
+		return Unconfirmed, false
+	}
+	return output.String(), true
+}
+
+// StartLogin opens the vendor's own sign-in. Its arguments, streams and
+// environment are fixed here and carry no input from the caller.
+func StartLogin(id string) (<-chan string, error) {
+	var name string
+	var args []string
+	switch id {
+	case Claude:
+		name, args = "claude", []string{"auth", "login", "--claudeai"}
+	case Codex:
+		name, args = "codex", append(codexStore[:len(codexStore):len(codexStore)], "login")
+	case Gemini:
+		if Status(context.Background(), Gemini) != AppManaged {
+			return nil, ErrUnavailable
+		}
+		name, args = openCommand, []string{antigravityApp}
+	default:
+		return nil, ErrUnknown
+	}
+	path, err := exec.LookPath(name)
+	if err != nil || !filepath.IsAbs(path) {
+		return nil, ErrUnavailable
+	}
+	if _, busy := pending.LoadOrStore(id, true); busy {
+		return nil, ErrBusy
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), loginTimeout)
+	command := exec.CommandContext(ctx, path, args...)
+	command.Dir, command.Env = "/", environment()
+	command.WaitDelay = time.Second
+	if command.Start() != nil {
+		cancel()
+		pending.Delete(id)
+		return nil, ErrUnavailable
+	}
+	result := make(chan string, 1)
+	go func() {
+		defer close(result)
+		defer pending.Delete(id)
+		defer cancel()
+		err := command.Wait()
+		switch {
+		case ctx.Err() != nil:
+			result <- "expired"
+		case err != nil:
+			result <- "failed"
+		case id == Gemini:
+			result <- "opened"
+		case Status(context.Background(), id) == SignedIn:
+			result <- "ready"
+		default:
+			result <- Unconfirmed
+		}
+	}()
+	return result, nil
+}
+
+// environment withholds provider keys and tokens the operator may have
+// exported, so the harness reports and uses only its own stored sign-in.
+func environment() []string {
+	var kept []string
+	for _, name := range []string{"HOME", "PATH", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "SHELL"} {
+		if value, ok := os.LookupEnv(name); ok {
+			kept = append(kept, name+"="+value)
+		}
+	}
+	return kept
+}
+
+type limited struct{ buffer *bytes.Buffer }
+
+func (w *limited) Write(data []byte) (int, error) {
+	if room := maxOutput - w.buffer.Len(); room < len(data) {
+		w.buffer.Write(data[:max(room, 0)])
+		return len(data), nil
+	}
+	return w.buffer.Write(data)
+}
+
+var _ io.Writer = (*limited)(nil)

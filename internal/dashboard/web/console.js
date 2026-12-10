@@ -901,6 +901,86 @@ function drawProviderEditor(target, view) {
     }
   });
 
+  const subscriptions = element("section", "provider-list");
+  const subscriptionList = element("div", "provider-list");
+  const subscriptionUpdate = element("p", "sign-in-message");
+  subscriptionUpdate.setAttribute("role", "status");
+  subscriptions.append(element("h3", "", "Subscription sign-in"),
+    element("p", "", "Sign in with each vendor’s own harness. Tokens stay in the vendor’s credential store. The factory records no credential, and these sign-ins are not yet qualified for factory runs."),
+    subscriptionList, subscriptionUpdate);
+  const subscriptionStatus = {
+    "signed-in": "Signed in with a subscription",
+    "signed-out": "Signed out",
+    "other-credential": "Signed in with a different credential, such as an API key",
+    "unconfirmed": "Sign-in state could not be read",
+    "not-installed": "Harness not installed for this account",
+    "app-managed": "Sign-in is managed inside the application and cannot be read here",
+  };
+  async function refreshSubscriptions() {
+    try {
+      const response = await fetch("/api/providers/subscriptions", {headers: {Authorization: "Bearer " + token}, cache: "no-store"});
+      if (!response.ok) throw new Error();
+      const accounts = await response.json();
+      if (!subscriptions.isConnected) return;
+      subscriptionList.replaceChildren();
+      for (const account of accounts) {
+        const row = element("fieldset", "provider-connection");
+        row.append(element("legend", "", account.provider),
+          element("p", "", subscriptionStatus[account.status] || subscriptionStatus.unconfirmed),
+          element("p", "subtle", account.harness + " · " + account.store));
+        if (account.status !== "not-installed") row.append(signInControl(account));
+        subscriptionList.append(row);
+      }
+    } catch {
+      subscriptionList.replaceChildren(element("p", "", "Subscription status is unavailable."));
+    }
+  }
+  function signInControl(account) {
+    const button = element("button", "button secondary",
+      !account.verifiable ? "Open " + account.harness : account.status === "signed-in" ? "Sign in again" : "Sign in with " + account.provider);
+    button.type = "button";
+    button.addEventListener("click", async () => {
+      button.disabled = true;
+      const endpoint = "/api/providers/sign-in/" + account.id;
+      const headers = {Authorization: "Bearer " + token};
+      try {
+        const response = await fetch(endpoint, {method: "POST", headers, cache: "no-store"});
+        if (!response.ok) {
+          subscriptionUpdate.textContent = response.status === 409
+            ? "A " + account.provider + " sign-in is already open." : "Could not start the " + account.harness + " sign-in.";
+          return;
+        }
+        subscriptionUpdate.textContent = "Finish signing in to " + account.provider + " in the window " + account.harness + " opened.";
+        const attempt = response.headers.get("X-Factory-Connect-Attempt");
+        if (!/^\d+$/.test(attempt ?? "")) throw new Error();
+        headers["X-Factory-Connect-Attempt"] = attempt;
+        const deadline = Date.now() + 320000;
+        let state = "pending";
+        while (state === "pending" && Date.now() < deadline && button.isConnected) {
+          await new Promise((resolve) => window.setTimeout(resolve, 1000));
+          if (!button.isConnected) return;
+          const current = await fetch(endpoint, {headers, cache: "no-store"});
+          if (!current.ok) throw new Error();
+          ({state} = await current.json());
+        }
+        await refreshSubscriptions();
+        subscriptionUpdate.textContent = {
+          ready: account.provider + " subscription sign-in confirmed.",
+          opened: account.harness + " is open. Sign in there.",
+          unconfirmed: account.harness + " finished, but a subscription sign-in was not confirmed.",
+          expired: "The " + account.provider + " sign-in timed out.",
+          pending: "The " + account.provider + " sign-in is still open.",
+        }[state] || "The " + account.provider + " sign-in did not complete.";
+      } catch {
+        subscriptionUpdate.textContent = "Could not follow the " + account.provider + " sign-in.";
+      } finally {
+        button.disabled = false;
+      }
+    });
+    return button;
+  }
+  void refreshSubscriptions();
+
   function renderConnections(checkOnLoad = false) {
     list.replaceChildren();
     for (const connection of draft.connections) {
@@ -1013,7 +1093,7 @@ function drawProviderEditor(target, view) {
   if (draft.repositories.length) {
     connections.append(element("h4", "", "Repository model selection"), repositories);
   }
-  form.append(connections, releases, buttons, update);
+  form.append(connections, subscriptions, releases, buttons, update);
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     save.disabled = true;

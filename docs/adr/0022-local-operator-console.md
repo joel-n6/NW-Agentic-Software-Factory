@@ -51,6 +51,8 @@ Each approved asset has its own plan and upload reservation. The adapter uses th
 
 Attended preview promotion pins the signed build, exact draft, and three retained asset IDs in one plan. Use a reviewed plan digest and require the operator to hold exclusive control of GitHub edits during the operation. Reserve one attempt per numeric repository and release ID. Recheck the draft, tag, notes, and exact asset inventory before the prerelease update. Confirm the public release and the same asset IDs afterward. An existing reservation permits only readback. GitHub's update API leaves a race with independent writers, so the factory needs a controlled write window. The live disposable release trial remains an acceptance gate.
 
+The maintainer requested subscription sign-in from the console for Claude, ChatGPT and Gemini. The console starts only the vendor harness's own sign-in with fixed arguments, outside the browser, and reads back a classified status. Tokens remain in the vendor's credential store. The browser and settings store handle no credential, and the sign-in adds no route or execution authority. Subscription routes still require their own qualification, including where a worker would obtain the credential.
+
 ## Evidence and revisit conditions
 
 Cover session authentication, erroneous or changed enrollments, and the two-repository owner-socket fixture. Before adding browser-based decisions or provider enrollment, review how to bind explicit operator intent to the existing scoped authority and private credential paths. [Operator console](../operator-console.md)

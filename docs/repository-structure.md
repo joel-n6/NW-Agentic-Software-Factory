@@ -26,6 +26,7 @@ internal/
   candidate/              Trusted local checkout preparation, fixture import, and revision readback
   adapters/lima/          Pinned guest transport and systemd lifecycle evidence
   adapters/broker/        Kernel-authenticated local cancellation for approved provider grants
+  adapters/subscription/  Vendor-harness subscription sign-in and classified local status
   adapters/beads/         Qualified read-only task-source inspection
   adapters/github/        Public GitHub observations, create-only Git push and draft creation
   activities/             Typed evidence and supervised process operations
