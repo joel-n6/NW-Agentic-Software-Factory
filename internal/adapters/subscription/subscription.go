@@ -142,10 +142,15 @@ func observe(ctx context.Context, name string, args ...string) (string, bool) {
 	}
 	var output bytes.Buffer
 	command := exec.CommandContext(ctx, path, args...)
-	command.Dir, command.Env = "/", environment()
+	command.Dir, command.Env = "/", environment(name)
 	command.WaitDelay = time.Second
 	command.Stdout = &limited{&output}
-	command.Stderr = command.Stdout
+	if name == "claude" {
+		// Claude emits JSON on stdout and can put warnings on stderr.
+		command.Stderr = io.Discard
+	} else {
+		command.Stderr = command.Stdout
+	}
 	// A signed-out harness can exit nonzero and still report its state.
 	err = command.Run()
 	if ctx.Err() != nil || errors.Is(err, exec.ErrWaitDelay) || (err != nil && output.Len() == 0) {
@@ -181,7 +186,7 @@ func StartLogin(id string) (<-chan string, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), loginTimeout)
 	command := exec.CommandContext(ctx, path, args...)
-	command.Dir, command.Env = "/", environment()
+	command.Dir, command.Env = "/", environment(name)
 	command.WaitDelay = time.Second
 	if command.Start() != nil {
 		cancel()
@@ -212,9 +217,16 @@ func StartLogin(id string) (<-chan string, error) {
 
 // environment withholds provider keys and tokens the operator may have
 // exported, so the harness reports and uses only its own stored sign-in.
-func environment() []string {
+func environment(harness string) []string {
+	names := []string{"HOME", "PATH", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "SHELL"}
+	switch harness {
+	case "claude":
+		names = append(names, "CLAUDE_CONFIG_DIR")
+	case "codex":
+		names = append(names, "CODEX_HOME")
+	}
 	var kept []string
-	for _, name := range []string{"HOME", "PATH", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "SHELL"} {
+	for _, name := range names {
 		if value, ok := os.LookupEnv(name); ok {
 			kept = append(kept, name+"="+value)
 		}

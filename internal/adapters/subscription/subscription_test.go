@@ -24,6 +24,7 @@ func harness(t *testing.T, name, script string) string {
 func TestStatusClassifiesVendorReportsWithoutAccountDetails(t *testing.T) {
 	for _, test := range []struct{ id, cli, script, want string }{
 		{Claude, "claude", `echo '{"loggedIn":true,"authMethod":"claude.ai","email":"owner@example.invalid"}'`, SignedIn},
+		{Claude, "claude", `echo 'CLI warning' >&2; echo '{"loggedIn":true,"authMethod":"claude.ai"}'`, SignedIn},
 		{Claude, "claude", `echo '{"loggedIn":true,"authMethod":"api_key"}'`, OtherCredential},
 		{Claude, "claude", `echo '{"loggedIn":false}'; exit 1`, SignedOut},
 		{Claude, "claude", `echo 'not json'`, Unconfirmed},
@@ -64,6 +65,19 @@ func TestHarnessReceivesFixedArgumentsAndNoExportedCredentials(t *testing.T) {
 	if err != nil || !strings.HasPrefix(string(seen), "-c cli_auth_credentials_store=\"keyring\" login status\n") ||
 		strings.Contains(string(seen), "fixture") {
 		t.Fatalf("harness saw unexpected input: %q, %v", seen, err)
+	}
+}
+
+func TestOnlySelectedVendorProfileIsInherited(t *testing.T) {
+	t.Setenv("CODEX_HOME", "/test/codex-profile")
+	t.Setenv("CLAUDE_CONFIG_DIR", "/test/claude-profile")
+	harness(t, "codex", `[ "$CODEX_HOME" = /test/codex-profile ] && [ -z "$CLAUDE_CONFIG_DIR" ] && echo 'Logged in using ChatGPT'`)
+	if got := Status(context.Background(), Codex); got != SignedIn {
+		t.Fatalf("Codex status = %q", got)
+	}
+	harness(t, "claude", `[ "$CLAUDE_CONFIG_DIR" = /test/claude-profile ] && [ -z "$CODEX_HOME" ] && echo '{"loggedIn":true,"authMethod":"claude.ai"}'`)
+	if got := Status(context.Background(), Claude); got != SignedIn {
+		t.Fatalf("Claude status = %q", got)
 	}
 }
 
