@@ -250,7 +250,7 @@ func (connection *nativeConnection) serveSignIn(w http.ResponseWriter, r *http.R
 		}
 		return
 	}
-	connection.follow(w, result, "ready", "unconfirmed", "opened", "expired")
+	connection.follow(w, result, "ready", "unconfirmed", "opened", "expired", subscription.HarnessError)
 }
 
 func serveSubscriptions(w http.ResponseWriter, r *http.Request, directory string, read func(context.Context) []subscription.Account) {

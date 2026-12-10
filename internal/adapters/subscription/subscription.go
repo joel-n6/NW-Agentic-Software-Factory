@@ -31,6 +31,10 @@ const (
 	Missing         = "not-installed"
 	AppManaged      = "app-managed"
 
+	// HarnessError is a sign-in outcome: the harness exited with an error
+	// and its status command is unreadable too.
+	HarnessError = "harness-error"
+
 	statusTimeout = 8 * time.Second
 	loginTimeout  = 5 * time.Minute
 	maxOutput     = 64 << 10
@@ -207,6 +211,10 @@ func StartLogin(parent context.Context, id string) (<-chan string, error) {
 		switch {
 		case ctx.Err() != nil:
 			state = "expired"
+		case err != nil && Status(ctx, id) == Unconfirmed:
+			// The harness cannot report its own state either, so it most
+			// likely stopped before any sign-in began.
+			state = HarnessError
 		case err != nil:
 			state = "failed"
 		case id == Gemini:

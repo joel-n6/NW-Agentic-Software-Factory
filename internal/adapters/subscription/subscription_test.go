@@ -109,13 +109,22 @@ echo '{"loggedIn":true,"authMethod":"claude.ai"}'`)
 		t.Fatal("login did not finish")
 	}
 
-	harness(t, "codex", `[ "$3" = login ] && exit 1; echo 'Not logged in'`)
+	harness(t, "codex", `[ "$4" = status ] || exit 1; echo 'Not logged in'`)
 	result, err = StartLogin(t.Context(), Codex)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if state := <-result; state != "failed" {
 		t.Fatalf("declined login reported %q", state)
+	}
+	// A harness that fails and cannot report its state is distinguished from
+	// a sign-in the operator declined.
+	harness(t, "codex", `echo 'Error loading configuration'; exit 1`)
+	if result, err = StartLogin(t.Context(), Codex); err != nil {
+		t.Fatal(err)
+	}
+	if state := <-result; state != HarnessError {
+		t.Fatalf("broken harness reported %q", state)
 	}
 	harness(t, "codex", `echo 'Not logged in'`)
 	if result, err = StartLogin(t.Context(), Codex); err != nil {

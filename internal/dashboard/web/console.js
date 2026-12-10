@@ -912,7 +912,7 @@ function drawProviderEditor(target, view) {
     "signed-in": "Signed in with a subscription",
     "signed-out": "Signed out",
     "other-credential": "Signed in with a different credential, such as an API key",
-    "unconfirmed": "Sign-in state could not be read",
+    "unconfirmed": "Sign-in state could not be read. The harness may be failing to start",
     "not-installed": "Harness not installed for this account",
     "app-managed": "Sign-in is managed inside the application and cannot be read here",
   };
@@ -935,11 +935,22 @@ function drawProviderEditor(target, view) {
       subscriptionList.replaceChildren(element("p", "", "Subscription status is unavailable."));
     }
   }
+  const statusCommand = {claude: "claude auth status", codex: "codex login status"};
   function signInControl(account) {
+    const replaces = account.verifiable && account.status === "signed-in";
     const button = element("button", "button secondary",
-      !account.verifiable ? "Open " + account.harness : account.status === "signed-in" ? "Sign in again" : "Sign in with " + account.provider);
+      !account.verifiable ? "Open " + account.harness : replaces ? "Sign in again" : "Sign in with " + account.provider);
     button.type = "button";
+    let confirmed = !replaces;
     button.addEventListener("click", async () => {
+      if (!confirmed) {
+        // A new vendor sign-in can discard the current one before it completes.
+        confirmed = true;
+        button.textContent = "Sign out and sign in again";
+        subscriptionUpdate.textContent = "Starting a new " + account.provider + " sign-in can sign " + account.harness +
+          " out on this computer until you finish it. Select the button again to continue.";
+        return;
+      }
       button.disabled = true;
       const endpoint = "/api/providers/sign-in/" + account.id;
       const headers = {Authorization: "Bearer " + token};
@@ -970,6 +981,8 @@ function drawProviderEditor(target, view) {
           unconfirmed: account.harness + " finished, but a subscription sign-in was not confirmed.",
           expired: "The " + account.provider + " sign-in timed out.",
           pending: "The " + account.provider + " sign-in is still open.",
+          "harness-error": account.harness + " stopped with an error before sign-in and cannot report its status. Run `" +
+            (statusCommand[account.id] || account.harness) + "` in a terminal to see the cause.",
         }[state] || "The " + account.provider + " sign-in did not complete.";
       } catch {
         subscriptionUpdate.textContent = "Could not follow the " + account.provider + " sign-in.";
