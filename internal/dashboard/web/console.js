@@ -941,63 +941,67 @@ function drawProviderEditor(target, view) {
   }
   // The Codex command names the keyring store the console reads, not Codex's default store.
   const statusCommand = {claude: "claude auth status", codex: "codex -c 'cli_auth_credentials_store=\"keyring\"' login status"};
-  // Reads the harness state again, because a credential can appear after the page loaded.
-  async function currentStatus(id) {
-    try {
-      const response = await fetch("/api/providers/subscriptions", {headers: {Authorization: "Bearer " + token}, cache: "no-store"});
-      if (!response.ok) return "unconfirmed";
-      return (await response.json()).find((entry) => entry.id === id)?.status || "unconfirmed";
-    } catch {
-      return "unconfirmed";
-    }
-  }
+  // Sign-ins in progress, by provider. Polling belongs to the attempt, not to
+  // a button, so a list rebuilt when another provider finishes keeps it.
+  const activeSignIns = new Set();
   function signInControl(account) {
-    const button = element("button", "button secondary",
-      !account.verifiable ? "Open " + account.harness : account.status === "signed-in" ? "Sign in again" : "Sign in with " + account.provider);
+    const label = !account.verifiable ? "Open " + account.harness : account.status === "signed-in" ? "Sign in again" : "Sign in with " + account.provider;
+    const button = element("button", "button secondary", label);
     button.type = "button";
-    let confirmed = !account.verifiable;
+    if (activeSignIns.has(account.id)) {
+      button.textContent = "Signing in to " + account.provider + "…";
+      button.disabled = true;
+      return button;
+    }
+    // The server checks the harness again before it starts, and returns a
+    // single-use confirmation when a credential could be replaced.
+    let confirmation = "";
     button.addEventListener("click", async () => {
-      if (!confirmed) {
-        // A new vendor sign-in can discard a current credential before it completes.
-        button.disabled = true;
-        const status = await currentStatus(account.id);
-        button.disabled = false;
-        if (!button.isConnected) return;
-        if (status !== "signed-out") {
-          confirmed = true;
+      button.disabled = true;
+      const endpoint = "/api/providers/sign-in/" + account.id;
+      const headers = {Authorization: "Bearer " + token};
+      const post = {Authorization: "Bearer " + token};
+      if (confirmation) post["X-Factory-Replace-Confirmation"] = confirmation;
+      confirmation = "";
+      let started = false;
+      try {
+        const response = await fetch(endpoint, {method: "POST", headers: post, cache: "no-store"});
+        if (response.status === 428) {
+          const {status, confirmation: issued} = await response.json();
+          if (typeof issued !== "string" || !issued) throw new Error();
+          confirmation = issued;
           button.textContent = "Replace and sign in";
           const risk = {
             "signed-in": "sign " + account.harness + " out on this computer until you finish it",
             "signed-in-other-store": "sign " + account.harness + " out on this computer until you finish it, and its effect on the existing sign-in is untested",
             "other-credential": "discard the credential " + account.harness + " uses now until you finish it",
           }[status] || "replace a credential the console could not read";
-          subscriptionUpdate.textContent = "Starting a new " + account.provider + " sign-in can " + risk + ". Select the button again to continue.";
+          subscriptionUpdate.textContent = "Starting a new " + account.provider + " sign-in can " + risk +
+            ". Select the button again within two minutes to continue.";
           return;
         }
-      }
-      button.disabled = true;
-      const endpoint = "/api/providers/sign-in/" + account.id;
-      const headers = {Authorization: "Bearer " + token};
-      try {
-        const response = await fetch(endpoint, {method: "POST", headers, cache: "no-store"});
         if (!response.ok) {
           subscriptionUpdate.textContent = response.status === 409
             ? "A " + account.provider + " sign-in is already open." : "Could not start the " + account.harness + " sign-in.";
           return;
         }
+        started = true;
+        activeSignIns.add(account.id);
+        button.textContent = "Signing in to " + account.provider + "…";
         subscriptionUpdate.textContent = "Finish signing in to " + account.provider + " in the window " + account.harness + " opened.";
         const attempt = response.headers.get("X-Factory-Connect-Attempt");
         if (!/^\d+$/.test(attempt ?? "")) throw new Error();
         headers["X-Factory-Connect-Attempt"] = attempt;
         const deadline = Date.now() + 320000;
         let state = "pending";
-        while (state === "pending" && Date.now() < deadline && button.isConnected) {
+        while (state === "pending" && Date.now() < deadline) {
           await new Promise((resolve) => window.setTimeout(resolve, 1000));
-          if (!button.isConnected) return;
+          if (!subscriptions.isConnected) return;
           const current = await fetch(endpoint, {headers, cache: "no-store"});
           if (!current.ok) throw new Error();
           ({state} = await current.json());
         }
+        activeSignIns.delete(account.id);
         await refreshSubscriptions();
         subscriptionUpdate.textContent = {
           ready: account.provider + " subscription sign-in confirmed.",
@@ -1007,11 +1011,17 @@ function drawProviderEditor(target, view) {
           pending: "The " + account.provider + " sign-in is still open.",
           "harness-error": account.harness + " stopped with an error before sign-in and cannot report its status. Run `" +
             (statusCommand[account.id] || account.harness) + "` in a terminal to see the cause.",
+          "stop-unconfirmed": "The console could not confirm that " + account.harness +
+            " stopped. Restart the console before signing in to " + account.provider + " again.",
         }[state] || "The " + account.provider + " sign-in did not complete.";
       } catch {
         subscriptionUpdate.textContent = "Could not follow the " + account.provider + " sign-in.";
       } finally {
-        button.disabled = false;
+        if (started && activeSignIns.delete(account.id)) void refreshSubscriptions();
+        if (button.isConnected && !activeSignIns.has(account.id)) {
+          button.disabled = false;
+          if (!confirmation) button.textContent = label;
+        }
       }
     });
     return button;

@@ -4,8 +4,11 @@ package subscription
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -123,5 +126,34 @@ exit 0`)
 				t.Fatalf("login child survived cancellation: %v", err)
 			}
 		}
+	}
+}
+
+// The harness joins a group led by a separate guardian, so the group ID stays
+// reserved after the launcher is reaped, and the group is gone afterwards.
+func TestHarnessGroupIsPinnedByAGuardianAndEndsWithTheSignIn(t *testing.T) {
+	record := filepath.Join(t.TempDir(), "record")
+	harness(t, "codex", `case "$*" in *status) echo 'Logged in using ChatGPT' ;;
+*) echo "$$ $(/bin/ps -o pgid= -p $$)" > "`+record+`" ;; esac`)
+	result, err := StartLogin(t.Context(), Codex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state := <-result; state != "ready" {
+		t.Fatalf("state %q", state)
+	}
+	var pid, pgid int
+	data, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fmt.Sscan(string(data), &pid, &pgid); err != nil || pid == pgid || pgid <= 1 {
+		t.Fatalf("launcher %d is not in a separately led group %d: %v", pid, pgid, err)
+	}
+	if err := syscall.Kill(-pgid, 0); !errors.Is(err, syscall.ESRCH) {
+		t.Fatalf("harness group %d remains after sign-in: %v", pgid, err)
+	}
+	if _, err := StartLogin(t.Context(), Codex); err != nil {
+		t.Fatalf("provider was not released after a confirmed stop: %v", err)
 	}
 }

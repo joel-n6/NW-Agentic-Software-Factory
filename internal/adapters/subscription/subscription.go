@@ -37,6 +37,9 @@ const (
 	// HarnessError is a sign-in outcome: the harness exited with an error
 	// and its status command is unreadable too.
 	HarnessError = "harness-error"
+	// StopUnconfirmed means the console could not confirm the harness
+	// stopped. The provider stays unavailable until the console restarts.
+	StopUnconfirmed = "stop-unconfirmed"
 
 	statusTimeout = 8 * time.Second
 	loginTimeout  = 5 * time.Minute
@@ -179,9 +182,6 @@ func observe(ctx context.Context, name string, args ...string) (string, bool) {
 	command := exec.CommandContext(ctx, path, args...)
 	command.Dir, command.Env = "/", environment(name, false)
 	command.WaitDelay = time.Second
-	if !configureHarnessProcess(command) {
-		return Unconfirmed, false
-	}
 	command.Stdout = &limited{&output}
 	if name == "claude" {
 		// Claude emits JSON on stdout and can put warnings on stderr.
@@ -189,11 +189,15 @@ func observe(ctx context.Context, name string, args ...string) (string, bool) {
 	} else {
 		command.Stderr = command.Stdout
 	}
+	group, err := startHarness(command)
+	if err != nil {
+		return Unconfirmed, false
+	}
 	// A signed-out harness can exit nonzero and still report its state.
-	err = command.Run()
-	if command.Process != nil {
-		// A status command has no reason to leave anything running.
-		stopHarnessGroup(command.Process.Pid)
+	err = command.Wait()
+	// A status command has no reason to leave anything running.
+	if !group.stop() {
+		return Unconfirmed, false
 	}
 	if ctx.Err() != nil || errors.Is(err, exec.ErrWaitDelay) || (err != nil && output.Len() == 0) {
 		return Unconfirmed, false
@@ -250,7 +254,8 @@ func StartLogin(parent context.Context, id string) (<-chan string, error) {
 	command := exec.CommandContext(ctx, path, args...)
 	command.Dir, command.Env = "/", environment(name, true)
 	command.WaitDelay = time.Second
-	if !configureHarnessProcess(command) || command.Start() != nil {
+	group, err := startHarness(command)
+	if err != nil {
 		cancel()
 		pending.Delete(id)
 		return nil, ErrUnavailable
@@ -261,8 +266,9 @@ func StartLogin(parent context.Context, id string) (<-chan string, error) {
 		defer cancel()
 		err := command.Wait()
 		// A launcher can exit before the native login it started. Keep the
-		// sign-in open, and under the timeout, until its group is empty.
-		superviseGroup(ctx, command.Process.Pid)
+		// sign-in open, and under the timeout, until its descendants exit.
+		group.settle(ctx)
+		stopped := group.stop()
 		var state string
 		switch {
 		case ctx.Err() != nil:
@@ -280,23 +286,15 @@ func StartLogin(parent context.Context, id string) (<-chan string, error) {
 		default:
 			state = Unconfirmed
 		}
-		pending.Delete(id)
+		if stopped {
+			pending.Delete(id)
+		} else {
+			// Keep the provider unavailable rather than risk two harnesses.
+			state = StopUnconfirmed
+		}
 		result <- state
 	}()
 	return result, nil
-}
-
-// superviseGroup waits for processes a launcher left in its group and stops
-// them when ctx ends.
-func superviseGroup(ctx context.Context, pid int) {
-	for harnessGroupAlive(pid) {
-		select {
-		case <-ctx.Done():
-			stopHarnessGroup(pid)
-			return
-		case <-time.After(50 * time.Millisecond):
-		}
-	}
 }
 
 // environment withholds provider keys and tokens the operator may have

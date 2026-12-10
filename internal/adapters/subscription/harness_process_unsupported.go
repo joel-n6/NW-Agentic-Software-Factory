@@ -2,10 +2,18 @@
 
 package subscription
 
-import "os/exec"
+import (
+	"context"
+	"errors"
+	"os/exec"
+)
 
-func configureHarnessProcess(*exec.Cmd) bool { return false }
+type harnessGroup struct{}
 
-func harnessGroupAlive(int) bool { return false }
+func startHarness(*exec.Cmd) (*harnessGroup, error) {
+	return nil, errors.New("subscription harness supervision is unsupported on this platform")
+}
 
-func stopHarnessGroup(int) {}
+func (*harnessGroup) settle(context.Context) {}
+
+func (*harnessGroup) stop() bool { return false }

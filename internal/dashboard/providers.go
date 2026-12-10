@@ -2,6 +2,9 @@ package dashboard
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -149,7 +152,16 @@ type nativeConnection struct {
 	mu      sync.Mutex
 	attempt uint64
 	state   string
+	// confirmation is a single-use token the operator returns to replace an
+	// existing credential. It is bound to this provider and expires.
+	confirmation        string
+	confirmationExpires time.Time
 }
+
+const (
+	confirmationHeader   = "X-Factory-Replace-Confirmation"
+	confirmationLifetime = 2 * time.Minute
+)
 
 type openNativePrompt func(context.Context) (<-chan string, error)
 
@@ -217,7 +229,10 @@ const signInPath = "/api/providers/sign-in/"
 
 // serveSignIn starts a vendor's own subscription sign-in outside the browser
 // and reports its outcome. The request carries no credential or parameter.
-func (connection *nativeConnection) serveSignIn(w http.ResponseWriter, r *http.Request, host, directory string, open openNativePrompt) {
+// When status is set, the harness is checked again in this serialized path:
+// unless it reports signed out, the request must return a fresh confirmation.
+func (connection *nativeConnection) serveSignIn(w http.ResponseWriter, r *http.Request, host, directory string,
+	status func(context.Context) string, open openNativePrompt) {
 	if directory == "" || r.Method == http.MethodPost && (len(r.Header.Values("Origin")) != 1 || r.Header.Get("Origin") != "http://"+host) {
 		http.Error(w, "This session cannot open a subscription sign-in.", http.StatusForbidden)
 		return
@@ -241,6 +256,31 @@ func (connection *nativeConnection) serveSignIn(w http.ResponseWriter, r *http.R
 		}{connection.state})
 		return
 	}
+	if status != nil {
+		presented := r.Header.Get(confirmationHeader)
+		valid := len(r.Header.Values(confirmationHeader)) == 1 && connection.confirmation != "" &&
+			time.Now().Before(connection.confirmationExpires) &&
+			subtle.ConstantTimeCompare([]byte(presented), []byte(connection.confirmation)) == 1
+		connection.confirmation = ""
+		if !valid {
+			if current := status(r.Context()); current != subscription.SignedOut {
+				var secret [24]byte
+				if _, err := rand.Read(secret[:]); err != nil {
+					http.Error(w, "The vendor sign-in is unavailable on this computer.", http.StatusServiceUnavailable)
+					return
+				}
+				connection.confirmation = base64.RawURLEncoding.EncodeToString(secret[:])
+				connection.confirmationExpires = time.Now().Add(confirmationLifetime)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusPreconditionRequired)
+				_ = json.NewEncoder(w).Encode(struct {
+					Status       string `json:"status"`
+					Confirmation string `json:"confirmation"`
+				}{current, connection.confirmation})
+				return
+			}
+		}
+	}
 	result, err := open(r.Context())
 	if err != nil {
 		if errors.Is(err, subscription.ErrBusy) {
@@ -250,7 +290,7 @@ func (connection *nativeConnection) serveSignIn(w http.ResponseWriter, r *http.R
 		}
 		return
 	}
-	connection.follow(w, result, "ready", "unconfirmed", "opened", "expired", subscription.HarnessError)
+	connection.follow(w, result, "ready", "unconfirmed", "opened", "expired", subscription.HarnessError, subscription.StopUnconfirmed)
 }
 
 func serveSubscriptions(w http.ResponseWriter, r *http.Request, directory string, read func(context.Context) []subscription.Account) {

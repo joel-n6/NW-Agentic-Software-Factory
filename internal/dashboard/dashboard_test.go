@@ -307,7 +307,7 @@ func TestSubscriptionSignInReportsVendorOutcomeToTheMatchingAttempt(t *testing.T
 		request := httptest.NewRequest(http.MethodPost, endpoint, nil)
 		request.Header.Set("Origin", "http://"+host)
 		response := httptest.NewRecorder()
-		connection.serveSignIn(response, request, host, t.TempDir(), open)
+		connection.serveSignIn(response, request, host, t.TempDir(), nil, open)
 		return response
 	}
 	response := start()
@@ -322,7 +322,7 @@ func TestSubscriptionSignInReportsVendorOutcomeToTheMatchingAttempt(t *testing.T
 		request := httptest.NewRequest(http.MethodGet, endpoint, nil)
 		request.Header.Set("X-Factory-Connect-Attempt", id)
 		response := httptest.NewRecorder()
-		connection.serveSignIn(response, request, host, ".", open)
+		connection.serveSignIn(response, request, host, ".", nil, open)
 		return fmt.Sprint(response.Code, " ", strings.TrimSpace(response.Body.String()))
 	}
 	if got := read("999"); !strings.HasPrefix(got, "404 ") {
@@ -692,5 +692,74 @@ func TestProviderSettingsRejectAndDoNotEchoRawCredentials(t *testing.T) {
 				t.Fatalf("rejected request changed the saved settings: %v", err)
 			}
 		})
+	}
+}
+
+func TestSubscriptionSignInChecksStatusOnTheServerBeforeReplacing(t *testing.T) {
+	const host = "127.0.0.1:8123"
+	const endpoint = "http://" + host + signInPath + "claude"
+	var connection nativeConnection
+	current, opened := subscription.SignedOut, 0
+	status := func(context.Context) string { return current }
+	open := func(context.Context) (<-chan string, error) {
+		opened++
+		return make(chan string), nil
+	}
+	start := func(confirmation ...string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodPost, endpoint, nil)
+		request.Header.Set("Origin", "http://"+host)
+		for _, value := range confirmation {
+			request.Header.Add(confirmationHeader, value)
+		}
+		response := httptest.NewRecorder()
+		connection.serveSignIn(response, request, host, t.TempDir(), status, open)
+		return response
+	}
+	// A credential that appeared after the browser's check is not replaced.
+	current = subscription.SignedIn
+	response := start()
+	var body struct{ Status, Confirmation string }
+	if response.Code != http.StatusPreconditionRequired || json.Unmarshal(response.Body.Bytes(), &body) != nil ||
+		body.Status != subscription.SignedIn || len(body.Confirmation) < 32 || opened != 0 {
+		t.Fatalf("replacement started without confirmation: %d %s", response.Code, response.Body)
+	}
+	// A wrong or repeated confirmation is refused and spends the issued one.
+	if response := start("forged"); response.Code != http.StatusPreconditionRequired || opened != 0 {
+		t.Fatalf("forged confirmation: %d", response.Code)
+	}
+	if response := start(body.Confirmation); response.Code != http.StatusPreconditionRequired || opened != 0 {
+		t.Fatalf("spent confirmation was accepted: %d", response.Code)
+	}
+	_ = json.Unmarshal(response.Body.Bytes(), &body)
+	response = start()
+	_ = json.Unmarshal(response.Body.Bytes(), &body)
+	if response := start(body.Confirmation, body.Confirmation); response.Code != http.StatusPreconditionRequired || opened != 0 {
+		t.Fatalf("duplicated confirmation header: %d", response.Code)
+	}
+	response = start()
+	_ = json.Unmarshal(response.Body.Bytes(), &body)
+	connection.confirmationExpires = time.Now().Add(-time.Second)
+	if response := start(body.Confirmation); response.Code != http.StatusPreconditionRequired || opened != 0 {
+		t.Fatalf("expired confirmation: %d", response.Code)
+	}
+	// An unreadable state needs confirmation too.
+	current = subscription.Unconfirmed
+	response = start()
+	_ = json.Unmarshal(response.Body.Bytes(), &body)
+	if response.Code != http.StatusPreconditionRequired || body.Status != subscription.Unconfirmed {
+		t.Fatalf("unconfirmed state: %d", response.Code)
+	}
+	if response := start(body.Confirmation); response.Code != http.StatusAccepted || opened != 1 {
+		t.Fatalf("confirmed replacement did not start: %d", response.Code)
+	}
+	// A harness that reads signed out starts without confirmation.
+	var fresh nativeConnection
+	current = subscription.SignedOut
+	request := httptest.NewRequest(http.MethodPost, endpoint, nil)
+	request.Header.Set("Origin", "http://"+host)
+	recorder := httptest.NewRecorder()
+	fresh.serveSignIn(recorder, request, host, t.TempDir(), status, open)
+	if recorder.Code != http.StatusAccepted || opened != 2 {
+		t.Fatalf("signed-out sign-in: %d", recorder.Code)
 	}
 }
