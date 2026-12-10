@@ -1,6 +1,11 @@
 #!/bin/bash
 # Build this optional macOS component separately from the portable Go CLI archive.
 set -euo pipefail
+component=factory-credential-broker
+if [[ ${1:-} == --connect ]]; then
+    component=factory-openai-connect
+    shift
+fi
 if [[ $# != 1 || $1 != /* || $(uname -sm) != "Darwin arm64" ]]; then
     echo "Supply a new absolute output path on macOS arm64." >&2
     exit 1
@@ -41,15 +46,22 @@ PY
 repo=$(cd "$(dirname "$0")/.." && pwd -P)
 work=$(mktemp -d "$(dirname "$output")/.broker-build.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
-(
-    cd "$repo"
-    GOENV=off GOWORK=off GOTOOLCHAIN=local CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 \
-        go build -trimpath -buildvcs=true -mod=readonly -o "$work/factory-credential-broker" ./cmd/factory-credential-broker
-)
+if [[ $component == factory-openai-connect ]]; then
+    /usr/bin/clang -Wall -Wextra -Werror -Wno-deprecated-declarations -arch arm64 -fobjc-arc \
+        -framework AppKit "$repo/cmd/factory-openai-connect/main.m" -o "$work/$component"
+    identifier=org.nwagentic.software-factory.openai-connect
+else
+    (
+        cd "$repo"
+        GOENV=off GOWORK=off GOTOOLCHAIN=local CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 \
+            go build -trimpath -buildvcs=true -mod=readonly -o "$work/$component" ./cmd/factory-credential-broker
+    )
+    identifier=org.nwagentic.software-factory.credential-broker
+fi
 /usr/bin/codesign --force --sign "${FACTORY_BROKER_SIGN_IDENTITY:--}" --options runtime \
-    --identifier org.nwagentic.software-factory.credential-broker "$work/factory-credential-broker"
-/usr/bin/codesign --verify --strict "$work/factory-credential-broker"
-chmod 0755 "$work/factory-credential-broker"
+    --identifier "$identifier" "$work/$component"
+/usr/bin/codesign --verify --strict "$work/$component"
+chmod 0755 "$work/$component"
 /usr/bin/python3 -I -S -c 'import os, sys; os.link(sys.argv[1], sys.argv[2], follow_symlinks=False)' \
-    "$work/factory-credential-broker" "$output"
+    "$work/$component" "$output"
 /usr/bin/shasum -a 256 "$output"

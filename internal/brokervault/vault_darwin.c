@@ -81,45 +81,53 @@ done:
     return result;
 }
 
-static bool acl_matches(SecACLRef acl, CFDataRef expected) {
+static int acl_matches(SecACLRef acl, CFDataRef expected) {
     CFArrayRef applications = NULL;
     CFStringRef description = NULL;
     CFDataRef identity = NULL;
     SecKeychainPromptSelector prompt;
-    bool matches = !SecACLCopyContents(acl, &applications, &description, &prompt) &&
-        applications && CFArrayGetCount(applications) == 1 &&
-        !SecTrustedApplicationCopyData((SecTrustedApplicationRef)CFArrayGetValueAtIndex(applications, 0), &identity) &&
-        identity && CFEqual(identity, expected);
+    int matches = -1;
+    if (SecACLCopyContents(acl, &applications, &description, &prompt)) goto done;
+    if (!applications || CFArrayGetCount(applications) != 1) { matches = 0; goto done; }
+    if (SecTrustedApplicationCopyData((SecTrustedApplicationRef)CFArrayGetValueAtIndex(applications, 0), &identity)) goto done;
+    if (!identity) goto done;
+    matches = CFEqual(identity, expected) ? 1 : 0;
+done:
     if (identity) CFRelease(identity);
     if (description) CFRelease(description);
     if (applications) CFRelease(applications);
     return matches;
 }
 
-static bool acl_requires_confirmation(SecACLRef acl) {
+static int acl_requires_confirmation(SecACLRef acl) {
     CFArrayRef applications = NULL;
     CFStringRef description = NULL;
     SecKeychainPromptSelector prompt;
     // An absent list trusts every application. An empty list requires
     // interactive owner confirmation, even with the Keychain unlocked.
-    bool protected = !SecACLCopyContents(acl, &applications, &description, &prompt) &&
-        applications && CFArrayGetCount(applications) == 0;
+    int protected = -1;
+    if (!SecACLCopyContents(acl, &applications, &description, &prompt)) {
+        protected = applications && CFArrayGetCount(applications) == 0 ? 1 : 0;
+    }
     if (description) CFRelease(description);
     if (applications) CFRelease(applications);
     return protected;
 }
 
-bool broker_keychain_access_matches(SecAccessRef access, SecTrustedApplicationRef trusted) {
+static int broker_keychain_access_status(SecAccessRef access, SecTrustedApplicationRef trusted) {
     CFArrayRef entries = NULL;
     CFDataRef expected = NULL;
-    bool matches = false, read = false, owner = false;
-    if (SecAccessCopyACLList(access, &entries) || SecTrustedApplicationCopyData(trusted, &expected)) {
+    int matches = -1;
+    bool read = false, owner = false;
+    if (SecAccessCopyACLList(access, &entries) || SecTrustedApplicationCopyData(trusted, &expected) ||
+        !entries || !expected) {
         goto done;
     }
+    matches = 0;
     for (CFIndex index = 0; index < CFArrayGetCount(entries); index++) {
         SecACLRef entry = (SecACLRef)CFArrayGetValueAtIndex(entries, index);
         CFArrayRef tags = SecACLCopyAuthorizations(entry);
-        if (!tags) goto done;
+        if (!tags) { matches = -1; goto done; }
         CFRange all = CFRangeMake(0, CFArrayGetCount(tags));
         bool canRead = CFArrayContainsValue(tags, all, kSecACLAuthorizationDecrypt) ||
                        CFArrayContainsValue(tags, all, kSecACLAuthorizationExportClear) ||
@@ -133,22 +141,31 @@ bool broker_keychain_access_matches(SecAccessRef access, SecTrustedApplicationRe
         CFRelease(tags);
         if (wildcard || changeOwner) goto done;
         if (changeACL) {
-            if (owner || count != 1 || !acl_requires_confirmation(entry)) goto done;
+            int confirmation = acl_requires_confirmation(entry);
+            if (confirmation < 0) { matches = -1; goto done; }
+            if (owner || count != 1 || !confirmation) goto done;
             owner = true;
         }
-        if (canRead && !acl_matches(entry, expected)) goto done;
+        if (canRead) {
+            int match = acl_matches(entry, expected);
+            if (match < 0) { matches = -1; goto done; }
+            if (!match) goto done;
+        }
         read |= decrypt;
     }
-    matches = read && owner;
+    matches = read && owner ? 1 : 0;
 done:
     if (expected) CFRelease(expected);
     if (entries) CFRelease(entries);
     return matches;
 }
 
-// Both production calls pass NULL to use the broker account's default
-// Keychain. Restrict lookup to that one Keychain, never its search list.
-static int open_vault(SecKeychainRef *keychain, SecTrustedApplicationRef *trusted) {
+bool broker_keychain_access_matches(SecAccessRef access, SecTrustedApplicationRef trusted) {
+    return broker_keychain_access_status(access, trusted) == 1;
+}
+
+// Restrict lookup to one Keychain rather than the account's search list.
+static int open_vault(SecKeychainRef *keychain, SecTrustedApplicationRef *trusted, bool requireUnlockStatus) {
     if (*keychain) CFRetain(*keychain);
     if (SecKeychainSetUserInteractionAllowed(false)) return BROKER_VAULT_UNAVAILABLE;
     int result = trusted_broker(trusted);
@@ -157,20 +174,21 @@ static int open_vault(SecKeychainRef *keychain, SecTrustedApplicationRef *truste
         return BROKER_VAULT_UNAVAILABLE;
     }
     SecKeychainStatus status = 0;
-    if (SecKeychainGetStatus(*keychain, &status) || !(status & kSecUnlockStateStatus)) {
+    if (requireUnlockStatus &&
+        (SecKeychainGetStatus(*keychain, &status) || !(status & kSecUnlockStateStatus))) {
         return BROKER_VAULT_UNAVAILABLE;
     }
     return BROKER_VAULT_OK;
 }
 
-int broker_vault_read(SecKeychainRef keychain, unsigned char *key, UInt32 *length) {
+static int read_vault(SecKeychainRef keychain, unsigned char *key, UInt32 *length, bool requireUnlockStatus) {
     SecKeychainRef selected = keychain;
     SecTrustedApplicationRef trusted = NULL;
     SecKeychainItemRef item = NULL;
     SecAccessRef access = NULL;
     void *data = NULL;
     UInt32 size = 0;
-    int result = open_vault(&selected, &trusted);
+    int result = open_vault(&selected, &trusted, requireUnlockStatus);
     if (result != BROKER_VAULT_OK) goto done;
     if (SecKeychainFindGenericPassword(selected,
             sizeof(BROKER_KEYCHAIN_SERVICE) - 1, BROKER_KEYCHAIN_SERVICE,
@@ -178,12 +196,24 @@ int broker_vault_read(SecKeychainRef keychain, unsigned char *key, UInt32 *lengt
         result = BROKER_VAULT_UNAVAILABLE;
         goto done;
     }
-    if (SecKeychainItemCopyAccess(item, &access) || !broker_keychain_access_matches(access, trusted)) {
-        result = BROKER_VAULT_POLICY;
+    if (SecKeychainItemCopyAccess(item, &access)) {
+        result = BROKER_VAULT_UNAVAILABLE;
         goto done;
     }
-    if (SecKeychainItemCopyContent(item, NULL, NULL, &size, &data) ||
-        !data || size == 0 || size > BROKER_KEY_MAX_BYTES) {
+    int policy = broker_keychain_access_status(access, trusted);
+    if (policy != 1) {
+        result = policy == 0 ? BROKER_VAULT_POLICY : BROKER_VAULT_UNAVAILABLE;
+        goto done;
+    }
+    if (SecKeychainItemCopyContent(item, NULL, NULL, &size, &data)) {
+        result = BROKER_VAULT_UNAVAILABLE;
+        goto done;
+    }
+    if (size == 0 || size > BROKER_KEY_MAX_BYTES) {
+        result = BROKER_VAULT_INVALID_KEY;
+        goto done;
+    }
+    if (!data) {
         result = BROKER_VAULT_UNAVAILABLE;
         goto done;
     }
@@ -201,17 +231,42 @@ done:
     return result;
 }
 
-int broker_vault_enroll(SecKeychainRef keychain, const unsigned char *key, UInt32 length) {
+int broker_vault_read(SecKeychainRef keychain, unsigned char *key, UInt32 *length) {
+    return read_vault(keychain, key, length, true);
+}
+
+static SecKeychainRef open_system_keychain(void) {
+    SecKeychainRef keychain = NULL;
+    if (SecKeychainSetUserInteractionAllowed(false) ||
+        SecKeychainOpen("/Library/Keychains/System.keychain", &keychain)) {
+        if (keychain) CFRelease(keychain);
+        return NULL;
+    }
+    return keychain;
+}
+
+int broker_vault_read_system(unsigned char *key, UInt32 *length) {
+    SecKeychainRef system = open_system_keychain();
+    if (!system) return BROKER_VAULT_UNAVAILABLE;
+    // Use the item's actual ACL and non-interactive read as the readiness
+    // check. The system store's unlocked status is not a reliable signal
+    // from the dedicated daemon account.
+    int result = read_vault(system, key, length, false);
+    CFRelease(system);
+    return result;
+}
+
+static int enroll_vault(SecKeychainRef keychain, const unsigned char *key, UInt32 length, bool requireUnlockStatus) {
     SecKeychainRef selected = keychain;
     SecTrustedApplicationRef trusted = NULL;
     CFArrayRef applications = NULL;
     SecAccessRef access = NULL;
-    int result = open_vault(&selected, &trusted);
+    int result = open_vault(&selected, &trusted, requireUnlockStatus);
     if (result != BROKER_VAULT_OK) goto done;
     const void *onlyBroker[] = {trusted};
     applications = CFArrayCreate(kCFAllocatorDefault, onlyBroker, 1, &kCFTypeArrayCallBacks);
     if (!applications || SecAccessCreate(CFSTR("Factory OpenAI connection"), applications, &access)) {
-        result = BROKER_VAULT_POLICY;
+        result = BROKER_VAULT_UNAVAILABLE;
         goto done;
     }
     SecKeychainAttribute fields[] = {
@@ -231,5 +286,17 @@ done:
     if (applications) CFRelease(applications);
     if (trusted) CFRelease(trusted);
     if (selected) CFRelease(selected);
+    return result;
+}
+
+int broker_vault_enroll(SecKeychainRef keychain, const unsigned char *key, UInt32 length) {
+    return enroll_vault(keychain, key, length, true);
+}
+
+int broker_vault_enroll_system(const unsigned char *key, UInt32 length) {
+    SecKeychainRef system = open_system_keychain();
+    if (!system) return BROKER_VAULT_UNAVAILABLE;
+    int result = enroll_vault(system, key, length, false);
+    CFRelease(system);
     return result;
 }

@@ -235,14 +235,50 @@ open, synchronize and reopen events for pull requests to `main` produce
 `Factory fixture draft`. The single job selects its name from the event type,
 so a branch push cannot supply the PR check. When the owner marks the same
 revision ready for review, the existing PR check remains the event signal.
-Its conclusion shows that a workflow ran. Candidate correctness comes from
-the independent verifier and owner review.
+Its conclusion shows that a workflow ran. The revised fixed step also prints
+GitHub's event name, action, run ID, attempt, numeric repository ID and ref
+to the hosted job log. Read that log for the exact run and attempt while the
+draft is open: `opened` is distinct from `synchronize` and `reopened`. This
+metadata does not prove candidate correctness, which comes from the
+independent verifier and owner review. The factory's `draft-workflow` receipt
+verifies run, job and check identity but does not parse the log action. Retain
+the exact job attempt's metadata line beside its workflow receipt before the
+hosted log expires; a receipt alone cannot prove the opening action.
 
-The workflow runs a literal command on the standard `ubuntu-24.04` GitHub-hosted
+The workflow runs a fixed command on the standard `ubuntu-24.04` GitHub-hosted
 runner. It requests no token permissions and does not check out a repository,
 call an action or a reusable workflow, read secrets, access an environment,
-or use candidate-controlled input in the shell. No fixture workflow runs on
-the factory repository. [Workflow syntax and permissions](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax)
+or use candidate-controlled input in the shell. The publisher pins the exact
+new workflow digest; an older signed writer rejects these bytes. Before a new
+live trial, stop dispatches and drain old publishers. Reconcile every pending
+write, and finish or explicitly retire every open draft and repair lineage
+while the old base is current. This includes drafts awaiting review, running
+corrective builds and verified successors awaiting publication. Quarantine
+alone does not resolve an in-flight GitHub write. If work remains active or
+uncertain, keep that target and installation on the old base and generation;
+use a separately authorized disposable target and installation for the new
+trial.
+
+Before advancing either target's base, compare all prior branch and draft
+publication journals with independently retained checkpoints from the first
+publisher installation. Reconcile every gap while the old base is current.
+Matching journal and witness digests alone do not establish continuity after
+a coherent restore. If continuity cannot be established, leave that target
+unchanged and use a separately authorized new target for this trial.
+
+For this qualification, verify a newly signed build and create a separate
+clean installation with its publication journal and witness. Confirm the
+installed release identity and journal readiness before moving either target
+base; do not switch an existing installation for this trial. After old work
+is finished, update protected `main` through its normal review path. Retain
+the old enrollment and evidence. Use independent fresh clones with distinct
+Git common directories and scopes in the new installation, authorize fresh
+enrollments against the new bases, and independently verify new candidates on
+fresh branches. Before choosing each name, compare the numeric repository ID
+and full branch name against all prior branch and draft publication journals
+for that target. Never reuse a reserved name even if its remote ref was
+deleted. An old checkpoint cannot cross the base change. No fixture workflow
+runs on the factory repository. [Workflow syntax and permissions](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax)
 · [Actions event behavior](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows)
 
 ### Verify the local handoff before either write
