@@ -377,3 +377,41 @@ Keychain. Reconcile and retire any legacy credentials separately.
 ## Verify without provider spend
 
 On macOS run `bash internal/brokervault/testdata/check_keychain.sh` to verify two unattended uses, oversized stored-item detection, refusal of a different signed executable and locked-store handling with a disposable Keychain. Run `go test -race ./cmd/factory-credential-broker ./internal/broker... ./internal/spend` for the spending, transport, native response and listener tests. Synthetic tests use a local TLS peer. No credentials from the user's login Keychain are required.
+
+Run the combined Settings and Keychain fixture on macOS with cgo enabled:
+
+```sh
+go test -race -tags integration -count=1 -run '^TestSettingsDeliveryThroughDisposableKeychain$' ./internal/brokertransport
+```
+
+It saves and restores Settings for two repository scopes and sends synthetic
+worker requests over a Unix socket authenticated with the macOS peer UID. The
+broker reads the credential from a signed, disposable Keychain fixture and
+sends it to a local TLS provider. The test covers repeated use, restarts, a
+locked vault, rotation, and reservations after a failed or uncertain dispatch.
+Afterwards it scans the original and restored Settings, the worker journals,
+the broker's spending state, and the disposable Keychain file for both
+synthetic key values. The fixture runs as the current macOS account with a
+host-side worker journal, so the dedicated broker account and the Lima guest
+still need a combined installation trial.
+
+To include the pinned Lima guest, create a new disposable worker lab on macOS
+arm64 with Lima 2.2.1 and point the same test at its state directory:
+
+```sh
+lab="$(mktemp -d /private/tmp/nwaf-custody-vm.XXXXXX)"
+bash scripts/worker-lab.sh "$lab/lima"
+FACTORY_TEST_LIMA_CUSTODY_HOME="$lab/lima" \
+  go test -race -tags integration -count=1 -run '^TestSettingsDeliveryThroughDisposableKeychain$' ./internal/brokertransport
+LIMA_HOME="$lab/lima" limactl stop factory-f03
+LIMA_HOME="$lab/lima" limactl delete factory-f03
+```
+
+The guest run uses the production SSH relay with a temporary host socket. The
+relay pins the disposable guest's SSH identity and boot, verifies that `/run`
+is tmpfs and swap is off, and retires its lease and socket afterwards. A
+client in the guest sends the synthetic requests over the relay, and the test
+checks that the unprivileged worker account cannot read the relay socket
+directly. This covers the wire and custody path with a host-side worker
+journal. The dedicated broker account and a complete installed worker launch
+remain for the installation trial.
