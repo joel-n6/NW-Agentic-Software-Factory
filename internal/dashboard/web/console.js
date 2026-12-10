@@ -960,21 +960,32 @@ function drawProviderEditor(target, view) {
     const label = !account.verifiable ? "Open " + account.harness : account.status === "signed-in" ? "Sign in again" : "Sign in with " + account.provider;
     const button = element("button", "button secondary", label);
     button.type = "button";
+    // Each provider shows its own replacement warning beside its button.
+    const warning = element("p", "sign-in-warning");
+    warning.setAttribute("role", "status");
+    const control = element("div", "sign-in-control");
+    control.append(button, warning);
     if (signInAttempts.has(account.id)) {
       button.textContent = "Signing in to " + account.provider + "…";
       button.disabled = true;
-      return button;
+      return control;
     }
     // The server checks the harness again before it starts, and returns a
     // single-use confirmation when a credential could be replaced.
     let confirmation = "";
+    let expiry = 0;
+    function withdraw() {
+      window.clearTimeout(expiry);
+      confirmation = "";
+      warning.textContent = "";
+    }
     button.addEventListener("click", async () => {
       button.disabled = true;
       const endpoint = "/api/providers/sign-in/" + account.id;
       const headers = {Authorization: "Bearer " + token};
       const post = {Authorization: "Bearer " + token};
       if (confirmation) post["X-Factory-Replace-Confirmation"] = confirmation;
-      confirmation = "";
+      withdraw();
       let started = false;
       try {
         const response = await fetch(endpoint, {method: "POST", headers: post, cache: "no-store"});
@@ -988,8 +999,14 @@ function drawProviderEditor(target, view) {
             "signed-in-other-store": "sign " + account.harness + " out on this computer until you finish it, and its effect on the existing sign-in is untested",
             "other-credential": "discard the credential " + account.harness + " uses now until you finish it",
           }[status] || "replace a credential the console could not read";
-          subscriptionUpdate.textContent = "Starting a new " + account.provider + " sign-in can " + risk +
+          warning.textContent = "Starting a new " + account.provider + " sign-in can " + risk +
             ". Select the button again within two minutes to continue.";
+          // The server accepts the confirmation for two minutes; the warning
+          // and button go back once it can no longer be used.
+          expiry = window.setTimeout(() => {
+            withdraw();
+            if (button.isConnected && !signInAttempts.has(account.id)) button.textContent = label;
+          }, 115000);
           return;
         }
         if (!response.ok) {
@@ -1035,7 +1052,7 @@ function drawProviderEditor(target, view) {
         }
       }
     });
-    return button;
+    return control;
   }
   void refreshSubscriptions();
 

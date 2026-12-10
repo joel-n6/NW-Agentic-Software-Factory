@@ -152,7 +152,19 @@ echo '{"loggedIn":true,"authMethod":"claude.ai"}'`)
 	if state := <-result; state != HarnessError {
 		t.Fatalf("broken harness reported %q", state)
 	}
+	// A launcher that exits cleanly while the harness still reads signed out
+	// stays open until the timeout, because a child may still be signing in.
 	harness(t, "codex", `echo 'Not logged in'`)
+	short, stop := context.WithTimeout(t.Context(), 1500*time.Millisecond)
+	defer stop()
+	if result, err = StartLogin(short, Codex); err != nil {
+		t.Fatal(err)
+	}
+	if state := <-result; state != "expired" {
+		t.Fatalf("unconfirmed login reported %q", state)
+	}
+	// A definite state other than a subscription ends the sign-in at once.
+	harness(t, "codex", `echo 'Logged in using an API key'`)
 	if result, err = StartLogin(t.Context(), Codex); err != nil {
 		t.Fatal(err)
 	}

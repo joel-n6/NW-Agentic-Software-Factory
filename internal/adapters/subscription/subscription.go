@@ -271,6 +271,8 @@ func StartLogin(parent context.Context, id string) (<-chan string, error) {
 	if _, busy := pending.LoadOrStore(id, true); busy {
 		return nil, ErrBusy
 	}
+	// A subscription readback taken before this attempt cannot confirm it.
+	replacing := id != Gemini && Status(parent, id) == SignedIn
 	ctx, cancel := context.WithTimeout(parent, loginTimeout)
 	command := exec.CommandContext(ctx, path, args...)
 	command.Dir, command.Env = "/", environment(name, true)
@@ -287,13 +289,40 @@ func StartLogin(parent context.Context, id string) (<-chan string, error) {
 		defer cancel()
 		err := command.Wait()
 		// A launcher can exit before the native login it started. Keep the
-		// sign-in open, and under the timeout, until its descendants exit or
-		// the harness confirms the sign-in. A browser the desktop opener
-		// started can stay in the group; after a confirmed sign-in the
-		// console stops only its guardian and leaves that browser alone.
-		confirmed := false
+		// sign-in open, and under the timeout, until the harness confirms it.
+		// The tracking pipe closing does not prove every child exited, since
+		// a child can close inherited descriptors, so nothing is stopped
+		// early: the harness group is stopped only at the timeout. After a
+		// confirmed sign-in the console stops only its guardian and leaves
+		// any browser the desktop opener started alone.
+		confirmed, other := false, ""
 		if err == nil && id != Gemini {
-			confirmed = group.settle(ctx, func() bool { return Status(ctx, id) == SignedIn })
+			check := func() bool {
+				switch current := Status(ctx, id); current {
+				case SignedIn:
+					return true
+				case OtherCredential, OtherStore, StopUnconfirmed:
+					// A definite state other than a subscription sign-in.
+					other = current
+				}
+				return false
+			}
+			var during func() bool
+			if !replacing {
+				// While the launcher's children hold the pipe, a replaced
+				// sign-in would still read as signed in.
+				during = check
+			}
+			confirmed = group.settle(ctx, during)
+			for !confirmed && other == "" && ctx.Err() == nil {
+				if confirmed = check(); confirmed || other != "" {
+					break
+				}
+				select {
+				case <-ctx.Done():
+				case <-time.After(confirmInterval):
+				}
+			}
 		} else {
 			group.settle(ctx, nil)
 		}
@@ -304,7 +333,7 @@ func StartLogin(parent context.Context, id string) (<-chan string, error) {
 			stopped = group.stop()
 		}
 		var state string
-		readback := ""
+		readback := other
 		read := func() string {
 			if readback == "" {
 				readback = Status(ctx, id)

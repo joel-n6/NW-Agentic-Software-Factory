@@ -24,7 +24,14 @@ func checkLauncherCancellation(t *testing.T, login bool) {
 	ready := filepath.Join(dir, "ready")
 	release := filepath.Join(dir, "release")
 	done := filepath.Join(dir, "done")
-	harness(t, "codex", `(
+	// In the login case the status readback answers at once, so only the
+	// login launcher starts the child.
+	answer := ""
+	if login {
+		answer = `case "$*" in *status) echo 'Not logged in'; exit 0 ;; esac
+`
+	}
+	harness(t, "codex", answer+`(
 	echo ready > "`+ready+`"
 	while [ ! -e "`+release+`" ]; do /bin/sleep 0.01; done
 	echo alive > "`+done+`"
@@ -78,7 +85,7 @@ func TestLoginSupervisesAChildThatOutlivesItsLauncher(t *testing.T) {
 		dir := t.TempDir()
 		ready, release, done := filepath.Join(dir, "ready"), filepath.Join(dir, "release"), filepath.Join(dir, "done")
 		// The harness reports a sign-in only once its login child finishes.
-		harness(t, "codex", `case "$*" in *status) [ -e "`+done+`" ] && echo 'Logged in using ChatGPT' || echo 'Not logged in'; exit 0 ;; esac
+		harness(t, "codex", `case "$*" in -c*status) [ -e "`+done+`" ] && echo 'Logged in using ChatGPT' || echo 'Not logged in'; exit 0 ;; *status) echo 'Not logged in'; exit 0 ;; esac
 (
 	echo ready > "`+ready+`"
 	while [ ! -e "`+release+`" ]; do /bin/sleep 0.01; done
@@ -170,7 +177,7 @@ func TestConfirmedSignInLeavesALingeringBrowserAlone(t *testing.T) {
 	t.Cleanup(func() { confirmInterval = time.Second })
 	dir := t.TempDir()
 	browser, signedIn := filepath.Join(dir, "browser"), filepath.Join(dir, "signed-in")
-	harness(t, "codex", `case "$*" in *status) [ -e "`+signedIn+`" ] && echo 'Logged in using ChatGPT' || echo 'Not logged in'; exit 0 ;; esac
+	harness(t, "codex", `case "$*" in -c*status) [ -e "`+signedIn+`" ] && echo 'Logged in using ChatGPT' || echo 'Not logged in'; exit 0 ;; *status) echo 'Not logged in'; exit 0 ;; esac
 ( echo $$ > /dev/null; /bin/sleep 30 & echo $! > "`+browser+`"; wait ) &
 while [ ! -s "`+browser+`" ]; do /bin/sleep 0.01; done
 echo yes > "`+signedIn+`"
@@ -198,5 +205,68 @@ exit 0`)
 	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
 	if err := syscall.Kill(pid, 0); err != nil {
 		t.Fatalf("browser stand-in was stopped after a confirmed sign-in: %v", err)
+	}
+}
+
+// A login child can close the descriptors it inherited and keep running.
+// The sign-in stays open until the harness confirms it, and the child is not
+// stopped early.
+func TestLoginChildThatClosesItsDescriptorsIsNotStoppedEarly(t *testing.T) {
+	confirmInterval = 20 * time.Millisecond
+	t.Cleanup(func() { confirmInterval = time.Second })
+	dir := t.TempDir()
+	release, done, child := filepath.Join(dir, "release"), filepath.Join(dir, "done"), filepath.Join(dir, "child")
+	harness(t, "codex", `case "$*" in -c*status) [ -e "`+done+`" ] && echo 'Logged in using ChatGPT' || echo 'Not logged in'; exit 0 ;; *status) echo 'Not logged in'; exit 0 ;; esac
+( exec 3>&- </dev/null >/dev/null 2>&1; echo $$ > "`+child+`"
+  while [ ! -e "`+release+`" ]; do /bin/sleep 0.01; done; echo yes > "`+done+`" ) &
+exit 0`)
+	result, err := StartLogin(t.Context(), Codex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(300 * time.Millisecond)
+	select {
+	case state := <-result:
+		t.Fatalf("sign-in ended as %q while a child without the pipe was signing in", state)
+	default:
+	}
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case state := <-result:
+		if state != "ready" {
+			t.Fatalf("state %q", state)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("sign-in did not finish")
+	}
+}
+
+// When a sign-in replaces an existing subscription, a readback while the
+// launcher's child still runs is not taken as the new sign-in.
+func TestReplacementIsNotConfirmedByTheOldSignIn(t *testing.T) {
+	confirmInterval = 20 * time.Millisecond
+	t.Cleanup(func() { confirmInterval = time.Second })
+	dir := t.TempDir()
+	release := filepath.Join(dir, "release")
+	harness(t, "codex", `case "$*" in *status) echo 'Logged in using ChatGPT'; exit 0 ;; esac
+( while [ ! -e "`+release+`" ]; do /bin/sleep 0.01; done ) &
+exit 0`)
+	result, err := StartLogin(t.Context(), Codex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(300 * time.Millisecond)
+	select {
+	case state := <-result:
+		t.Fatalf("replacement reported %q from the earlier sign-in", state)
+	default:
+	}
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if state := <-result; state != "ready" {
+		t.Fatalf("state %q", state)
 	}
 }

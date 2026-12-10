@@ -218,6 +218,9 @@ dialog::backdrop { background: #141e3559; }
 .provider-buttons .primary { margin-left: auto; }
 .provider-message:empty { display: none; }
 .sign-in-message:empty { display: none; }
+.sign-in-control { display: grid; gap: 6px; justify-items: start; }
+.sign-in-warning { margin: 0; }
+.sign-in-warning:empty { display: none; }
 .provider-connection > .button { justify-self: start; }
 .provider-form h3 { color: var(--ink); font-size: 14px; margin: 0; }
 .provider-form > .button { justify-self: start; }

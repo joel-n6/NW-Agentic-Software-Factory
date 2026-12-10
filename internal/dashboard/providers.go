@@ -268,6 +268,11 @@ func (connection *nativeConnection) serveSignIn(w http.ResponseWriter, r *http.R
 		// The harness is read on every request: a confirmation covers only
 		// the state it was issued for.
 		current := status(r.Context())
+		if r.Context().Err() != nil {
+			// A cancelled readback reads as unconfirmed and must not
+			// authorize a replacement.
+			return
+		}
 		if current == subscription.StopUnconfirmed {
 			http.Error(w, "An earlier sign-in for this provider could not be confirmed stopped. Restart the console.", http.StatusConflict)
 			return

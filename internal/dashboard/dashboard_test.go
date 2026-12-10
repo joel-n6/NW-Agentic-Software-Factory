@@ -779,3 +779,41 @@ func TestSubscriptionSignInChecksStatusOnTheServerBeforeReplacing(t *testing.T) 
 		t.Fatalf("signed-out sign-in: %d", recorder.Code)
 	}
 }
+
+func TestCancelledConfirmationRecheckStartsNoSignIn(t *testing.T) {
+	const host = "127.0.0.1:8123"
+	const endpoint = "http://" + host + signInPath + "claude"
+	var connection nativeConnection
+	opened := 0
+	open := func(context.Context) (<-chan string, error) {
+		opened++
+		return make(chan string), nil
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancelling := false
+	status := func(context.Context) string {
+		if cancelling {
+			cancel() // the page reloads while the recheck runs
+		}
+		return subscription.Unconfirmed
+	}
+	post := func(ctx context.Context, confirmation string) *httptest.ResponseRecorder {
+		request := httptest.NewRequestWithContext(ctx, http.MethodPost, endpoint, nil)
+		request.Header.Set("Origin", "http://"+host)
+		if confirmation != "" {
+			request.Header.Set(confirmationHeader, confirmation)
+		}
+		response := httptest.NewRecorder()
+		connection.serveSignIn(response, request, host, t.TempDir(), status, open)
+		return response
+	}
+	var body struct{ Status, Confirmation string }
+	if response := post(t.Context(), ""); json.Unmarshal(response.Body.Bytes(), &body) != nil || body.Confirmation == "" {
+		t.Fatalf("no confirmation issued: %d", response.Code)
+	}
+	cancelling = true
+	post(ctx, body.Confirmation)
+	if opened != 0 {
+		t.Fatal("a cancelled recheck authorized the replacement")
+	}
+}
