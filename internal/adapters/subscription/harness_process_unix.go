@@ -14,6 +14,10 @@ import (
 
 const stopConfirmTimeout = 3 * time.Second
 
+// confirmInterval spaces status readbacks while a login child outlives its
+// launcher.
+var confirmInterval = time.Second
+
 // harnessGroup pins one vendor harness's process group. A credential-free
 // guardian leads the group and stays unreaped until cleanup ends, so the
 // group ID cannot be reused while the console may still signal it.
@@ -57,16 +61,53 @@ func startHarness(command *exec.Cmd) (*harnessGroup, error) {
 	return group, nil
 }
 
-// settle waits until the launcher's descendants exit or ctx ends.
-func (g *harnessGroup) settle(ctx context.Context) {
+// settle waits until the launcher's descendants exit or ctx ends. When
+// confirm is set it is polled meanwhile, and settle reports whether it
+// returned true before the descendants exited.
+func (g *harnessGroup) settle(ctx context.Context, confirm func() bool) bool {
 	done := make(chan struct{})
 	go func() {
 		_, _ = io.Copy(io.Discard, g.members)
 		close(done)
 	}()
+	var tick <-chan time.Time
+	if confirm != nil {
+		ticker := time.NewTicker(confirmInterval)
+		defer ticker.Stop()
+		tick = ticker.C
+	}
+	for {
+		select {
+		case <-done:
+			return false
+		case <-ctx.Done():
+			return false
+		case <-tick:
+			if confirm() {
+				return true
+			}
+		}
+	}
+}
+
+// release ends supervision after a confirmed sign-in without signalling the
+// remaining members, such as a browser the vendor opened. Only the guardian
+// is stopped, so the console never signals this group again.
+func (g *harnessGroup) release() bool {
+	_ = g.guardian.Process.Kill()
+	if g.members != nil {
+		_ = g.members.Close()
+	}
+	reaped := make(chan struct{})
+	go func() {
+		_ = g.guardian.Wait()
+		close(reaped)
+	}()
 	select {
-	case <-done:
-	case <-ctx.Done():
+	case <-reaped:
+		return true
+	case <-time.After(stopConfirmTimeout):
+		return false
 	}
 }
 

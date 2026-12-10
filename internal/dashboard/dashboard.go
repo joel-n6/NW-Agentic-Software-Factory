@@ -178,7 +178,7 @@ func handler(prompts *subscriptionPrompts, host, token string, sockets []string,
 				var status func(context.Context) string
 				if id != subscription.Gemini {
 					// Opening Antigravity replaces nothing; the CLIs can.
-					status = func(ctx context.Context) string { return subscription.Status(ctx, id) }
+					status = func(ctx context.Context) string { return prompts.status(ctx, id) }
 				}
 				signIn.serveSignIn(w, r, host, settings, status, func(context.Context) (<-chan string, error) { return prompts.start(id) })
 				return

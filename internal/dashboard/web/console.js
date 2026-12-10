@@ -824,6 +824,12 @@ function releaseBuildControl(proposal) {
   return group;
 }
 
+// Sign-ins in progress, by provider. They belong to the page, not to one
+// Settings view: saving or reloading Settings rebuilds the editor, and the
+// rebuilt view follows the same attempts and shows their outcome.
+const signInAttempts = new Set();
+let signInView = null;
+
 function drawProviderEditor(target, view) {
   const {configured, settings, routes, connect_openai: canConnect, release_calendars: calendars = [], release_proposals: proposals = []} = view;
   if (!configured) {
@@ -916,6 +922,7 @@ function drawProviderEditor(target, view) {
     "unconfirmed": "Sign-in state could not be read. The harness may be failing to start",
     "not-installed": "Harness not installed for this account",
     "app-managed": "Sign-in is managed inside the application and cannot be read here",
+    "stop-unconfirmed": "An earlier harness could not be confirmed stopped. Restart the console before signing in",
   };
   async function refreshSubscriptions() {
     try {
@@ -941,14 +948,19 @@ function drawProviderEditor(target, view) {
   }
   // The Codex command names the keyring store the console reads, not Codex's default store.
   const statusCommand = {claude: "claude auth status", codex: "codex -c 'cli_auth_credentials_store=\"keyring\"' login status"};
-  // Sign-ins in progress, by provider. Polling belongs to the attempt, not to
-  // a button, so a list rebuilt when another provider finishes keeps it.
-  const activeSignIns = new Set();
+  signInView = {refresh: refreshSubscriptions, update: subscriptionUpdate};
+  // Reports to the Settings view on screen now, which may have been rebuilt.
+  function report(text, refresh = false) {
+    const current = signInView;
+    if (!current || !current.update.isConnected) return;
+    current.update.textContent = text;
+    if (refresh) void current.refresh();
+  }
   function signInControl(account) {
     const label = !account.verifiable ? "Open " + account.harness : account.status === "signed-in" ? "Sign in again" : "Sign in with " + account.provider;
     const button = element("button", "button secondary", label);
     button.type = "button";
-    if (activeSignIns.has(account.id)) {
+    if (signInAttempts.has(account.id)) {
       button.textContent = "Signing in to " + account.provider + "…";
       button.disabled = true;
       return button;
@@ -982,11 +994,12 @@ function drawProviderEditor(target, view) {
         }
         if (!response.ok) {
           subscriptionUpdate.textContent = response.status === 409
-            ? "A " + account.provider + " sign-in is already open." : "Could not start the " + account.harness + " sign-in.";
+            ? (await response.text()).trim() || "A " + account.provider + " sign-in is already open."
+            : "Could not start the " + account.harness + " sign-in.";
           return;
         }
         started = true;
-        activeSignIns.add(account.id);
+        signInAttempts.add(account.id);
         button.textContent = "Signing in to " + account.provider + "…";
         subscriptionUpdate.textContent = "Finish signing in to " + account.provider + " in the window " + account.harness + " opened.";
         const attempt = response.headers.get("X-Factory-Connect-Attempt");
@@ -996,14 +1009,12 @@ function drawProviderEditor(target, view) {
         let state = "pending";
         while (state === "pending" && Date.now() < deadline) {
           await new Promise((resolve) => window.setTimeout(resolve, 1000));
-          if (!subscriptions.isConnected) return;
           const current = await fetch(endpoint, {headers, cache: "no-store"});
           if (!current.ok) throw new Error();
           ({state} = await current.json());
         }
-        activeSignIns.delete(account.id);
-        await refreshSubscriptions();
-        subscriptionUpdate.textContent = {
+        signInAttempts.delete(account.id);
+        report({
           ready: account.provider + " subscription sign-in confirmed.",
           opened: account.harness + " is open. Sign in there.",
           unconfirmed: account.harness + " finished, but a subscription sign-in was not confirmed.",
@@ -1013,12 +1024,12 @@ function drawProviderEditor(target, view) {
             (statusCommand[account.id] || account.harness) + "` in a terminal to see the cause.",
           "stop-unconfirmed": "The console could not confirm that " + account.harness +
             " stopped. Restart the console before signing in to " + account.provider + " again.",
-        }[state] || "The " + account.provider + " sign-in did not complete.";
+        }[state] || "The " + account.provider + " sign-in did not complete.", true);
       } catch {
-        subscriptionUpdate.textContent = "Could not follow the " + account.provider + " sign-in.";
+        report("Could not follow the " + account.provider + " sign-in.");
       } finally {
-        if (started && activeSignIns.delete(account.id)) void refreshSubscriptions();
-        if (button.isConnected && !activeSignIns.has(account.id)) {
+        if (started && signInAttempts.delete(account.id)) report("Could not follow the " + account.provider + " sign-in.", true);
+        if (button.isConnected && !signInAttempts.has(account.id)) {
           button.disabled = false;
           if (!confirmation) button.textContent = label;
         }

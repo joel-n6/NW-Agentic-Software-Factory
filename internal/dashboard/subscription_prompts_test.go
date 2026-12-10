@@ -98,3 +98,34 @@ func TestClosingConsoleWaitsForAStatusProbeAndStartsNoMore(t *testing.T) {
 		t.Fatalf("closed console returned %v", accounts)
 	}
 }
+
+func TestClosingConsoleWaitsForASignInStatusCheck(t *testing.T) {
+	bin := t.TempDir()
+	started, finished := filepath.Join(bin, "started"), filepath.Join(bin, "finished")
+	script := "#!/bin/sh\ntrap '/bin/sleep 0.2; echo done > " + finished + "; exit 0' TERM\necho > " + started +
+		"\nwhile :; do /bin/sleep 0.01; done\n"
+	if err := os.WriteFile(filepath.Join(bin, "codex"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":/usr/bin:/bin")
+	prompts := newSubscriptionPrompts(t.Context())
+	done := make(chan string, 1)
+	go func() { done <- prompts.status(t.Context(), subscription.Codex) }()
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(started); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("status check did not start")
+		}
+	}
+	prompts.close()
+	select {
+	case <-done:
+	default:
+		t.Fatal("console closed before its sign-in status check returned")
+	}
+	if got := prompts.status(t.Context(), subscription.Codex); got != subscription.Unconfirmed {
+		t.Fatalf("status check ran after the console closed: %q", got)
+	}
+}

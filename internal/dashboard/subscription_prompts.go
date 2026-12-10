@@ -43,6 +43,24 @@ func (p *subscriptionPrompts) start(id string) (<-chan string, error) {
 	return result, nil
 }
 
+// status runs a status readback inside the console lifetime. Shutdown waits
+// for it, and it ends when either the request or the console ends.
+func (p *subscriptionPrompts) status(request context.Context, id string) string {
+	p.mu.Lock()
+	if p.context.Err() != nil {
+		p.mu.Unlock()
+		return subscription.Unconfirmed
+	}
+	p.active.Add(1)
+	p.mu.Unlock()
+	defer p.active.Done()
+	ctx, cancel := context.WithCancel(p.context)
+	defer cancel()
+	stop := context.AfterFunc(request, cancel)
+	defer stop()
+	return subscription.Status(ctx, id)
+}
+
 func (p *subscriptionPrompts) close() {
 	p.mu.Lock()
 	p.cancel()

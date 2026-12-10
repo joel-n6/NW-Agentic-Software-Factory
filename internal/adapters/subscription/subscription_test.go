@@ -251,3 +251,32 @@ func TestClaudeSignInIsOfferedOnlyOnMacOS(t *testing.T) {
 		}
 	}
 }
+
+func TestProviderStaysUnavailableAfterAnUnconfirmedStop(t *testing.T) {
+	harness(t, "codex", `echo 'Logged in using ChatGPT'`)
+	stuck.Store(Codex, true)
+	t.Cleanup(func() { stuck.Delete(Codex) })
+	if got := Status(t.Context(), Codex); got != StopUnconfirmed {
+		t.Fatalf("status %q", got)
+	}
+	if _, err := StartLogin(t.Context(), Codex); err != ErrStopUnconfirmed {
+		t.Fatalf("sign-in after an unconfirmed stop: %v", err)
+	}
+	if got := Status(t.Context(), Claude); got == StopUnconfirmed {
+		t.Fatal("another provider was blocked")
+	}
+}
+
+func TestRelativeProfileDirectoriesAreResolvedForTheHarness(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	t.Setenv("CODEX_HOME", "profiles/codex")
+	t.Setenv("CLAUDE_CONFIG_DIR", "/absolute/claude")
+	want := filepath.Join(dir, "profiles", "codex")
+	if !slices.Contains(environment("codex", false), "CODEX_HOME="+want) {
+		t.Fatalf("relative CODEX_HOME not resolved: %v", environment("codex", false))
+	}
+	if !slices.Contains(environment("claude", false), "CLAUDE_CONFIG_DIR=/absolute/claude") {
+		t.Fatal("absolute CLAUDE_CONFIG_DIR changed")
+	}
+}

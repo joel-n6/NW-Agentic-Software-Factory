@@ -47,13 +47,18 @@ const (
 )
 
 var (
-	ErrUnknown     = errors.New("unknown subscription provider")
-	ErrBusy        = errors.New("a sign-in for this provider is already open")
-	ErrUnavailable = errors.New("the vendor sign-in is unavailable")
+	ErrUnknown = errors.New("unknown subscription provider")
+	ErrBusy    = errors.New("a sign-in for this provider is already open")
+	// ErrStopUnconfirmed means an earlier harness for this provider may still
+	// be running. The provider stays unavailable until the console restarts.
+	ErrStopUnconfirmed = errors.New("an earlier harness for this provider could not be confirmed stopped")
+	ErrUnavailable     = errors.New("the vendor sign-in is unavailable")
 
 	antigravityApp = "/Applications/Antigravity.app"
 	openCommand    = "/usr/bin/open"
 	pending        sync.Map
+	// stuck holds providers whose harness could not be confirmed stopped.
+	stuck sync.Map
 )
 
 // Account describes one supported subscription and its local sign-in state.
@@ -107,6 +112,17 @@ func Accounts(ctx context.Context) []Account {
 // Status runs only the vendor's status command. Its output is classified and
 // discarded so account details never reach the caller.
 func Status(ctx context.Context, id string) string {
+	if _, held := stuck.Load(id); held {
+		return StopUnconfirmed
+	}
+	state := status(ctx, id)
+	if state == StopUnconfirmed {
+		stuck.Store(id, true)
+	}
+	return state
+}
+
+func status(ctx context.Context, id string) string {
 	ctx, cancel := context.WithTimeout(ctx, statusTimeout)
 	defer cancel()
 	switch id {
@@ -143,6 +159,8 @@ func Status(ctx context.Context, id string) string {
 			// an existing sign-in is absent.
 			configured, ok := observe(ctx, "codex", "login", "status")
 			switch {
+			case !ok && configured == StopUnconfirmed:
+				return StopUnconfirmed
 			case !ok:
 				// The configured store may still hold a credential.
 				return Unconfirmed
@@ -197,7 +215,7 @@ func observe(ctx context.Context, name string, args ...string) (string, bool) {
 	err = command.Wait()
 	// A status command has no reason to leave anything running.
 	if !group.stop() {
-		return Unconfirmed, false
+		return StopUnconfirmed, false
 	}
 	if ctx.Err() != nil || errors.Is(err, exec.ErrWaitDelay) || (err != nil && output.Len() == 0) {
 		return Unconfirmed, false
@@ -247,6 +265,9 @@ func StartLogin(parent context.Context, id string) (<-chan string, error) {
 	if err != nil || !filepath.IsAbs(path) {
 		return nil, ErrUnavailable
 	}
+	if _, held := stuck.Load(id); held {
+		return nil, ErrStopUnconfirmed
+	}
 	if _, busy := pending.LoadOrStore(id, true); busy {
 		return nil, ErrBusy
 	}
@@ -266,14 +287,37 @@ func StartLogin(parent context.Context, id string) (<-chan string, error) {
 		defer cancel()
 		err := command.Wait()
 		// A launcher can exit before the native login it started. Keep the
-		// sign-in open, and under the timeout, until its descendants exit.
-		group.settle(ctx)
-		stopped := group.stop()
+		// sign-in open, and under the timeout, until its descendants exit or
+		// the harness confirms the sign-in. A browser the desktop opener
+		// started can stay in the group; after a confirmed sign-in the
+		// console stops only its guardian and leaves that browser alone.
+		confirmed := false
+		if err == nil && id != Gemini {
+			confirmed = group.settle(ctx, func() bool { return Status(ctx, id) == SignedIn })
+		} else {
+			group.settle(ctx, nil)
+		}
+		var stopped bool
+		if confirmed {
+			stopped = group.release()
+		} else {
+			stopped = group.stop()
+		}
 		var state string
+		readback := ""
+		read := func() string {
+			if readback == "" {
+				readback = Status(ctx, id)
+			}
+			return readback
+		}
 		switch {
+		case !stopped:
+		case confirmed:
+			state = "ready"
 		case ctx.Err() != nil:
 			state = "expired"
-		case err != nil && Status(ctx, id) == Unconfirmed:
+		case err != nil && read() == Unconfirmed:
 			// The harness cannot report its own state either, so it most
 			// likely stopped before any sign-in began.
 			state = HarnessError
@@ -281,17 +325,17 @@ func StartLogin(parent context.Context, id string) (<-chan string, error) {
 			state = "failed"
 		case id == Gemini:
 			state = "opened"
-		case Status(ctx, id) == SignedIn:
+		case read() == SignedIn:
 			state = "ready"
 		default:
 			state = Unconfirmed
 		}
-		if stopped {
-			pending.Delete(id)
-		} else {
+		if !stopped || readback == StopUnconfirmed {
 			// Keep the provider unavailable rather than risk two harnesses.
+			stuck.Store(id, true)
 			state = StopUnconfirmed
 		}
+		pending.Delete(id)
 		result <- state
 	}()
 	return result, nil
@@ -303,7 +347,9 @@ func environment(harness string, interactive bool) []string {
 	var kept []string
 	for _, name := range environmentNames(runtime.GOOS, harness, interactive) {
 		if value, ok := os.LookupEnv(name); ok {
-			kept = append(kept, name+"="+value)
+			if value, ok = resolveProfile(name, value); ok {
+				kept = append(kept, name+"="+value)
+			}
 		}
 	}
 	return kept
@@ -327,6 +373,18 @@ func environmentNames(goos, harness string, interactive bool) []string {
 		names = append(names, "CODEX_HOME")
 	}
 	return names
+}
+
+// profileDirectories name a vendor profile. The harness runs from "/", so a
+// relative value is resolved against the console's own working directory.
+var profileDirectories = map[string]bool{"CLAUDE_CONFIG_DIR": true, "CODEX_HOME": true}
+
+func resolveProfile(name, value string) (string, bool) {
+	if !profileDirectories[name] || value == "" || filepath.IsAbs(value) {
+		return value, true
+	}
+	absolute, err := filepath.Abs(value)
+	return absolute, err == nil
 }
 
 type limited struct{ buffer *bytes.Buffer }

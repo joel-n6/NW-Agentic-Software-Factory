@@ -742,6 +742,22 @@ func TestSubscriptionSignInChecksStatusOnTheServerBeforeReplacing(t *testing.T) 
 	if response := start(body.Confirmation); response.Code != http.StatusPreconditionRequired || opened != 0 {
 		t.Fatalf("expired confirmation: %d", response.Code)
 	}
+	// A confirmation covers only the state it warned about.
+	current = subscription.SignedIn
+	response = start()
+	_ = json.Unmarshal(response.Body.Bytes(), &body)
+	current = subscription.OtherCredential
+	response = start(body.Confirmation)
+	var changed struct{ Status, Confirmation string }
+	if response.Code != http.StatusPreconditionRequired || json.Unmarshal(response.Body.Bytes(), &changed) != nil ||
+		changed.Status != subscription.OtherCredential || changed.Confirmation == body.Confirmation || opened != 0 {
+		t.Fatalf("changed credential was replaced on an old confirmation: %d %s", response.Code, response.Body)
+	}
+	// A provider whose earlier harness may still run is refused outright.
+	current = subscription.StopUnconfirmed
+	if response := start(changed.Confirmation); response.Code != http.StatusConflict || opened != 0 {
+		t.Fatalf("stop-unconfirmed provider: %d", response.Code)
+	}
 	// An unreadable state needs confirmation too.
 	current = subscription.Unconfirmed
 	response = start()

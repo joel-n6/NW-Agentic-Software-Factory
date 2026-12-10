@@ -156,6 +156,8 @@ type nativeConnection struct {
 	// existing credential. It is bound to this provider and expires.
 	confirmation        string
 	confirmationExpires time.Time
+	// confirmationStatus is the state the operator was warned about.
+	confirmationStatus string
 }
 
 const (
@@ -261,30 +263,39 @@ func (connection *nativeConnection) serveSignIn(w http.ResponseWriter, r *http.R
 		valid := len(r.Header.Values(confirmationHeader)) == 1 && connection.confirmation != "" &&
 			time.Now().Before(connection.confirmationExpires) &&
 			subtle.ConstantTimeCompare([]byte(presented), []byte(connection.confirmation)) == 1
-		connection.confirmation = ""
-		if !valid {
-			if current := status(r.Context()); current != subscription.SignedOut {
-				var secret [24]byte
-				if _, err := rand.Read(secret[:]); err != nil {
-					http.Error(w, "The vendor sign-in is unavailable on this computer.", http.StatusServiceUnavailable)
-					return
-				}
-				connection.confirmation = base64.RawURLEncoding.EncodeToString(secret[:])
-				connection.confirmationExpires = time.Now().Add(confirmationLifetime)
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusPreconditionRequired)
-				_ = json.NewEncoder(w).Encode(struct {
-					Status       string `json:"status"`
-					Confirmation string `json:"confirmation"`
-				}{current, connection.confirmation})
+		warned := connection.confirmationStatus
+		connection.confirmation, connection.confirmationStatus = "", ""
+		// The harness is read on every request: a confirmation covers only
+		// the state it was issued for.
+		current := status(r.Context())
+		if current == subscription.StopUnconfirmed {
+			http.Error(w, "An earlier sign-in for this provider could not be confirmed stopped. Restart the console.", http.StatusConflict)
+			return
+		}
+		if current != subscription.SignedOut && (!valid || current != warned) {
+			var secret [24]byte
+			if _, err := rand.Read(secret[:]); err != nil {
+				http.Error(w, "The vendor sign-in is unavailable on this computer.", http.StatusServiceUnavailable)
 				return
 			}
+			connection.confirmation = base64.RawURLEncoding.EncodeToString(secret[:])
+			connection.confirmationExpires = time.Now().Add(confirmationLifetime)
+			connection.confirmationStatus = current
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusPreconditionRequired)
+			_ = json.NewEncoder(w).Encode(struct {
+				Status       string `json:"status"`
+				Confirmation string `json:"confirmation"`
+			}{current, connection.confirmation})
+			return
 		}
 	}
 	result, err := open(r.Context())
 	if err != nil {
 		if errors.Is(err, subscription.ErrBusy) {
 			http.Error(w, "A sign-in for this provider is already open.", http.StatusConflict)
+		} else if errors.Is(err, subscription.ErrStopUnconfirmed) {
+			http.Error(w, "An earlier sign-in for this provider could not be confirmed stopped. Restart the console.", http.StatusConflict)
 		} else {
 			http.Error(w, "The vendor sign-in is unavailable on this computer.", http.StatusServiceUnavailable)
 		}

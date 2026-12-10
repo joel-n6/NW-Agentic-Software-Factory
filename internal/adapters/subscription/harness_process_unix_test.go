@@ -77,7 +77,8 @@ func TestLoginSupervisesAChildThatOutlivesItsLauncher(t *testing.T) {
 	for _, cancelFirst := range []bool{false, true} {
 		dir := t.TempDir()
 		ready, release, done := filepath.Join(dir, "ready"), filepath.Join(dir, "release"), filepath.Join(dir, "done")
-		harness(t, "codex", `if [ "$4" = status ]; then echo 'Logged in using ChatGPT'; exit 0; fi
+		// The harness reports a sign-in only once its login child finishes.
+		harness(t, "codex", `case "$*" in *status) [ -e "`+done+`" ] && echo 'Logged in using ChatGPT' || echo 'Not logged in'; exit 0 ;; esac
 (
 	echo ready > "`+ready+`"
 	while [ ! -e "`+release+`" ]; do /bin/sleep 0.01; done
@@ -153,7 +154,49 @@ func TestHarnessGroupIsPinnedByAGuardianAndEndsWithTheSignIn(t *testing.T) {
 	if err := syscall.Kill(-pgid, 0); !errors.Is(err, syscall.ESRCH) {
 		t.Fatalf("harness group %d remains after sign-in: %v", pgid, err)
 	}
-	if _, err := StartLogin(t.Context(), Codex); err != nil {
+	again, err := StartLogin(t.Context(), Codex)
+	if err != nil {
 		t.Fatalf("provider was not released after a confirmed stop: %v", err)
+	}
+	// Let that sign-in finish so the provider is free for the next test.
+	<-again
+}
+
+// A browser the desktop opener started can stay in the harness group after a
+// successful login. The sign-in completes on the harness's confirmation and
+// leaves that browser running.
+func TestConfirmedSignInLeavesALingeringBrowserAlone(t *testing.T) {
+	confirmInterval = 20 * time.Millisecond
+	t.Cleanup(func() { confirmInterval = time.Second })
+	dir := t.TempDir()
+	browser, signedIn := filepath.Join(dir, "browser"), filepath.Join(dir, "signed-in")
+	harness(t, "codex", `case "$*" in *status) [ -e "`+signedIn+`" ] && echo 'Logged in using ChatGPT' || echo 'Not logged in'; exit 0 ;; esac
+( echo $$ > /dev/null; /bin/sleep 30 & echo $! > "`+browser+`"; wait ) &
+while [ ! -s "`+browser+`" ]; do /bin/sleep 0.01; done
+echo yes > "`+signedIn+`"
+exit 0`)
+	result, err := StartLogin(t.Context(), Codex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case state := <-result:
+		if state != "ready" {
+			t.Fatalf("state %q", state)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("sign-in stayed pending while a browser held the harness group")
+	}
+	data, err := os.ReadFile(browser)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pid int
+	if _, err := fmt.Sscan(string(data), &pid); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+	if err := syscall.Kill(pid, 0); err != nil {
+		t.Fatalf("browser stand-in was stopped after a confirmed sign-in: %v", err)
 	}
 }
