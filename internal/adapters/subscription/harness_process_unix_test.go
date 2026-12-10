@@ -687,3 +687,102 @@ echo > "`+signedIn+`"`)
 		t.Fatalf("another console could lock the profile: %v", err)
 	}
 }
+
+// Claude Code can still write its plaintext credential file after its status
+// reports a subscription. A confirmed Claude sign-in is not reported ready,
+// and so its file check cannot be acknowledged, until every process in its
+// group has exited, and a writer still running at the time limit is stopped.
+func TestConfirmedClaudeSignInWaitsForCredentialWriters(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("Claude sign-in runs only on macOS")
+	}
+	confirmInterval = 20 * time.Millisecond
+	t.Cleanup(func() { confirmInterval = time.Second })
+	dir := t.TempDir()
+	signedIn, wrote, writer := filepath.Join(dir, "signed-in"), filepath.Join(dir, "wrote"), filepath.Join(dir, "writer")
+	login := func(linger string) string {
+		return `if [ "$2" != login ]; then if [ -e "` + signedIn + `" ]; then echo '{"loggedIn":true,"authMethod":"claude.ai"}'; else echo '{"loggedIn":false}'; exit 1; fi; exit 0; fi
+( exec 3>&- </dev/null >/dev/null 2>&1; echo $$ > "` + writer + `"; ` + linger + ` ) &
+echo yes > "` + signedIn + `"
+exit 0`
+	}
+
+	harness(t, "claude", login(`/bin/sleep 0.5; echo yes > "`+wrote+`"`))
+	result, err := reserveAndStart(t.Context(), Claude, SignedOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case state := <-result:
+		if state != "ready" {
+			t.Fatalf("state %q", state)
+		}
+		if _, err := os.Stat(wrote); err != nil {
+			t.Fatal("sign-in was reported ready while a credential writer was still running")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("sign-in did not finish after its writer exited")
+	}
+
+	for _, name := range []string{signedIn, wrote, writer} {
+		_ = os.Remove(name)
+	}
+	harness(t, "claude", login(`/bin/sleep 30`))
+	short, stop := context.WithTimeout(t.Context(), 1500*time.Millisecond)
+	defer stop()
+	if result, err = reserveAndStart(short, Claude, SignedOut); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case state := <-result:
+		if state != "ready" {
+			t.Fatalf("state %q", state)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("a lingering writer kept the sign-in open past its time limit")
+	}
+	data, err := os.ReadFile(writer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pid int
+	if _, err := fmt.Sscan(string(data), &pid); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
+		_ = syscall.Kill(pid, syscall.SIGKILL)
+		t.Fatalf("a writer still running at the time limit was left running: %v", err)
+	}
+}
+
+// Without a working process listing, the console could never see a harness
+// group empty, so a replacement would keep the provider reserved until its
+// time limit. No sign-in launches at all in that case.
+func TestSignInRefusedWhenProcessInspectionFails(t *testing.T) {
+	launched := filepath.Join(t.TempDir(), "launched")
+	harness(t, "codex", `case "$*" in *status) echo 'Logged in using ChatGPT' ;; *) echo yes > "`+launched+`" ;; esac`)
+	if !inspectable(t.Context()) {
+		t.Fatal("process inspection unavailable on this host before the fault was injected")
+	}
+	for _, broken := range []string{filepath.Join(t.TempDir(), "missing-pgrep"), "/usr/bin/false"} {
+		pgrepPath = broken
+		start := time.Now()
+		_, err := reserveAndStart(t.Context(), Codex, SignedIn)
+		pgrepPath = "/usr/bin/pgrep"
+		if !errors.Is(err, ErrInspectionUnavailable) {
+			t.Fatalf("%s: sign-in started without process inspection: %v", broken, err)
+		}
+		if time.Since(start) > 5*time.Second {
+			t.Fatalf("%s: refusal took %s", broken, time.Since(start))
+		}
+		if _, err := os.Stat(launched); err == nil {
+			t.Fatalf("%s: the harness launched", broken)
+		}
+	}
+	// The provider is not left reserved after the refusal.
+	reservation, err := Reserve(Codex)
+	if err != nil {
+		t.Fatalf("provider stayed reserved after the refusal: %v", err)
+	}
+	reservation.Release()
+}

@@ -207,6 +207,8 @@ func signInError(w http.ResponseWriter, err error) {
 		http.Error(w, "A sign-in for this provider is already open.", http.StatusConflict)
 	case errors.Is(err, subscription.ErrStopUnconfirmed):
 		http.Error(w, "An earlier sign-in for this provider could not be confirmed stopped. Restart the console.", http.StatusConflict)
+	case errors.Is(err, subscription.ErrInspectionUnavailable):
+		http.Error(w, "The console cannot list processes on this computer with /usr/bin/pgrep, so it cannot confirm a sign-in ended. Sign in with the harness directly.", http.StatusServiceUnavailable)
 	default:
 		http.Error(w, "The vendor sign-in is unavailable on this computer.", http.StatusServiceUnavailable)
 	}

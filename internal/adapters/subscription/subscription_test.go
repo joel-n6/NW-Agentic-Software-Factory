@@ -387,3 +387,22 @@ func TestCodexAuthFileIsNotReportedSignedOut(t *testing.T) {
 		t.Fatalf("profile with auth.json: %q", got)
 	}
 }
+
+// A keyring sign-in also deletes a file-store credential, so a profile with
+// both is reported as such and the replacement warning covers the file.
+func TestCodexKeyringSignInWithAuthFileIsReportedWithTheFile(t *testing.T) {
+	harness(t, "codex", `echo 'Logged in using ChatGPT'`)
+	directory, _ := profileDirectory(Codex)
+	if got := Status(context.Background(), Codex); got != SignedIn {
+		t.Fatalf("keyring sign-in without a file: %q", got)
+	}
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(directory, "auth.json"), nil, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	if got := Status(context.Background(), Codex); got != SignedInWithFile {
+		t.Fatalf("keyring sign-in with auth.json: %q", got)
+	}
+}

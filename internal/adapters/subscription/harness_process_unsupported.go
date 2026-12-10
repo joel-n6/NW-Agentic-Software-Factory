@@ -21,6 +21,8 @@ func lockProfile(string) (*os.File, error) { return nil, ErrUnavailable }
 
 func (*harnessGroup) drain(context.Context) bool { return false }
 
+func inspectable(context.Context) bool { return false }
+
 func (*harnessGroup) release() bool { return false }
 
 func (*harnessGroup) stop() bool { return false }

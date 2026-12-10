@@ -37,6 +37,10 @@ const (
 	// profile still holds a credential file the console does not read. A
 	// keyring sign-in deletes that file.
 	UnreadFile = "unread-credential-file"
+	// SignedInWithFile is a keyring subscription sign-in while the Codex
+	// profile also holds a file-store credential. A new keyring sign-in
+	// replaces the first and deletes the second.
+	SignedInWithFile = "signed-in-with-credential-file"
 
 	// HarnessError is a sign-in outcome: the harness exited with an error
 	// and its status command is unreadable too.
@@ -60,6 +64,9 @@ var (
 	// ErrAbandoned means the request that authorized the sign-in ended
 	// before it could launch.
 	ErrAbandoned = errors.New("the sign-in request ended before launch")
+	// ErrInspectionUnavailable means the console cannot list a harness
+	// group's processes, so it could not confirm a sign-in had ended.
+	ErrInspectionUnavailable = errors.New("process inspection is unavailable, so a sign-in could not be confirmed ended")
 
 	antigravityApp = "/Applications/Antigravity.app"
 	openCommand    = "/usr/bin/open"
@@ -195,6 +202,17 @@ func status(ctx context.Context, id string) string {
 			// read the keyring, and an earlier file-store sign-in goes unseen.
 			// Its file's presence, never its contents, is checked here.
 			return codexFileState()
+		case SignedIn:
+			// A keyring sign-in also deletes a file-store credential, so the
+			// replacement warning must cover the file as well.
+			switch codexFileState() {
+			case UnreadFile:
+				return SignedInWithFile
+			case SignedOut:
+				return SignedIn
+			default:
+				return Unconfirmed
+			}
 		default:
 			return report
 		}
@@ -279,6 +297,9 @@ func observe(ctx context.Context, name string, args ...string) (string, int, boo
 	}
 	return output.String(), command.ProcessState.ExitCode(), true
 }
+
+// signedIn reports a subscription sign-in in the store the console uses.
+func signedIn(state string) bool { return state == SignedIn || state == SignedInWithFile }
 
 // codexFileState is SignedOut only when the Codex profile holds no auth.json.
 func codexFileState() string {
@@ -447,6 +468,12 @@ func startLogin(parent, request context.Context, reservation *Reservation, befor
 	if err != nil || !filepath.IsAbs(path) {
 		return nil, ErrUnavailable
 	}
+	// A CLI sign-in may have to prove every process in its group exited:
+	// a replacement, a launcher that fails, and a confirmed Claude sign-in
+	// all do. Check that membership can be read before anything launches.
+	if id != Gemini && !inspectable(parent) {
+		return nil, ErrInspectionUnavailable
+	}
 	// Unless the harness was known to be signed out, a later subscription
 	// readback could describe the earlier credential, so it cannot confirm
 	// this attempt.
@@ -498,8 +525,10 @@ func startLogin(parent, request context.Context, reservation *Reservation, befor
 		//     signing in.
 		// After a confirmed or ended attempt the console stops only its
 		// guardian, leaving any browser or child that closed the pipe alone.
+		// A confirmed Claude sign-in is reported only once its group is
+		// empty, so its credential-file check covers every writer.
 		// At the timeout the whole group is stopped.
-		confirmed, ended := false, false
+		confirmed, ended, writersEnded := false, false, true
 		switch {
 		case id == Gemini:
 			group.settle(ctx, nil)
@@ -507,7 +536,7 @@ func startLogin(parent, request context.Context, reservation *Reservation, befor
 			group.settle(ctx, nil)
 			ended = ctx.Err() == nil && group.drain(ctx)
 		default:
-			check := func() bool { return Status(ctx, id) == SignedIn }
+			check := func() bool { return signedIn(Status(ctx, id)) }
 			confirmed = group.settle(ctx, check)
 			for !confirmed && ctx.Err() == nil && !held(id) {
 				select {
@@ -516,9 +545,18 @@ func startLogin(parent, request context.Context, reservation *Reservation, befor
 					confirmed = check()
 				}
 			}
+			if confirmed && id == Claude {
+				// Claude Code can fall back to a plaintext credential file,
+				// and the console's file check must not be acknowledged while
+				// any harness process could still write it. Claude sign-in
+				// runs only on macOS, where the browser it opens is not in
+				// this group, so wait for the group to empty. If it has not
+				// by the time limit, stop the group below instead.
+				writersEnded = group.drain(ctx)
+			}
 		}
 		var stopped bool
-		if confirmed || ended {
+		if (confirmed && writersEnded) || ended {
 			stopped = group.release()
 		} else {
 			stopped = group.stop()
@@ -537,7 +575,7 @@ func startLogin(parent, request context.Context, reservation *Reservation, befor
 			state = "ready"
 		case ctx.Err() != nil:
 			state = "expired"
-		case err != nil && !replacing && id != Gemini && read() == SignedIn:
+		case err != nil && !replacing && id != Gemini && signedIn(read()):
 			// The launcher failed, but every process it started has exited
 			// and the harness, signed out beforehand, now holds a
 			// subscription.

@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -107,9 +108,39 @@ func (g *harnessGroup) drain(ctx context.Context) bool {
 	}
 }
 
+// pgrepPath lists a process group's members. Tests replace it.
+var pgrepPath = "/usr/bin/pgrep"
+
+// inspectable reports whether group membership can be read at all. It lists
+// a throwaway process in a group of its own, as drain lists a harness group,
+// and requires that process to appear. (macOS pgrep leaves out its own
+// ancestors, so the console's own group cannot serve.) Without it, drain
+// could never see a harness group empty, so a sign-in that must prove its
+// processes exited would wait out its time limit and expire.
+func inspectable(ctx context.Context) bool {
+	probe := exec.Command("/bin/sleep", "30")
+	probe.Dir, probe.Env = "/", []string{"PATH=/usr/bin:/bin"}
+	probe.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := probe.Start(); err != nil {
+		return false
+	}
+	defer func() {
+		_ = probe.Process.Kill()
+		_ = probe.Wait()
+	}()
+	pid := strconv.Itoa(probe.Process.Pid)
+	list := exec.CommandContext(ctx, pgrepPath, "-g", pid)
+	list.Dir, list.Env = "/", []string{"PATH=/usr/bin:/bin"}
+	output, err := list.Output()
+	if err != nil || ctx.Err() != nil {
+		return false
+	}
+	return slices.Contains(strings.Fields(string(output)), pid)
+}
+
 func (g *harnessGroup) empty(ctx context.Context) bool {
 	guardian := strconv.Itoa(g.guardian.Process.Pid)
-	list := exec.CommandContext(ctx, "/usr/bin/pgrep", "-g", guardian)
+	list := exec.CommandContext(ctx, pgrepPath, "-g", guardian)
 	list.Dir, list.Env = "/", []string{"PATH=/usr/bin:/bin"}
 	output, err := list.Output()
 	if err != nil || ctx.Err() != nil {

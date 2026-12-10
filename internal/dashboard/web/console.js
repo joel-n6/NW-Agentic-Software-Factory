@@ -926,6 +926,7 @@ function drawProviderEditor(target, view) {
     subscriptionList, subscriptionUpdate);
   const subscriptionStatus = {
     "signed-in": "Signed in with a subscription",
+    "signed-in-with-credential-file": "Signed in with a subscription, and the harness’s profile also holds a credential file the console does not read",
     "signed-out": "Signed out",
     "signed-in-other-store": "Signed in with a subscription in the harness’s own credential store, not the Keychain store used here",
     "unread-credential-file": "Signed out of the Keychain store, but the harness’s profile still holds a credential file the console does not read",
@@ -1041,7 +1042,7 @@ function drawProviderEditor(target, view) {
     if (refresh) void current.refresh();
   }
   function signInControl(account) {
-    const label = !account.verifiable ? "Open " + account.harness : account.status === "signed-in" ? "Sign in again" : "Sign in with " + account.provider;
+    const label = !account.verifiable ? "Open " + account.harness : (account.status === "signed-in" || account.status === "signed-in-with-credential-file") ? "Sign in again" : "Sign in with " + account.provider;
     const button = element("button", "button secondary", label);
     button.type = "button";
     // Each provider shows its own replacement warning beside its button.
@@ -1099,6 +1100,7 @@ function drawProviderEditor(target, view) {
           if (typeof issued !== "string" || !issued) throw new Error();
           const risk = {
             "signed-in": "sign " + account.harness + " out on this computer until you finish it",
+            "signed-in-with-credential-file": "sign " + account.harness + " out on this computer until you finish it, and delete the credential file it keeps in its profile",
             "signed-in-other-store": "sign " + account.harness + " out on this computer until you finish it, and its effect on the existing sign-in is untested",
             "other-credential": "discard the credential " + account.harness + " uses now until you finish it",
             "unread-credential-file": "delete the credential file " + account.harness + " keeps in its profile",
@@ -1117,9 +1119,13 @@ function drawProviderEditor(target, view) {
           return;
         }
         if (!response.ok) {
-          subscriptionUpdate.textContent = response.status === 409
-            ? (await response.text()).trim() || "A " + account.provider + " sign-in is already open."
-            : "Could not start the " + account.harness + " sign-in.";
+          // Settings may have been saved or reloaded while this request
+          // waited on its status check, so write to the view now on screen.
+          report(response.status === 409 || response.status === 503
+            ? (await response.text()).trim() || (response.status === 409
+              ? "A " + account.provider + " sign-in is already open."
+              : "Could not start the " + account.harness + " sign-in.")
+            : "Could not start the " + account.harness + " sign-in.");
           return;
         }
         started = true;
