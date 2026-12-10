@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,7 +12,7 @@ import (
 )
 
 func TestReleaseBuildAttributesOneExactArtifact(t *testing.T) {
-	pin := contracts.PublicGitHubRepository{Owner: "fixture", Name: "example", ID: 9007199254740993}
+	pin := contracts.PublicGitHubRepository{Owner: "FIXTURE", Name: "Example", ID: 9007199254740993}
 	target := ReleaseBuildTarget{Repository: pin, Branch: "main", Revision: headSHA,
 		RunID: 50, Attempt: 2, SelectedAt: observedTime.Add(-time.Hour),
 		Intent: "nwaf-build-" + contracts.SHA256([]byte("build intent")), DispatchReservedAt: observedTime.Add(-40 * time.Minute)}
@@ -21,6 +22,11 @@ func TestReleaseBuildAttributesOneExactArtifact(t *testing.T) {
 		reason string
 	}{
 		{"exact completed attempt", nil, ""},
+		{"ref-qualified workflow", func(r *candidateRun, _ *[]candidateArtifact) { r.Path = candidateWorkflow + "@main" }, ""},
+		{"full branch ref workflow", func(r *candidateRun, _ *[]candidateArtifact) { r.Path = candidateWorkflow + "@refs/heads/main" }, ""},
+		{"different workflow ref", func(r *candidateRun, _ *[]candidateArtifact) { r.Path = candidateWorkflow + "@refs/tags/main" }, "candidate_run_identity_unconfirmed"},
+		{"historic workflow", func(r *candidateRun, _ *[]candidateArtifact) { r.WorkflowID = 17 }, ""},
+		{"missing workflow ID", func(r *candidateRun, _ *[]candidateArtifact) { r.WorkflowID = 0 }, "candidate_run_identity_unconfirmed"},
 		{"fork", func(r *candidateRun, _ *[]candidateArtifact) { r.HeadRepo.ID++ }, "candidate_run_identity_unconfirmed"},
 		{"moved source", func(r *candidateRun, _ *[]candidateArtifact) { r.Head = newSHA }, "candidate_run_identity_unconfirmed"},
 		{"wrong workflow", func(r *candidateRun, _ *[]candidateArtifact) { r.Path = ".github/workflows/go.yml" }, "candidate_run_identity_unconfirmed"},
@@ -60,11 +66,11 @@ func TestReleaseBuildAttributesOneExactArtifact(t *testing.T) {
 					t.Errorf("build readback attempted a privileged or mutating request")
 				}
 				switch req.URL.Path {
-				case testRepo:
+				case "/repos/" + pin.Owner + "/" + pin.Name:
 					_, _ = w.Write([]byte(`{"id":9007199254740993,"full_name":"fixture/example","archived":false,
-						"disabled":false,"private":false,"visibility":"public"}`))
-				case testRepo + "/actions/workflows/release-candidate.yml":
-					_, _ = w.Write([]byte(`{"id":99,"path":".github/workflows/release-candidate.yml"}`))
+						"disabled":false,"private":false,"visibility":"public","default_branch":"main"}`))
+				case testRepo + "/branches/main":
+					_, _ = w.Write([]byte(`{"name":"main","protected":true}`))
 				case testRepo + "/actions/runs/50/attempts/2":
 					_ = json.NewEncoder(w).Encode(r)
 				case testRepo + "/actions/runs/50/artifacts":
@@ -85,8 +91,50 @@ func TestReleaseBuildAttributesOneExactArtifact(t *testing.T) {
 			if tc.reason == "" && (out.State != "artifact_observed" || out.ArtifactID != a.ID || "sha256:"+out.ZipSHA256 != a.Digest) {
 				t.Fatalf("exact build and artifact identity lost: %+v", out)
 			}
+			if tc.reason == "" && (out.Repository.Owner+"/"+out.Repository.Name != "fixture/example" ||
+				out.Repository.ID != pin.ID || out.WorkflowID != r.WorkflowID ||
+				!strings.Contains(out.RunURL, "/fixture/example/actions/runs/")) {
+				t.Fatalf("canonical repository and historic workflow identity lost: %+v", out)
+			}
 			if tc.reason != "" && (out.State != "hold" || out.ArtifactID != 0 || out.ZipSHA256 != "") {
 				t.Fatalf("held build leaked an accepted artifact: %+v", out)
+			}
+		})
+	}
+}
+
+func TestReleaseBuildRequiresProtectedDefaultMain(t *testing.T) {
+	target := ReleaseBuildTarget{
+		Repository: contracts.PublicGitHubRepository{Owner: "fixture", Name: "example", ID: 42},
+		Branch:     "main", Revision: headSHA, RunID: 50, Attempt: 2, SelectedAt: observedTime.Add(-time.Hour),
+	}
+	for _, tc := range []struct {
+		name, defaultBranch, branch, reason string
+	}{
+		{"different default branch", "develop", "", "candidate_default_branch_unconfirmed"},
+		{"unprotected main", "main", `{"name":"main","protected":false}`, "candidate_branch_protection_unconfirmed"},
+		{"missing protection state", "main", `{"name":"main"}`, "candidate_branch_protection_unconfirmed"},
+		{"unrelated protected branch", "main", `{"name":"develop","protected":true}`, "candidate_branch_protection_unconfirmed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				switch {
+				case req.URL.Path == testRepo:
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"id": 42, "full_name": "fixture/example", "archived": false,
+						"disabled": false, "private": false, "visibility": "public", "default_branch": tc.defaultBranch,
+					})
+				case req.URL.Path == testRepo+"/branches/main" && tc.branch != "":
+					_, _ = w.Write([]byte(tc.branch))
+				default:
+					t.Errorf("unexpected request: %s", req.URL.Path)
+					http.NotFound(w, req)
+				}
+			}))
+			defer s.Close()
+			out, err := observeReleaseBuild(t.Context(), &probe{client: s.Client(), origin: s.URL}, target, func() time.Time { return observedTime })
+			if err != nil || out.State != "hold" || out.Reason != tc.reason || out.ArtifactID != 0 {
+				t.Fatalf("invalid branch state reached release verification: %+v, %v", out, err)
 			}
 		})
 	}

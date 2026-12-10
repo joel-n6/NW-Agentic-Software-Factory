@@ -40,7 +40,7 @@ func CandidateArchiveExecutables(ctx context.Context, verified VerifiedCandidate
 	}
 	defer os.RemoveAll(temp)
 	snapshot := filepath.Join(temp, candidateArchive)
-	digest, _, err := snapshotCandidateFile(root, candidateArchive, snapshot, maxCandidateArchive)
+	digest, _, err := snapshotCandidateFile(ctx, root, candidateArchive, snapshot, maxCandidateArchive)
 	if err != nil {
 		return out, err
 	}

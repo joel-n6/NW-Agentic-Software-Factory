@@ -41,7 +41,7 @@ func releaseAsset(ctx context.Context, operation string, args []string, help io.
 		return nil, err
 	}
 	if approved == "" {
-		if err := github.CheckPreviewAsset(plan, *directory); err != nil {
+		if err := github.CheckPreviewAsset(ctx, plan, *directory); err != nil {
 			return nil, err
 		}
 		return struct {

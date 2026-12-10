@@ -61,7 +61,7 @@ func previewAssetLimit(name string) int64 {
 	}
 }
 
-func openPreviewAsset(plan PreviewAssetPlan, directory string) (file *os.File, size int64, closeFile func(), err error) {
+func openPreviewAsset(ctx context.Context, plan PreviewAssetPlan, directory string) (file *os.File, size int64, closeFile func(), err error) {
 	if err := plan.Validate(); err != nil {
 		return nil, 0, nil, err
 	}
@@ -83,7 +83,7 @@ func openPreviewAsset(plan PreviewAssetPlan, directory string) (file *os.File, s
 		}
 	}()
 	filePath := filepath.Join(private, plan.Name)
-	digest, size, err := snapshotCandidateFile(root, plan.Name, filePath, previewAssetLimit(plan.Name))
+	digest, size, err := snapshotCandidateFile(ctx, root, plan.Name, filePath, previewAssetLimit(plan.Name))
 	if err != nil {
 		return nil, 0, nil, err
 	}
@@ -100,8 +100,8 @@ func openPreviewAsset(plan PreviewAssetPlan, directory string) (file *os.File, s
 	}, nil
 }
 
-func CheckPreviewAsset(plan PreviewAssetPlan, directory string) error {
-	_, _, cleanup, err := openPreviewAsset(plan, directory)
+func CheckPreviewAsset(ctx context.Context, plan PreviewAssetPlan, directory string) error {
+	_, _, cleanup, err := openPreviewAsset(ctx, plan, directory)
 	if err == nil {
 		cleanup()
 	}
@@ -125,7 +125,7 @@ func uploadPreviewAsset(ctx context.Context, plan PreviewAssetPlan, directory st
 	if stagedAt.IsZero() || stagedAt.After(now()) || reservation == nil {
 		return out, contracts.Reject(contracts.CodeInvalid, "a staged draft and durable asset reservation are required")
 	}
-	file, size, cleanup, err := openPreviewAsset(plan, directory)
+	file, size, cleanup, err := openPreviewAsset(ctx, plan, directory)
 	if err != nil {
 		return out, err
 	}

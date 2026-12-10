@@ -39,6 +39,7 @@ func releasePublication(ctx context.Context, operation string, args []string, he
 	tag := flags.String("tag", "", "Proposed preview tag, for example v0.1.0-alpha.1")
 	notesFile := flags.String("notes", "", "Reviewed UTF-8 release notes file")
 	scope := releaseScopeFlags(flags)
+	verifier := selectedArchiveFlags(flags)
 	var signatureFile string
 	if operation == "authorize-publication" {
 		flags.StringVar(&signatureFile, "signature", "", "JSON string containing the Base64 Ed25519 publisher signature")
@@ -71,7 +72,7 @@ func releasePublication(ctx context.Context, operation string, args []string, he
 	if policy.ReleasePublisher == nil {
 		return nil, providerconfig.ErrDenied
 	}
-	build, err := verifySelectedArchive(ctx, *settings, *scope, *revision, *run, *attempt, *directory)
+	build, err := verifySelectedArchive(ctx, *settings, *scope, *revision, *run, *attempt, *directory, verifier)
 	if err != nil {
 		return nil, err
 	}

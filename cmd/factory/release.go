@@ -21,12 +21,15 @@ import (
 func releaseCommand(ctx context.Context, args []string, help io.Writer) (any, error) {
 	var result control.ReleaseGeneration
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" {
-		fmt.Fprintln(help, "Usage: factory release <status|activate|plan-activation|rollback|verify-merge|human-merge-status|self-development-evidence|review-status|saved-reviews|inspect-code|inspect-security|prepare-disposition|verify-disposition|retain-disposition|merge-review-gate|merge-protection-status|plan-review-checks|publish-review-check|window|propose|watch|plan-candidate-selection|select-candidate|plan-build|dispatch-build|build-status|verify-build|plan-publication|authorize-publication|plan-preview-draft|stage-preview|plan-preview-asset|upload-preview-asset|plan-preview-promotion|promote-preview|publication-status> [options]")
+		fmt.Fprintln(help, "Usage: factory release <status|activate|plan-activation|rollback|verify-merge|human-merge-status|self-development-evidence|review-status|saved-reviews|inspect-code|inspect-security|prepare-disposition|verify-disposition|retain-disposition|merge-review-gate|merge-protection-status|plan-review-checks|publish-review-check|window|propose|watch|plan-candidate-selection|select-candidate|plan-build|dispatch-build|build-status|verify-build|verify-archive|plan-publication|authorize-publication|plan-preview-draft|stage-preview|plan-preview-asset|upload-preview-asset|plan-preview-promotion|promote-preview|publication-status> [options]")
 		return result, flag.ErrHelp
 	}
 	operation := args[0]
 	if operation == "plan-activation" {
 		return releaseActivationPlan(ctx, args[1:], help)
+	}
+	if operation == "verify-archive" {
+		return releaseVerifyArchive(ctx, args[1:], help)
 	}
 	if operation == "verify-merge" {
 		return releaseVerifyMerge(ctx, args[1:], help)

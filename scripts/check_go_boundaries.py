@@ -125,7 +125,7 @@ def allowed_imports(package):
     if package == GITHUB or package.startswith(f"{GITHUB}/"):
         return CONTRACT_IMPORTS | {
             CONTRACTS, "archive/tar", "compress/gzip", "context", "encoding/base64", "encoding/json/jsontext", "encoding/json/v2",
-            "io", "io/fs", "net/http", "os", "os/exec", "path/filepath", "reflect", "strconv", "syscall",
+            "io", "io/fs", "net/http", "os", "os/exec", "path/filepath", "reflect", "strconv", "sync", "syscall", "golang.org/x/sys/unix",
         }
     if package == BEADS or package.startswith(f"{BEADS}/"):
         return BEADS_IMPORTS
