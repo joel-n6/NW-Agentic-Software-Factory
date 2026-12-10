@@ -96,14 +96,16 @@ func Status(ctx context.Context, id string) string {
 			return output
 		}
 		var report struct {
-			LoggedIn   bool   `json:"loggedIn"`
+			LoggedIn   *bool  `json:"loggedIn"`
 			AuthMethod string `json:"authMethod"`
 		}
 		switch {
-		case json.Unmarshal([]byte(output), &report) != nil:
+		case json.Unmarshal([]byte(output), &report) != nil || report.LoggedIn == nil:
 			return Unconfirmed
-		case !report.LoggedIn:
+		case !*report.LoggedIn:
 			return SignedOut
+		case report.AuthMethod == "":
+			return Unconfirmed
 		case report.AuthMethod == "claude.ai":
 			return SignedIn
 		default:
