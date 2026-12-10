@@ -162,6 +162,10 @@ func observe(ctx context.Context, name string, args ...string) (string, bool) {
 // StartLogin opens the vendor's own sign-in. Its arguments, streams and
 // environment are fixed here and carry no input from the caller.
 func StartLogin(id string) (<-chan string, error) {
+	return startLogin(context.Background(), id)
+}
+
+func startLogin(parent context.Context, id string) (<-chan string, error) {
 	var name string
 	var args []string
 	switch id {
@@ -184,11 +188,11 @@ func StartLogin(id string) (<-chan string, error) {
 	if _, busy := pending.LoadOrStore(id, true); busy {
 		return nil, ErrBusy
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), loginTimeout)
+	ctx, cancel := context.WithTimeout(parent, loginTimeout)
 	command := exec.CommandContext(ctx, path, args...)
 	command.Dir, command.Env = "/", environment(name)
 	command.WaitDelay = time.Second
-	if command.Start() != nil {
+	if !configureLoginProcess(command) || command.Start() != nil {
 		cancel()
 		pending.Delete(id)
 		return nil, ErrUnavailable
@@ -196,21 +200,23 @@ func StartLogin(id string) (<-chan string, error) {
 	result := make(chan string, 1)
 	go func() {
 		defer close(result)
-		defer pending.Delete(id)
 		defer cancel()
 		err := command.Wait()
+		var state string
 		switch {
 		case ctx.Err() != nil:
-			result <- "expired"
+			state = "expired"
 		case err != nil:
-			result <- "failed"
+			state = "failed"
 		case id == Gemini:
-			result <- "opened"
+			state = "opened"
 		case Status(context.Background(), id) == SignedIn:
-			result <- "ready"
+			state = "ready"
 		default:
-			result <- Unconfirmed
+			state = Unconfirmed
 		}
+		pending.Delete(id)
+		result <- state
 	}()
 	return result, nil
 }
