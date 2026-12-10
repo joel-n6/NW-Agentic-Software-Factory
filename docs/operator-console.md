@@ -224,7 +224,7 @@ factory release build-status --settings "$settings_dir" \
   --revision "$settings_revision" --run-id "$run_id" --attempt "$attempt"
 ```
 
-The readback requires the current signed selection and a workflow run created after it was recorded. It matches the public repository, workflow, branch, revision, successful attempt, and one unexpired artifact. If the factory reserved a dispatch for that window, the run title must also match the retained intent. An older selection record that has no recording time cannot attribute a build. The reported artifact digest covers GitHub's outer ZIP file. Use `factory release verify-build` with the same scope, revision and run arguments and add `--download-dir "$candidate_dir"` to verify the archive and SBOM from that artifact. [Verify the candidate attestations](release-candidate-attestations.md#verify-a-selected-build-with-the-factory-cli) · [GitHub workflow attempt API](https://docs.github.com/en/rest/actions/workflow-runs#get-a-workflow-run-attempt) · [GitHub artifact API](https://docs.github.com/en/rest/actions/artifacts#list-workflow-run-artifacts)
+The readback requires the current signed selection and a workflow run created after it was recorded. It matches the public repository, workflow, branch, revision, successful attempt, and one unexpired artifact. If the factory reserved a dispatch for that window, the run title must also match the retained intent. An older selection record that has no recording time cannot attribute a build. The reported artifact digest covers GitHub's outer ZIP file. Use `factory release verify-build` with the same scope, revision and run arguments and add `--download-dir "$candidate_dir" --gh-binary "$gh_binary" --gh-sha256 "$gh_sha256"` to verify the archive and SBOM from that artifact. [Verify the candidate attestations](release-candidate-attestations.md#verify-a-selected-build-with-the-factory-cli) · [GitHub workflow attempt API](https://docs.github.com/en/rest/actions/workflow-runs#get-a-workflow-run-attempt) · [GitHub artifact API](https://docs.github.com/en/rest/actions/artifacts#list-workflow-run-artifacts)
 
 ### Check merge protection before self-development
 
@@ -287,7 +287,7 @@ When the reviewed build is available, prepare executable pins for the exact gene
 factory release plan-activation --settings "$settings_dir" \
   --project "$project_id" --repository "$repository_id" --source "$source_id" \
   --revision "$settings_revision" --merge "$merge_sha" \
-  --run-id "$run_id" --attempt "$attempt" --download-dir "$candidate_dir" \
+  --run-id "$run_id" --attempt "$attempt" --download-dir "$candidate_dir" --gh-binary "$gh_binary" --gh-sha256 "$gh_sha256" \
   --root "$installation" --expect-generation "$current_generation"
 ```
 
@@ -303,7 +303,7 @@ After assigning a candidate selector, enable **Assign a release publisher** in *
 factory release plan-publication --settings "$settings_dir" \
   --project "$project_id" --repository "$repository_id" --source "$source_id" \
   --revision "$settings_revision" --run-id "$run_id" --attempt "$attempt" \
-  --download-dir "$candidate_dir" --tag "$preview_tag" --notes "$release_notes"
+  --download-dir "$candidate_dir" --gh-binary "$gh_binary" --gh-sha256 "$gh_sha256" --tag "$preview_tag" --notes "$release_notes"
 ```
 
 Use a prerelease tag such as `v0.1.0-alpha.1`. Review the notes and the displayed tag, selected commit, and archive and SBOM hashes. Decode and sign `message_base64` outside the factory. Save the signature as a JSON string in standard Base64. Repeat the same arguments with `authorize-publication` and add `--signature signature.json`. Both commands verify the build, attestations and original review checks. A change to the notes, tag, build attempt, archive or SBOM needs a fresh signature. [Signing with Ed25519](github-draft-observation.md#sign-both-local-review-dispositions)

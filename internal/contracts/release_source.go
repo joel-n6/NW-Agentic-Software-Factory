@@ -25,8 +25,6 @@ func (a LocalReviewAuthority) Validate() error {
 	return nil
 }
 
-var githubOwner = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,38}$`)
-var githubRepository = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,100}$`)
 var reviewRevision = regexp.MustCompile(`^[0-9a-f]{1,128}$`)
 var githubUserLogin = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$`)
 
@@ -41,21 +39,6 @@ type GitHubReviewer struct {
 func (r GitHubReviewer) Validate() error {
 	if r.ID == 0 || !ValidGitHubUserLogin(r.Login) {
 		return Reject(CodeInvalid, "reviewer requires a GitHub login and numeric account ID")
-	}
-	return nil
-}
-
-// PublicGitHubRepository identifies a public repository by name and numeric ID.
-type PublicGitHubRepository struct {
-	Owner string `json:"owner"`
-	Name  string `json:"name"`
-	ID    uint64 `json:"id,string"`
-}
-
-func (r PublicGitHubRepository) Validate() error {
-	if r.ID == 0 || !githubOwner.MatchString(r.Owner) || !githubRepository.MatchString(r.Name) ||
-		r.Name == "." || r.Name == ".." {
-		return Reject(CodeInvalid, "supply the exact public GitHub repository name and numeric ID")
 	}
 	return nil
 }

@@ -98,7 +98,10 @@ func observeReleaseBuild(ctx context.Context, p *probe, t ReleaseBuildTarget, no
 	defer cancel()
 	fullName := t.Repository.Owner + "/" + t.Repository.Name
 	root := "/repos/" + fullName
-	var repo appRepository
+	var repo struct {
+		appRepository
+		DefaultBranch string `json:"default_branch"`
+	}
 	if _, why := p.get(ctx, root, &repo); why != "" {
 		return hold(why)
 	}
@@ -106,15 +109,21 @@ func observeReleaseBuild(ctx context.Context, p *probe, t ReleaseBuildTarget, no
 		!appFalse(repo.Private) || !appFalse(repo.Archived) || !appFalse(repo.Disabled) {
 		return hold("repository_identity_unconfirmed")
 	}
-	var workflow struct {
-		ID   uint64 `json:"id"`
-		Path string `json:"path"`
+	out.Repository.Owner, out.Repository.Name, _ = strings.Cut(repo.FullName, "/")
+	fullName = repo.FullName
+	root = "/repos/" + fullName
+	if repo.DefaultBranch != t.Branch {
+		return hold("candidate_default_branch_unconfirmed")
 	}
-	if _, why := p.get(ctx, root+"/actions/workflows/release-candidate.yml", &workflow); why != "" {
+	var branch struct {
+		Name      string `json:"name"`
+		Protected *bool  `json:"protected"`
+	}
+	if _, why := p.get(ctx, root+"/branches/"+t.Branch, &branch); why != "" {
 		return hold(why)
 	}
-	if workflow.ID == 0 || workflow.Path != candidateWorkflow {
-		return hold("candidate_workflow_unconfirmed")
+	if branch.Name != t.Branch || branch.Protected == nil || !*branch.Protected {
+		return hold("candidate_branch_protection_unconfirmed")
 	}
 	runID, attempt := strconv.FormatUint(t.RunID, 10), strconv.FormatUint(t.Attempt, 10)
 	runPath := root + "/actions/runs/" + runID
@@ -123,14 +132,14 @@ func observeReleaseBuild(ctx context.Context, p *probe, t ReleaseBuildTarget, no
 	if _, why := p.get(ctx, attemptPath, &run); why != "" {
 		return hold(why)
 	}
-	if run.ID != t.RunID || run.Attempt != t.Attempt || run.WorkflowID != workflow.ID || run.Path != candidateWorkflow ||
+	if run.ID != t.RunID || run.Attempt != t.Attempt || run.WorkflowID == 0 || !candidateWorkflowPath(run.Path) ||
 		run.Event != "workflow_dispatch" || run.Head != t.Revision || run.Branch != t.Branch || run.Repo.ID != t.Repository.ID ||
 		run.HeadRepo.ID != t.Repository.ID || !strings.EqualFold(run.Repo.FullName, fullName) ||
 		!strings.EqualFold(run.HeadRepo.FullName, fullName) || !run.CreatedAt.After(t.SelectedAt) ||
 		(t.Intent != "" && (run.Title != t.Intent || run.CreatedAt.Before(t.DispatchReservedAt.Truncate(time.Second)))) {
 		return hold("candidate_run_identity_unconfirmed")
 	}
-	out.WorkflowID = workflow.ID
+	out.WorkflowID = run.WorkflowID
 	out.RunURL = "https://github.com/" + fullName + "/actions/runs/" + runID + "/attempts/" + attempt
 	if run.Status != "completed" {
 		return hold("candidate_run_incomplete")
@@ -164,4 +173,12 @@ func observeReleaseBuild(ctx context.Context, p *probe, t ReleaseBuildTarget, no
 	}
 	out.State, out.ArtifactID, out.ArtifactName, out.ZipSHA256 = "artifact_observed", a.ID, a.Name, digest
 	return out, nil
+}
+
+func candidateWorkflowPath(path string) bool {
+	if path == candidateWorkflow {
+		return true
+	}
+	workflow, ref, found := strings.Cut(path, "@")
+	return found && workflow == candidateWorkflow && (ref == "main" || ref == "refs/heads/main")
 }

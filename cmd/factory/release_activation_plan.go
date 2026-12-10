@@ -35,6 +35,7 @@ func releaseActivationPlan(ctx context.Context, args []string, help io.Writer) (
 	attempt := flags.Uint64("attempt", 0, "Exact Actions attempt number")
 	directory := flags.String("download-dir", "", "Absolute directory containing the verified artifact files")
 	scope := releaseScopeFlags(flags)
+	verifier := selectedArchiveFlags(flags)
 	if err := flags.Parse(args); err != nil {
 		return out, err
 	}
@@ -57,7 +58,7 @@ func releaseActivationPlan(ctx context.Context, args []string, help io.Writer) (
 	if selection == nil || selection.Selection.Proposal.Revision != *merge {
 		return out, contracts.Reject(contracts.CodeConflict, "the signed selection does not match the reviewed merge")
 	}
-	build, err := verifySelectedArchive(ctx, *settings, *scope, *revision, *run, *attempt, *directory)
+	build, err := verifySelectedArchive(ctx, *settings, *scope, *revision, *run, *attempt, *directory, verifier)
 	if err != nil {
 		return out, err
 	}

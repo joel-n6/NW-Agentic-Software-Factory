@@ -140,7 +140,7 @@ func TestPreviewAssetUploadBoundToOneStagedDraft(t *testing.T) {
 			if err := os.WriteFile(input, []byte("different archive digest"), 0600); err != nil {
 				t.Fatal(err)
 			}
-			if err := CheckPreviewAsset(plan, dir); err == nil {
+			if err := CheckPreviewAsset(t.Context(), plan, dir); err == nil {
 				t.Fatal("a changed file passed the plan check")
 			}
 		})

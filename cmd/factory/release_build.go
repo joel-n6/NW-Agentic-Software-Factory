@@ -5,6 +5,7 @@ import (
 	"flag"
 	"io"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/github"
@@ -22,7 +23,9 @@ func releaseBuildStatus(ctx context.Context, operation string, args []string, he
 	attempt := flags.Uint64("attempt", 0, "Exact Actions attempt number")
 	scope := releaseScopeFlags(flags)
 	var directory string
+	var verifier *selectedArchiveVerifier
 	if operation == "verify-build" {
+		verifier = selectedArchiveFlags(flags)
 		flags.StringVar(&directory, "download-dir", "", "Absolute directory containing the downloaded archive, checksum and SPDX inventory")
 	}
 	if err := flags.Parse(args); err != nil {
@@ -35,11 +38,33 @@ func releaseBuildStatus(ctx context.Context, operation string, args []string, he
 	if operation == "build-status" {
 		return providerconfig.ObserveSelectedBuild(ctx, *settings, *scope, *revision, *run, *attempt)
 	}
-	return verifySelectedArchive(ctx, *settings, *scope, *revision, *run, *attempt, directory)
+	return verifySelectedArchive(ctx, *settings, *scope, *revision, *run, *attempt, directory, verifier)
+}
+
+type selectedArchiveVerifier struct {
+	binary string
+	sha256 string
+}
+
+func selectedArchiveFlags(flags *flag.FlagSet) *selectedArchiveVerifier {
+	var pin selectedArchiveVerifier
+	flags.StringVar(&pin.binary, "gh-binary", "", "Independently reviewed absolute path to the GitHub CLI executable")
+	flags.StringVar(&pin.sha256, "gh-sha256", "", "Independently reviewed SHA-256 of the GitHub CLI executable")
+	return &pin
 }
 
 func verifySelectedArchive(ctx context.Context, settings string, scope contracts.Scope, revision string, run, attempt uint64,
-	directory string) (out github.VerifiedCandidateArchive, err error) {
+	directory string, verifier *selectedArchiveVerifier) (out github.VerifiedCandidateArchive, err error) {
+	if !filepath.IsAbs(verifier.binary) || filepath.Clean(verifier.binary) != verifier.binary || !contracts.IsDigest(verifier.sha256) {
+		return out, contracts.Reject(contracts.CodeInvalid, "supply the reviewed absolute GitHub CLI path and digest")
+	}
+	token := os.Getenv("GH_TOKEN")
+	if token == "" {
+		token = os.Getenv("GITHUB_TOKEN")
+	}
+	if token == "" {
+		return out, contracts.Reject(contracts.CodeInvalid, "supply GH_TOKEN or GITHUB_TOKEN for isolated GitHub CLI verification")
+	}
 	observe := func() (github.ReleaseBuild, error) {
 		return providerconfig.ObserveSelectedBuild(ctx, settings, scope, revision, run, attempt)
 	}
@@ -50,7 +75,7 @@ func verifySelectedArchive(ctx context.Context, settings string, scope contracts
 	if build.State != "artifact_observed" {
 		return out, contracts.Reject(contracts.CodeConflict, "the selected build has no matching available artifact")
 	}
-	verified, err := github.VerifyCandidateArchive(ctx, build, directory)
+	verified, err := github.VerifyCandidateArchive(ctx, build, directory, verifier.binary, verifier.sha256, token)
 	if err != nil {
 		return out, err
 	}

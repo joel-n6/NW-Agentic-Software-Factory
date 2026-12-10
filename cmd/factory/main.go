@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/broker"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/github"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/candidate"
 	factorycontext "github.com/joel-n6/NW-Agentic-Software-Factory/internal/context"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
@@ -33,10 +34,30 @@ const (
 var credentialStatusLookup = broker.CredentialStatus
 
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(context.Background(), commandSignals(os.Args[1:])...)
 	code := run(ctx, os.Args[1:], os.Stdout, os.Stderr)
 	stop()
 	os.Exit(code)
+}
+
+func commandSignals(args []string) []os.Signal {
+	signals := []os.Signal{os.Interrupt, syscall.SIGTERM}
+	if isArchiveVerificationCommand(args) {
+		signals = append(signals, syscall.SIGHUP)
+	}
+	return signals
+}
+
+func isArchiveVerificationCommand(args []string) bool {
+	if len(args) < 2 || args[0] != "release" {
+		return false
+	}
+	switch args[1] {
+	case "verify-archive", "verify-build", "plan-activation", "plan-publication", "authorize-publication":
+		return true
+	default:
+		return false
+	}
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
@@ -93,6 +114,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	limit := commandTimeout
+	verifyArchive := isArchiveVerificationCommand(args)
+	if verifyArchive {
+		limit = 3 * time.Minute
+	}
 	watch := len(args) > 1 && args[0] == "release" && args[1] == "watch"
 	if len(args) > 1 && args[0] == "release" && args[1] == "plan-review-checks" {
 		// The review gate reads GitHub both before and after local verification.
@@ -103,8 +128,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	if len(args) > 1 && args[0] == "release" {
 		switch args[1] {
-		case "plan-activation":
-			limit = 3 * time.Minute
 		case "self-development-evidence":
 			limit = 2 * time.Minute
 		case "merge-protection-status":
@@ -152,6 +175,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		encoder.SetIndent("", "  ")
 		if proof, ok := result.(candidate.ReviewedMergeProof); ok {
 			err = writeReviewedMergeProof(ctx, encoder, proof)
+		} else if receipt, ok := result.(github.VerifiedCandidateArchive); ok {
+			err = writeVerifiedCandidateArchive(ctx, encoder, receipt)
 		} else {
 			err = encoder.Encode(result)
 		}
@@ -161,10 +186,20 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		if !errors.As(err, &coded) {
 			coded = &contracts.Error{Code: "error", Message: err.Error()}
 		}
-		_ = json.NewEncoder(stderr).Encode(struct {
+		diagnostic := struct {
 			Code    string `json:"code"`
 			Message string `json:"message"`
-		}{coded.Code, coded.Message})
+		}{coded.Code, coded.Message}
+		encoder := json.NewEncoder(stderr)
+		if verifyArchive {
+			// Give the outcome a short write window even after cancellation.
+			// A stalled combined pipe cannot hold process shutdown indefinitely.
+			diagnosticCtx, stopDiagnostic := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+			_ = encodeWithContext(diagnosticCtx, encoder, diagnostic)
+			stopDiagnostic()
+		} else {
+			_ = encoder.Encode(diagnostic)
+		}
 		return 1
 	}
 	return 0
