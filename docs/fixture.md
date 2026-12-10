@@ -34,9 +34,9 @@ trial. [Alpha acceptance](https://github.com/joel-n6/NW-Agentic-Software-Factory
 
 ## Start the fixture
 
-Use the Go 1.27.4 toolchain, a Git build with SHA-256 support, and Temporal CLI 1.10.1 with Server 1.32.2. The Go dependencies and Temporal versions are pinned in [go.mod](../go.mod) and [versions.env](../deploy/local/versions.env). Run the commands from a fresh checkout in one shell.
+Use the Go 1.27.5 toolchain, a Git build with SHA-256 support, and Temporal CLI 1.10.1 with Server 1.32.2. The Go dependencies and Temporal versions are pinned in [go.mod](../go.mod) and [versions.env](../deploy/local/versions.env). Run the commands from a fresh checkout in one shell.
 
-Install the matching host builds from [Go's official downloads](https://go.dev/dl/#go1.27.4) and the [Temporal CLI 1.10.1 release](https://github.com/temporalio/cli/releases/tag/v1.10.1), checking the published archive checksums. Verify `go version` and `temporal --version` before starting; the launcher rejects another Temporal CLI or embedded server version. The [Go workflow](../.github/workflows/go.yml) installs the Linux test binary with a committed checksum.
+Install the matching host builds from [Go's official downloads](https://go.dev/dl/#go1.27.5) and the [Temporal CLI 1.10.1 release](https://github.com/temporalio/cli/releases/tag/v1.10.1), checking the published archive checksums. Verify `go version` and `temporal --version` before starting; the launcher rejects another Temporal CLI or embedded server version. The [Go workflow](../.github/workflows/go.yml) installs the Linux test binary with a committed checksum.
 
 ```sh
 port=7233

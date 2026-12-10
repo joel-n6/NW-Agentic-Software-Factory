@@ -338,7 +338,7 @@ uses a generation-aware build.
 ```sh
 set -eu
 umask 077
-test "$(go version)" = 'go version go1.27.4 darwin/arm64'
+test "$(go version)" = 'go version go1.27.5 darwin/arm64'
 test -z "$(git status --porcelain --untracked-files=all)"
 revision="$(git rev-parse HEAD)"
 out="$(mktemp -d)"
