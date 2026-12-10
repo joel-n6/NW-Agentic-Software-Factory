@@ -12,7 +12,11 @@ var errUnsupported = errors.New("the credential broker requires a native macOS b
 
 func Read() ([]byte, error) { return nil, errUnsupported }
 
+func ReadSystem() ([]byte, error) { return nil, errUnsupported }
+
 func Enroll(context.Context) error { return errUnsupported }
+
+func EnrollSystem([]byte) error { return errUnsupported }
 
 func CheckFilesystemACL(string, bool) error { return errUnsupported }
 

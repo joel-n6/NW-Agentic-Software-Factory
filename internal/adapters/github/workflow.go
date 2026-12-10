@@ -32,6 +32,7 @@ type WorkflowObservation struct {
 	State         string               `json:"state"`
 	Reason        string               `json:"reason"`
 	ObservedAt    time.Time            `json:"observed_at"`
+	RetryAt       time.Time            `json:"retry_at,omitzero"`
 	APIRequests   int                  `json:"api_requests"`
 	JobPages      int                  `json:"job_pages"`
 	Run           *ObservedWorkflowRun `json:"run,omitempty"`
@@ -134,9 +135,12 @@ func observeWorkflow(ctx context.Context, e contracts.Enrollment, t Target, w Wo
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	p := probe{client: client, origin: origin}
+	p := probe{client: client, origin: origin, now: now}
 	out = WorkflowObservation{SchemaVersion: contracts.Version, Target: t, Workflow: w}
-	defer func() { out.ObservedAt, out.APIRequests = now().UTC(), p.count }()
+	defer func() {
+		out.ObservedAt, out.APIRequests = now().UTC(), p.count
+		out.RetryAt = p.retryAt(out.ObservedAt)
+	}()
 	result := func(state, reason string) (WorkflowObservation, error) {
 		out.State, out.Reason = state, reason
 		return out, nil

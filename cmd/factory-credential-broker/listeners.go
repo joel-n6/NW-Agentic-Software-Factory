@@ -20,16 +20,16 @@ type brokerEndpoint struct {
 	previous os.FileInfo
 }
 
-// One process lock protects startup, recovery, and shutdown of both sockets.
+// One process lock protects startup, recovery, and shutdown of all sockets.
 // The SSH relay forwards only the data socket.
-func serve(ctx context.Context, dir string, controllerUID uint32, gateway, control http.Handler) error {
+func serve(ctx context.Context, dir string, controllerUID uint32, gateway, control, readiness http.Handler) error {
 	lock, err := os.OpenFile(filepath.Join(dir, "serve.lock"), os.O_CREATE|os.O_RDWR|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0600)
 	if err != nil {
 		return errors.New("cannot open the broker listener lock")
 	}
 	defer lock.Close()
 	info, err := lock.Stat()
-	if err != nil || !info.Mode().IsRegular() || !owned(info, os.Geteuid()) || info.Mode().Perm() != 0600 ||
+	if err != nil || !info.Mode().IsRegular() || !owned(info, uint64(os.Geteuid())) || info.Mode().Perm() != 0600 ||
 		unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB) != nil {
 		return errors.New("another broker is serving or the listener lock is unsafe")
 	}
@@ -37,6 +37,7 @@ func serve(ctx context.Context, dir string, controllerUID uint32, gateway, contr
 	endpoints := []brokerEndpoint{
 		{path: filepath.Join(dir, socketName), handler: gateway},
 		{path: filepath.Join(dir, controlName), handler: control},
+		{path: filepath.Join(dir, readinessName), handler: readiness},
 	}
 	for i := range endpoints {
 		p := &endpoints[i]
@@ -81,6 +82,9 @@ func serve(ctx context.Context, dir string, controllerUID uint32, gateway, contr
 	for _, server := range servers {
 		_ = server.Close()
 	}
+	if managed, ok := readiness.(interface{ Close() }); ok {
+		managed.Close()
+	}
 	for range left {
 		if next := <-results; !errors.Is(next, http.ErrServerClosed) && next != nil {
 			err = next
@@ -100,7 +104,7 @@ func inspectSocket(path string) (os.FileInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	if info.Mode()&os.ModeSocket == 0 || !owned(info, os.Geteuid()) {
+	if info.Mode()&os.ModeSocket == 0 || !owned(info, uint64(os.Geteuid())) {
 		return nil, errors.New("refusing occupied broker endpoint")
 	}
 	conn, err := net.DialTimeout("unix", path, 200*time.Millisecond)

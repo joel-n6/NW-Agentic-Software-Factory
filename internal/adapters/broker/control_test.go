@@ -76,3 +76,56 @@ func TestRevocationAuthenticatesUnixPeerAndExactRequest(t *testing.T) {
 		t.Fatalf("no-dispatch control acknowledgment failed: %v", err)
 	}
 }
+
+func TestCredentialStatusUsesAuthenticatedUnixControlSocket(t *testing.T) {
+	var reads atomic.Int32
+	dir, err := os.MkdirTemp("/tmp", "factory-broker-readiness-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	path := filepath.Join(dir, "control.sock")
+	listener, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.RequestURI != credentialStatusPath ||
+			r.ContentLength != 0 || r.Header.Get("Authorization") != "" {
+			t.Error("readiness request carried unexpected credentials, payload, or path")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		switch reads.Add(1) {
+		case 1:
+			w.WriteHeader(http.StatusNoContent)
+		case 2:
+			w.WriteHeader(http.StatusConflict)
+		case 3:
+			w.WriteHeader(http.StatusServiceUnavailable)
+		default:
+			w.WriteHeader(http.StatusTooManyRequests)
+		}
+	})}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = server.Serve(listener)
+	}()
+	t.Cleanup(func() { _ = server.Close(); <-done })
+	if status := credentialStatus(t.Context(), path, uint32(os.Geteuid())); status != "keychain-readable" {
+		t.Fatalf("authenticated status = %q", status)
+	}
+	if status := credentialStatus(t.Context(), path, uint32(os.Geteuid())); status != "probe-busy" {
+		t.Fatalf("overlapping status = %q", status)
+	}
+	if status := credentialStatus(t.Context(), path, uint32(os.Geteuid())); status != "keychain-unavailable" {
+		t.Fatalf("unavailable status = %q", status)
+	}
+	if status := credentialStatus(t.Context(), path, uint32(os.Geteuid())); status != "probe-busy" {
+		t.Fatalf("rate-limited status = %q", status)
+	}
+	if status := credentialStatus(t.Context(), path, uint32(os.Geteuid())+1); status != "broker-unreachable" {
+		t.Fatalf("foreign broker status = %q", status)
+	}
+}
