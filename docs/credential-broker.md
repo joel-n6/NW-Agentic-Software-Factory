@@ -146,9 +146,59 @@ sudo launchctl kickstart -k system/org.nwagentic.software-factory.credential-bro
 Do not run the login-account `enroll` or LaunchAgent commands from step 4 in
 System mode. Gateway requests and spending controls stay closed until the
 approved ledger is initialized and the service restarts. A fresh installation
-still needs an installed reboot qualification.
+still needs an installed reboot qualification; record it as described below.
 Keep existing broker state and spending records for a separately reviewed
 migration.
+
+#### Record the boot trial
+
+The trial shows that launchd starts the System-mode broker at boot, under its
+dedicated account and with no one signed in to that account, and that the
+broker can then read the saved Keychain item. It makes no provider request and
+needs no funding.
+
+On a disposable Mac arm64, install the exact reviewed broker, enrollment
+prompt and boot service definition as above. Enroll a synthetic key through
+the native prompt. In Settings, save an enabled OpenAI connection with route
+`openai-codex-funded-broker` and credential reference `macos-broker:openai`,
+then confirm that **Check saved connection** reports the Keychain item
+readable. Leave the dedicated broker account signed out.
+
+From the enrolled controller account, record a baseline in a persistent,
+private directory. Supply independently reviewed SHA-256 pins for the
+controller CLI, the broker, the enrollment prompt and the service definition,
+and the absolute path of the persistent Settings directory:
+
+```bash
+umask 077
+verify_boot=(python3 -I scripts/check-broker-boot.py
+  --factory "$factory" --settings "$settings_dir" --connection openai
+  --factory-sha256 "$approved_factory_sha" --broker-sha256 "$approved_binary_sha"
+  --helper-sha256 "$approved_helper_sha" --daemon-sha256 "$approved_plist_sha")
+"${verify_boot[@]}" > "$trial_dir/before.json"
+```
+
+The check is read-only. It requires the protected, signed installed artifacts
+to match the pins, the System Keychain marker and enrolled controller, a
+service definition that starts the broker at load under the dedicated account,
+a running system broker whose process belongs to that account, no GUI session
+for that account, and an authenticated `keychain-readable` result for the
+exact saved Settings revision.
+
+Reboot and sign in only as the controller. Let launchd start the broker; do
+not start, restart or kick it manually. Run the same command with the retained
+baseline:
+
+```bash
+"${verify_boot[@]}" --before "$trial_dir/before.json" > "$trial_dir/after.json"
+```
+
+The comparison additionally requires a new boot session, the same pinned
+artifacts, accounts, connection and Settings revision, and a broker on its
+first launch since boot. Keep both receipts with the reviewed digests, and
+record that the trial used no manual start. A failure prints only its reason
+and exits with status 1. This procedure records the trial; the reboot
+qualification stays open until a trial on a fresh installation passes.
 
 ## Connect the worker journal
 
