@@ -929,3 +929,84 @@ func TestSignInReservesBeforeReadingStatus(t *testing.T) {
 		t.Fatalf("replacement warning: %d, %d reads, %d reservations", code, reads, reserved)
 	}
 }
+
+// A Claude sign-in the server starts leaves a file check in server state. It
+// cannot be acknowledged while the sign-in runs or after a stop that was not
+// confirmed, and is cleared by acknowledging its attempt once it has ended.
+func TestClaudeFileCheckIsKeptUntilAcknowledgedAfterTheSignInEnds(t *testing.T) {
+	const host = "127.0.0.1:8123"
+	connection := nativeConnection{fileCheck: true}
+	read := func() (pending, ended bool, attempt string) {
+		request := httptest.NewRequest(http.MethodGet, "http://"+host+fileCheckPath, nil)
+		response := httptest.NewRecorder()
+		connection.serveFileCheck(response, request, host)
+		var body struct {
+			Pending bool
+			Ended   bool
+			Attempt string
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		return body.Pending, body.Ended, body.Attempt
+	}
+	acknowledge := func(attempt string) int {
+		request := httptest.NewRequest(http.MethodPost, "http://"+host+fileCheckPath, nil)
+		request.Header.Set("Origin", "http://"+host)
+		request.Header.Set("X-Factory-Connect-Attempt", attempt)
+		response := httptest.NewRecorder()
+		connection.serveFileCheck(response, request, host)
+		return response.Code
+	}
+	finish := func(results chan string, state string) {
+		results <- state
+		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			connection.mu.Lock()
+			current := connection.state
+			connection.mu.Unlock()
+			if current != "pending" {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("attempt did not finish")
+			}
+		}
+	}
+	if pending, _, _ := read(); pending {
+		t.Fatal("check pending before any sign-in")
+	}
+	start := func() chan string {
+		results := make(chan string, 1)
+		connection.mu.Lock()
+		connection.follow(httptest.NewRecorder(), results, "ready", subscription.StopUnconfirmed)
+		connection.mu.Unlock()
+		return results
+	}
+	results := start()
+	pending, ended, attempt := read()
+	if !pending || ended || attempt == "" {
+		t.Fatalf("running sign-in: pending %t ended %t attempt %q", pending, ended, attempt)
+	}
+	if code := acknowledge(attempt); code != http.StatusConflict {
+		t.Fatalf("acknowledged while running: %d", code)
+	}
+	finish(results, subscription.StopUnconfirmed)
+	if _, ended, _ := read(); ended || acknowledge(attempt) != http.StatusConflict {
+		t.Fatal("check could be acknowledged after an unconfirmed stop")
+	}
+	results = start()
+	_, _, attempt = read()
+	finish(results, "ready")
+	if _, ended, _ := read(); !ended {
+		t.Fatal("ended sign-in reported running")
+	}
+	if code := acknowledge("1"); code != http.StatusNotFound {
+		t.Fatalf("acknowledged an earlier attempt: %d", code)
+	}
+	if code := acknowledge(attempt); code != http.StatusNoContent {
+		t.Fatalf("acknowledgement: %d", code)
+	}
+	if pending, _, _ := read(); pending {
+		t.Fatal("check still pending after acknowledgement")
+	}
+}

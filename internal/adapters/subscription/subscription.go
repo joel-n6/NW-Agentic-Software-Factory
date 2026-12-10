@@ -347,6 +347,11 @@ func (r *Reservation) Release() {
 	}
 	r.once.Do(func() {
 		if r.lock != nil {
+			// Decide after any status readback in flight has finished: one
+			// may yet find a harness it cannot confirm stopped.
+			fence := fences[r.id]
+			fence.Lock()
+			defer fence.Unlock()
 			if held(r.id) {
 				retainedMu.Lock()
 				retained = append(retained, r.lock)

@@ -118,8 +118,11 @@ func handler(prompts *subscriptionPrompts, host, token string, sockets []string,
 	probe := &subscriptionProbe{prompts: prompts, read: subscription.Accounts}
 	signIns := map[string]*nativeConnection{}
 	for _, id := range []string{subscription.Claude, subscription.Codex, subscription.Gemini} {
-		signIns[signInPath+id] = &nativeConnection{}
+		// Claude Code can fall back to a plaintext credential file, so each
+		// Claude sign-in leaves a file check for the operator to acknowledge.
+		signIns[signInPath+id] = &nativeConnection{fileCheck: id == subscription.Claude}
 	}
+	fileCheck := signIns[signInPath+subscription.Claude]
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -131,7 +134,8 @@ func handler(prompts *subscriptionPrompts, host, token string, sockets []string,
 			return
 		}
 		signIn := signIns[r.URL.Path]
-		providerConnect := r.URL.Path == "/api/providers/connect-openai" || signIn != nil
+		checkFile := r.URL.Path == fileCheckPath
+		providerConnect := r.URL.Path == "/api/providers/connect-openai" || signIn != nil || checkFile
 		providerEdit := r.URL.Path == "/api/providers" && (r.Method == http.MethodPut || r.Method == http.MethodPost)
 		if r.Method != http.MethodGet && !providerEdit && !(providerConnect && r.Method == http.MethodPost) {
 			w.Header().Set("Allow", http.MethodGet)
@@ -171,6 +175,10 @@ func handler(prompts *subscriptionPrompts, host, token string, sockets []string,
 			}
 			if r.URL.Path == "/api/providers/subscriptions" {
 				serveSubscriptions(w, r, settings, probe.accounts)
+				return
+			}
+			if checkFile {
+				fileCheck.serveFileCheck(w, r, host)
 				return
 			}
 			if signIn != nil {

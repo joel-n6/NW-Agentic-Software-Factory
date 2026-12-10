@@ -583,3 +583,45 @@ func TestReservationKeepsTheLockWhenItsReadbackStopIsUnconfirmed(t *testing.T) {
 		t.Fatalf("this console: %v", err)
 	}
 }
+
+// Releasing a reservation waits for a status readback in flight, so a
+// readback that then cannot confirm its harness stopped still keeps the
+// profile lock.
+func TestReleaseWaitsForStatusReadbacksInFlight(t *testing.T) {
+	gate := filepath.Join(t.TempDir(), "gate")
+	harness(t, "codex", `while [ ! -e "`+gate+`" ]; do /bin/sleep 0.01; done; echo 'Not logged in'; exit 1`)
+	t.Cleanup(func() { stuck.Delete(Codex) })
+	directory, _ := profileDirectory(Codex)
+	reservation, err := Reserve(Codex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe := make(chan string, 1)
+	go func() { probe <- Status(t.Context(), Codex) }()
+	time.Sleep(100 * time.Millisecond)
+	released := make(chan struct{})
+	go func() {
+		reservation.Release()
+		close(released)
+	}()
+	time.Sleep(200 * time.Millisecond)
+	select {
+	case <-released:
+		t.Fatal("release did not wait for the readback in flight")
+	default:
+	}
+	// Stand in for the readback finding a harness it could not stop.
+	stuck.Store(Codex, true)
+	if err := os.WriteFile(gate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	<-probe
+	<-released
+	runtime.GC()
+	if lock, err := lockProfile(directory); !errors.Is(err, ErrBusy) {
+		if lock != nil {
+			lock.Close()
+		}
+		t.Fatalf("another console could lock the profile: %v", err)
+	}
+}

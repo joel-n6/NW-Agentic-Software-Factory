@@ -152,6 +152,11 @@ type nativeConnection struct {
 	mu      sync.Mutex
 	attempt uint64
 	state   string
+	// fileCheck makes each sign-in this connection starts leave a pending
+	// credential-file check; checkAttempt is the attempt it covers, or 0.
+	// Keeping it here, not in the page, survives a reload or a lost reply.
+	fileCheck    bool
+	checkAttempt uint64
 	// confirmation is a single-use token the operator returns to replace an
 	// existing credential. It is bound to this provider and expires.
 	confirmation        string
@@ -232,6 +237,9 @@ func (connection *nativeConnection) follow(w http.ResponseWriter, result <-chan 
 	connection.attempt++
 	attempt := connection.attempt
 	connection.state = "pending"
+	if connection.fileCheck {
+		connection.checkAttempt = attempt
+	}
 	go func() {
 		state := <-result
 		if !slices.Contains(reportable, state) {
@@ -248,6 +256,49 @@ func (connection *nativeConnection) follow(w http.ResponseWriter, result <-chan 
 }
 
 const signInPath = "/api/providers/sign-in/"
+
+// fileCheckPath reports and acknowledges the credential-file check a Claude
+// sign-in leaves.
+const fileCheckPath = "/api/providers/sign-in-file-check"
+
+// serveFileCheck reports the pending check, if any, and whether its sign-in
+// has ended. A sign-in still pending, or one whose harness could not be
+// confirmed stopped, has not ended: Claude Code may yet write its file. A
+// POST naming the pending attempt acknowledges an ended check.
+func (connection *nativeConnection) serveFileCheck(w http.ResponseWriter, r *http.Request, host string) {
+	if r.Method == http.MethodPost && (len(r.Header.Values("Origin")) != 1 || r.Header.Get("Origin") != "http://"+host) {
+		http.Error(w, "This session cannot acknowledge the file check.", http.StatusForbidden)
+		return
+	}
+	if r.ContentLength != 0 || len(r.TransferEncoding) != 0 || r.URL.RawQuery != "" {
+		http.Error(w, "The file check takes no input.", http.StatusBadRequest)
+		return
+	}
+	connection.mu.Lock()
+	defer connection.mu.Unlock()
+	ended := connection.checkAttempt != 0 && connection.attempt == connection.checkAttempt &&
+		connection.state != "pending" && connection.state != subscription.StopUnconfirmed
+	attempt := strconv.FormatUint(connection.checkAttempt, 10)
+	if r.Method == http.MethodPost {
+		switch {
+		case connection.checkAttempt == 0 || len(r.Header.Values("X-Factory-Connect-Attempt")) != 1 ||
+			r.Header.Get("X-Factory-Connect-Attempt") != attempt:
+			http.Error(w, "No such file check is pending.", http.StatusNotFound)
+		case !ended:
+			http.Error(w, "Check the file once the sign-in has ended.", http.StatusConflict)
+		default:
+			connection.checkAttempt = 0
+			w.WriteHeader(http.StatusNoContent)
+		}
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(struct {
+		Pending bool   `json:"pending"`
+		Attempt string `json:"attempt,omitempty"`
+		Ended   bool   `json:"ended"`
+	}{connection.checkAttempt != 0, map[bool]string{true: attempt}[connection.checkAttempt != 0], ended})
+}
 
 // serveSignIn starts a vendor's own subscription sign-in outside the browser
 // and reports its outcome. The request carries no credential or parameter.
