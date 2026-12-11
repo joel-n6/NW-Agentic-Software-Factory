@@ -28,7 +28,7 @@ func TestSettingsChangeBodyReadIsBounded(t *testing.T) {
 	}
 	host := listener.Addr().String()
 	server := &httptest.Server{Listener: listener,
-		Config: &http.Server{Handler: handler(host, "fixture-session", nil, false, dir, nil, EvidenceSource{}, PreviewSource{})}}
+		Config: &http.Server{Handler: handler(newSubscriptionPrompts(t.Context()), host, "fixture-session", nil, false, dir, nil, EvidenceSource{}, PreviewSource{})}}
 	server.Start()
 	defer server.Close()
 

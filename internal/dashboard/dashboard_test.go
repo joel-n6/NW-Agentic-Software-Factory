@@ -14,17 +14,19 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/subscription"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/providerconfig"
 )
 
 func TestBrowserSessionAuthorization(t *testing.T) {
 	const host = "127.0.0.1:8123"
-	router := handler(host, "fixture-session", nil, true, "", nil, EvidenceSource{}, PreviewSource{})
+	router := handler(newSubscriptionPrompts(t.Context()), host, "fixture-session", nil, true, "", nil, EvidenceSource{}, PreviewSource{})
 	for _, check := range []struct {
 		name, method, host, path, token string
 		status                          int
@@ -123,7 +125,7 @@ func TestWorkHistoryContinuationRemainsBoundToItsEnrollment(t *testing.T) {
 		}
 		return page, nil
 	}
-	router := handler(host, "fixture-session", []string{"first.sock", "second.sock"}, false, "", list, EvidenceSource{}, PreviewSource{})
+	router := handler(newSubscriptionPrompts(t.Context()), host, "fixture-session", []string{"first.sock", "second.sock"}, false, "", list, EvidenceSource{}, PreviewSource{})
 	get := func(query string, authenticated bool, want int) *httptest.ResponseRecorder {
 		t.Helper()
 		request := httptest.NewRequest(http.MethodGet, "http://"+host+"/api/work"+query, nil)
@@ -174,7 +176,7 @@ func TestProviderReadbackUsesOwnerSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	const host = "127.0.0.1:8123"
-	router := handler(host, "fixture-session", nil, false, dir, nil, EvidenceSource{}, PreviewSource{})
+	router := handler(newSubscriptionPrompts(t.Context()), host, "fixture-session", nil, false, dir, nil, EvidenceSource{}, PreviewSource{})
 	request := httptest.NewRequest("GET", "http://"+host+"/api/providers", nil)
 	request.Header.Set("Authorization", "Bearer fixture-session")
 	response := httptest.NewRecorder()
@@ -204,7 +206,7 @@ func TestConnectOpenAIRejectsCredentialsAndCrossOriginRequests(t *testing.T) {
 		{http.MethodPost, "session", "http://" + host, "?key=" + syntheticKey, "", http.StatusBadRequest},
 		{http.MethodPost, "session", "http://" + host, "", syntheticKey, http.StatusBadRequest},
 	} {
-		router := handler(host, "session", nil, false, t.TempDir(), nil, EvidenceSource{}, PreviewSource{})
+		router := handler(newSubscriptionPrompts(t.Context()), host, "session", nil, false, t.TempDir(), nil, EvidenceSource{}, PreviewSource{})
 		request := httptest.NewRequest(test.method, "http://"+host+endpoint+test.query, strings.NewReader(test.body))
 		request.Header.Set("Origin", test.origin)
 		request.Header.Set("Authorization", "Bearer "+test.token)
@@ -252,6 +254,110 @@ func TestConnectOpenAIReportsOnlyTheMatchingAttempt(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 	t.Fatal("native cancellation did not reach the console")
+}
+
+func TestSubscriptionSignInRejectsCredentialsParametersAndCrossOriginRequests(t *testing.T) {
+	const host = "127.0.0.1:8123"
+	const syntheticToken = "fixture-token-must-stay-out-of-the-browser"
+	for _, test := range []struct {
+		method, path, token, origin, query, body string
+		settings                                 bool
+		want                                     int
+	}{
+		// The latest attempt is readable with the session, for a reloaded page.
+		{http.MethodGet, signInPath + "claude", "session", "", "", "", true, http.StatusOK},
+		{http.MethodGet, signInPath + "claude", "", "", "", "", true, http.StatusUnauthorized},
+		{http.MethodGet, signInPath + "claude", "session", "", "?attempt=1", "", true, http.StatusBadRequest},
+		{http.MethodPost, signInPath + "claude", "", "http://" + host, "", "", true, http.StatusUnauthorized},
+		{http.MethodPost, signInPath + "codex", "session", "http://example.invalid", "", "", true, http.StatusForbidden},
+		{http.MethodPost, signInPath + "codex", "session", "http://" + host, "", "", false, http.StatusForbidden},
+		{http.MethodPost, signInPath + "gemini", "session", "http://" + host, "?token=" + syntheticToken, "", true, http.StatusBadRequest},
+		{http.MethodPost, signInPath + "claude", "session", "http://" + host, "", syntheticToken, true, http.StatusBadRequest},
+		{http.MethodPost, signInPath + "unknown", "session", "http://" + host, "", "", true, http.StatusMethodNotAllowed},
+		{http.MethodGet, "/api/providers/subscriptions", "", "", "", "", true, http.StatusUnauthorized},
+		{http.MethodGet, "/api/providers/subscriptions", "session", "", "", "", false, http.StatusForbidden},
+		{http.MethodGet, "/api/providers/subscriptions", "session", "", "?id=" + syntheticToken, "", true, http.StatusBadRequest},
+	} {
+		settings := ""
+		if test.settings {
+			settings = t.TempDir()
+		}
+		router := handler(newSubscriptionPrompts(t.Context()), host, "session", nil, false, settings, nil, EvidenceSource{}, PreviewSource{})
+		request := httptest.NewRequest(test.method, "http://"+host+test.path+test.query, strings.NewReader(test.body))
+		request.Header.Set("Origin", test.origin)
+		request.Header.Set("Authorization", "Bearer "+test.token)
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, request)
+		if response.Code != test.want || response.Header().Get("Cache-Control") != "no-store" ||
+			strings.Contains(response.Body.String(), syntheticToken) {
+			t.Fatalf("unexpected sign-in response: %s %s status %d, wanted %d", test.method, test.path, response.Code, test.want)
+		}
+	}
+}
+
+func TestSubscriptionSignInReportsVendorOutcomeToTheMatchingAttempt(t *testing.T) {
+	const host = "127.0.0.1:8123"
+	const endpoint = "http://" + host + signInPath + "claude"
+	var connection nativeConnection
+	events := make(chan string, 1)
+	opened := 0
+	open := func(context.Context, *subscription.Reservation, string) (<-chan string, error) {
+		if opened++; opened > 1 {
+			return nil, subscription.ErrBusy
+		}
+		return events, nil
+	}
+	start := func() *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodPost, endpoint, nil)
+		request.Header.Set("Origin", "http://"+host)
+		response := httptest.NewRecorder()
+		connection.serveSignIn(response, request, host, t.TempDir(), nil, noReservation, open)
+		return response
+	}
+	response := start()
+	attempt := response.Header().Get("X-Factory-Connect-Attempt")
+	if response.Code != http.StatusAccepted || attempt == "" || response.Body.Len() != 0 {
+		t.Fatalf("sign-in attempt was not acknowledged: status %d", response.Code)
+	}
+	if response := start(); response.Code != http.StatusConflict || response.Header().Get("X-Factory-Latest-Attempt") != attempt {
+		// The refusal names the attempt current when it was refused.
+		t.Fatalf("second sign-in should be refused naming attempt %s: status %d, attempt %q",
+			attempt, response.Code, response.Header().Get("X-Factory-Latest-Attempt"))
+	}
+	read := func(id string) string {
+		request := httptest.NewRequest(http.MethodGet, endpoint, nil)
+		request.Header.Set("X-Factory-Connect-Attempt", id)
+		response := httptest.NewRecorder()
+		connection.serveSignIn(response, request, host, ".", nil, noReservation, open)
+		return fmt.Sprint(response.Code, " ", strings.TrimSpace(response.Body.String()))
+	}
+	if got := read("999"); !strings.HasPrefix(got, "404 ") {
+		t.Fatalf("foreign attempt should be unavailable: %s", got)
+	}
+	if got := read(attempt); got != `200 {"state":"pending"}` {
+		t.Fatalf("new attempt did not report pending: %s", got)
+	}
+	// A state outside the reviewed set, such as vendor output, is not relayed.
+	events <- "owner@example.invalid"
+	for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		if read(attempt) == `200 {"state":"failed"}` {
+			return
+		}
+	}
+	t.Fatal("vendor outcome did not reach the console")
+}
+
+func TestSubscriptionReadbackReturnsOnlyClassifiedStatus(t *testing.T) {
+	read := func(context.Context) []subscription.Account {
+		return []subscription.Account{{ID: subscription.Claude, Provider: "Claude", Harness: "Claude Code", Verifiable: true, Status: subscription.SignedIn}}
+	}
+	response := httptest.NewRecorder()
+	serveSubscriptions(response, httptest.NewRequest(http.MethodGet, "/api/providers/subscriptions", nil), t.TempDir(), read)
+	var accounts []map[string]any
+	if err := json.Unmarshal(response.Body.Bytes(), &accounts); err != nil || response.Code != http.StatusOK ||
+		len(accounts) != 1 || len(accounts[0]) != 7 || accounts[0]["status"] != "signed-in" {
+		t.Fatalf("unexpected subscription readback: %s, %v", response.Body, err)
+	}
 }
 
 func TestSettingsOnlyConsoleReadsSavedConnectionAfterRestart(t *testing.T) {
@@ -343,7 +449,7 @@ func TestProviderSaveRequiresCurrentSameOriginSession(t *testing.T) {
 	}
 	const host = "127.0.0.1:8123"
 	const origin = "http://" + host
-	router := handler(host, "fixture-session", nil, false, dir, nil, EvidenceSource{}, PreviewSource{})
+	router := handler(newSubscriptionPrompts(t.Context()), host, "fixture-session", nil, false, dir, nil, EvidenceSource{}, PreviewSource{})
 	settings := providerconfig.Snapshot{Config: providerconfig.Empty()}
 	settings.Config.Connections = []providerconfig.Connection{{ID: "fixture", RouteID: providerconfig.SyntheticRoute, Enabled: true}}
 	settings.Config.Repositories = []providerconfig.Repository{
@@ -384,7 +490,7 @@ func TestProviderSaveRequiresCurrentSameOriginSession(t *testing.T) {
 		}
 	}
 	// A new console session reads the same preferences through the owner store.
-	reopened := handler(host, "restarted-session", nil, false, dir, nil, EvidenceSource{}, PreviewSource{})
+	reopened := handler(newSubscriptionPrompts(t.Context()), host, "restarted-session", nil, false, dir, nil, EvidenceSource{}, PreviewSource{})
 	request := httptest.NewRequest("GET", origin+"/api/providers", nil)
 	request.Header.Set("Authorization", "Bearer restarted-session")
 	response := httptest.NewRecorder()
@@ -433,7 +539,7 @@ func TestBrowserPolicyApprovalUsesThePreviousEditor(t *testing.T) {
 	}{Snapshot: providerconfig.Snapshot{Revision: first.Revision, Config: config}}
 	const host = "127.0.0.1:8123"
 	const origin = "http://" + host
-	router := handler(host, "fixture-session", nil, false, dir, nil, EvidenceSource{}, PreviewSource{})
+	router := handler(newSubscriptionPrompts(t.Context()), host, "fixture-session", nil, false, dir, nil, EvidenceSource{}, PreviewSource{})
 	call := func(method, requestOrigin string) *httptest.ResponseRecorder {
 		t.Helper()
 		data, err := json.Marshal(change)
@@ -475,7 +581,7 @@ func TestBrowserPolicyApprovalUsesThePreviousEditor(t *testing.T) {
 
 func TestCandidateEvidenceReadsExactDemoSourceOnDemand(t *testing.T) {
 	const host = "127.0.0.1:8123"
-	router := handler(host, "fixture-session", nil, true, "", nil, EvidenceSource{}, PreviewSource{})
+	router := handler(newSubscriptionPrompts(t.Context()), host, "fixture-session", nil, true, "", nil, EvidenceSource{}, PreviewSource{})
 	run := demoSnapshot(time.Now().UTC()).Sources[0].Runs[0]
 	requestURL := "/api/work/review?source=1&request=" + run.RequestSHA256 +
 		"&run=" + run.Run.RunID + "&candidate=" + run.CandidateRevision
@@ -517,7 +623,7 @@ func TestDeliveryPreviewRequiresSessionAndReadsSelectedSource(t *testing.T) {
 		}
 		return map[string]string{"state": "WAITING_PLAN"}, nil
 	}
-	router := handler(host, "fixture-session", []string{"/private/first.sock", "/private/second.sock"}, false,
+	router := handler(newSubscriptionPrompts(t.Context()), host, "fixture-session", []string{"/private/first.sock", "/private/second.sock"}, false,
 		"", nil, EvidenceSource{}, PreviewSource{Requests: []string{digest}, Read: read})
 	for _, check := range []struct {
 		name, path string
@@ -561,7 +667,7 @@ func TestProviderSettingsRejectAndDoNotEchoRawCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler := handler("127.0.0.1:8123", "fixture-session", nil, false, dir, nil, EvidenceSource{}, PreviewSource{})
+	handler := handler(newSubscriptionPrompts(t.Context()), "127.0.0.1:8123", "fixture-session", nil, false, dir, nil, EvidenceSource{}, PreviewSource{})
 	for _, field := range []string{"credential_ref", "api_key", "endpoint"} {
 		t.Run(field, func(t *testing.T) {
 			connection := map[string]any{"id": "fixture", "route_id": providerconfig.BrokerRoute, "enabled": true,
@@ -593,4 +699,357 @@ func TestProviderSettingsRejectAndDoNotEchoRawCredentials(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSubscriptionSignInChecksStatusOnTheServerBeforeReplacing(t *testing.T) {
+	const host = "127.0.0.1:8123"
+	const endpoint = "http://" + host + signInPath + "claude"
+	var connection nativeConnection
+	current, opened := subscription.SignedOut, 0
+	status := func(context.Context) string { return current }
+	open := func(context.Context, *subscription.Reservation, string) (<-chan string, error) {
+		opened++
+		return make(chan string), nil
+	}
+	start := func(confirmation ...string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodPost, endpoint, nil)
+		request.Header.Set("Origin", "http://"+host)
+		for _, value := range confirmation {
+			request.Header.Add(confirmationHeader, value)
+		}
+		response := httptest.NewRecorder()
+		connection.serveSignIn(response, request, host, t.TempDir(), status, noReservation, open)
+		return response
+	}
+	// A credential that appeared after the browser's check is not replaced.
+	current = subscription.SignedIn
+	response := start()
+	var body struct{ Status, Confirmation string }
+	if response.Code != http.StatusPreconditionRequired || json.Unmarshal(response.Body.Bytes(), &body) != nil ||
+		body.Status != subscription.SignedIn || len(body.Confirmation) < 32 || opened != 0 {
+		t.Fatalf("replacement started without confirmation: %d %s", response.Code, response.Body)
+	}
+	// A wrong or repeated confirmation is refused and spends the issued one.
+	if response := start("forged"); response.Code != http.StatusPreconditionRequired || opened != 0 {
+		t.Fatalf("forged confirmation: %d", response.Code)
+	}
+	if response := start(body.Confirmation); response.Code != http.StatusPreconditionRequired || opened != 0 {
+		t.Fatalf("spent confirmation was accepted: %d", response.Code)
+	}
+	_ = json.Unmarshal(response.Body.Bytes(), &body)
+	response = start()
+	_ = json.Unmarshal(response.Body.Bytes(), &body)
+	if response := start(body.Confirmation, body.Confirmation); response.Code != http.StatusPreconditionRequired || opened != 0 {
+		t.Fatalf("duplicated confirmation header: %d", response.Code)
+	}
+	response = start()
+	_ = json.Unmarshal(response.Body.Bytes(), &body)
+	connection.confirmationExpires = time.Now().Add(-time.Second)
+	if response := start(body.Confirmation); response.Code != http.StatusPreconditionRequired || opened != 0 {
+		t.Fatalf("expired confirmation: %d", response.Code)
+	}
+	// A confirmation covers only the state it warned about.
+	current = subscription.SignedIn
+	response = start()
+	_ = json.Unmarshal(response.Body.Bytes(), &body)
+	current = subscription.OtherCredential
+	response = start(body.Confirmation)
+	var changed struct{ Status, Confirmation string }
+	if response.Code != http.StatusPreconditionRequired || json.Unmarshal(response.Body.Bytes(), &changed) != nil ||
+		changed.Status != subscription.OtherCredential || changed.Confirmation == body.Confirmation || opened != 0 {
+		t.Fatalf("changed credential was replaced on an old confirmation: %d %s", response.Code, response.Body)
+	}
+	// A provider whose earlier harness may still run is refused outright.
+	current = subscription.StopUnconfirmed
+	if response := start(changed.Confirmation); response.Code != http.StatusConflict || opened != 0 {
+		t.Fatalf("stop-unconfirmed provider: %d", response.Code)
+	}
+	// An unreadable state needs confirmation too.
+	current = subscription.Unconfirmed
+	response = start()
+	_ = json.Unmarshal(response.Body.Bytes(), &body)
+	if response.Code != http.StatusPreconditionRequired || body.Status != subscription.Unconfirmed {
+		t.Fatalf("unconfirmed state: %d", response.Code)
+	}
+	if response := start(body.Confirmation); response.Code != http.StatusAccepted || opened != 1 {
+		t.Fatalf("confirmed replacement did not start: %d", response.Code)
+	}
+	// A harness that reads signed out starts without confirmation.
+	var fresh nativeConnection
+	current = subscription.SignedOut
+	request := httptest.NewRequest(http.MethodPost, endpoint, nil)
+	request.Header.Set("Origin", "http://"+host)
+	recorder := httptest.NewRecorder()
+	fresh.serveSignIn(recorder, request, host, t.TempDir(), status, noReservation, open)
+	if recorder.Code != http.StatusAccepted || opened != 2 {
+		t.Fatalf("signed-out sign-in: %d", recorder.Code)
+	}
+}
+
+func TestCancelledConfirmationRecheckStartsNoSignIn(t *testing.T) {
+	const host = "127.0.0.1:8123"
+	const endpoint = "http://" + host + signInPath + "claude"
+	var connection nativeConnection
+	opened := 0
+	open := func(context.Context, *subscription.Reservation, string) (<-chan string, error) {
+		opened++
+		return make(chan string), nil
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancelling := false
+	status := func(context.Context) string {
+		if cancelling {
+			cancel() // the page reloads while the recheck runs
+		}
+		return subscription.Unconfirmed
+	}
+	post := func(ctx context.Context, confirmation string) *httptest.ResponseRecorder {
+		request := httptest.NewRequestWithContext(ctx, http.MethodPost, endpoint, nil)
+		request.Header.Set("Origin", "http://"+host)
+		if confirmation != "" {
+			request.Header.Set(confirmationHeader, confirmation)
+		}
+		response := httptest.NewRecorder()
+		connection.serveSignIn(response, request, host, t.TempDir(), status, noReservation, open)
+		return response
+	}
+	var body struct{ Status, Confirmation string }
+	if response := post(t.Context(), ""); json.Unmarshal(response.Body.Bytes(), &body) != nil || body.Confirmation == "" {
+		t.Fatalf("no confirmation issued: %d", response.Code)
+	}
+	cancelling = true
+	post(ctx, body.Confirmation)
+	if opened != 0 {
+		t.Fatal("a cancelled recheck authorized the replacement")
+	}
+}
+
+// The sign-in receives the status the server checked and the operator
+// confirmed, so nothing reads the harness again after the confirmation.
+func TestSignInStartsFromTheConfirmedStatus(t *testing.T) {
+	const host = "127.0.0.1:8123"
+	const endpoint = "http://" + host + signInPath + "claude"
+	var got []string
+	open := func(_ context.Context, _ *subscription.Reservation, before string) (<-chan string, error) {
+		got = append(got, before)
+		return make(chan string), nil
+	}
+	post := func(connection *nativeConnection, status func(context.Context) string, confirmation string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodPost, endpoint, nil)
+		request.Header.Set("Origin", "http://"+host)
+		if confirmation != "" {
+			request.Header.Set(confirmationHeader, confirmation)
+		}
+		response := httptest.NewRecorder()
+		connection.serveSignIn(response, request, host, t.TempDir(), status, noReservation, open)
+		return response
+	}
+	var replaced nativeConnection
+	signedIn := func(context.Context) string { return subscription.SignedIn }
+	var body struct{ Status, Confirmation string }
+	_ = json.Unmarshal(post(&replaced, signedIn, "").Body.Bytes(), &body)
+	if response := post(&replaced, signedIn, body.Confirmation); response.Code != http.StatusAccepted {
+		t.Fatalf("confirmed replacement: %d", response.Code)
+	}
+	var fresh nativeConnection
+	post(&fresh, func(context.Context) string { return subscription.SignedOut }, "")
+	var app nativeConnection
+	post(&app, nil, "")
+	if want := []string{subscription.SignedIn, subscription.SignedOut, ""}; !slices.Equal(got, want) {
+		t.Fatalf("sign-ins started from %q, want %q", got, want)
+	}
+}
+
+// A second request while an attempt is pending is refused before the harness
+// is read, so it cannot act on a status read just before the first attempt
+// saves a credential.
+func TestSignInRefusedWhileAnAttemptIsPending(t *testing.T) {
+	const host = "127.0.0.1:8123"
+	const endpoint = "http://" + host + signInPath + "codex"
+	reads := 0
+	status := func(context.Context) string { reads++; return subscription.SignedOut }
+	results := make(chan string, 1)
+	open := func(context.Context, *subscription.Reservation, string) (<-chan string, error) { return results, nil }
+	var connection nativeConnection
+	post := func() int {
+		request := httptest.NewRequest(http.MethodPost, endpoint, nil)
+		request.Header.Set("Origin", "http://"+host)
+		response := httptest.NewRecorder()
+		connection.serveSignIn(response, request, host, t.TempDir(), status, noReservation, open)
+		return response.Code
+	}
+	if code := post(); code != http.StatusAccepted {
+		t.Fatalf("first sign-in: %d", code)
+	}
+	if code := post(); code != http.StatusConflict || reads != 1 {
+		t.Fatalf("second sign-in while pending: %d after %d status reads", code, reads)
+	}
+	results <- "ready"
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		connection.mu.Lock()
+		state := connection.state
+		connection.mu.Unlock()
+		if state != "pending" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("attempt did not finish")
+		}
+	}
+	if code := post(); code != http.StatusAccepted || reads != 2 {
+		t.Fatalf("sign-in after the attempt finished: %d after %d status reads", code, reads)
+	}
+}
+
+// noReservation stands in for the profile reservation in handler tests, which
+// never touch a vendor profile.
+func noReservation() (*subscription.Reservation, error) { return nil, nil }
+
+// The reservation is taken before the status check. A busy reservation
+// refuses the request without reading the harness, and a sign-in the
+// operator must still confirm gives the reservation back.
+func TestSignInReservesBeforeReadingStatus(t *testing.T) {
+	const host = "127.0.0.1:8123"
+	const endpoint = "http://" + host + signInPath + "codex"
+	reads, reserved := 0, 0
+	status := func(context.Context) string { reads++; return subscription.SignedIn }
+	open := func(context.Context, *subscription.Reservation, string) (<-chan string, error) {
+		t.Fatal("sign-in started without confirmation")
+		return nil, nil
+	}
+	post := func(reserve reserveSignIn) int {
+		request := httptest.NewRequest(http.MethodPost, endpoint, nil)
+		request.Header.Set("Origin", "http://"+host)
+		response := httptest.NewRecorder()
+		var connection nativeConnection
+		connection.serveSignIn(response, request, host, t.TempDir(), status, reserve, open)
+		return response.Code
+	}
+	busy := func() (*subscription.Reservation, error) { return nil, subscription.ErrBusy }
+	if code := post(busy); code != http.StatusConflict || reads != 0 {
+		t.Fatalf("busy profile: %d after %d status reads", code, reads)
+	}
+	free := func() (*subscription.Reservation, error) { reserved++; return nil, nil }
+	if code := post(free); code != http.StatusPreconditionRequired || reads != 1 || reserved != 1 {
+		t.Fatalf("replacement warning: %d, %d reads, %d reservations", code, reads, reserved)
+	}
+}
+
+// A Claude sign-in the server starts leaves a file check in server state. It
+// cannot be acknowledged while the sign-in runs or after a stop that was not
+// confirmed, and is cleared by acknowledging its attempt once it has ended.
+func TestClaudeFileCheckIsKeptUntilAcknowledgedAfterTheSignInEnds(t *testing.T) {
+	const host = "127.0.0.1:8123"
+	connection := nativeConnection{fileCheck: true}
+	read := func() (pending, ended bool, attempt string) {
+		request := httptest.NewRequest(http.MethodGet, "http://"+host+fileCheckPath, nil)
+		response := httptest.NewRecorder()
+		connection.serveFileCheck(response, request, host)
+		var body struct {
+			Pending bool
+			Ended   bool
+			Attempt string
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		return body.Pending, body.Ended, body.Attempt
+	}
+	acknowledge := func(attempt string) int {
+		request := httptest.NewRequest(http.MethodPost, "http://"+host+fileCheckPath, nil)
+		request.Header.Set("Origin", "http://"+host)
+		request.Header.Set("X-Factory-Connect-Attempt", attempt)
+		response := httptest.NewRecorder()
+		connection.serveFileCheck(response, request, host)
+		return response.Code
+	}
+	finish := func(results chan string, state string) {
+		results <- state
+		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			connection.mu.Lock()
+			current := connection.state
+			connection.mu.Unlock()
+			if current != "pending" {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("attempt did not finish")
+			}
+		}
+	}
+	if pending, _, _ := read(); pending {
+		t.Fatal("check pending before any sign-in")
+	}
+	start := func() chan string {
+		results := make(chan string, 1)
+		connection.mu.Lock()
+		connection.follow(httptest.NewRecorder(), results, "ready", subscription.StopUnconfirmed)
+		connection.mu.Unlock()
+		return results
+	}
+	results := start()
+	pending, ended, attempt := read()
+	if !pending || ended || attempt == "" {
+		t.Fatalf("running sign-in: pending %t ended %t attempt %q", pending, ended, attempt)
+	}
+	if code := acknowledge(attempt); code != http.StatusConflict {
+		t.Fatalf("acknowledged while running: %d", code)
+	}
+	finish(results, subscription.StopUnconfirmed)
+	if _, ended, _ := read(); ended || acknowledge(attempt) != http.StatusConflict {
+		t.Fatal("check could be acknowledged after an unconfirmed stop")
+	}
+	results = start()
+	_, _, attempt = read()
+	finish(results, "ready")
+	if _, ended, _ := read(); !ended {
+		t.Fatal("ended sign-in reported running")
+	}
+	if code := acknowledge("1"); code != http.StatusNotFound {
+		t.Fatalf("acknowledged an earlier attempt: %d", code)
+	}
+	if code := acknowledge(attempt); code != http.StatusNoContent {
+		t.Fatalf("acknowledgement: %d", code)
+	}
+	if pending, _, _ := read(); pending {
+		t.Fatal("check still pending after acknowledgement")
+	}
+}
+
+// A page that did not start the latest attempt, such as one reloaded during a
+// sign-in, can learn it and follow it. Nothing else is reported.
+func TestSignInReadbackNamesTheLatestAttemptForAReloadedPage(t *testing.T) {
+	const host = "127.0.0.1:8123"
+	const endpoint = "http://" + host + signInPath + "codex"
+	var connection nativeConnection
+	events := make(chan string, 1)
+	open := func(context.Context, *subscription.Reservation, string) (<-chan string, error) { return events, nil }
+	latest := func() string {
+		request := httptest.NewRequest(http.MethodGet, endpoint, nil)
+		response := httptest.NewRecorder()
+		connection.serveSignIn(response, request, host, ".", nil, noReservation, open)
+		return fmt.Sprint(response.Code, " ", strings.TrimSpace(response.Body.String()))
+	}
+	if got := latest(); got != `200 {"attempt":"","state":""}` {
+		t.Fatalf("before any sign-in: %s", got)
+	}
+	request := httptest.NewRequest(http.MethodPost, endpoint, nil)
+	request.Header.Set("Origin", "http://"+host)
+	response := httptest.NewRecorder()
+	connection.serveSignIn(response, request, host, t.TempDir(), nil, noReservation, open)
+	attempt := response.Header().Get("X-Factory-Connect-Attempt")
+	if response.Code != http.StatusAccepted || attempt == "" {
+		t.Fatalf("sign-in not started: %d", response.Code)
+	}
+	if got, want := latest(), `200 {"attempt":"`+attempt+`","state":"pending"}`; got != want {
+		t.Fatalf("pending attempt: got %s, want %s", got, want)
+	}
+	events <- "unconfirmed"
+	want := `200 {"attempt":"` + attempt + `","state":"unconfirmed"}`
+	for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		if latest() == want {
+			return
+		}
+	}
+	t.Fatalf("ended attempt: %s", latest())
 }

@@ -105,6 +105,9 @@ function empty(title, message) {
 function setView(name) {
   if (!Object.hasOwn(titles, name)) return;
   if (name === "settings" && !byID("provider-settings").dataset.loaded) refreshProviders();
+  // Returning to Settings re-reads only the subscription rows, keeping any
+  // unsaved edits, so a sign-in made in a terminal shows up.
+  else if (name === "settings" && byID("settings").hidden && signInView) void signInView.refresh();
   for (const key of Object.keys(titles)) byID(key).hidden = key !== name;
   document.querySelectorAll(".nav button").forEach((button) => {
     if (button.dataset.view === name) button.setAttribute("aria-current", "page");
@@ -117,6 +120,10 @@ function setView(name) {
 }
 document.querySelectorAll("[data-view]").forEach((button) =>
   button.addEventListener("click", () => setView(button.dataset.view)));
+// Coming back to the console from a terminal does the same while Settings is shown.
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && !byID("settings").hidden && signInView) void signInView.refresh();
+});
 
 function metric(label, value, symbol, tone) {
   const card = element("div", "metric");
@@ -824,6 +831,27 @@ function releaseBuildControl(proposal) {
   return group;
 }
 
+// Sign-ins in progress, by provider. They belong to the page, not to one
+// Settings view: saving or reloading Settings rebuilds the editor, and the
+// rebuilt view follows the same attempts and shows their outcome.
+const signInAttempts = new Set();
+// Replacement confirmations the server issued, by provider. They outlive a
+// redraw of the list, so another provider finishing does not discard one.
+const pendingConfirmations = new Map();
+// The latest sign-in message for each provider, shown on its own row, so one
+// provider finishing does not hide another's outcome, and a redraw keeps it.
+// Each names the attempt it describes ("" if unknown) and whether it is that
+// attempt's outcome, so the server's record can replace an older message or
+// a placeholder written when the console could not be reached.
+const signInOutcomes = new Map();
+// The latest attempt this page has seen for each provider. A rejected start
+// is recorded against it, so only a later attempt replaces that message.
+const seenAttempts = new Map();
+// The latest attempt this page has seen end, for each provider. A delayed
+// reply that still calls it pending does not reopen it.
+const endedAttempts = new Map();
+let signInView = null;
+
 function drawProviderEditor(target, view) {
   const {configured, settings, routes, connect_openai: canConnect, release_calendars: calendars = [], release_proposals: proposals = []} = view;
   if (!configured) {
@@ -900,6 +928,391 @@ function drawProviderEditor(target, view) {
       connect.disabled = false;
     }
   });
+
+  const subscriptions = element("section", "provider-list");
+  const subscriptionList = element("div", "provider-list");
+  // A failed status refresh is reported here, leaving the rows and their
+  // sign-in messages in place.
+  const subscriptionError = element("p", "sign-in-message");
+  subscriptionError.setAttribute("role", "status");
+  subscriptions.append(element("h3", "", "Subscription sign-in"),
+    element("p", "", "Sign in with each vendor’s own harness. Tokens stay in the vendor’s credential store. The factory records no credential, and these sign-ins are not yet qualified for factory runs."),
+    subscriptionList, subscriptionError);
+  const subscriptionStatus = {
+    "signed-in": "Signed in with a subscription",
+    "signed-in-with-credential-file": "Signed in with a subscription, and the harness’s profile also holds a credential file the console does not read",
+    "signed-out": "Signed out",
+    "signed-in-other-store": "Signed in with a subscription in the harness’s own credential store, not the store this console uses",
+    "unread-credential-file": "Signed out of the store this console uses, but the harness’s profile still holds a credential file the console does not read",
+    "other-credential": "Signed in with a different credential, such as an API key",
+    "other-credential-with-credential-file": "Signed in with a different credential, such as an API key, and the harness’s profile also holds a credential file the console does not read",
+    "unconfirmed": "Sign-in state could not be read. The harness may be failing to start",
+    "not-installed": "Harness not installed for this account",
+    "app-managed": "Sign-in is managed inside the application and cannot be read here",
+    "stop-unconfirmed": "An earlier harness could not be confirmed stopped. Restart the console before signing in",
+  };
+  // Refreshes can overlap; only the latest one started may draw, so an older
+  // reply cannot redraw a status the page has already read again.
+  let refreshes = 0;
+  async function refreshSubscriptions() {
+    const refresh = ++refreshes;
+    try {
+      const response = await fetch("/api/providers/subscriptions", {headers: {Authorization: "Bearer " + token}, cache: "no-store"});
+      if (!response.ok) throw new Error();
+      const accounts = await response.json();
+      if (!subscriptions.isConnected || refresh !== refreshes) return;
+      subscriptionError.textContent = "";
+      subscriptionList.replaceChildren();
+      signInControls.clear();
+      for (const account of accounts) {
+        const row = element("fieldset", "provider-connection");
+        row.append(element("legend", "", account.provider),
+          element("p", "", subscriptionStatus[account.status] || subscriptionStatus.unconfirmed),
+          element("p", "subtle", account.harness + " · " + account.store));
+        if (account.status !== "not-installed" && account.sign_in) {
+          // Claude Code can fall back to a plaintext file when a Keychain
+          // write fails (an accepted exception in ADR-0022), so say so first.
+          if (account.id === "claude") row.append(element("p", "subtle", claudeFallback));
+          row.append(signInControl(account));
+        }
+        else if (account.status !== "not-installed") {
+          row.append(element("p", "subtle", "Sign in with " + account.harness + " directly. The console does not start this sign-in on this platform, because the harness may store its tokens unencrypted."));
+        }
+        // A file check the server keeps for an earlier Claude sign-in stays
+        // on the row whatever the harness's state now, even if it was removed:
+        // removing Claude Code does not remove its credential file.
+        if (account.id === "claude") row.insertBefore(credentialCheck(account), row.querySelector(".sign-in-control"));
+        // The outcome line is drawn whatever the harness's state now, so a
+        // sign-in's outcome stays visible after the harness is removed.
+        const outcome = element("p", "sign-in-message", signInOutcomes.get(account.id)?.text || "");
+        outcome.setAttribute("role", "status");
+        outcome.dataset.signInOutcome = account.id;
+        row.append(outcome);
+        subscriptionList.append(row);
+        if (!signInAttempts.has(account.id)) void resumeSignIn(account);
+      }
+    } catch {
+      if (refresh === refreshes) subscriptionError.textContent = "Subscription status is unavailable.";
+    }
+  }
+  const claudeFallback = "If Claude Code cannot write to the Keychain, it can save its tokens unencrypted in .credentials.json. " +
+    "After signing in, check that ~/.claude/.credentials.json, or the file under CLAUDE_CONFIG_DIR, does not exist.";
+  // The server keeps a file check for each Claude sign-in it started, so the
+  // reminder survives a reload or a lost reply. It can be acknowledged only
+  // once the server reports the sign-in ended; a stop the console could not
+  // confirm is not an end.
+  function credentialCheck(account) {
+    const check = element("div", "sign-in-check");
+    check.setAttribute("role", "status");
+    check.hidden = true;
+    const note = element("p", "sign-in-warning");
+    const done = element("button", "button secondary", "I checked");
+    done.type = "button";
+    done.disabled = true;
+    check.append(note, done);
+    let attempt = "";
+    let sawRunning = false;
+    async function read() {
+      if (!check.isConnected) return;
+      let state = null;
+      try {
+        const response = await fetch("/api/providers/sign-in-file-check", {headers: {Authorization: "Bearer " + token}, cache: "no-store"});
+        if (response.ok) state = await response.json();
+      } catch {
+        // Ask again below.
+      }
+      if (state && !state.pending) {
+        check.hidden = true;
+        return;
+      }
+      if (state) {
+        attempt = state.attempt;
+        check.hidden = false;
+        done.disabled = !state.ended;
+        done.title = state.ended ? "" : "Available when the sign-in ends";
+        note.textContent = "A " + account.provider + " sign-in was started. " + claudeFallback.split(". ")[1] +
+          (state.ended ? "" : " Check once the sign-in ends.");
+        if (state.ended) {
+          // A page that was not following the sign-in, for example after a
+          // reload, shows its outcome once it ends.
+          if (sawRunning && signInView && !signInAttempts.has(account.id)) void signInView.refresh();
+          return;
+        }
+        sawRunning = true;
+      }
+      window.setTimeout(read, 3000);
+    }
+    done.addEventListener("click", async () => {
+      done.disabled = true;
+      try {
+        const response = await fetch("/api/providers/sign-in-file-check", {method: "POST", cache: "no-store",
+          headers: {Authorization: "Bearer " + token, "X-Factory-Connect-Attempt": attempt}});
+        if (response.status === 204) check.hidden = true;
+        else void read();
+      } catch {
+        void read();
+      }
+    });
+    // Start once the row holding this reminder is on the page.
+    window.setTimeout(read, 0);
+    return check;
+  }
+
+
+  // The Codex command names the keyring store the console reads, not Codex's default store.
+  const statusCommand = {claude: "claude auth status", codex: "codex -c 'cli_auth_credentials_store=\"keyring\"' login status"};
+  // Re-enables each provider's current button once its sign-in ends, even
+  // when the status refresh that would redraw it fails.
+  const signInControls = new Map();
+  signInView = {
+    refresh: refreshSubscriptions,
+    enable: (id) => signInControls.get(id)?.(),
+    following: (id) => signInControls.get(id)?.(true),
+    outcome: (id) => subscriptionList.isConnected
+      ? [...subscriptionList.querySelectorAll("[data-sign-in-outcome]")].find((line) => line.dataset.signInOutcome === id)
+      : null,
+  };
+  // Records a provider's sign-in message and shows it on that provider's row
+  // in the Settings view on screen now, which may have been rebuilt.
+  function report(id, text, refresh = false, attempt = "", final = false, refused = false) {
+    signInOutcomes.set(id, {text, attempt, final, refused});
+    const current = signInView;
+    if (!current) return;
+    const line = current.outcome(id);
+    if (line) line.textContent = text;
+    if (refresh) void current.refresh();
+  }
+  function outcomeText(account, state) {
+    return ({
+      ready: account.provider + " subscription sign-in confirmed.",
+      opened: account.harness + " is open. Sign in there.",
+      unconfirmed: account.harness + " finished, but a subscription sign-in was not confirmed.",
+      expired: "The " + account.provider + " sign-in timed out.",
+      pending: "The " + account.provider + " sign-in is still open.",
+      "harness-error": account.harness + " stopped with an error before sign-in and cannot report its status. Run `" +
+        (statusCommand[account.id] || account.harness) + "` in a terminal to see the cause.",
+      "stop-unconfirmed": "The console could not confirm that " + account.harness +
+        " stopped. Restart the console before signing in to " + account.provider + " again.",
+    }[state] || "The " + account.provider + " sign-in did not complete.");
+  }
+  // Polls a started attempt until it ends and reports its outcome on the
+  // provider's row. The caller has added the provider to signInAttempts.
+  async function followSignIn(account, attempt) {
+    const headers = {Authorization: "Bearer " + token, "X-Factory-Connect-Attempt": attempt};
+    try {
+      const deadline = Date.now() + 320000;
+      let state = "pending";
+      while (state === "pending" && Date.now() < deadline) {
+        await new Promise((resolve) => window.setTimeout(resolve, 1000));
+        const current = await fetch("/api/providers/sign-in/" + account.id, {headers, cache: "no-store"});
+        if (!current.ok) throw new Error();
+        ({state} = await current.json());
+      }
+      signInAttempts.delete(account.id);
+      if (state !== "pending" && Number(attempt) > Number(endedAttempts.get(account.id) ?? 0)) endedAttempts.set(account.id, attempt);
+      signInView?.enable(account.id);
+      report(account.id, outcomeText(account, state), true, attempt, state !== "pending");
+    } catch {
+      signInAttempts.delete(account.id);
+      signInView?.enable(account.id);
+      report(account.id, "Could not follow the " + account.provider + " sign-in.", true, attempt);
+      // Read the attempt itself too, in case the status refresh fails.
+      void resumeSignIn(account);
+    }
+  }
+  // The console's latest attempt for a provider, or null if it cannot be
+  // read. Attempt numbers only grow, so a reply older than one this page has
+  // already seen is discarded: readbacks can overlap and arrive out of order.
+  async function latestSignIn(account) {
+    try {
+      const response = await fetch("/api/providers/sign-in/" + account.id, {headers: {Authorization: "Bearer " + token}, cache: "no-store"});
+      if (!response.ok) return null;
+      const latest = await response.json();
+      if (!/^\d+$/.test(latest.attempt ?? "")) return null;
+      if (Number(latest.attempt) < Number(seenAttempts.get(account.id) ?? 0)) return null;
+      if (latest.state === "pending" && Number(latest.attempt) <= Number(endedAttempts.get(account.id) ?? 0)) return null;
+      seenAttempts.set(account.id, latest.attempt);
+      if (latest.state !== "pending") endedAttempts.set(account.id, latest.attempt);
+      return latest;
+    } catch {
+      return null;
+    }
+  }
+  // A page that is not following a provider's latest attempt, for example
+  // after a reload, asks the server for it: it follows one still open, and
+  // shows the outcome of one that ended unless the row already shows it.
+  async function resumeSignIn(account) {
+    const latest = await latestSignIn(account);
+    if (!latest || signInAttempts.has(account.id)) return;
+    const shown = signInOutcomes.get(account.id);
+    const covered = shown?.final && Number(shown.attempt || 0) >= Number(latest.attempt);
+    // A row showing this attempt's outcome keeps it, even if an older
+    // readback still said pending. A refused start does not hide an
+    // attempt still open, which is the usual cause of the refusal.
+    if (covered && (latest.state !== "pending" || !shown.refused || shown.attempt !== latest.attempt)) return;
+    if (latest.state === "pending") {
+      signInAttempts.add(account.id);
+      signInView?.following(account.id);
+      report(account.id, "A " + account.provider + " sign-in started earlier is still open. Finish it in the window " + account.harness + " opened.",
+        true, latest.attempt);
+      await followSignIn(account, latest.attempt);
+      return;
+    }
+    // The status on the row may predate this outcome, so read it again.
+    report(account.id, "Last sign-in from this console: " + outcomeText(account, latest.state), true, latest.attempt, true);
+  }
+  function signInControl(account) {
+    const label = !account.verifiable ? "Open " + account.harness : (account.status === "signed-in" || account.status === "signed-in-with-credential-file") ? "Sign in again" : "Sign in with " + account.provider;
+    const button = element("button", "button secondary", label);
+    button.type = "button";
+    // Each provider shows its own replacement warning beside its button.
+    const warning = element("p", "sign-in-warning");
+    warning.setAttribute("role", "status");
+    const control = element("div", "sign-in-control");
+    control.append(button, warning);
+    // A row drawn while this provider's sign-in runs gets a working control,
+    // disabled until the sign-in ends.
+    if (signInAttempts.has(account.id)) {
+      button.textContent = "Signing in to " + account.provider + "…";
+      button.disabled = true;
+    }
+    // The server checks the harness again before it starts, and returns a
+    // single-use confirmation when a credential could be replaced.
+    function pending() {
+      const held = pendingConfirmations.get(account.id);
+      if (held && held.until > Date.now()) return held;
+      pendingConfirmations.delete(account.id);
+      return null;
+    }
+    function show() {
+      const held = pending();
+      // Only the button that displays the warning may send its confirmation.
+      if (held) held.shownBy = button;
+      warning.textContent = held ? held.text : "";
+      if (!signInAttempts.has(account.id)) button.textContent = held ? "Replace and sign in" : label;
+    }
+    let expiry = 0;
+    function arm() {
+      window.clearTimeout(expiry);
+      const held = pending();
+      // The warning and button go back once the confirmation can no longer be used.
+      if (held) expiry = window.setTimeout(() => { if (button.isConnected) show(); }, held.until - Date.now());
+    }
+    show();
+    arm();
+    signInControls.set(account.id, (following = false) => {
+      if (following) {
+        if (button.isConnected) {
+          button.textContent = "Signing in to " + account.provider + "…";
+          button.disabled = true;
+        }
+        return;
+      }
+      if (button.isConnected && !signInAttempts.has(account.id)) {
+        button.disabled = false;
+        show();
+        arm();
+      }
+    });
+    button.addEventListener("click", async () => {
+      // A sign-in this page is already following, for example one resumed
+      // after a reload before the row was redrawn, is not started again.
+      if (signInAttempts.has(account.id)) {
+        button.disabled = true;
+        return;
+      }
+      button.disabled = true;
+      const endpoint = "/api/providers/sign-in/" + account.id;
+      const post = {Authorization: "Bearer " + token};
+      const held = pending();
+      // A confirmation stored while this button was drawn without its
+      // warning, for example during a redraw, is not sent: the server warns
+      // again instead.
+      if (held && held.shownBy === button) post["X-Factory-Replace-Confirmation"] = held.token;
+      pendingConfirmations.delete(account.id);
+      window.clearTimeout(expiry);
+      warning.textContent = "";
+      // Held from the request on, so a redraw meanwhile does not resume the
+      // attempt this request starts as well.
+      signInAttempts.add(account.id);
+      try {
+        const response = await fetch(endpoint, {method: "POST", headers: post, cache: "no-store"});
+        if (response.status === 428) {
+          signInAttempts.delete(account.id);
+          const {status, confirmation: issued} = await response.json();
+          if (typeof issued !== "string" || !issued) throw new Error();
+          const risk = {
+            "signed-in": "sign " + account.harness + " out on this computer until you finish it",
+            "signed-in-with-credential-file": "sign " + account.harness + " out on this computer until you finish it, and delete the credential file it keeps in its profile",
+            "signed-in-other-store": "sign " + account.harness + " out on this computer until you finish it, and its effect on the existing sign-in is untested",
+            "other-credential": "discard the credential " + account.harness + " uses now until you finish it",
+            "other-credential-with-credential-file": "discard the credential " + account.harness + " uses now until you finish it, and delete the credential file it keeps in its profile",
+            "unread-credential-file": "delete the credential file " + account.harness + " keeps in its profile",
+          }[status] || "replace a credential the console could not read";
+          // The server accepts the confirmation for two minutes.
+          pendingConfirmations.set(account.id, {token: issued, until: Date.now() + 115000,
+            text: "Starting a new " + account.provider + " sign-in can " + risk +
+              ". Select the button again within two minutes to continue."});
+          if (button.isConnected) {
+            show();
+            arm();
+          }
+          // A list redrawn meanwhile shows the warning on its current button
+          // when the finally block below enables it.
+          return;
+        }
+        if (!response.ok) {
+          signInAttempts.delete(account.id);
+          const refusal = response.status === 409 || response.status === 503
+            ? (await response.text()).trim() : "";
+          // The server names its attempt when it refused; the refusal is
+          // recorded against that one, so only a later attempt replaces it.
+          const refusedAt = response.headers.get("X-Factory-Latest-Attempt");
+          const current = /^\d+$/.test(refusedAt ?? "") ? refusedAt : null;
+          report(account.id, response.status === 409 || response.status === 503
+            ? refusal || (response.status === 409
+              ? "A " + account.provider + " sign-in is already open."
+              : "Could not start the " + account.harness + " sign-in.")
+            : "Could not start the " + account.harness + " sign-in.", false,
+          current ?? seenAttempts.get(account.id) ?? "", true, true);
+          // An attempt still open, for example one started in another tab,
+          // or a later one, is followed or shown here.
+          if (!signInAttempts.has(account.id)) void resumeSignIn(account);
+          return;
+        }
+        const attempt = response.headers.get("X-Factory-Connect-Attempt");
+        if (!/^\d+$/.test(attempt ?? "")) throw new Error();
+        seenAttempts.set(account.id, attempt);
+        button.textContent = "Signing in to " + account.provider + "…";
+        report(account.id, "Finish signing in to " + account.provider + " in the window " + account.harness + " opened.",
+          // Show the server's file check for this sign-in on the row.
+          account.id === "claude", attempt);
+        await followSignIn(account, attempt);
+      } catch {
+        // If the request failed before its reply arrived, the server may
+        // still have started the sign-in: redraw the rows so they read its
+        // status, any file check it left, and the attempt itself.
+        signInAttempts.delete(account.id);
+        report(account.id, "Could not follow the " + account.provider + " sign-in.", true);
+        // Read the attempt itself too, in case the status refresh fails.
+        void resumeSignIn(account);
+      } finally {
+        if (!signInAttempts.has(account.id)) {
+          if (button.isConnected) {
+            button.disabled = false;
+            show();
+          } else if (signInView) {
+            // The list was redrawn while the request ran, with this
+            // provider's button disabled: enable the current one, which also
+            // shows any warning, without waiting on a status refresh.
+            signInView.enable(account.id);
+          }
+        }
+      }
+    });
+    return control;
+  }
+  void refreshSubscriptions();
 
   function renderConnections(checkOnLoad = false) {
     list.replaceChildren();
@@ -1013,7 +1426,7 @@ function drawProviderEditor(target, view) {
   if (draft.repositories.length) {
     connections.append(element("h4", "", "Repository model selection"), repositories);
   }
-  form.append(connections, releases, buttons, update);
+  form.append(connections, subscriptions, releases, buttons, update);
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     save.disabled = true;

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/broker"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/subscription"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/operator"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/providerconfig"
@@ -87,8 +88,10 @@ func Serve(ctx context.Context, sockets []string, demo bool, settings string, ev
 	}
 	defer listener.Close()
 	host := listener.Addr().String()
+	prompts := newSubscriptionPrompts(ctx)
+	defer prompts.close()
 	server := &http.Server{
-		Handler:           handler(host, token, sockets, demo, settings, operator.List, evidence, preview),
+		Handler:           handler(prompts, host, token, sockets, demo, settings, operator.List, evidence, preview),
 		ReadHeaderTimeout: 3 * time.Second,
 		WriteTimeout:      47 * time.Second,
 		IdleTimeout:       8 * time.Second,
@@ -107,11 +110,19 @@ func Serve(ctx context.Context, sockets []string, demo bool, settings string, ev
 	return err
 }
 
-func handler(host, token string, sockets []string, demo bool, settings string, list listWork, evidence EvidenceSource, preview PreviewSource) http.Handler {
+func handler(prompts *subscriptionPrompts, host, token string, sockets []string, demo bool, settings string, list listWork, evidence EvidenceSource, preview PreviewSource) http.Handler {
 	inFlight := make(chan struct{}, 1)
 	evidenceInFlight := make(chan struct{}, 1)
 	reviewInFlight := make(chan struct{}, 1)
 	connect := &nativeConnection{}
+	probe := &subscriptionProbe{prompts: prompts, read: subscription.Accounts}
+	signIns := map[string]*nativeConnection{}
+	for _, id := range []string{subscription.Claude, subscription.Codex, subscription.Gemini} {
+		// Claude Code can fall back to a plaintext credential file, so each
+		// Claude sign-in leaves a file check for the operator to acknowledge.
+		signIns[signInPath+id] = &nativeConnection{fileCheck: id == subscription.Claude}
+	}
+	fileCheck := signIns[signInPath+subscription.Claude]
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -122,7 +133,9 @@ func handler(host, token string, sockets []string, demo bool, settings string, l
 			http.Error(w, "This console requires its exact loopback address.", http.StatusMisdirectedRequest)
 			return
 		}
-		providerConnect := r.URL.Path == "/api/providers/connect-openai"
+		signIn := signIns[r.URL.Path]
+		checkFile := r.URL.Path == fileCheckPath
+		providerConnect := r.URL.Path == "/api/providers/connect-openai" || signIn != nil || checkFile
 		providerEdit := r.URL.Path == "/api/providers" && (r.Method == http.MethodPut || r.Method == http.MethodPost)
 		if r.Method != http.MethodGet && !providerEdit && !(providerConnect && r.Method == http.MethodPost) {
 			w.Header().Set("Allow", http.MethodGet)
@@ -130,7 +143,8 @@ func handler(host, token string, sockets []string, demo bool, settings string, l
 			return
 		}
 		evidenceRead := r.URL.Path == "/api/work/review" || r.URL.Path == "/api/work/preview" || r.URL.Path == "/api/work/export"
-		if r.URL.Path == "/api/work" || r.URL.Path == "/api/providers" || r.URL.Path == "/api/providers/readiness" || providerConnect || evidenceRead ||
+		if r.URL.Path == "/api/work" || r.URL.Path == "/api/providers" || r.URL.Path == "/api/providers/readiness" ||
+			r.URL.Path == "/api/providers/subscriptions" || providerConnect || evidenceRead ||
 			r.URL.Path == "/api/releases/reviews" || r.URL.Path == "/api/releases/build" || r.URL.Path == "/api/releases/publication" || r.URL.Path == "/api/releases/merge-protection" {
 			if len(r.Header.Values("Authorization")) != 1 ||
 				subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+token)) != 1 {
@@ -157,6 +171,28 @@ func handler(host, token string, sockets []string, demo bool, settings string, l
 			}
 			if r.URL.Path == "/api/providers/readiness" {
 				serveProviderReadiness(w, r, settings)
+				return
+			}
+			if r.URL.Path == "/api/providers/subscriptions" {
+				serveSubscriptions(w, r, settings, probe.accounts)
+				return
+			}
+			if checkFile {
+				fileCheck.serveFileCheck(w, r, host)
+				return
+			}
+			if signIn != nil {
+				id := strings.TrimPrefix(r.URL.Path, signInPath)
+				var status func(context.Context) string
+				if id != subscription.Gemini {
+					// Opening Antigravity replaces nothing; the CLIs can.
+					status = func(ctx context.Context) string { return prompts.status(ctx, id) }
+				}
+				reserve := func() (*subscription.Reservation, error) { return subscription.Reserve(id) }
+				signIn.serveSignIn(w, r, host, settings, status, reserve,
+					func(request context.Context, reservation *subscription.Reservation, before string) (<-chan string, error) {
+						return prompts.start(request, reservation, before)
+					})
 				return
 			}
 			if providerConnect {

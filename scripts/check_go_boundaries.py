@@ -15,6 +15,7 @@ JSONINPUT = f"{MODULE}/internal/jsoninput"
 GITHUB = f"{MODULE}/internal/adapters/github"
 BEADS = f"{MODULE}/internal/adapters/beads"
 BROKER = f"{MODULE}/internal/adapters/broker"
+SUBSCRIPTION = f"{MODULE}/internal/adapters/subscription"
 WORKER = f"{MODULE}/internal/worker"
 CANDIDATE = f"{MODULE}/internal/candidate"
 LIMA = f"{MODULE}/internal/adapters/lima"
@@ -78,7 +79,7 @@ OPERATOR_IMPORTS = CONTRACT_IMPORTS | {
     "runtime", "syscall", "golang.org/x/sys/unix",
 }
 DASHBOARD_IMPORTS = CONTRACT_IMPORTS | {
-    BROKER, CONTRACTS, OPERATOR, PROVIDER_CONFIG, GITHUB, JSONINPUT, "context", "crypto/rand",
+    BROKER, CONTRACTS, OPERATOR, PROVIDER_CONFIG, GITHUB, JSONINPUT, SUBSCRIPTION, "context", "crypto/rand",
     "crypto/subtle", "embed", "encoding/base64", "io", "mime", "net", "net/http",
     "path/filepath", "strconv", "sync",
 }
@@ -101,6 +102,11 @@ def allowed_imports(package):
         }
     if package == BROKER:
         return BROKER_IMPORTS
+    if package == SUBSCRIPTION:
+        # Vendor sign-in runs a fixed harness command. It has no network,
+        # broker, settings, or contract dependency. strconv formats the
+        # guardian's process group for the membership check.
+        return CONTRACT_IMPORTS | {"context", "io", "os", "os/exec", "path/filepath", "runtime", "strconv", "sync", "syscall"}
     if package == OPERATOR or package.startswith(f"{OPERATOR}/"):
         return OPERATOR_IMPORTS
     if package == LAUNCH_POLICY:
@@ -155,7 +161,7 @@ def main():
         if allowed is not None:
             checked.add(package)
             failures.extend(f"{package} imports {path}" for path in imports if path not in allowed)
-    failures.extend(f"Required package was not checked: {package}" for package in {CONTRACTS, WORKFLOWS, CONTEXT, JSONINPUT, BEADS, BROKER, WORKER, LIMA, PROFILES, POLICY, LAUNCH_POLICY, DASHBOARD, PROVIDER_CONFIG, REVIEW_EVIDENCE} - checked)
+    failures.extend(f"Required package was not checked: {package}" for package in {CONTRACTS, WORKFLOWS, CONTEXT, JSONINPUT, BEADS, BROKER, SUBSCRIPTION, WORKER, LIMA, PROFILES, POLICY, LAUNCH_POLICY, DASHBOARD, PROVIDER_CONFIG, REVIEW_EVIDENCE} - checked)
     if failures:
         print("Go import boundary errors:", *sorted(failures), sep="\n", file=sys.stderr)
         return 1
