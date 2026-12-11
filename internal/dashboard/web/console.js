@@ -840,7 +840,13 @@ const signInAttempts = new Set();
 const pendingConfirmations = new Map();
 // The latest sign-in message for each provider, shown on its own row, so one
 // provider finishing does not hide another's outcome, and a redraw keeps it.
+// Each names the attempt it describes ("" if unknown) and whether it is that
+// attempt's outcome, so the server's record can replace an older message or
+// a placeholder written when the console could not be reached.
 const signInOutcomes = new Map();
+// The latest attempt this page has seen for each provider. A rejected start
+// is recorded against it, so only a later attempt replaces that message.
+const seenAttempts = new Map();
 let signInView = null;
 
 function drawProviderEditor(target, view) {
@@ -955,10 +961,6 @@ function drawProviderEditor(target, view) {
           // write fails (an accepted exception in ADR-0022), so say so first.
           if (account.id === "claude") row.append(element("p", "subtle", claudeFallback));
           row.append(signInControl(account));
-          const outcome = element("p", "sign-in-message", signInOutcomes.get(account.id) || "");
-          outcome.setAttribute("role", "status");
-          outcome.dataset.signInOutcome = account.id;
-          row.append(outcome);
         }
         else if (account.status !== "not-installed") {
           row.append(element("p", "subtle", "Sign in with " + account.harness + " directly. The console does not start this sign-in on this platform, because the harness may store its tokens unencrypted."));
@@ -967,7 +969,14 @@ function drawProviderEditor(target, view) {
         // on the row whatever the harness's state now, even if it was removed:
         // removing Claude Code does not remove its credential file.
         if (account.id === "claude") row.insertBefore(credentialCheck(account), row.querySelector(".sign-in-control"));
+        // The outcome line is drawn whatever the harness's state now, so a
+        // sign-in's outcome stays visible after the harness is removed.
+        const outcome = element("p", "sign-in-message", signInOutcomes.get(account.id)?.text || "");
+        outcome.setAttribute("role", "status");
+        outcome.dataset.signInOutcome = account.id;
+        row.append(outcome);
         subscriptionList.append(row);
+        if (!signInAttempts.has(account.id)) void resumeSignIn(account);
       }
     } catch {
       subscriptionList.replaceChildren(element("p", "", "Subscription status is unavailable."));
@@ -1047,8 +1056,8 @@ function drawProviderEditor(target, view) {
   };
   // Records a provider's sign-in message and shows it on that provider's row
   // in the Settings view on screen now, which may have been rebuilt.
-  function report(id, text, refresh = false) {
-    signInOutcomes.set(id, text);
+  function report(id, text, refresh = false, attempt = "", final = false) {
+    signInOutcomes.set(id, {text, attempt, final});
     const current = signInView;
     if (!current) return;
     const line = current.outcome(id);
@@ -1082,15 +1091,15 @@ function drawProviderEditor(target, view) {
         ({state} = await current.json());
       }
       signInAttempts.delete(account.id);
-      report(account.id, outcomeText(account, state), true);
+      report(account.id, outcomeText(account, state), true, attempt, state !== "pending");
     } catch {
       signInAttempts.delete(account.id);
-      report(account.id, "Could not follow the " + account.provider + " sign-in.", true);
+      report(account.id, "Could not follow the " + account.provider + " sign-in.", true, attempt);
     }
   }
-  // A page that did not start the latest attempt, for example after a
-  // reload, asks the server for it: it follows one still open, and shows the
-  // outcome of one that ended if this page has nothing newer to show.
+  // A page that is not following a provider's latest attempt, for example
+  // after a reload, asks the server for it: it follows one still open, and
+  // shows the outcome of one that ended unless the row already shows it.
   async function resumeSignIn(account) {
     let latest = null;
     try {
@@ -1100,13 +1109,17 @@ function drawProviderEditor(target, view) {
       return;
     }
     if (!latest || !/^\d+$/.test(latest.attempt ?? "") || signInAttempts.has(account.id)) return;
+    seenAttempts.set(account.id, latest.attempt);
     if (latest.state === "pending") {
       signInAttempts.add(account.id);
-      report(account.id, "A " + account.provider + " sign-in started earlier is still open. Finish it in the window " + account.harness + " opened.", true);
+      report(account.id, "A " + account.provider + " sign-in started earlier is still open. Finish it in the window " + account.harness + " opened.",
+        true, latest.attempt);
       await followSignIn(account, latest.attempt);
-    } else if (!signInOutcomes.has(account.id)) {
-      report(account.id, "Last sign-in from this console: " + outcomeText(account, latest.state));
+      return;
     }
+    const shown = signInOutcomes.get(account.id);
+    if (shown?.final && shown.attempt === latest.attempt) return;
+    report(account.id, "Last sign-in from this console: " + outcomeText(account, latest.state), false, latest.attempt, true);
   }
   function signInControl(account) {
     const label = !account.verifiable ? "Open " + account.harness : (account.status === "signed-in" || account.status === "signed-in-with-credential-file") ? "Sign in again" : "Sign in with " + account.provider;
@@ -1122,7 +1135,6 @@ function drawProviderEditor(target, view) {
       button.disabled = true;
       return control;
     }
-    void resumeSignIn(account);
     // The server checks the harness again before it starts, and returns a
     // single-use confirmation when a credential could be replaced.
     function pending() {
@@ -1195,15 +1207,16 @@ function drawProviderEditor(target, view) {
             ? (await response.text()).trim() || (response.status === 409
               ? "A " + account.provider + " sign-in is already open."
               : "Could not start the " + account.harness + " sign-in.")
-            : "Could not start the " + account.harness + " sign-in.");
+            : "Could not start the " + account.harness + " sign-in.", false, seenAttempts.get(account.id) ?? "", true);
           return;
         }
         const attempt = response.headers.get("X-Factory-Connect-Attempt");
         if (!/^\d+$/.test(attempt ?? "")) throw new Error();
+        seenAttempts.set(account.id, attempt);
         button.textContent = "Signing in to " + account.provider + "…";
         report(account.id, "Finish signing in to " + account.provider + " in the window " + account.harness + " opened.",
           // Show the server's file check for this sign-in on the row.
-          account.id === "claude");
+          account.id === "claude", attempt);
         await followSignIn(account, attempt);
       } catch {
         // If the request failed before its reply arrived, the server may
@@ -1212,9 +1225,15 @@ function drawProviderEditor(target, view) {
         signInAttempts.delete(account.id);
         report(account.id, "Could not follow the " + account.provider + " sign-in.", true);
       } finally {
-        if (button.isConnected && !signInAttempts.has(account.id)) {
-          button.disabled = false;
-          show();
+        if (!signInAttempts.has(account.id)) {
+          if (button.isConnected) {
+            button.disabled = false;
+            show();
+          } else if (signInView) {
+            // The list was redrawn while the request ran, with this
+            // provider's button disabled; draw it again to enable it.
+            void signInView.refresh();
+          }
         }
       }
     });
