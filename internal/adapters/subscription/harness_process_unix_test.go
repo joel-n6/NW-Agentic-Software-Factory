@@ -841,10 +841,15 @@ func TestSignInRefusedWhenProcessInspectionFails(t *testing.T) {
 
 // On Linux an orphan that nothing reaps stays listed in its group as a
 // zombie. It cannot run, so it does not keep a sign-in open; a process whose
-// state cannot be read still does.
+// state cannot be read, or that still has a live thread, still does.
 func TestUnreapedGroupMembersCountAsExited(t *testing.T) {
 	proc := t.TempDir()
-	write := func(pid, stat string) {
+	write := func(pid, stat string, tasks ...string) {
+		for _, task := range tasks {
+			if err := os.MkdirAll(filepath.Join(proc, pid, "task", task), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if err := os.MkdirAll(filepath.Join(proc, pid), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -852,15 +857,22 @@ func TestUnreapedGroupMembersCountAsExited(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write("101", "101 (codex (helper) Z) Z 1 101 101 0")
-	write("102", "102 (codex) S 1 101 101 0")
-	write("103", "103 (sh) Z")
+	write("101", "101 (codex (helper) Z) Z 1 101 101 0", "101")
+	write("102", "102 (codex) S 1 101 101 0", "102")
+	write("103", "103 (sh) Z", "103")
 	if err := os.MkdirAll(filepath.Join(proc, "104", "stat"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	pgrep := filepath.Join(t.TempDir(), "pgrep")
-	listed := filepath.Join(t.TempDir(), "listed")
-	if err := os.WriteFile(pgrep, []byte("#!/bin/sh\nexec /bin/cat '"+listed+"'\n"), 0o700); err != nil {
+	write("106", "106 (helper) Z 1 101 101 0", "106", "107") // a thread still runs
+	dir := t.TempDir()
+	pgrep := filepath.Join(dir, "pgrep")
+	// Each listing prints the next line of the script's input file.
+	listings := filepath.Join(dir, "listings")
+	count := filepath.Join(dir, "count")
+	if err := os.WriteFile(pgrep, []byte(`#!/bin/sh
+n=$(/bin/cat '`+count+`' 2>/dev/null || echo 0); n=$((n + 1)); echo $n > '`+count+`'
+/usr/bin/sed -n "${n}p" '`+listings+`'
+`), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	saved := [3]any{procRoot, zombiesListed, pgrepPath}
@@ -869,26 +881,38 @@ func TestUnreapedGroupMembersCountAsExited(t *testing.T) {
 		procRoot, zombiesListed, pgrepPath = saved[0].(string), saved[1].(bool), saved[2].(string)
 	})
 	for _, test := range []struct {
-		members string
-		ended   bool
+		listings string
+		ended    bool
 	}{
-		{"100 101 103 105", true}, // the guardian, two zombies, and one gone since listed
-		{"100 101 102", false},    // a sleeping member is still running
-		{"100 104", false},        // an unreadable state is not proof of exit
-		{"100 103)", false},       // a malformed listing entry is not proof either
+		// The guardian, two zombies, and one gone since it was listed.
+		{"100 101 103 105\n100 101 103\n", true},
+		{"100\n", true},
+		// A sleeping member is still running.
+		{"100 101 102\n100 101 102\n", false},
+		// An unreadable state is not proof of exit.
+		{"100 104\n100 104\n", false},
+		// Nor is a malformed listing entry.
+		{"100 103)\n100 103)\n", false},
+		// A zombie leader with a live thread is still running.
+		{"100 106\n100 106\n", false},
+		// A member that exited after starting a child: the second listing
+		// names the child.
+		{"100 101\n100 101 102\n", false},
 	} {
-		if err := os.WriteFile(listed, []byte(test.members+"\n"), 0o600); err != nil {
+		if err := os.WriteFile(listings, []byte(test.listings), 0o600); err != nil {
 			t.Fatal(err)
 		}
+		_ = os.Remove(count)
 		if got := onlyExited(t.Context(), "100", "100"); got != test.ended {
-			t.Errorf("members %q: ended %v, want %v", test.members, got, test.ended)
+			t.Errorf("listings %q: ended %v, want %v", test.listings, got, test.ended)
 		}
 	}
 	// macOS reaps orphans, so there every listed member is running.
 	zombiesListed = false
-	if err := os.WriteFile(listed, []byte("100 101\n"), 0o600); err != nil {
+	if err := os.WriteFile(listings, []byte("100 101\n100 101\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	_ = os.Remove(count)
 	if onlyExited(t.Context(), "100", "100") {
 		t.Error("a listed member counted as exited where zombies are not expected")
 	}

@@ -853,6 +853,10 @@ const endedAttempts = new Map();
 // The last subscription status read, so a rebuilt Settings view can still
 // draw its rows if its first read fails.
 let lastAccounts = null;
+// The last Claude file check read, so a rebuilt view whose first read fails
+// still shows a pending reminder. It is acknowledged only after the server
+// confirms again that the sign-in ended.
+let lastFileCheck = null;
 let signInView = null;
 
 function drawProviderEditor(target, view) {
@@ -1037,9 +1041,16 @@ function drawProviderEditor(target, view) {
       } catch {
         // Ask again below.
       }
+      if (state) lastFileCheck = state;
       if (state && !state.pending) {
         check.hidden = true;
         return;
+      }
+      if (!state && check.hidden && lastFileCheck?.pending) {
+        check.hidden = false;
+        done.disabled = true;
+        done.title = "Available once the console confirms the sign-in ended";
+        note.textContent = "A " + account.provider + " sign-in was started. " + claudeFallback.split(". ")[1];
       }
       if (state) {
         attempt = state.attempt;
@@ -1113,7 +1124,8 @@ function drawProviderEditor(target, view) {
   }
   // Polls a started attempt until it ends and reports its outcome on the
   // provider's row. The caller has added the provider to signInAttempts.
-  async function followSignIn(account, attempt) {
+  // prefix, if set, is a refusal shown before each message about this attempt.
+  async function followSignIn(account, attempt, prefix = "") {
     const headers = {Authorization: "Bearer " + token, "X-Factory-Connect-Attempt": attempt};
     try {
       const deadline = Date.now() + 320000;
@@ -1127,11 +1139,12 @@ function drawProviderEditor(target, view) {
       signInAttempts.delete(account.id);
       if (state !== "pending" && Number(attempt) > Number(endedAttempts.get(account.id) ?? 0)) endedAttempts.set(account.id, attempt);
       signInView?.enable(account.id);
-      report(account.id, outcomeText(account, state), true, attempt, state !== "pending");
+      report(account.id, prefix + outcomeText(account, state), true, attempt, state !== "pending", Boolean(prefix));
+      if (prefix) signInOutcomes.get(account.id).withOutcome = true;
     } catch {
       signInAttempts.delete(account.id);
       signInView?.enable(account.id);
-      report(account.id, "Could not follow the " + account.provider + " sign-in.", true, attempt);
+      report(account.id, prefix + "Could not follow the " + account.provider + " sign-in.", true, attempt, false, Boolean(prefix));
       // Read the attempt itself too, in case the status refresh fails.
       void resumeSignIn(account);
     }
@@ -1174,11 +1187,14 @@ function drawProviderEditor(target, view) {
     }
     if (covered && (latest.state !== "pending" || !shown.refused || shown.attempt !== latest.attempt)) return;
     if (latest.state === "pending") {
+      // A refusal caused by this attempt stays in front of its messages.
+      const prefix = shown?.refused && shown.attempt === latest.attempt
+        ? shown.text.replace(/ Last sign-in from this console: .*$/, "") + " " : "";
       signInAttempts.add(account.id);
       signInView?.following(account.id);
-      report(account.id, "A " + account.provider + " sign-in started earlier is still open. Finish it in the window " + account.harness + " opened.",
-        true, latest.attempt);
-      await followSignIn(account, latest.attempt);
+      report(account.id, prefix + "A " + account.provider + " sign-in started earlier is still open. Finish it in the window " + account.harness + " opened.",
+        true, latest.attempt, false, Boolean(prefix));
+      await followSignIn(account, latest.attempt, prefix);
       return;
     }
     // The status on the row may predate this outcome, so read it again.

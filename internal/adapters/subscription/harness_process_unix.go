@@ -147,19 +147,54 @@ func (g *harnessGroup) empty(ctx context.Context) bool {
 
 // onlyExited reports whether every member of the process group, other than
 // except, has exited. A failed listing is not proof of that.
+//
+// A member listed while running may start a child and then exit before its
+// state is read, so a listing in which any member had exited is taken again:
+// the group has ended only if the second listing names no process the first
+// did not, and every member it names has still exited. An exited process
+// cannot start another, so nothing can join between the two.
 func onlyExited(ctx context.Context, group, except string) bool {
-	list := exec.CommandContext(ctx, pgrepPath, "-g", group)
-	list.Dir, list.Env = "/", []string{"PATH=/usr/bin:/bin"}
-	output, err := list.Output()
-	if err != nil || ctx.Err() != nil {
+	first, ok := listGroup(ctx, group, except)
+	if !ok {
 		return false
 	}
-	for _, pid := range strings.Fields(string(output)) {
-		if pid != except && !exited(pid) {
+	for _, pid := range first {
+		if !exited(pid) {
+			return false
+		}
+	}
+	if len(first) == 0 {
+		return true
+	}
+	second, ok := listGroup(ctx, group, except)
+	if !ok {
+		// pgrep reports no match as a failure; the exited members may
+		// have been reaped in between.
+		return false
+	}
+	for _, pid := range second {
+		if !slices.Contains(first, pid) || !exited(pid) {
 			return false
 		}
 	}
 	return true
+}
+
+// listGroup lists a process group's members other than except.
+func listGroup(ctx context.Context, group, except string) ([]string, bool) {
+	list := exec.CommandContext(ctx, pgrepPath, "-g", group)
+	list.Dir, list.Env = "/", []string{"PATH=/usr/bin:/bin"}
+	output, err := list.Output()
+	if err != nil || ctx.Err() != nil {
+		return nil, false
+	}
+	var members []string
+	for _, pid := range strings.Fields(string(output)) {
+		if pid != except {
+			members = append(members, pid)
+		}
+	}
+	return members, true
 }
 
 // procRoot holds Linux process status, and zombiesListed is whether an
@@ -192,7 +227,17 @@ func exited(pid string) bool {
 	// The state follows the command name, which is in parentheses and may
 	// itself contain parentheses and spaces.
 	end := bytes.LastIndexByte(stat, ')')
-	return end >= 0 && end+2 < len(stat) && stat[end+1] == ' ' && stat[end+2] == 'Z'
+	if end < 0 || end+2 >= len(stat) || stat[end+1] != ' ' || stat[end+2] != 'Z' {
+		return false
+	}
+	// A leader whose main thread exited reads as a zombie while its other
+	// threads run on, so the process has ended only when the leader is its
+	// last thread.
+	tasks, err := os.ReadDir(procRoot + "/" + pid + "/task")
+	if errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	return err == nil && len(tasks) == 1 && tasks[0].Name() == pid
 }
 
 // lockProfile takes an exclusive, non-blocking lock on a vendor profile
