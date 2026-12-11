@@ -76,6 +76,10 @@ int main(int argc, char **argv) {
         memset(oversized, 'x', sizeof(oversized));
         if (!replace_fixture_content(keychain, oversized, sizeof(oversized))) exitCode = 19;
         memset_s(oversized, sizeof(oversized), 0, sizeof(oversized));
+    } else if (!strcmp(action, "remove")) {
+        if (broker_vault_remove(keychain) != BROKER_VAULT_OK) exitCode = 21;
+    } else if (!strcmp(action, "remove-missing")) {
+        if (broker_vault_remove(keychain) != BROKER_VAULT_MISSING) exitCode = 22;
     } else if (!strcmp(action, "lock")) {
         if (SecKeychainLock(keychain)) exitCode = 9;
     } else if (!strcmp(action, "unlock")) {
@@ -105,6 +109,8 @@ int main(int argc, char **argv) {
 #endif
         } else if (!strcmp(action, "blocked")) {
             if (status != BROKER_VAULT_POLICY || length != 0) exitCode = 12;
+        } else if (!strcmp(action, "removed")) {
+            if (status != BROKER_VAULT_UNAVAILABLE || length != 0) exitCode = 23;
         } else if (!strcmp(action, "locked")) {
             if (status != BROKER_VAULT_UNAVAILABLE || length != 0) exitCode = 13;
         } else if (!strcmp(action, "invalid-content")) {

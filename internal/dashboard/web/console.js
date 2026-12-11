@@ -888,12 +888,12 @@ function drawProviderEditor(target, view) {
     [...list.querySelectorAll("input[required]")].at(-1)?.focus();
   });
 
-  const connect = element("button", "button secondary", "Connect OpenAI");
-  connect.type = "button";
   const openAIRoute = routes.find((route) => route.credential_ref === "macos-broker:openai");
-  connect.addEventListener("click", async () => {
-    connect.disabled = true;
-    const endpoint = "/api/providers/connect-openai";
+  // Each button opens the broker's own macOS prompt. The key, if any, is
+  // typed there; the page sends no body and reads back only an outcome.
+  const openAIButtons = [];
+  async function openAIPrompt(endpoint, messages, onDone) {
+    for (const button of openAIButtons) button.disabled = true;
     const headers = {Authorization: "Bearer " + token};
     try {
       const response = await fetch(endpoint, {method: "POST", headers, cache: "no-store"});
@@ -907,37 +907,67 @@ function drawProviderEditor(target, view) {
       headers["X-Factory-Connect-Attempt"] = attempt;
       const deadline = Date.now() + 240000;
       let state = "pending";
-      while (state === "pending" && Date.now() < deadline && connect.isConnected) {
+      while (state === "pending" && Date.now() < deadline && update.isConnected) {
         await new Promise((resolve) => window.setTimeout(resolve, 1000));
-        if (!connect.isConnected) return;
+        if (!update.isConnected) return;
         const current = await fetch(endpoint, {headers, cache: "no-store"});
         if (!current.ok) throw new Error();
         ({state} = await current.json());
       }
-      if (state !== "ready") {
-        update.textContent = {
-          canceled: "Connection canceled.",
-          unconfirmed: "Saved in Keychain. Broker access is unconfirmed.",
-          failed: "OpenAI key was not saved.",
-          pending: "The macOS prompt is still open.",
-        }[state] || "Could not verify the OpenAI connection.";
+      if (state === messages.done) {
+        onDone();
         return;
       }
-      if (!draft.connections.some((item) => item.route_id === openAIRoute.id)) {
-        const used = new Set(draft.connections.map((item) => item.id));
-        let id = "openai";
-        for (let suffix = 2; used.has(id); suffix++) id = "openai-" + suffix;
-        draft.connections.push({id, route_id: openAIRoute.id, credential_ref: openAIRoute.credential_ref, enabled: true});
-        renderConnections();
-        update.textContent = "Keychain credential readable. Save settings to add the connection.";
-      } else {
-        update.textContent = "Keychain credential readable.";
-      }
+      update.textContent = {
+        canceled: messages.canceled,
+        unconfirmed: messages.unconfirmed,
+        failed: messages.failed,
+        pending: "The macOS prompt is still open.",
+      }[state] || "Could not verify the OpenAI connection.";
     } catch {
       update.textContent = "Could not open the macOS prompt.";
     } finally {
-      connect.disabled = false;
+      for (const button of openAIButtons) button.disabled = false;
     }
+  }
+  function openAIButton(label, endpoint, messages, onDone) {
+    const button = element("button", "button secondary", label);
+    button.type = "button";
+    button.addEventListener("click", () => void openAIPrompt(endpoint, messages, onDone));
+    openAIButtons.push(button);
+    return button;
+  }
+  const keyReadable = () => {
+    if (!draft.connections.some((item) => item.route_id === openAIRoute.id)) {
+      const used = new Set(draft.connections.map((item) => item.id));
+      let id = "openai";
+      for (let suffix = 2; used.has(id); suffix++) id = "openai-" + suffix;
+      draft.connections.push({id, route_id: openAIRoute.id, credential_ref: openAIRoute.credential_ref, enabled: true});
+      renderConnections();
+      update.textContent = "Keychain credential readable. Save settings to add the connection.";
+    } else {
+      update.textContent = "Keychain credential readable.";
+    }
+  };
+  const connect = openAIButton("Connect OpenAI", "/api/providers/connect-openai", {
+    done: "ready",
+    canceled: "Connection canceled.",
+    unconfirmed: "Saved in Keychain. Broker access is unconfirmed.",
+    failed: "OpenAI key was not saved.",
+  }, keyReadable);
+  const replaceKey = openAIButton("Replace OpenAI key", "/api/providers/replace-openai", {
+    done: "ready",
+    canceled: "Replacement canceled. The saved key is unchanged.",
+    unconfirmed: "The new key is saved, but broker access is unconfirmed.",
+    failed: "OpenAI key was not replaced. The old key may already be removed; check the saved connection.",
+  }, keyReadable);
+  const removeKey = openAIButton("Remove OpenAI key", "/api/providers/remove-openai", {
+    done: "removed",
+    canceled: "Removal canceled. The saved key is unchanged.",
+    unconfirmed: "The prompt finished, but the broker still reads a key or cannot be reached.",
+    failed: "OpenAI key was not removed.",
+  }, () => {
+    update.textContent = "OpenAI key removed from Keychain. Saved connections stay and report the key unavailable until you connect one.";
   });
 
   const subscriptions = element("section", "provider-list");
@@ -1532,7 +1562,11 @@ function drawProviderEditor(target, view) {
   buttons.append(reload, save);
   const connections = element("section", "provider-list");
   connections.append(element("h3", "", "Provider connections"), list, add);
-  if (canConnect && openAIRoute) connections.append(connect);
+  if (canConnect && openAIRoute) {
+    const keyButtons = element("div", "provider-buttons");
+    keyButtons.append(connect, replaceKey, removeKey);
+    connections.append(keyButtons);
+  }
   if (draft.repositories.length) {
     connections.append(element("h4", "", "Repository model selection"), repositories);
   }

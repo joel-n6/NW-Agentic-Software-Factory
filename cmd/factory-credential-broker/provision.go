@@ -28,9 +28,14 @@ var (
 	enrollmentDirectory = regexp.MustCompile(`^nwfactory-connect-[A-Za-z0-9]{12}$`)
 	errEnrollmentSocket = errors.New("credential enrollment requires the enrolled controller's private local socket")
 	errEnrollmentFrame  = errors.New("credential enrollment received an invalid key frame")
+	// A stalled or unreadable child may already have changed the item.
+	errKeychainChangeUnconfirmed = errors.New("System Keychain change unconfirmed; retry")
 )
 
-func provisionSystemKeychain(socket string) error {
+// provisionSystemKeychain saves the key the enrolled controller's prompt
+// sends. With replace, it first removes any saved item, so a different key
+// can take its place.
+func provisionSystemKeychain(socket string, replace bool) error {
 	executable, err := verifiedRootSystemBroker()
 	if err != nil {
 		return err
@@ -71,7 +76,7 @@ func provisionSystemKeychain(socket string) error {
 	if err != nil {
 		return err
 	}
-	result := boundedSystemEnrollment(executable, key[:length], enrollmentWriteWindow)
+	result := boundedSystemEnrollment(executable, key[:length], enrollmentWriteWindow, replace)
 	if conn.SetWriteDeadline(time.Now().Add(2*time.Second)) == nil {
 		_, _ = conn.Write([]byte{enrollmentResultCode(result)})
 	}
@@ -99,8 +104,35 @@ func verifiedRootSystemBroker() (string, error) {
 	return executable, nil
 }
 
-func boundedSystemEnrollment(executable string, key []byte, window time.Duration) error {
-	return runBoundedEnrollmentCommand(executable, []string{"provision-system-worker", strconv.Itoa(len(key))}, key, window)
+func boundedSystemEnrollment(executable string, key []byte, window time.Duration, replace bool) error {
+	command := "provision-system-worker"
+	if replace {
+		command = "provision-system-replace-worker"
+	}
+	return runBoundedEnrollmentCommand(executable, []string{command, strconv.Itoa(len(key))}, key, window)
+}
+
+// removeSystemKeychain deletes the broker's System Keychain item after
+// administrator approval. The prompt sends nothing; an absent item counts as
+// removed.
+func removeSystemKeychain() error {
+	executable, err := verifiedRootSystemBroker()
+	if err != nil {
+		return err
+	}
+	err = runBoundedEnrollmentCommand(executable, []string{"remove-system-worker"}, nil, enrollmentWriteWindow)
+	if errors.Is(err, brokervault.ErrNoStoredKey) {
+		return nil
+	}
+	return err
+}
+
+func removeSystemWorker(output io.Writer) error {
+	if _, err := verifiedRootSystemBroker(); err != nil {
+		return err
+	}
+	_, err := output.Write([]byte{enrollmentResultCode(brokervault.RemoveSystem())})
+	return err
 }
 
 func runBoundedEnrollmentCommand(executable string, args []string, key []byte, window time.Duration) error {
@@ -113,7 +145,7 @@ func runBoundedEnrollmentCommand(executable string, args []string, key []byte, w
 	var response statusReply
 	cmd.Stdout = &response
 	if err := cmd.Run(); err != nil || ctx.Err() != nil || response.Len() != 1 {
-		return errors.New("System Keychain save unconfirmed; retry the same key")
+		return errKeychainChangeUnconfirmed
 	}
 	switch response.Bytes()[0] {
 	case 0:
@@ -122,12 +154,14 @@ func runBoundedEnrollmentCommand(executable string, args []string, key []byte, w
 		return brokervault.ErrDifferentKey
 	case 3:
 		return brokervault.ErrAccessPolicy
+	case 4:
+		return brokervault.ErrNoStoredKey
 	default:
-		return errors.New("System Keychain save unconfirmed; retry the same key")
+		return errKeychainChangeUnconfirmed
 	}
 }
 
-func provisionSystemWorker(lengthText string, input io.Reader, output io.Writer) error {
+func provisionSystemWorker(lengthText string, input io.Reader, output io.Writer, replace bool) error {
 	if _, err := verifiedRootSystemBroker(); err != nil {
 		return err
 	}
@@ -147,7 +181,11 @@ func provisionSystemWorker(lengthText string, input io.Reader, output io.Writer)
 	if _, err := input.Read(extra[:]); !errors.Is(err, io.EOF) {
 		return errEnrollmentFrame
 	}
-	_, err = output.Write([]byte{enrollmentResultCode(brokervault.EnrollSystem(key[:length]))})
+	save := brokervault.EnrollSystem
+	if replace {
+		save = brokervault.ReplaceSystem
+	}
+	_, err = output.Write([]byte{enrollmentResultCode(save(key[:length]))})
 	return err
 }
 
@@ -160,6 +198,9 @@ func enrollmentResultCode(err error) byte {
 	}
 	if errors.Is(err, brokervault.ErrAccessPolicy) {
 		return 3
+	}
+	if errors.Is(err, brokervault.ErrNoStoredKey) {
+		return 4
 	}
 	return 1
 }

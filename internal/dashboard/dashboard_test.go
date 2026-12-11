@@ -194,27 +194,66 @@ func TestProviderReadbackUsesOwnerSettings(t *testing.T) {
 
 func TestConnectOpenAIRejectsCredentialsAndCrossOriginRequests(t *testing.T) {
 	const host = "127.0.0.1:8123"
-	const endpoint = "/api/providers/connect-openai"
 	const syntheticKey = "sk-fixture-key-must-stay-out-of-the-browser"
-	for _, test := range []struct {
-		method, token, origin, query, body string
-		want                               int
-	}{
-		{http.MethodGet, "session", "", "", "", http.StatusNotFound},
-		{http.MethodPost, "", "http://" + host, "", "", http.StatusUnauthorized},
-		{http.MethodPost, "session", "http://example.invalid", "", "", http.StatusForbidden},
-		{http.MethodPost, "session", "http://" + host, "?key=" + syntheticKey, "", http.StatusBadRequest},
-		{http.MethodPost, "session", "http://" + host, "", syntheticKey, http.StatusBadRequest},
+	for _, endpoint := range []string{"/api/providers/connect-openai", "/api/providers/replace-openai", "/api/providers/remove-openai"} {
+		for _, test := range []struct {
+			method, token, origin, query, body string
+			want                               int
+		}{
+			{http.MethodGet, "session", "", "", "", http.StatusNotFound},
+			{http.MethodPost, "", "http://" + host, "", "", http.StatusUnauthorized},
+			{http.MethodPost, "session", "http://example.invalid", "", "", http.StatusForbidden},
+			{http.MethodPost, "session", "http://" + host, "?key=" + syntheticKey, "", http.StatusBadRequest},
+			{http.MethodPost, "session", "http://" + host, "", syntheticKey, http.StatusBadRequest},
+		} {
+			router := handler(newSubscriptionPrompts(t.Context()), host, "session", nil, false, t.TempDir(), nil, EvidenceSource{}, PreviewSource{})
+			request := httptest.NewRequest(test.method, "http://"+host+endpoint+test.query, strings.NewReader(test.body))
+			request.Header.Set("Origin", test.origin)
+			request.Header.Set("Authorization", "Bearer "+test.token)
+			response := httptest.NewRecorder()
+			router.ServeHTTP(response, request)
+			if response.Code != test.want || response.Header().Get("Cache-Control") != "no-store" ||
+				strings.Contains(response.Body.String(), syntheticKey) {
+				t.Fatalf("unexpected prompt response: %s %s status %d, wanted %d", test.method, endpoint, response.Code, test.want)
+			}
+		}
+	}
+}
+
+func TestRemoveOpenAIReportsOnlyRemovalOutcomes(t *testing.T) {
+	const host = "127.0.0.1:8123"
+	const endpoint = "http://" + host + "/api/providers/remove-openai"
+	remove := openAIPrompts["/api/providers/remove-openai"]
+	for _, row := range []struct{ event, want string }{
+		{"removed", "removed"},
+		{"unconfirmed", "unconfirmed"},
+		{"canceled", "canceled"},
+		// A removal never reports a key as ready.
+		{"ready", "failed"},
 	} {
-		router := handler(newSubscriptionPrompts(t.Context()), host, "session", nil, false, t.TempDir(), nil, EvidenceSource{}, PreviewSource{})
-		request := httptest.NewRequest(test.method, "http://"+host+endpoint+test.query, strings.NewReader(test.body))
-		request.Header.Set("Origin", test.origin)
-		request.Header.Set("Authorization", "Bearer "+test.token)
+		var connection nativeConnection
+		events := make(chan string, 1)
+		open := func(context.Context) (<-chan string, error) { return events, nil }
+		start := httptest.NewRequest(http.MethodPost, endpoint, nil)
+		start.Header.Set("Origin", "http://"+host)
 		response := httptest.NewRecorder()
-		router.ServeHTTP(response, request)
-		if response.Code != test.want || response.Header().Get("Cache-Control") != "no-store" ||
-			strings.Contains(response.Body.String(), syntheticKey) {
-			t.Fatalf("unexpected prompt response: %s status %d, wanted %d", test.method, response.Code, test.want)
+		connection.serveOpenAI(response, start, host, t.TempDir(), open, remove.reportable...)
+		attempt := response.Header().Get("X-Factory-Connect-Attempt")
+		if response.Code != http.StatusAccepted || attempt == "" {
+			t.Fatalf("removal prompt was not acknowledged: status %d", response.Code)
+		}
+		events <- row.event
+		want := "{\"state\":\"" + row.want + "\"}\n"
+		reported := false
+		for deadline := time.Now().Add(time.Second); time.Now().Before(deadline) && !reported; time.Sleep(time.Millisecond) {
+			request := httptest.NewRequest(http.MethodGet, endpoint, nil)
+			request.Header.Set("X-Factory-Connect-Attempt", attempt)
+			read := httptest.NewRecorder()
+			connection.serveOpenAI(read, request, host, ".", open, remove.reportable...)
+			reported = read.Code == http.StatusOK && read.Body.String() == want
+		}
+		if !reported {
+			t.Fatalf("removal outcome %s did not report %s", row.event, row.want)
 		}
 	}
 }
