@@ -1,7 +1,6 @@
 package brokertransport
 
 import (
-	"bytes"
 	"crypto/tls"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
@@ -16,23 +15,21 @@ import (
 )
 
 // Failure describes why a reserved dispatch returned no result. It holds fixed
-// reasons, known provider labels and the provider's request ID. It never holds
-// messages, generated text, request content or credentials.
+// reasons and known provider labels. It never holds messages, generated text,
+// request content, provider identifiers or credentials.
 type Failure struct {
-	Dispatch  string
-	Reason    string
-	Status    int
-	Event     string
-	Code      string
-	Type      string
-	Param     string
-	Model     string
-	RequestID string
+	Dispatch string
+	Reason   string
+	Status   int
+	Event    string
+	Code     string
+	Type     string
+	Param    string
+	Model    string
 }
 
 const (
 	unrecognized   = "unrecognized"
-	keyWindow      = 8
 	maxErrorBody   = 16 * 1024
 	errorBodyLimit = 2 * time.Second
 )
@@ -79,7 +76,7 @@ func (f Failure) String() string {
 	}
 	for _, field := range []struct{ name, value string }{
 		{"event", f.Event}, {"code", f.Code}, {"type", f.Type}, {"param", f.Param},
-		{"model", f.Model}, {"request_id", f.RequestID},
+		{"model", f.Model},
 	} {
 		if field.value != "" {
 			fmt.Fprintf(&line, " %s=%s", field.name, field.value)
@@ -89,35 +86,22 @@ func (f Failure) String() string {
 }
 
 // clean replaces every provider-supplied value that is not known to be safe. A
-// model must be a dated snapshot of the approved one. A request ID has the
-// syntax that the worker also accepts and cannot repeat part of the credential.
-func (f Failure) clean(key []byte, approvedModel string) Failure {
-	snapshot, related := strings.CutPrefix(f.Model, approvedModel)
+// returned model must be the requested one or a dated snapshot of it.
+func (f Failure) clean(requestedModel string) Failure {
+	snapshot, related := strings.CutPrefix(f.Model, requestedModel)
 	for _, field := range []struct {
 		value *string
 		known bool
 	}{
 		{&f.Event, knownEvents[f.Event]}, {&f.Code, knownCodes[f.Code]},
 		{&f.Type, knownTypes[f.Type]}, {&f.Param, knownParams[f.Param]},
-		{&f.Model, related && snapshotDate.MatchString(snapshot)},
-		{&f.RequestID, requestID.MatchString(f.RequestID) && !repeatsKey(f.RequestID, key)},
+		{&f.Model, related && (snapshot == "" || snapshotDate.MatchString(snapshot))},
 	} {
 		if *field.value != "" && !field.known {
 			*field.value = unrecognized
 		}
 	}
 	return f
-}
-
-func repeatsKey(value string, key []byte) bool {
-	lower, secret := []byte(strings.ToLower(value)), bytes.ToLower(key)
-	defer clear(secret)
-	for start := 0; start+keyWindow <= len(secret); start++ {
-		if bytes.Contains(lower, secret[start:start+keyWindow]) {
-			return true
-		}
-	}
-	return false
 }
 
 // describe copies the labels of a provider error object. It ignores the message
@@ -156,7 +140,7 @@ func noResponse(err error) Failure {
 // rejection reads a bounded error body for its labels. A slow or malformed body
 // leaves the labels empty and cannot hold the dispatch open.
 func rejection(resp *http.Response) Failure {
-	f := Failure{Reason: "http_status", Status: resp.StatusCode, RequestID: resp.Header.Get("X-Request-Id")}
+	f := Failure{Reason: "http_status", Status: resp.StatusCode}
 	expire := time.AfterFunc(errorBodyLimit, func() { resp.Body.Close() })
 	defer expire.Stop()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody+1))

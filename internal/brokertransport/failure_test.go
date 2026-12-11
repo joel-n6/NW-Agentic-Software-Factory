@@ -54,22 +54,22 @@ func TestFailureRecordExplainsProviderRefusal(t *testing.T) {
 		name, want string
 		reply      func() (*http.Response, error)
 	}{
-		{"quota", "reason=http_status status=429 code=insufficient_quota type=insufficient_quota request_id=req_fixture",
+		{"quota", "reason=http_status status=429 code=insufficient_quota type=insufficient_quota",
 			errorBody(429, `{"error":{"message":"private detail","type":"insufficient_quota","param":null,"code":"insufficient_quota"}}`)},
-		{"key", "reason=http_status status=401 code=invalid_api_key type=invalid_request_error request_id=req_fixture",
+		{"key", "reason=http_status status=401 code=invalid_api_key type=invalid_request_error",
 			errorBody(401, `{"error":{"message":"Incorrect API key provided: `+dummyKey+`","type":"invalid_request_error","param":null,"code":"invalid_api_key"}}`)},
-		{"parameter", "reason=http_status status=400 type=invalid_request_error param=max_output_tokens request_id=req_fixture",
+		{"parameter", "reason=http_status status=400 type=invalid_request_error param=max_output_tokens",
 			errorBody(400, `{"error":{"message":"private detail","type":"invalid_request_error","param":"max_output_tokens","code":null}}`)},
-		{"plain body", "reason=http_status status=502 request_id=req_fixture", errorBody(502, "<html>private detail</html>")},
-		{"failed event", "reason=provider_event status=200 event=response.failed code=server_error request_id=req_fixture",
+		{"plain body", "reason=http_status status=502", errorBody(502, "<html>private detail</html>")},
+		{"failed event", "reason=provider_event status=200 event=response.failed code=server_error",
 			stream(created + `data: {"type":"response.failed","sequence_number":1,"response":{"id":"resp_fixture","model":"gpt-6.2-sol","error":{"code":"server_error","message":"private detail"}}}` + "\n\n")},
-		{"error event", "reason=provider_event status=200 event=error code=insufficient_quota request_id=req_fixture",
+		{"error event", "reason=provider_event status=200 event=error code=insufficient_quota",
 			stream(`data: {"type":"error","code":"insufficient_quota","message":"private detail","param":null}` + "\n\n")},
-		{"output limit", "reason=provider_event status=200 event=response.incomplete code=max_output_tokens request_id=req_fixture",
+		{"output limit", "reason=provider_event status=200 event=response.incomplete code=max_output_tokens",
 			stream(created + `data: {"type":"response.incomplete","sequence_number":1,"response":{"id":"resp_fixture","model":"gpt-6.2-sol","incomplete_details":{"reason":"max_output_tokens"}}}` + "\n\n")},
-		{"model", "reason=model_mismatch status=200 model=gpt-6.2-sol-2026-11-01 request_id=req_fixture",
+		{"model", "reason=model_mismatch status=200 model=gpt-6.2-sol-2026-11-01",
 			stream(strings.ReplaceAll(fixtureSSE, `"model":"gpt-6.2-sol"`, `"model":"gpt-6.2-sol-2026-11-01"`))},
-		{"text", "reason=output_text status=200 request_id=req_fixture", stream(strings.Replace(fixtureSSE, `return value\n`, "private detail", 1))},
+		{"text", "reason=output_text status=200", stream(strings.Replace(fixtureSSE, `return value\n`, "private detail", 1))},
 		{"transport", "reason=no_response", func() (*http.Response, error) { return nil, errors.New(dummyKey) }},
 		{"timeout", "reason=timeout", func() (*http.Response, error) { return nil, context.DeadlineExceeded }},
 	} {
@@ -95,11 +95,6 @@ func TestFailureRecordRejectsUntrustedValues(t *testing.T) {
 			errorBody(400, `{"error":{"code":"`+value+`","type":"`+value+`","param":"`+value+`"}}`),
 			stream(`data: {"type":"` + value + `"}` + "\n\n"),
 			stream(strings.ReplaceAll(fixtureSSE, `"model":"gpt-6.2-sol"`, `"model":"`+value+`"`)),
-			func() (*http.Response, error) {
-				resp := responseForTest(500, "")
-				resp.Header.Set("X-Request-Id", "req_"+dummyKey[3:])
-				return resp, nil
-			},
 		} {
 			_, records := dispatchForTest(fixtureKey, reply)
 			if len(records) != 1 || !strings.Contains(records[0], "="+unrecognized) && !strings.Contains(records[0], "reason=response_body") ||
@@ -107,8 +102,8 @@ func TestFailureRecordRejectsUntrustedValues(t *testing.T) {
 				t.Fatalf("value was not replaced: %q", records)
 			}
 			lower := strings.ToLower(records[0])
-			for start := range len(dummyKey) - keyWindow + 1 {
-				if strings.Contains(lower, dummyKey[start:start+keyWindow]) {
+			for start := range len(dummyKey) - 7 {
+				if strings.Contains(lower, dummyKey[start:start+8]) {
 					t.Fatal("record repeats part of the credential")
 				}
 			}
@@ -116,6 +111,16 @@ func TestFailureRecordRejectsUntrustedValues(t *testing.T) {
 				t.Fatal("record repeats provider text")
 			}
 		}
+	}
+}
+
+func TestPinnedSnapshotDriftNamesReturnedModel(t *testing.T) {
+	permit := permitForTest()
+	permit.ObservedModel += "-2026-10-01"
+	var got Failure
+	(&handler{report: func(f Failure) { got = f }}).failed(permit, Failure{Reason: "model_mismatch", Model: permit.Model + "-2026-11-01"})
+	if got.Model != permit.Model+"-2026-11-01" {
+		t.Fatalf("snapshot drift was hidden: %q", got.Model)
 	}
 }
 
