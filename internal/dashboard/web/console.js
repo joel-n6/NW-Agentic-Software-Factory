@@ -863,6 +863,138 @@ let lastFileCheck = null;
 let fileCheckAcknowledged = 0;
 let signInView = null;
 
+// begin file-check reminder: tests/console_file_check.mjs runs this region.
+// Reads the Claude row's file check again, so a sign-in started or ended
+// shows its reminder without waiting on a status refresh, which may be slow
+// or failing.
+let recheckFileCheck = null;
+const claudeFallback = "If Claude Code cannot write to the Keychain, it can save its tokens unencrypted in .credentials.json. " +
+  "After signing in, check that ~/.claude/.credentials.json, or the file under CLAUDE_CONFIG_DIR, does not exist.";
+// The server keeps a file check for each Claude sign-in it started, so the
+// reminder survives a reload or a lost reply. It can be acknowledged only
+// once the server reports the sign-in ended; a stop the console could not
+// confirm is not an end.
+function credentialCheck(account) {
+  const check = element("div", "sign-in-check");
+  check.setAttribute("role", "status");
+  check.hidden = true;
+  const note = element("p", "sign-in-warning");
+  const done = element("button", "button secondary", "I checked");
+  done.type = "button";
+  done.disabled = true;
+  check.append(note, done);
+  let attempt = "";
+  let sawRunning = false;
+  // One read runs at a time, and one poll is scheduled at most, so a
+  // recheck never starts a second polling loop. A recheck asked for while a
+  // read runs is kept and run once that read settles: the read may have
+  // started before the sign-in and report nothing pending.
+  let reading = false;
+  let queued = false;
+  let timer = 0;
+  recheckFileCheck = () => void read();
+  // The last check this page read, shown with **I checked** disabled
+  // until a reply for this row confirms the sign-in ended.
+  function showCached() {
+    if (!check.hidden || !lastFileCheck?.pending || Number(lastFileCheck.attempt) <= fileCheckAcknowledged) return;
+    check.dataset.attempt = lastFileCheck.attempt;
+    check.hidden = false;
+    done.disabled = true;
+    done.title = "Available once the console confirms the sign-in ended";
+    note.textContent = "A " + account.provider + " sign-in was started. " + claudeFallback.split(". ")[1];
+  }
+  async function read() {
+    if (!check.isConnected) return;
+    if (reading) {
+      queued = true;
+      return;
+    }
+    reading = true;
+    let again = false;
+    try {
+      again = await readOnce();
+    } finally {
+      reading = false;
+    }
+    if (!check.isConnected) return;
+    if (queued) {
+      queued = false;
+      void read();
+    } else if (again && !timer) {
+      timer = window.setTimeout(() => {
+        timer = 0;
+        void read();
+      }, 3000);
+    }
+  }
+  // Reads the check once and reports whether to poll again.
+  async function readOnce() {
+    // Show a known reminder at once, so a slow or stalled read cannot
+    // hide it.
+    showCached();
+    let state = null;
+    try {
+      const response = await fetch("/api/providers/sign-in-file-check", {headers: {Authorization: "Bearer " + token}, cache: "no-store"});
+      if (response.ok) state = await response.json();
+    } catch {
+      // Ask again below.
+    }
+    // A row replaced while its request ran, or a reply requested before
+    // an acknowledgement, must not overwrite a fresher cached check.
+    if (!check.isConnected) return false;
+    if (state?.pending && Number(state.attempt) <= fileCheckAcknowledged) state = {pending: false};
+    if (state) lastFileCheck = state;
+    if (state && !state.pending) {
+      check.hidden = true;
+      return false;
+    }
+    if (!state) showCached();
+    if (state) {
+      attempt = state.attempt;
+      check.dataset.attempt = attempt;
+      check.hidden = false;
+      done.disabled = !state.ended;
+      done.title = state.ended ? "" : "Available when the sign-in ends";
+      note.textContent = "A " + account.provider + " sign-in was started. " + claudeFallback.split(". ")[1] +
+        (state.ended ? "" : " Check once the sign-in ends.");
+      if (state.ended) {
+        // A page that was not following the sign-in, for example after a
+        // reload, shows its outcome once it ends.
+        if (sawRunning && signInView && !signInAttempts.has(account.id)) void signInView.refresh();
+        return false;
+      }
+      sawRunning = true;
+    }
+    return true;
+  }
+  done.addEventListener("click", async () => {
+    done.disabled = true;
+    // The reply acknowledges only the attempt sent: a recheck may show a
+    // newer sign-in's reminder on this row while the request runs.
+    const submitted = attempt;
+    try {
+      const response = await fetch("/api/providers/sign-in-file-check", {method: "POST", cache: "no-store",
+        headers: {Authorization: "Bearer " + token, "X-Factory-Connect-Attempt": submitted}});
+      if (response.status === 204) {
+        fileCheckAcknowledged = Math.max(fileCheckAcknowledged, Number(submitted));
+        if (lastFileCheck?.attempt === submitted) lastFileCheck = null;
+        // This row, and any row drawn while this request ran, may show the
+        // same reminder.
+        for (const shown of document.querySelectorAll(".sign-in-check")) {
+          if (shown.dataset.attempt === submitted) shown.hidden = true;
+        }
+      }
+      else void read();
+    } catch {
+      void read();
+    }
+  });
+  // Start once the row holding this reminder is on the page.
+  window.setTimeout(read, 0);
+  return check;
+}
+// end file-check reminder
+
 function drawProviderEditor(target, view) {
   const {configured, settings, routes, connect_openai: canConnect, release_calendars: calendars = [], release_proposals: proposals = []} = view;
   if (!configured) {
@@ -972,10 +1104,6 @@ function drawProviderEditor(target, view) {
   let failedRefresh = 0;
   // Whether the rows drawn now came from lastAccounts, not a read for this view.
   let showingCached = false;
-  // Reads the Claude row's file check again if it is not already reading or
-  // polling, so a sign-in started or ended shows its reminder without waiting
-  // on a status refresh, which may be slow or failing.
-  let recheckFileCheck = null;
   async function refreshSubscriptions() {
     const refresh = ++refreshes;
     if (!subscriptionList.querySelector("fieldset") && lastAccounts) {
@@ -1043,113 +1171,6 @@ function drawProviderEditor(target, view) {
       subscriptionList.append(row);
       if (!signInAttempts.has(account.id)) void resumeSignIn(account);
     }
-  }
-  const claudeFallback = "If Claude Code cannot write to the Keychain, it can save its tokens unencrypted in .credentials.json. " +
-    "After signing in, check that ~/.claude/.credentials.json, or the file under CLAUDE_CONFIG_DIR, does not exist.";
-  // The server keeps a file check for each Claude sign-in it started, so the
-  // reminder survives a reload or a lost reply. It can be acknowledged only
-  // once the server reports the sign-in ended; a stop the console could not
-  // confirm is not an end.
-  function credentialCheck(account) {
-    const check = element("div", "sign-in-check");
-    check.setAttribute("role", "status");
-    check.hidden = true;
-    const note = element("p", "sign-in-warning");
-    const done = element("button", "button secondary", "I checked");
-    done.type = "button";
-    done.disabled = true;
-    check.append(note, done);
-    let attempt = "";
-    let sawRunning = false;
-    // A read in flight or a poll scheduled, so a recheck does not start a
-    // second polling loop.
-    let reading = false;
-    let timer = 0;
-    recheckFileCheck = () => {
-      if (!check.isConnected || reading || timer) return;
-      void read();
-    };
-    // The last check this page read, shown with **I checked** disabled
-    // until a reply for this row confirms the sign-in ended.
-    function showCached() {
-      if (!check.hidden || !lastFileCheck?.pending || Number(lastFileCheck.attempt) <= fileCheckAcknowledged) return;
-      check.dataset.attempt = lastFileCheck.attempt;
-      check.hidden = false;
-      done.disabled = true;
-      done.title = "Available once the console confirms the sign-in ended";
-      note.textContent = "A " + account.provider + " sign-in was started. " + claudeFallback.split(". ")[1];
-    }
-    async function read() {
-      timer = 0;
-      if (!check.isConnected || reading) return;
-      reading = true;
-      try {
-        await readOnce();
-      } finally {
-        reading = false;
-      }
-    }
-    async function readOnce() {
-      // Show a known reminder at once, so a slow or stalled read cannot
-      // hide it.
-      showCached();
-      let state = null;
-      try {
-        const response = await fetch("/api/providers/sign-in-file-check", {headers: {Authorization: "Bearer " + token}, cache: "no-store"});
-        if (response.ok) state = await response.json();
-      } catch {
-        // Ask again below.
-      }
-      // A row replaced while its request ran, or a reply requested before
-      // an acknowledgement, must not overwrite a fresher cached check.
-      if (!check.isConnected) return;
-      if (state?.pending && Number(state.attempt) <= fileCheckAcknowledged) state = {pending: false};
-      if (state) lastFileCheck = state;
-      if (state && !state.pending) {
-        check.hidden = true;
-        return;
-      }
-      if (!state) showCached();
-      if (state) {
-        attempt = state.attempt;
-        check.dataset.attempt = attempt;
-        check.hidden = false;
-        done.disabled = !state.ended;
-        done.title = state.ended ? "" : "Available when the sign-in ends";
-        note.textContent = "A " + account.provider + " sign-in was started. " + claudeFallback.split(". ")[1] +
-          (state.ended ? "" : " Check once the sign-in ends.");
-        if (state.ended) {
-          // A page that was not following the sign-in, for example after a
-          // reload, shows its outcome once it ends.
-          if (sawRunning && signInView && !signInAttempts.has(account.id)) void signInView.refresh();
-          return;
-        }
-        sawRunning = true;
-      }
-      timer = window.setTimeout(read, 3000);
-    }
-    done.addEventListener("click", async () => {
-      done.disabled = true;
-      try {
-        const response = await fetch("/api/providers/sign-in-file-check", {method: "POST", cache: "no-store",
-          headers: {Authorization: "Bearer " + token, "X-Factory-Connect-Attempt": attempt}});
-        if (response.status === 204) {
-          check.hidden = true;
-          fileCheckAcknowledged = Math.max(fileCheckAcknowledged, Number(attempt));
-          if (lastFileCheck?.attempt === attempt) lastFileCheck = null;
-          // A row drawn while this request ran may show the same reminder.
-          for (const shown of document.querySelectorAll(".sign-in-check")) {
-            if (shown.dataset.attempt === attempt) shown.hidden = true;
-          }
-        }
-        else void read();
-      } catch {
-        void read();
-      }
-    });
-    // Start once the row holding this reminder is on the page.
-    window.setTimeout(read, 0);
-    return check;
   }
 
 
