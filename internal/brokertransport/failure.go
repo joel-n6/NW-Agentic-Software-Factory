@@ -1,6 +1,7 @@
 package brokertransport
 
 import (
+	"context"
 	"crypto/tls"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
@@ -150,6 +151,23 @@ func rejection(resp *http.Response) Failure {
 	}
 	if err == nil && len(raw) <= maxErrorBody && json.Unmarshal(raw, &body) == nil {
 		f.describe(body.Error)
+	}
+	return f
+}
+
+// badBody separates an expired or interrupted read from a body that arrived and
+// was refused.
+func badBody(ctx context.Context, err error, oversize bool, status int) Failure {
+	f := Failure{Reason: "credential_echo", Status: status}
+	switch {
+	case ctx.Err() == context.DeadlineExceeded:
+		f.Reason = "timeout"
+	case ctx.Err() != nil:
+		f.Reason = "cancelled"
+	case err != nil:
+		f.Reason = "response_interrupted"
+	case oversize:
+		f.Reason = "response_size"
 	}
 	return f
 }

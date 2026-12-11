@@ -235,7 +235,7 @@ func (h *handler) exchange(parent context.Context, permit brokerpolicy.Permit) (
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
 	if err != nil || len(raw) > maxResponse || bytes.Contains(raw, key) || ctx.Err() != nil {
-		h.failed(permit, Failure{Reason: "response_body", Status: resp.StatusCode})
+		h.failed(permit, badBody(ctx, err, len(raw) > maxResponse, resp.StatusCode))
 		return "", nil, errProvider
 	}
 	stream, err := safeStream(raw, key, permit)

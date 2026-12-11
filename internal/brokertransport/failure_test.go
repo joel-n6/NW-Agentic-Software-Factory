@@ -97,7 +97,7 @@ func TestFailureRecordRejectsUntrustedValues(t *testing.T) {
 			stream(strings.ReplaceAll(fixtureSSE, `"model":"gpt-6.2-sol"`, `"model":"`+value+`"`)),
 		} {
 			_, records := dispatchForTest(fixtureKey, reply)
-			if len(records) != 1 || !strings.Contains(records[0], "="+unrecognized) && !strings.Contains(records[0], "reason=response_body") ||
+			if len(records) != 1 || !strings.Contains(records[0], "="+unrecognized) && !strings.Contains(records[0], "reason=credential_echo") ||
 				strings.ContainsAny(records[0], "\r\n") {
 				t.Fatalf("value was not replaced: %q", records)
 			}
@@ -141,6 +141,42 @@ func TestOnlyFailedDispatchesAreRecorded(t *testing.T) {
 	out, records := dispatchForTest(func() ([]byte, error) { return nil, errors.New(dummyKey) }, nil)
 	if out.Code != http.StatusServiceUnavailable || len(records) != 1 || !strings.HasSuffix(records[0], " reason=credential_unavailable") {
 		t.Fatalf("unavailable credential was not recorded: %d %q", out.Code, records)
+	}
+}
+
+type readFunc func([]byte) (int, error)
+
+func (f readFunc) Read(p []byte) (int, error) { return f(p) }
+
+func TestRefusedBodyNamesItsCause(t *testing.T) {
+	for reason, read := range map[string]func(context.Context) io.Reader{
+		"timeout": func(ctx context.Context) io.Reader {
+			return readFunc(func([]byte) (int, error) { <-ctx.Done(); return 0, ctx.Err() })
+		},
+		"response_interrupted": func(context.Context) io.Reader {
+			return readFunc(func([]byte) (int, error) { return 0, errors.New(dummyKey) })
+		},
+		"response_size":   func(context.Context) io.Reader { return strings.NewReader(strings.Repeat("x", maxResponse+1)) },
+		"credential_echo": func(context.Context) io.Reader { return strings.NewReader(dummyKey) },
+	} {
+		t.Run(reason, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var got []Failure
+				h := &handler{
+					readKey: fixtureKey, report: func(f Failure) { got = append(got, f) },
+					upstream: func(netip.Addr) http.RoundTripper {
+						return roundTripFunc(func(r *http.Request) (*http.Response, error) {
+							resp := responseForTest(http.StatusOK, "")
+							resp.Body = io.NopCloser(read(r.Context()))
+							return resp, nil
+						})
+					},
+				}
+				if _, _, err := h.exchange(t.Context(), permitForTest()); err == nil || len(got) != 1 || got[0].Reason != reason || got[0].Status != 200 {
+					t.Fatalf("unexpected record: %+v, %v", got, err)
+				}
+			})
+		})
 	}
 }
 
