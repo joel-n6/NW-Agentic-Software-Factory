@@ -972,6 +972,10 @@ function drawProviderEditor(target, view) {
   let failedRefresh = 0;
   // Whether the rows drawn now came from lastAccounts, not a read for this view.
   let showingCached = false;
+  // Reads the Claude row's file check again if it is not already reading or
+  // polling, so a sign-in started or ended shows its reminder without waiting
+  // on a status refresh, which may be slow or failing.
+  let recheckFileCheck = null;
   async function refreshSubscriptions() {
     const refresh = ++refreshes;
     if (!subscriptionList.querySelector("fieldset") && lastAccounts) {
@@ -996,9 +1000,13 @@ function drawProviderEditor(target, view) {
     } catch {
       if (!subscriptions.isConnected) return;
       failedRefresh = Math.max(failedRefresh, refresh);
-      if (refresh !== refreshes || refresh <= drawnRefresh) return;
-      if (showingCached) {
-        // The rows drawn above stay, with a note, until a read succeeds.
+      // A failure newer than the drawn status is shown even while a later
+      // read is still running or stalled; only a newer read that succeeds
+      // clears it.
+      if (refresh <= drawnRefresh) return;
+      if (subscriptionList.querySelector("fieldset")) {
+        // The rows drawn stay, with a note, until a read succeeds.
+        showingCached = true;
         subscriptionError.textContent = "Subscription status is unavailable. The rows show the last status read.";
       } else {
         subscriptionError.textContent = "Subscription status is unavailable.";
@@ -1053,6 +1061,14 @@ function drawProviderEditor(target, view) {
     check.append(note, done);
     let attempt = "";
     let sawRunning = false;
+    // A read in flight or a poll scheduled, so a recheck does not start a
+    // second polling loop.
+    let reading = false;
+    let timer = 0;
+    recheckFileCheck = () => {
+      if (!check.isConnected || reading || timer) return;
+      void read();
+    };
     // The last check this page read, shown with **I checked** disabled
     // until a reply for this row confirms the sign-in ended.
     function showCached() {
@@ -1064,7 +1080,16 @@ function drawProviderEditor(target, view) {
       note.textContent = "A " + account.provider + " sign-in was started. " + claudeFallback.split(". ")[1];
     }
     async function read() {
-      if (!check.isConnected) return;
+      timer = 0;
+      if (!check.isConnected || reading) return;
+      reading = true;
+      try {
+        await readOnce();
+      } finally {
+        reading = false;
+      }
+    }
+    async function readOnce() {
       // Show a known reminder at once, so a slow or stalled read cannot
       // hide it.
       showCached();
@@ -1101,7 +1126,7 @@ function drawProviderEditor(target, view) {
         }
         sawRunning = true;
       }
-      window.setTimeout(read, 3000);
+      timer = window.setTimeout(read, 3000);
     }
     done.addEventListener("click", async () => {
       done.disabled = true;
@@ -1135,6 +1160,7 @@ function drawProviderEditor(target, view) {
   const signInControls = new Map();
   signInView = {
     refresh: refreshSubscriptions,
+    recheckFile: () => recheckFileCheck?.(),
     enable: (id) => signInControls.get(id)?.(),
     following: (id) => signInControls.get(id)?.(true),
     outcome: (id) => subscriptionList.isConnected
@@ -1170,6 +1196,11 @@ function drawProviderEditor(target, view) {
         " stopped. Restart the console before signing in to " + account.provider + " again.",
     }[state] || "The " + account.provider + " sign-in did not complete.");
   }
+  // A Claude sign-in leaves a file check on the server: read it on the row
+  // now rather than only after a status refresh redraws the row.
+  function recheckFile(account) {
+    if (account.id === "claude") signInView?.recheckFile();
+  }
   // Polls a started attempt until it ends and reports its outcome on the
   // provider's row. The caller has added the provider to signInAttempts.
   // refusal, if set, is shown before each message about this attempt.
@@ -1188,6 +1219,7 @@ function drawProviderEditor(target, view) {
       signInAttempts.delete(account.id);
       if (state !== "pending" && Number(attempt) > Number(endedAttempts.get(account.id) ?? 0)) endedAttempts.set(account.id, attempt);
       signInView?.enable(account.id);
+      recheckFile(account);
       // Once the attempt has ended, the refusal is reported as past.
       report(account.id, (state !== "pending" && refusal ? earlierRefusal(refusal) + " " : prefix) + outcomeText(account, state),
         true, attempt, state !== "pending", refusal);
@@ -1247,6 +1279,7 @@ function drawProviderEditor(target, view) {
       const refusal = shown?.refused && !shown.withOutcome && shown.attempt === latest.attempt ? shown.refusal : "";
       signInAttempts.add(account.id);
       signInView?.following(account.id);
+      recheckFile(account);
       report(account.id, (refusal ? refusal + " " : "") + "A " + account.provider + " sign-in started earlier is still open. Finish it in the window " + account.harness + " opened.",
         true, latest.attempt, false, refusal);
       await followSignIn(account, latest.attempt, refusal);
@@ -1397,6 +1430,7 @@ function drawProviderEditor(target, view) {
         report(account.id, "Finish signing in to " + account.provider + " in the window " + account.harness + " opened.",
           // Show the server's file check for this sign-in on the row.
           account.id === "claude", attempt);
+        recheckFile(account);
         await followSignIn(account, attempt);
       } catch {
         // If the request failed before its reply arrived, the server may
@@ -1406,6 +1440,7 @@ function drawProviderEditor(target, view) {
         report(account.id, "Could not follow the " + account.provider + " sign-in.", true);
         // Read the attempt itself too, in case the status refresh fails.
         void resumeSignIn(account);
+        recheckFile(account);
       } finally {
         if (!signInAttempts.has(account.id)) {
           if (button.isConnected) {
