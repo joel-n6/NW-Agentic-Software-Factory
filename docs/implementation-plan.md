@@ -100,7 +100,7 @@ The optional console and CLI share a private store for named connections and rep
 
 The [installed synthetic Settings trial](delivery-fixture.md#deliver-an-enrolled-public-python-file-through-the-synthetic-route) used two repository selections. A disabled connection blocked the primary repository before it could write a launch plan. After enabling the connection, the initial sandboxed build and its approved repair both used the revised Settings pin. The independent verifier passed the repaired candidate, the local Git bundle was restored, and both source checkouts stayed at their original revisions. This trial used a synthetic gateway. The dedicated-account Keychain broker still requires its own installed trial.
 
-The [System Keychain preview](credential-broker.md#system-keychain-preview)
+The [System Keychain installation](credential-broker.md#install-the-broker-with-system-keychain)
 has source support for selecting an administrator-configured vault and using
 it consistently for readiness, grant approval and dispatch. The fresh
 installer verifies the native enrollment prompt and publishes a digest-pinned

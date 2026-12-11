@@ -1,28 +1,54 @@
 # Run the OpenAI credential broker on macOS
 
-Connect a provider once in a dedicated macOS login. Approve a batch of exact launches against one spending cap. The sandboxed workers can then run those launches without a Keychain prompt or a person approving each HTTP callback. This source-built alpha supports the reviewed, tools-disabled OpenAI Responses profiles on Apple Silicon. The ordinary signed CLI archive and the earlier live two-guest trial have separate qualification records. [F22 gateway decision](adr/0011-gateway-first-live-qualification.md) · [Broker decision](adr/0018-unattended-provider-broker.md)
+The broker holds a project-scoped OpenAI API key for the factory. It runs under a dedicated macOS account. You approve a batch of exact launches against one spending cap. The sandboxed workers then run those launches without a Keychain prompt and without a person approving each HTTP callback. This source-built alpha supports the reviewed, tools-disabled OpenAI Responses profiles on Apple Silicon. The ordinary signed CLI archive and the earlier live two-guest trial have separate qualification records. [F22 gateway decision](adr/0011-gateway-first-live-qualification.md) · [Broker decision](adr/0018-unattended-provider-broker.md)
 
-## Install and connect once
+The broker trusts OpenAI, the issuer of the key, to protect the Authorization header at its authenticated API endpoint and to bill at the approved tariff. The broker sends the header only to that endpoint. The worker receives selected response fields. The response filter catches accidental verbatim reflection of the key, including JSON escapes and joined text deltas. An upstream that deliberately encodes the credential in generated output can still disclose it. Choose a dedicated project key for this connection. If the endpoint or key is compromised, revoke the key at the provider. The local cap governs only requests sent through this broker.
 
-The broker trusts OpenAI, the issuer of the key, to protect the Authorization header at its authenticated API endpoint and bill at the approved tariff. The broker sends the header only to that endpoint. The worker receives selected response fields. The response filter catches accidental verbatim key reflection, including JSON escapes and joined text deltas. An upstream that deliberately encodes the credential in generated output can disclose it. Choose a dedicated project key for this connection and revoke it at the provider if the endpoint or key is compromised. The local cap governs requests sent through this broker.
+## Choose where the key is stored
 
-1. Create a standard macOS login named `nwfactorybroker` with its own login Keychain. Select one separate, non-root Mac account to run the factory controller and Lima. Set `controller_login` to that account's short login name. It can supervise multiple isolated workers across multiple repositories. Give only trusted operators access to the broker login.
+| | System Keychain | Login Keychain |
+| --- | --- | --- |
+| How you store the key | **Connect OpenAI** in the console's Settings, or the installed macOS prompt | `factory-credential-broker enroll` at a hidden prompt in the broker account's terminal |
+| How the broker runs | A boot service (LaunchDaemon) under the dedicated account, with no one signed in to that account | A LaunchAgent, or a foreground `serve`, in a signed-in broker session with an unlocked login Keychain |
+| Qualification | Preview. A fresh installed reboot trial is still open ([record it](#record-the-boot-trial)) | Earlier fixtures. The dedicated-account installed trial is still open |
 
-2. Build the reviewed source **as the build user** with the pinned Go toolchain and Apple command-line tools. Use a new absolute output path inside a directory that only you or the administrator can modify. The build refuses directories with extended allow ACLs and directories writable by other accounts. The alpha's Keychain tests use the default hardened ad hoc signature, which binds access to the exact executable. An organization evaluating `FACTORY_BROKER_SIGN_IDENTITY` must also verify which other builds its signing identity would allow to read the item before enrolling a real key.
+Use System Keychain to store the key from the console. The key goes only into the native macOS prompt. The browser page, the console server and the settings file never receive it. The console's request to open the prompt carries no body and no query, and the server refuses one that does. The installer selects the vault once, on a fresh installation. The two modes do not fall back to each other.
+
+Both modes need the following:
+
+- A standard macOS login named `nwfactorybroker` with its own login Keychain.
+- One separate, non-root Mac account that runs the factory controller, the console and Lima. This is the **controller login**. It can supervise multiple isolated workers across multiple repositories.
+
+Give only trusted operators access to the broker login.
+
+## Install the broker with System Keychain
+
+1. **Build** the reviewed source as the build user, with the pinned Go toolchain and the Apple command-line tools. Build the broker, the native enrollment prompt and the matching controller CLI from the same revision. Use new absolute output paths inside a directory that only you or the administrator can modify. The build refuses directories with extended allow ACLs and directories writable by other accounts.
 
    ```sh
    bash scripts/build-credential-broker.sh "$PWD/factory-credential-broker"
+   bash scripts/build-credential-broker.sh --connect "$PWD/factory-openai-connect"
+   go build -trimpath -o "$PWD/factory-preview" ./cmd/factory
    ```
 
-3. Have the administrator independently verify the SHA-256 of the [installer](../scripts/install-credential-broker.py), the hardened executable, and the [LaunchAgent](../deploy/local/org.nwagentic.software-factory.credential-broker.plist). Supply those approved digests in order, followed by the selected controller login. The installer records that account’s numeric UID in the root-owned `controller.uid` file. The shell streams the three files without privileges. System Python verifies the exact installer bytes before executing them. The installer verifies the executable and LaunchAgent in root-only staging, including the native signature and exact LaunchAgent properties. It publishes the guard and installation with no-replace renames.
+   The alpha's Keychain tests use the default hardened ad hoc signature, which binds access to the exact executable. An organization evaluating `FACTORY_BROKER_SIGN_IDENTITY` must also verify which other builds its signing identity would allow to read the item. Do that before enrolling a real key.
+
+2. **Verify and install.** Have the administrator independently verify the SHA-256 of each of these files:
+   - the [installer](../scripts/install-credential-broker.py)
+   - the hardened broker
+   - the [boot service definition](../deploy/local/org.nwagentic.software-factory.credential-broker.system.plist)
+   - the enrollment prompt
+
+   Supply those approved digests in order, then the controller login's short name. The shell streams the four files without privileges. System Python checks the exact installer bytes before running them.
 
    ```sh
    set -o pipefail
    installer="$PWD/scripts/install-credential-broker.py"
    artifact="$PWD/factory-credential-broker"
-   agent="$PWD/deploy/local/org.nwagentic.software-factory.credential-broker.plist"
+   agent="$PWD/deploy/local/org.nwagentic.software-factory.credential-broker.system.plist"
+   helper="$PWD/factory-openai-connect"
    {
-     for source in "$installer" "$artifact" "$agent"; do
+     for source in "$installer" "$artifact" "$agent" "$helper"; do
        /usr/bin/stat -f '%z' "$source" && /bin/cat "$source" || exit 1
      done
    } | sudo /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C \
@@ -37,12 +63,155 @@ The broker trusts OpenAI, the issuer of the key, to protect the Authorization he
        sys.exit("installer differs from the independently approved digest")
    del sys.argv[1]
    exec(compile(source, "<verified broker installer>", "exec"), {"__name__": "__main__"})
-   ' "$approved_installer_sha" "$approved_binary_sha" "$approved_plist_sha" "$controller_login"
+   ' "$approved_installer_sha" --system-keychain "$approved_binary_sha" "$approved_plist_sha" "$approved_helper_sha" "$controller_login"
    ```
 
-   Treat an interrupted install as occupied until the administrator has confirmed which directories were published. Leave the original guard and ledger in place on upgrades. The initial installer never replaces them. Before replacing an earlier development installation, stop the old broker and have an administrator retire its shared sockets and writable runtime directory. Startup refuses legacy endpoints. Retain and reconcile the original ledger and guard before bringing up the isolated installation. Stop the agent and reconcile held reservations before separately reviewing any change to the installed binary or signing identity.
+   The installer verifies both hardened binaries and the service definition in root-only staging. It checks their native signatures and the exact service properties. It also does the following:
+   - Records the controller login's numeric UID in the root-owned `controller.uid` file.
+   - Records the selected vault in the protected `keychain.mode` marker.
+   - Publishes the guard and installation with no-replace renames.
+   - Publishes the service under `/Library/LaunchDaemons`.
 
-4. Sign in to the **broker account** and unlock its login Keychain. Initialize a positive lifetime cap in integer micro-USD, then enter the project-scoped OpenAI key at the hidden prompt. Use the amount available after existing commitments. When migrating an active budget, drain and disable the previous writer, reconcile retained and uncertain reservations, and assign only the independently verified remainder. Initialization is exclusive and fails on an occupied or interrupted state directory.
+   It refuses to overwrite a broker, guard or service, so use a fresh installation. Treat an interrupted install as occupied until the administrator has confirmed which directories were published.
+
+   The System service runs `serve-system`. It refuses to start if its protected vault marker is missing. Broker operator commands, including grant approval, also refuse to fall back to the login vault while the System service is installed. Once System mode is validated, the unprivileged broker does not need to read the administrator-owned LaunchDaemon directory to start or to approve grants.
+
+3. **Start the service.** As a macOS administrator, independently verify the installed service definition, then run:
+
+   ```sh
+   sudo launchctl enable system/org.nwagentic.software-factory.credential-broker
+   sudo launchctl bootstrap system "/Library/LaunchDaemons/org.nwagentic.software-factory.credential-broker.plist"
+   ```
+
+   The service runs under the dedicated broker account. Before you fund it, it can report local credential readiness, but gateway requests and spending controls stay closed.
+
+## Store the key from the console
+
+Sign in to the Mac as the controller login and start the console with a settings directory:
+
+```sh
+settings_dir="$HOME/Library/Application Support/NW Agentic Software Factory/settings"
+mkdir -p -m 700 "$settings_dir"
+"$PWD/factory-preview" gui --settings "$settings_dir"
+```
+
+Open the printed address, enter the access code and go to **Settings**. **Connect OpenAI** appears next to **Add connection** only when all of these hold:
+
+- The console runs on Apple Silicon.
+- The console was started with `--settings`.
+- The console runs as the controller login recorded at installation.
+- The installation selected System Keychain.
+
+If the button is missing, check those four conditions first.
+
+1. Select **Connect OpenAI**. The console verifies the installed prompt's location, ownership, access controls and code signature, then opens it with no input from the browser. The page says **Finish in the macOS prompt.**
+2. In the **Connect OpenAI** window, select **Paste API key** or type the key, then select **Save in Keychain**.
+3. Approve the macOS administrator request. The prompt sends the key over an authenticated local socket to the broker, which writes it to System Keychain under its own access policy.
+4. Back in Settings, read the result:
+
+   | Message | Meaning |
+   | --- | --- |
+   | Keychain credential readable. Save settings to add the connection. | The broker can read the saved item. Settings has drafted an enabled `openai` connection with route `openai-codex-funded-broker` and reference `macos-broker:openai`. Select **Save settings** to keep it. |
+   | Keychain credential readable. | The same, for a settings file that already has an OpenAI connection. |
+   | Saved in Keychain. Broker access is unconfirmed. | The prompt finished, but the broker did not report the item readable. Check the broker service and readiness, then retry. |
+   | Connection canceled. | You closed the prompt. Nothing was saved. |
+   | OpenAI key was not saved. | The prompt failed. It shows its own reason. |
+   | The macOS prompt is still open. | Settings stopped following after four minutes. Finish or close the prompt, then use **Check saved connection**. |
+   | The macOS prompt is already open. | Only one prompt can be open at a time. |
+   | Could not open the macOS prompt. | The installed prompt failed verification or could not start. |
+
+   The prompt itself can report the following:
+   - **Save unconfirmed. Retry the same key to verify it.** The Keychain write ran in a child process with an eight-second deadline and may already have been committed. Retry **the same key** so the broker can reconcile it as an exact match.
+   - **A different OpenAI key is already saved.** Follow [the rotation procedure](#system-keychain-recovery) before trying a replacement.
+   - **The saved key has an incompatible Keychain access policy.** This is a confirmed rejection, and it also requires rotation. An ACL inspection that fails is instead reported as unconfirmed and calls for an exact-match retry.
+
+   A readable but malformed existing key is a confirmed conflict. Repeating the same enrollment cannot replace it, so rotate it.
+
+Readiness alone can refer to an older key. After a rotation, confirm that the prompt saved the new key, not only that an item is readable.
+
+Settings checks enabled, saved OpenAI connections when the page opens. **Check saved connection** repeats the check. These checks report only whether the broker can read its Keychain item. They make no provider request and hold no spending reservation. [Provider settings](operator-console.md#manage-provider-settings)
+
+Without the console, start the same prompt from the controller login's desktop and check readiness from that account:
+
+```sh
+"/Library/Application Support/NW Agentic Software Factory/Broker/factory-openai-connect"
+"$PWD/factory-preview" credential-status
+```
+
+`credential-status` prints `keychain-readable`, `keychain-unavailable`, `probe-busy` (retry) or `broker-unreachable`. It exposes no key material. Check it before funding and after rotation. The broker reports only credential readiness, on its separate readiness endpoint.
+
+## Fund the broker
+
+Independently approve a lifetime cap in integer micro-USD. Use the amount still available after existing commitments. Then initialize the System-mode ledger as the dedicated broker account and restart the already bootstrapped service:
+
+```sh
+broker='/Library/Application Support/NW Agentic Software Factory/Broker/factory-credential-broker'
+sudo -u nwfactorybroker "$broker" init "$approved_remaining_micro_usd"
+sudo launchctl kickstart -k system/org.nwagentic.software-factory.credential-broker
+"$PWD/factory-preview" credential-status
+```
+
+Initialization is exclusive. It fails on an occupied or interrupted state directory. Gateway requests and spending controls stay closed until the ledger is initialized and the service restarts. When migrating an active budget, do these steps before initializing:
+
+1. Drain and disable the previous writer.
+2. Reconcile retained and uncertain reservations.
+3. Assign only the independently verified remainder.
+
+Keep existing broker state and spending records for a separately reviewed migration. Do not run the login-Keychain `enroll` command or install the LaunchAgent in System mode.
+
+### Record the boot trial
+
+The trial shows three things:
+- launchd starts the System-mode broker at boot, under its dedicated account.
+- It does so with no one signed in to that account.
+- The broker can then read the saved Keychain item.
+
+It makes no provider request and needs no funding.
+
+On a disposable Mac arm64, install the exact reviewed broker, enrollment prompt and boot service definition as above. Use [**Connect OpenAI**](#store-the-key-from-the-console) to enroll a synthetic key. Save the drafted connection, then confirm that **Check saved connection** reports the Keychain item readable. Leave the dedicated broker account signed out.
+
+From the controller login, record a baseline in a persistent, private directory. Supply independently reviewed SHA-256 pins for the controller CLI, the broker, the enrollment prompt and the service definition. Also supply the absolute path of the persistent Settings directory:
+
+```bash
+umask 077
+verify_boot=(python3 -I scripts/check-broker-boot.py
+  --factory "$factory" --settings "$settings_dir" --connection openai
+  --factory-sha256 "$approved_factory_sha" --broker-sha256 "$approved_binary_sha"
+  --helper-sha256 "$approved_helper_sha" --daemon-sha256 "$approved_plist_sha")
+"${verify_boot[@]}" > "$trial_dir/before.json"
+```
+
+The check is read-only. It requires all of the following:
+- protected, signed installed artifacts that match the pins
+- the System Keychain marker and the enrolled controller
+- a service definition that starts the broker at load under the dedicated account
+- a running system broker whose process belongs to that account
+- no GUI session for that account
+- an authenticated `keychain-readable` result for the exact saved Settings revision
+
+Reboot and sign in only as the controller login. Let launchd start the broker. Do not start, restart or kick it manually. Run the same command with the retained baseline:
+
+```bash
+"${verify_boot[@]}" --before "$trial_dir/before.json" > "$trial_dir/after.json"
+```
+
+The comparison additionally requires the following:
+- a new boot session
+- the same pinned artifacts, accounts, connection and Settings revision
+- a broker on its first launch since boot
+
+Keep both receipts with the reviewed digests. Record that the trial used no manual start. A failure prints only its reason and exits with status 1. This procedure only records the trial. The reboot qualification stays open until a trial on a fresh installation passes.
+
+## Install the broker with login Keychain
+
+This earlier mode keeps the key in the broker account's login Keychain. The console cannot store a key for it.
+
+1. Build only the broker as in [step 1](#install-the-broker-with-system-keychain).
+2. Verify and install it as in step 2, with these changes:
+   - Set `agent` to the [LaunchAgent](../deploy/local/org.nwagentic.software-factory.credential-broker.plist).
+   - Stream only the installer, broker and LaunchAgent.
+   - Pass `"$approved_installer_sha" "$approved_binary_sha" "$approved_plist_sha" "$controller_login"`.
+3. Sign in to the **broker account** and unlock its login Keychain. Initialize the cap, enter the project-scoped key at the hidden prompt, and load the LaunchAgent:
 
    ```sh
    base='/Library/Application Support/NW Agentic Software Factory/Broker'
@@ -54,151 +223,25 @@ The broker trusts OpenAI, the issuer of the key, to protect the Authorization he
    launchctl bootstrap "gui/$(id -u)" "$base/org.nwagentic.software-factory.credential-broker.plist"
    ```
 
-   For a foreground session use `"$broker" serve` in place of the LaunchAgent. The broker checks its installed path, account and access controls. It listens on `$base/run/<controller-uid>/gateway.sock`, `control.sock`, and `readiness.sock`. The broker-owned directory admits only the enrolled controller through a macOS search ACL. The broker checks the kernel-reported UID again before processing any request. Credential reads disable Keychain interaction and validate the item's application-specific ACL. Operator sign-in after a reboot, a locked Keychain, and a new binary identity require attention. Repeated runs under the enrolled identity use the stored key without prompting.
+   For a foreground session, use `"$broker" serve` in place of the LaunchAgent.
 
-### System Keychain preview
+Signing out after a reboot, a locked Keychain and a new binary identity all need operator attention. Repeated runs under the enrolled identity use the stored key without prompting.
 
-The source-built broker can enroll and read an OpenAI credential in System
-Keychain. It selects this path only on an installation with a
-protected administrator-owned `keychain.mode` marker. Readiness, approval and
-dispatch use the same selected vault and exact-broker ACL. A missing or
-unreadable item stays unavailable.
+On upgrades, leave the original guard and ledger in place, because the initial installer never replaces them. Before replacing an earlier development installation:
+1. Stop the old broker.
+2. Have an administrator retire its shared sockets and writable runtime directory. Startup refuses legacy endpoints.
+3. Retain and reconcile the original ledger and guard before bringing up the isolated installation.
 
-For a fresh preview installation, the source installer accepts the reviewed
-[boot service definition](../deploy/local/org.nwagentic.software-factory.credential-broker.system.plist).
-Build and independently review the native enrollment prompt alongside the
-broker, and build the matching controller CLI from this same reviewed source:
+Stop the agent and reconcile held reservations before separately reviewing any change to the installed binary or signing identity.
 
-```sh
-bash scripts/build-credential-broker.sh --connect "$PWD/factory-openai-connect"
-go build -trimpath -o "$PWD/factory-preview" ./cmd/factory
-```
+## How the broker serves the controller
 
-In step 3, set `agent` to the boot service definition, append
-`"$PWD/factory-openai-connect"` to the streamed files and use this argument
-list after the verified inline Python:
+In either mode, the broker checks its installed path, account and access controls. It listens on these sockets under `$base/run/<controller-uid>/`:
+- `gateway.sock`
+- `control.sock`
+- `readiness.sock`
 
-```sh
-"$approved_installer_sha" --system-keychain "$approved_binary_sha" "$approved_plist_sha" "$approved_helper_sha" "$controller_login"
-```
-
-The installer verifies both hardened binaries and the service definition,
-records the selected vault, and publishes the service under
-`/Library/LaunchDaemons`. It refuses to overwrite a broker, guard or service.
-The System service invokes `serve-system` and refuses to start if its protected
-vault marker is missing. Broker operator commands, including grant approval,
-also refuse to fall back to the login vault while the System service is
-installed. Use a fresh installation for this preview.
-Once System mode is validated, the unprivileged broker does not need to read
-the administrator-owned LaunchDaemon directory to start or approve grants.
-
-For this preview, use the system service in place of the login LaunchAgent in
-step 4. After independently verifying the installed service definition, start
-it as a macOS administrator:
-
-```sh
-sudo launchctl enable system/org.nwagentic.software-factory.credential-broker
-sudo launchctl bootstrap system "/Library/LaunchDaemons/org.nwagentic.software-factory.credential-broker.plist"
-```
-
-The service runs under the dedicated standard account. A fresh installation
-can report local credential readiness before funding. Start the installed
-prompt from the enrolled controller's desktop:
-
-```sh
-"/Library/Application Support/NW Agentic Software Factory/Broker/factory-openai-connect"
-```
-
-Paste the key into the native prompt and confirm with macOS administrator
-approval. Then, from the enrolled controller account, run:
-
-```sh
-"$PWD/factory-preview" credential-status
-```
-
-The result is `keychain-readable`, `keychain-unavailable`, `probe-busy` (retry), or
-`broker-unreachable`; it exposes no key material. Check it before funding and
-after rotation. If the prompt says the save is unconfirmed, retry **the same
-key** for exact-match verification. Readiness alone can refer to an older key.
-If the prompt reports a different saved key, follow the rotation procedure
-below before trying a replacement. The helper sends the credential through an authenticated
-local socket. The elevated broker runs the Keychain write in a child process with
-an eight-second deadline. A timeout is unconfirmed because the item may already
-have been committed; retry the same key for exact-match reconciliation. The
-broker reports only credential readiness on its separate readiness endpoint.
-An inspected incompatible Keychain access policy is a confirmed rejection;
-follow the rotation procedure before reconnecting. An ACL inspection failure
-is unconfirmed and calls for exact-match reconciliation.
-A readable but malformed existing key is a confirmed conflict and also requires
-rotation; repeating the same enrollment cannot replace it.
-
-After independently approving a lifetime cap and reconciling any prior
-commitments, initialize the System-mode ledger as the dedicated broker account
-and restart the already bootstrapped system service:
-
-```sh
-broker='/Library/Application Support/NW Agentic Software Factory/Broker/factory-credential-broker'
-sudo -u nwfactorybroker "$broker" init "$approved_remaining_micro_usd"
-sudo launchctl kickstart -k system/org.nwagentic.software-factory.credential-broker
-"$PWD/factory-preview" credential-status
-```
-
-Do not run the login-account `enroll` or LaunchAgent commands from step 4 in
-System mode. Gateway requests and spending controls stay closed until the
-approved ledger is initialized and the service restarts. A fresh installation
-still needs an installed reboot qualification; record it as described below.
-Keep existing broker state and spending records for a separately reviewed
-migration.
-
-#### Record the boot trial
-
-The trial shows that launchd starts the System-mode broker at boot, under its
-dedicated account and with no one signed in to that account, and that the
-broker can then read the saved Keychain item. It makes no provider request and
-needs no funding.
-
-On a disposable Mac arm64, install the exact reviewed broker, enrollment
-prompt and boot service definition as above. Enroll a synthetic key through
-the native prompt. In Settings, save an enabled OpenAI connection with route
-`openai-codex-funded-broker` and credential reference `macos-broker:openai`,
-then confirm that **Check saved connection** reports the Keychain item
-readable. Leave the dedicated broker account signed out.
-
-From the enrolled controller account, record a baseline in a persistent,
-private directory. Supply independently reviewed SHA-256 pins for the
-controller CLI, the broker, the enrollment prompt and the service definition,
-and the absolute path of the persistent Settings directory:
-
-```bash
-umask 077
-verify_boot=(python3 -I scripts/check-broker-boot.py
-  --factory "$factory" --settings "$settings_dir" --connection openai
-  --factory-sha256 "$approved_factory_sha" --broker-sha256 "$approved_binary_sha"
-  --helper-sha256 "$approved_helper_sha" --daemon-sha256 "$approved_plist_sha")
-"${verify_boot[@]}" > "$trial_dir/before.json"
-```
-
-The check is read-only. It requires the protected, signed installed artifacts
-to match the pins, the System Keychain marker and enrolled controller, a
-service definition that starts the broker at load under the dedicated account,
-a running system broker whose process belongs to that account, no GUI session
-for that account, and an authenticated `keychain-readable` result for the
-exact saved Settings revision.
-
-Reboot and sign in only as the controller. Let launchd start the broker; do
-not start, restart or kick it manually. Run the same command with the retained
-baseline:
-
-```bash
-"${verify_boot[@]}" --before "$trial_dir/before.json" > "$trial_dir/after.json"
-```
-
-The comparison additionally requires a new boot session, the same pinned
-artifacts, accounts, connection and Settings revision, and a broker on its
-first launch since boot. Keep both receipts with the reviewed digests, and
-record that the trial used no manual start. A failure prints only its reason
-and exits with status 1. This procedure records the trial; the reboot
-qualification stays open until a trial on a fresh installation passes.
+The broker-owned directory admits only the enrolled controller, through a macOS search ACL. The broker checks the kernel-reported UID again before processing any request. Credential reads disable Keychain interaction and validate the item's application-specific ACL.
 
 ## Connect the worker journal
 
@@ -352,9 +395,10 @@ shutdown, keep the state and guard in place and reconcile the service.
 To rotate, revoke the old key at the provider. In Keychain Access, select
 **System** and remove only the `openai-api-key` generic password for service
 `org.nwagentic.software-factory.credential-broker`. From the enrolled
-controller's desktop, use the installed native prompt to save the replacement
-with macOS administrator approval. Resume using the independently verified
-service definition:
+controller's desktop, save the replacement with macOS administrator approval.
+Use **Connect OpenAI** in Settings or the installed prompt, as in
+[Store the key from the console](#store-the-key-from-the-console). Resume using
+the independently verified service definition:
 
 ```sh
 sudo launchctl enable "$job"
