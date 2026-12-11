@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -60,5 +61,13 @@ exit 0`)
 	stat, err := os.ReadFile("/proc/" + strings.TrimSpace(string(pid)) + "/stat")
 	if err != nil || !exited(strings.TrimSpace(string(pid))) {
 		t.Fatalf("the child was not left unreaped, so the test proves nothing: %v %s", err, stat)
+	}
+	// Reap the adopted child, so the test leaves no zombie behind.
+	orphan, err := strconv.Atoi(strings.TrimSpace(string(pid)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := syscall.Wait4(orphan, nil, 0, nil); err != nil {
+		t.Fatalf("reap the child: %v", err)
 	}
 }
