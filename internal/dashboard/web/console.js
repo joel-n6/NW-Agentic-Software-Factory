@@ -956,6 +956,7 @@ function drawProviderEditor(target, view) {
       if (!subscriptions.isConnected) return;
       subscriptionError.textContent = "";
       subscriptionList.replaceChildren();
+      signInControls.clear();
       for (const account of accounts) {
         const row = element("fieldset", "provider-connection");
         row.append(element("legend", "", account.provider),
@@ -1053,8 +1054,12 @@ function drawProviderEditor(target, view) {
 
   // The Codex command names the keyring store the console reads, not Codex's default store.
   const statusCommand = {claude: "claude auth status", codex: "codex -c 'cli_auth_credentials_store=\"keyring\"' login status"};
+  // Re-enables each provider's current button once its sign-in ends, even
+  // when the status refresh that would redraw it fails.
+  const signInControls = new Map();
   signInView = {
     refresh: refreshSubscriptions,
+    enable: (id) => signInControls.get(id)?.(),
     outcome: (id) => subscriptionList.isConnected
       ? [...subscriptionList.querySelectorAll("[data-sign-in-outcome]")].find((line) => line.dataset.signInOutcome === id)
       : null,
@@ -1096,9 +1101,11 @@ function drawProviderEditor(target, view) {
         ({state} = await current.json());
       }
       signInAttempts.delete(account.id);
+      signInView?.enable(account.id);
       report(account.id, outcomeText(account, state), true, attempt, state !== "pending");
     } catch {
       signInAttempts.delete(account.id);
+      signInView?.enable(account.id);
       report(account.id, "Could not follow the " + account.provider + " sign-in.", true, attempt);
     }
   }
@@ -1129,7 +1136,7 @@ function drawProviderEditor(target, view) {
     // A row showing this attempt's outcome keeps it, even if an older
     // readback still said pending. A refused start does not hide an
     // attempt still open, which is the usual cause of the refusal.
-    if (covered && (latest.state !== "pending" || !shown.refused)) return;
+    if (covered && (latest.state !== "pending" || !shown.refused || shown.attempt !== latest.attempt)) return;
     if (latest.state === "pending") {
       signInAttempts.add(account.id);
       report(account.id, "A " + account.provider + " sign-in started earlier is still open. Finish it in the window " + account.harness + " opened.",
@@ -1149,10 +1156,11 @@ function drawProviderEditor(target, view) {
     warning.setAttribute("role", "status");
     const control = element("div", "sign-in-control");
     control.append(button, warning);
+    // A row drawn while this provider's sign-in runs gets a working control,
+    // disabled until the sign-in ends.
     if (signInAttempts.has(account.id)) {
       button.textContent = "Signing in to " + account.provider + "…";
       button.disabled = true;
-      return control;
     }
     // The server checks the harness again before it starts, and returns a
     // single-use confirmation when a credential could be replaced.
@@ -1178,6 +1186,12 @@ function drawProviderEditor(target, view) {
     }
     show();
     arm();
+    signInControls.set(account.id, () => {
+      if (button.isConnected && !signInAttempts.has(account.id)) {
+        button.disabled = false;
+        show();
+      }
+    });
     button.addEventListener("click", async () => {
       // A sign-in this page is already following, for example one resumed
       // after a reload before the row was redrawn, is not started again.
@@ -1259,6 +1273,8 @@ function drawProviderEditor(target, view) {
         // status, any file check it left, and the attempt itself.
         signInAttempts.delete(account.id);
         report(account.id, "Could not follow the " + account.provider + " sign-in.", true);
+        // Read the attempt itself too, in case the status refresh fails.
+        void resumeSignIn(account);
       } finally {
         if (!signInAttempts.has(account.id)) {
           if (button.isConnected) {
