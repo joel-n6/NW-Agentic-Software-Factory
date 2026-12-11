@@ -165,3 +165,43 @@ func TestClosingConsoleWaitsForASignInStatusCheck(t *testing.T) {
 		t.Fatalf("status check ran after the console closed: %q", got)
 	}
 }
+
+// A refresh that follows a finished sign-in must not show a readback that
+// started before the sign-in ended, which may describe the credential it
+// replaced. Requests in between still share one readback.
+func TestRefreshAfterASignInEndsReadsTheHarnessAgain(t *testing.T) {
+	prompts := newSubscriptionPrompts(t.Context())
+	t.Cleanup(prompts.close)
+	started, release := make(chan int, 8), make(chan struct{})
+	reads := 0
+	probe := &subscriptionProbe{prompts: prompts, read: func(context.Context) []subscription.Account {
+		reads++
+		read := reads
+		started <- read
+		if read == 1 {
+			<-release
+			return []subscription.Account{{ID: subscription.Codex, Status: subscription.OtherCredential}}
+		}
+		return []subscription.Account{{ID: subscription.Codex, Status: subscription.SignedIn}}
+	}}
+	early := make(chan []subscription.Account, 1)
+	go func() { early <- probe.accounts(t.Context()) }()
+	if read := <-started; read != 1 {
+		t.Fatalf("first readback was %d", read)
+	}
+	// The sign-in ends while the first readback is still running.
+	prompts.ended.Add(1)
+	late := make(chan []subscription.Account, 1)
+	go func() { late <- probe.accounts(t.Context()) }()
+	time.Sleep(50 * time.Millisecond)
+	close(release)
+	if accounts := <-early; len(accounts) != 1 || accounts[0].Status != subscription.OtherCredential {
+		t.Fatalf("earlier request: %v", accounts)
+	}
+	if accounts := <-late; len(accounts) != 1 || accounts[0].Status != subscription.SignedIn {
+		t.Fatalf("refresh after the sign-in ended reused the earlier readback: %v", accounts)
+	}
+	if read := <-started; read != 2 || len(started) != 0 {
+		t.Fatalf("expected exactly one fresh readback, got read %d and %d more", read, len(started))
+	}
+}

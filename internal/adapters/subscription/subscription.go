@@ -41,6 +41,9 @@ const (
 	// profile also holds a file-store credential. A new keyring sign-in
 	// replaces the first and deletes the second.
 	SignedInWithFile = "signed-in-with-credential-file"
+	// OtherWithFile is a different keyring credential, such as an API key,
+	// while the Codex profile also holds a file-store credential.
+	OtherWithFile = "other-credential-with-credential-file"
 
 	// HarnessError is a sign-in outcome: the harness exited with an error
 	// and its status command is unreadable too.
@@ -50,6 +53,8 @@ const (
 	StopUnconfirmed = "stop-unconfirmed"
 
 	statusTimeout = 8 * time.Second
+	// inspectTimeout bounds the process-listing check before a sign-in.
+	inspectTimeout = 3 * time.Second
 	loginTimeout  = 5 * time.Minute
 	maxOutput     = 64 << 10
 )
@@ -202,14 +207,15 @@ func status(ctx context.Context, id string) string {
 			// read the keyring, and an earlier file-store sign-in goes unseen.
 			// Its file's presence, never its contents, is checked here.
 			return codexFileState()
-		case SignedIn:
+		case SignedIn, OtherCredential:
 			// A keyring sign-in also deletes a file-store credential, so the
-			// replacement warning must cover the file as well.
+			// replacement warning, and the state its confirmation is bound
+			// to, must cover the file as well.
 			switch codexFileState() {
 			case UnreadFile:
-				return SignedInWithFile
+				return map[string]string{SignedIn: SignedInWithFile, OtherCredential: OtherWithFile}[report]
 			case SignedOut:
-				return SignedIn
+				return report
 			default:
 				return Unconfirmed
 			}
@@ -471,8 +477,19 @@ func startLogin(parent, request context.Context, reservation *Reservation, befor
 	// A CLI sign-in may have to prove every process in its group exited:
 	// a replacement, a launcher that fails, and a confirmed Claude sign-in
 	// all do. Check that membership can be read before anything launches.
-	if id != Gemini && !inspectable(parent) {
-		return nil, ErrInspectionUnavailable
+	if id != Gemini {
+		// Bound the probe and end it with the request: start holds the
+		// console's shared prompt lock, so a stalled listing must not block
+		// other providers.
+		probe, stop := context.WithTimeout(request, inspectTimeout)
+		ok := inspectable(probe)
+		stop()
+		if !ok {
+			if request.Err() != nil {
+				return nil, ErrAbandoned
+			}
+			return nil, ErrInspectionUnavailable
+		}
 	}
 	// Unless the harness was known to be signed out, a later subscription
 	// readback could describe the earlier credential, so it cannot confirm

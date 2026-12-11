@@ -406,3 +406,22 @@ func TestCodexKeyringSignInWithAuthFileIsReportedWithTheFile(t *testing.T) {
 		t.Fatalf("keyring sign-in with auth.json: %q", got)
 	}
 }
+
+// A different keyring credential with an auth.json is also reported with
+// the file, so confirming the replacement covers both.
+func TestCodexOtherCredentialWithAuthFileIsReportedWithTheFile(t *testing.T) {
+	harness(t, "codex", `echo 'Logged in using an API key'`)
+	directory, _ := profileDirectory(Codex)
+	if got := Status(context.Background(), Codex); got != OtherCredential {
+		t.Fatalf("keyring API key without a file: %q", got)
+	}
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(directory, "auth.json"), nil, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	if got := Status(context.Background(), Codex); got != OtherWithFile {
+		t.Fatalf("keyring API key with auth.json: %q", got)
+	}
+}

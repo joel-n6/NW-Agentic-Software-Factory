@@ -928,9 +928,10 @@ function drawProviderEditor(target, view) {
     "signed-in": "Signed in with a subscription",
     "signed-in-with-credential-file": "Signed in with a subscription, and the harness’s profile also holds a credential file the console does not read",
     "signed-out": "Signed out",
-    "signed-in-other-store": "Signed in with a subscription in the harness’s own credential store, not the Keychain store used here",
-    "unread-credential-file": "Signed out of the Keychain store, but the harness’s profile still holds a credential file the console does not read",
+    "signed-in-other-store": "Signed in with a subscription in the harness’s own credential store, not the store this console uses",
+    "unread-credential-file": "Signed out of the store this console uses, but the harness’s profile still holds a credential file the console does not read",
     "other-credential": "Signed in with a different credential, such as an API key",
+    "other-credential-with-credential-file": "Signed in with a different credential, such as an API key, and the harness’s profile also holds a credential file the console does not read",
     "unconfirmed": "Sign-in state could not be read. The harness may be failing to start",
     "not-installed": "Harness not installed for this account",
     "app-managed": "Sign-in is managed inside the application and cannot be read here",
@@ -1103,6 +1104,7 @@ function drawProviderEditor(target, view) {
             "signed-in-with-credential-file": "sign " + account.harness + " out on this computer until you finish it, and delete the credential file it keeps in its profile",
             "signed-in-other-store": "sign " + account.harness + " out on this computer until you finish it, and its effect on the existing sign-in is untested",
             "other-credential": "discard the credential " + account.harness + " uses now until you finish it",
+            "other-credential-with-credential-file": "discard the credential " + account.harness + " uses now until you finish it, and delete the credential file it keeps in its profile",
             "unread-credential-file": "delete the credential file " + account.harness + " keeps in its profile",
           }[status] || "replace a credential the console could not read";
           // The server accepts the confirmation for two minutes.

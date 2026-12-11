@@ -3,6 +3,7 @@ package dashboard
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/subscription"
 )
@@ -14,6 +15,9 @@ type subscriptionPrompts struct {
 	cancel  context.CancelFunc
 	mu      sync.Mutex
 	active  sync.WaitGroup
+	// ended counts finished sign-ins. A status readback started before the
+	// latest one ended may show the credential it replaced.
+	ended atomic.Uint64
 }
 
 func newSubscriptionPrompts(parent context.Context) *subscriptionPrompts {
@@ -40,7 +44,11 @@ func (p *subscriptionPrompts) start(request context.Context, reservation *subscr
 	go func() {
 		defer p.active.Done()
 		defer close(result)
-		if state, ok := <-results; ok {
+		state, ok := <-results
+		// Count the end before anyone can learn of it, so a refresh that
+		// follows the outcome reads the harness afresh.
+		p.ended.Add(1)
+		if ok {
 			result <- state
 		}
 	}()
@@ -80,41 +88,51 @@ type subscriptionProbe struct {
 	read    func(context.Context) []subscription.Account
 	mu      sync.Mutex
 	running chan struct{}
-	latest  []subscription.Account
+	// runEpoch is prompts.ended when the running readback started.
+	runEpoch uint64
+	latest   []subscription.Account
 }
 
 // accounts returns the shared readback, or nil when the request ends first.
+// A request joins the readback in flight unless a sign-in ended after it
+// started; it then waits for that one and reads again.
 func (p *subscriptionProbe) accounts(request context.Context) []subscription.Account {
-	p.mu.Lock()
-	if p.running == nil {
-		p.prompts.mu.Lock()
-		if p.prompts.context.Err() != nil {
+	for {
+		p.mu.Lock()
+		epoch := p.prompts.ended.Load()
+		if p.running == nil {
+			p.prompts.mu.Lock()
+			if p.prompts.context.Err() != nil {
+				p.prompts.mu.Unlock()
+				p.mu.Unlock()
+				return nil
+			}
+			p.prompts.active.Add(1)
 			p.prompts.mu.Unlock()
-			p.mu.Unlock()
+			done := make(chan struct{})
+			p.running, p.runEpoch = done, epoch
+			go func() {
+				defer p.prompts.active.Done()
+				// The probe belongs to the console, not to the first requester.
+				latest := p.read(p.prompts.context)
+				p.mu.Lock()
+				p.latest, p.running = latest, nil
+				p.mu.Unlock()
+				close(done)
+			}()
+		}
+		done, stale := p.running, p.runEpoch < epoch
+		p.mu.Unlock()
+		select {
+		case <-done:
+			if stale {
+				continue
+			}
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			return p.latest
+		case <-request.Done():
 			return nil
 		}
-		p.prompts.active.Add(1)
-		p.prompts.mu.Unlock()
-		done := make(chan struct{})
-		p.running = done
-		go func() {
-			defer p.prompts.active.Done()
-			// The probe belongs to the console, not to the first requester.
-			latest := p.read(p.prompts.context)
-			p.mu.Lock()
-			p.latest, p.running = latest, nil
-			p.mu.Unlock()
-			close(done)
-		}()
-	}
-	done := p.running
-	p.mu.Unlock()
-	select {
-	case <-done:
-		p.mu.Lock()
-		defer p.mu.Unlock()
-		return p.latest
-	case <-request.Done():
-		return nil
 	}
 }

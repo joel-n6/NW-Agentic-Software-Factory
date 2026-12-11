@@ -779,8 +779,39 @@ func TestSignInRefusedWhenProcessInspectionFails(t *testing.T) {
 			t.Fatalf("%s: the harness launched", broken)
 		}
 	}
-	// The provider is not left reserved after the refusal.
+	// A listing that stalls is bounded, and ends with the request.
+	stalled := filepath.Join(t.TempDir(), "stalled-pgrep")
+	if err := os.WriteFile(stalled, []byte("#!/bin/sh\nexec /bin/sleep 30\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	pgrepPath = stalled
+	t.Cleanup(func() { pgrepPath = "/usr/bin/pgrep" })
+	start := time.Now()
+	if _, err := reserveAndStart(t.Context(), Codex, SignedIn); !errors.Is(err, ErrInspectionUnavailable) {
+		t.Fatalf("stalled listing: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > inspectTimeout+2*time.Second {
+		t.Fatalf("stalled listing held the sign-in for %s", elapsed)
+	}
 	reservation, err := Reserve(Codex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, abandon := context.WithCancel(t.Context())
+	time.AfterFunc(200*time.Millisecond, abandon)
+	start = time.Now()
+	if _, err := StartLogin(t.Context(), request, reservation, SignedIn); !errors.Is(err, ErrAbandoned) {
+		t.Fatalf("abandoned request during a stalled listing: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("an abandoned request waited %s for the listing", elapsed)
+	}
+	pgrepPath = "/usr/bin/pgrep"
+	if _, err := os.Stat(launched); err == nil {
+		t.Fatal("the harness launched")
+	}
+	// The provider is not left reserved after the refusal.
+	reservation, err = Reserve(Codex)
 	if err != nil {
 		t.Fatalf("provider stayed reserved after the refusal: %v", err)
 	}
