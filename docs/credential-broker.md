@@ -8,7 +8,7 @@ The broker trusts OpenAI, the issuer of the key, to protect the Authorization he
 
 | | System Keychain | Login Keychain |
 | --- | --- | --- |
-| How you store the key | **Connect OpenAI** in the console's Settings, or the installed macOS prompt | `factory-credential-broker enroll` at a hidden prompt in the broker account's terminal |
+| How you store the key | **Connect OpenAI**, **Replace OpenAI key** and **Remove OpenAI key** in the console's Settings, or the installed macOS prompt | `factory-credential-broker enroll` at a hidden prompt in the broker account's terminal |
 | How the broker runs | A boot service (LaunchDaemon) under the dedicated account, with no one signed in to that account | A LaunchAgent, or a foreground `serve`, in a signed-in broker session with an unlocked login Keychain |
 | Qualification | Preview. A fresh installed reboot trial is still open ([record it](#record-the-boot-trial)) | Earlier fixtures. The dedicated-account installed trial is still open |
 
@@ -122,10 +122,10 @@ If the button is missing, check those four conditions first.
 
    The prompt itself can report the following:
    - **Save unconfirmed. Retry the same key to verify it.** The Keychain write ran in a child process with an eight-second deadline and may already have been committed. Retry **the same key** so the broker can reconcile it as an exact match.
-   - **A different OpenAI key is already saved.** Follow [the rotation procedure](#system-keychain-recovery) before trying a replacement.
-   - **The saved key has an incompatible Keychain access policy.** This is a confirmed rejection, and it also requires rotation. An ACL inspection that fails is instead reported as unconfirmed and calls for an exact-match retry.
+   - **A different OpenAI key is already saved.** Use [**Replace OpenAI key**](#replace-or-remove-the-key) instead.
+   - **The saved key has an incompatible Keychain access policy.** This is a confirmed rejection. Use **Replace OpenAI key**, which removes the old item first. An ACL inspection that fails is instead reported as unconfirmed and calls for an exact-match retry.
 
-   A readable but malformed existing key is a confirmed conflict. Repeating the same enrollment cannot replace it, so rotate it.
+   A readable but malformed existing key is a confirmed conflict. Repeating the same enrollment cannot replace it, so use **Replace OpenAI key**.
 
 Readiness alone can refer to an older key. After a rotation, confirm that the prompt saved the new key, not only that an item is readable.
 
@@ -139,6 +139,17 @@ Without the console, start the same prompt from the controller login's desktop a
 ```
 
 `credential-status` prints `keychain-readable`, `keychain-unavailable`, `probe-busy` (retry) or `broker-unreachable`. It exposes no key material. Check it before funding and after rotation. The broker reports only credential readiness, on its separate readiness endpoint.
+
+### Replace or remove the key
+
+Both buttons sit next to **Connect OpenAI** and open the same installed prompt in a different mode. The console passes the mode as a fixed argument chosen by the button; the page sends nothing else. Each change needs macOS administrator approval.
+
+- **Replace OpenAI key** asks for the new key. The broker removes its saved item, then saves the new key with the same access policy. Settings reports **Keychain credential readable** once the broker reads the new key. If the replacement fails after the removal, the vault holds no key: the prompt says the old key may already be removed, and you can replace again.
+- **Remove OpenAI key** asks you to confirm, then removes the broker's item. Settings reports the removal only once the broker reports no readable key. If no key was saved, removal still succeeds. Saved Settings connections stay; they report the key unavailable until you connect one.
+
+Neither button changes the spending ledger or approved grants. Grants remain bound to the key they were approved with, so launches approved before a replacement cannot use the new key. Approve fresh launches for it. A dispatch already committed with the old key can still complete. After replacing a key, revoke the old key at OpenAI. The broker never contacts OpenAI to do that for you.
+
+Removing the item directly in Keychain Access, as in [System Keychain recovery](#system-keychain-recovery), still works.
 
 ## Fund the broker
 
@@ -392,13 +403,15 @@ Confirm that the last command reports the service is absent and that its
 broker process has stopped before moving state. If you cannot confirm
 shutdown, keep the state and guard in place and reconcile the service.
 
-To rotate, revoke the old key at the provider. In Keychain Access, select
-**System** and remove only the `openai-api-key` generic password for service
+To rotate while the service runs, use **Replace OpenAI key** in Settings, as in
+[Replace or remove the key](#replace-or-remove-the-key), then revoke the old
+key at the provider. During maintenance, revoke the old key at the provider.
+In Keychain Access, select **System** and remove only the `openai-api-key`
+generic password for service
 `org.nwagentic.software-factory.credential-broker`. From the enrolled
-controller's desktop, save the replacement with macOS administrator approval.
-Use **Connect OpenAI** in Settings or the installed prompt, as in
-[Store the key from the console](#store-the-key-from-the-console). Resume using
-the independently verified service definition:
+controller's desktop, save the replacement with **Connect OpenAI** and macOS
+administrator approval. Resume using the independently verified service
+definition:
 
 ```sh
 sudo launchctl enable "$job"
