@@ -850,6 +850,17 @@ const seenAttempts = new Map();
 // The latest attempt this page has seen end, for each provider. A delayed
 // reply that still calls it pending does not reopen it.
 const endedAttempts = new Map();
+// The last subscription status read, so a rebuilt Settings view can still
+// draw its rows if its first read fails.
+let lastAccounts = null;
+// The last Claude file check read, so a rebuilt view whose first read fails
+// still shows a pending reminder. It is acknowledged only after the server
+// confirms again that the sign-in ended.
+let lastFileCheck = null;
+// The latest attempt whose file check was acknowledged, so a reply still
+// calling it pending cannot restore the reminder, while a later attempt's
+// reminder is kept.
+let fileCheckAcknowledged = 0;
 let signInView = null;
 
 function drawProviderEditor(target, view) {
@@ -951,48 +962,78 @@ function drawProviderEditor(target, view) {
     "app-managed": "Sign-in is managed inside the application and cannot be read here",
     "stop-unconfirmed": "An earlier harness could not be confirmed stopped. Restart the console before signing in",
   };
-  // Refreshes can overlap; only the latest one started may draw, so an older
-  // reply cannot redraw a status the page has already read again.
+  // Refreshes can overlap. A reply draws unless a later one already has, so
+  // an older reply cannot redraw a status the page has read again, and a
+  // later read that fails or stalls cannot discard an earlier one's status.
   let refreshes = 0;
+  let drawnRefresh = 0;
+  // The latest read that failed: an earlier reply drawn after it is shown as
+  // the last status read, so the failure stays visible.
+  let failedRefresh = 0;
+  // Whether the rows drawn now came from lastAccounts, not a read for this view.
+  let showingCached = false;
   async function refreshSubscriptions() {
     const refresh = ++refreshes;
+    if (!subscriptionList.querySelector("fieldset") && lastAccounts) {
+      // A Settings view rebuilt by a save or reload has no rows yet: draw
+      // the last status read while this read runs, so sign-in messages and
+      // the Claude file reminder stay visible even if it is slow or stalls.
+      drawAccounts(lastAccounts);
+      showingCached = true;
+      subscriptionError.textContent = "Reading subscription status. The rows show the last status read.";
+    }
     try {
       const response = await fetch("/api/providers/subscriptions", {headers: {Authorization: "Bearer " + token}, cache: "no-store"});
       if (!response.ok) throw new Error();
       const accounts = await response.json();
-      if (!subscriptions.isConnected || refresh !== refreshes) return;
-      subscriptionError.textContent = "";
-      subscriptionList.replaceChildren();
-      signInControls.clear();
-      for (const account of accounts) {
-        const row = element("fieldset", "provider-connection");
-        row.append(element("legend", "", account.provider),
-          element("p", "", subscriptionStatus[account.status] || subscriptionStatus.unconfirmed),
-          element("p", "subtle", account.harness + " · " + account.store));
-        if (account.status !== "not-installed" && account.sign_in) {
-          // Claude Code can fall back to a plaintext file when a Keychain
-          // write fails (an accepted exception in ADR-0022), so say so first.
-          if (account.id === "claude") row.append(element("p", "subtle", claudeFallback));
-          row.append(signInControl(account));
-        }
-        else if (account.status !== "not-installed") {
-          row.append(element("p", "subtle", "Sign in with " + account.harness + " directly. The console does not start this sign-in on this platform, because the harness may store its tokens unencrypted."));
-        }
-        // A file check the server keeps for an earlier Claude sign-in stays
-        // on the row whatever the harness's state now, even if it was removed:
-        // removing Claude Code does not remove its credential file.
-        if (account.id === "claude") row.insertBefore(credentialCheck(account), row.querySelector(".sign-in-control"));
-        // The outcome line is drawn whatever the harness's state now, so a
-        // sign-in's outcome stays visible after the harness is removed.
-        const outcome = element("p", "sign-in-message", signInOutcomes.get(account.id)?.text || "");
-        outcome.setAttribute("role", "status");
-        outcome.dataset.signInOutcome = account.id;
-        row.append(outcome);
-        subscriptionList.append(row);
-        if (!signInAttempts.has(account.id)) void resumeSignIn(account);
-      }
+      if (!subscriptions.isConnected || refresh <= drawnRefresh) return;
+      drawnRefresh = refresh;
+      lastAccounts = accounts;
+      drawAccounts(accounts);
+      showingCached = failedRefresh > refresh;
+      subscriptionError.textContent = showingCached
+        ? "Subscription status is unavailable. The rows show the last status read." : "";
     } catch {
-      if (refresh === refreshes) subscriptionError.textContent = "Subscription status is unavailable.";
+      if (!subscriptions.isConnected) return;
+      failedRefresh = Math.max(failedRefresh, refresh);
+      if (refresh !== refreshes || refresh <= drawnRefresh) return;
+      if (showingCached) {
+        // The rows drawn above stay, with a note, until a read succeeds.
+        subscriptionError.textContent = "Subscription status is unavailable. The rows show the last status read.";
+      } else {
+        subscriptionError.textContent = "Subscription status is unavailable.";
+      }
+    }
+  }
+  function drawAccounts(accounts) {
+    subscriptionList.replaceChildren();
+    signInControls.clear();
+    for (const account of accounts) {
+      const row = element("fieldset", "provider-connection");
+      row.append(element("legend", "", account.provider),
+        element("p", "", subscriptionStatus[account.status] || subscriptionStatus.unconfirmed),
+        element("p", "subtle", account.harness + " · " + account.store));
+      if (account.status !== "not-installed" && account.sign_in) {
+        // Claude Code can fall back to a plaintext file when a Keychain
+        // write fails (an accepted exception in ADR-0022), so say so first.
+        if (account.id === "claude") row.append(element("p", "subtle", claudeFallback));
+        row.append(signInControl(account));
+      }
+      else if (account.status !== "not-installed") {
+        row.append(element("p", "subtle", "Sign in with " + account.harness + " directly. The console does not start this sign-in on this platform, because the harness may store its tokens unencrypted."));
+      }
+      // A file check the server keeps for an earlier Claude sign-in stays
+      // on the row whatever the harness's state now, even if it was removed:
+      // removing Claude Code does not remove its credential file.
+      if (account.id === "claude") row.insertBefore(credentialCheck(account), row.querySelector(".sign-in-control"));
+      // The outcome line is drawn whatever the harness's state now, so a
+      // sign-in's outcome stays visible after the harness is removed.
+      const outcome = element("p", "sign-in-message", signInOutcomes.get(account.id)?.text || "");
+      outcome.setAttribute("role", "status");
+      outcome.dataset.signInOutcome = account.id;
+      row.append(outcome);
+      subscriptionList.append(row);
+      if (!signInAttempts.has(account.id)) void resumeSignIn(account);
     }
   }
   const claudeFallback = "If Claude Code cannot write to the Keychain, it can save its tokens unencrypted in .credentials.json. " +
@@ -1012,8 +1053,21 @@ function drawProviderEditor(target, view) {
     check.append(note, done);
     let attempt = "";
     let sawRunning = false;
+    // The last check this page read, shown with **I checked** disabled
+    // until a reply for this row confirms the sign-in ended.
+    function showCached() {
+      if (!check.hidden || !lastFileCheck?.pending || Number(lastFileCheck.attempt) <= fileCheckAcknowledged) return;
+      check.dataset.attempt = lastFileCheck.attempt;
+      check.hidden = false;
+      done.disabled = true;
+      done.title = "Available once the console confirms the sign-in ended";
+      note.textContent = "A " + account.provider + " sign-in was started. " + claudeFallback.split(". ")[1];
+    }
     async function read() {
       if (!check.isConnected) return;
+      // Show a known reminder at once, so a slow or stalled read cannot
+      // hide it.
+      showCached();
       let state = null;
       try {
         const response = await fetch("/api/providers/sign-in-file-check", {headers: {Authorization: "Bearer " + token}, cache: "no-store"});
@@ -1021,12 +1075,19 @@ function drawProviderEditor(target, view) {
       } catch {
         // Ask again below.
       }
+      // A row replaced while its request ran, or a reply requested before
+      // an acknowledgement, must not overwrite a fresher cached check.
+      if (!check.isConnected) return;
+      if (state?.pending && Number(state.attempt) <= fileCheckAcknowledged) state = {pending: false};
+      if (state) lastFileCheck = state;
       if (state && !state.pending) {
         check.hidden = true;
         return;
       }
+      if (!state) showCached();
       if (state) {
         attempt = state.attempt;
+        check.dataset.attempt = attempt;
         check.hidden = false;
         done.disabled = !state.ended;
         done.title = state.ended ? "" : "Available when the sign-in ends";
@@ -1047,7 +1108,15 @@ function drawProviderEditor(target, view) {
       try {
         const response = await fetch("/api/providers/sign-in-file-check", {method: "POST", cache: "no-store",
           headers: {Authorization: "Bearer " + token, "X-Factory-Connect-Attempt": attempt}});
-        if (response.status === 204) check.hidden = true;
+        if (response.status === 204) {
+          check.hidden = true;
+          fileCheckAcknowledged = Math.max(fileCheckAcknowledged, Number(attempt));
+          if (lastFileCheck?.attempt === attempt) lastFileCheck = null;
+          // A row drawn while this request ran may show the same reminder.
+          for (const shown of document.querySelectorAll(".sign-in-check")) {
+            if (shown.dataset.attempt === attempt) shown.hidden = true;
+          }
+        }
         else void read();
       } catch {
         void read();
@@ -1074,13 +1143,19 @@ function drawProviderEditor(target, view) {
   };
   // Records a provider's sign-in message and shows it on that provider's row
   // in the Settings view on screen now, which may have been rebuilt.
-  function report(id, text, refresh = false, attempt = "", final = false, refused = false) {
-    signInOutcomes.set(id, {text, attempt, final, refused});
+  // refusal, if set, is the refused start this message reports, kept apart
+  // from the text so later messages can show it again.
+  function report(id, text, refresh = false, attempt = "", final = false, refusal = "") {
+    // A refusal carried by a later message was caused by its attempt.
+    signInOutcomes.set(id, {text, attempt, final, refused: Boolean(refusal), refusal, caused: Boolean(refusal)});
     const current = signInView;
     if (!current) return;
     const line = current.outcome(id);
     if (line) line.textContent = text;
     if (refresh) void current.refresh();
+  }
+  function earlierRefusal(refusal) {
+    return "Your earlier request was refused (" + refusal.replace(/\.$/, "") + ").";
   }
   function outcomeText(account, state) {
     return ({
@@ -1097,7 +1172,9 @@ function drawProviderEditor(target, view) {
   }
   // Polls a started attempt until it ends and reports its outcome on the
   // provider's row. The caller has added the provider to signInAttempts.
-  async function followSignIn(account, attempt) {
+  // refusal, if set, is shown before each message about this attempt.
+  async function followSignIn(account, attempt, refusal = "") {
+    const prefix = refusal ? refusal + " " : "";
     const headers = {Authorization: "Bearer " + token, "X-Factory-Connect-Attempt": attempt};
     try {
       const deadline = Date.now() + 320000;
@@ -1111,11 +1188,14 @@ function drawProviderEditor(target, view) {
       signInAttempts.delete(account.id);
       if (state !== "pending" && Number(attempt) > Number(endedAttempts.get(account.id) ?? 0)) endedAttempts.set(account.id, attempt);
       signInView?.enable(account.id);
-      report(account.id, outcomeText(account, state), true, attempt, state !== "pending");
+      // Once the attempt has ended, the refusal is reported as past.
+      report(account.id, (state !== "pending" && refusal ? earlierRefusal(refusal) + " " : prefix) + outcomeText(account, state),
+        true, attempt, state !== "pending", refusal);
+      if (refusal && state !== "pending") signInOutcomes.get(account.id).withOutcome = true;
     } catch {
       signInAttempts.delete(account.id);
       signInView?.enable(account.id);
-      report(account.id, "Could not follow the " + account.provider + " sign-in.", true, attempt);
+      report(account.id, prefix + "Could not follow the " + account.provider + " sign-in.", true, attempt, false, refusal);
       // Read the attempt itself too, in case the status refresh fails.
       void resumeSignIn(account);
     }
@@ -1149,13 +1229,27 @@ function drawProviderEditor(target, view) {
     // A row showing this attempt's outcome keeps it, even if an older
     // readback still said pending. A refused start does not hide an
     // attempt still open, which is the usual cause of the refusal.
+    if (shown?.refused && !shown.withOutcome && latest.state !== "pending" && shown.attempt === latest.attempt) {
+      // The attempt behind a refusal has ended, for example one another tab
+      // was running: show its outcome after the refusal.
+      report(account.id, earlierRefusal(shown.refusal) + " Last sign-in from this console: " + outcomeText(account, latest.state),
+        true, latest.attempt, true, shown.refusal);
+      signInOutcomes.get(account.id).withOutcome = true;
+      return;
+    }
     if (covered && (latest.state !== "pending" || !shown.refused || shown.attempt !== latest.attempt)) return;
+    // A refusal this attempt did not cause, for example another console
+    // holding the profile, stays shown: a delayed reply still calling the
+    // attempt open does not replace it.
+    if (shown?.refused && shown.withOutcome && shown.attempt === latest.attempt) return;
     if (latest.state === "pending") {
+      // A refusal caused by this attempt stays in front of its messages.
+      const refusal = shown?.refused && !shown.withOutcome && shown.attempt === latest.attempt ? shown.refusal : "";
       signInAttempts.add(account.id);
       signInView?.following(account.id);
-      report(account.id, "A " + account.provider + " sign-in started earlier is still open. Finish it in the window " + account.harness + " opened.",
-        true, latest.attempt);
-      await followSignIn(account, latest.attempt);
+      report(account.id, (refusal ? refusal + " " : "") + "A " + account.provider + " sign-in started earlier is still open. Finish it in the window " + account.harness + " opened.",
+        true, latest.attempt, false, refusal);
+      await followSignIn(account, latest.attempt, refusal);
       return;
     }
     // The status on the row may predate this outcome, so read it again.
@@ -1262,22 +1356,38 @@ function drawProviderEditor(target, view) {
           return;
         }
         if (!response.ok) {
-          signInAttempts.delete(account.id);
+          // The provider stays marked in flight until the refusal is
+          // recorded, so a redraw meanwhile cannot follow the attempt
+          // without it.
           const refusal = response.status === 409 || response.status === 503
             ? (await response.text()).trim() : "";
           // The server names its attempt when it refused; the refusal is
           // recorded against that one, so only a later attempt replaces it.
           const refusedAt = response.headers.get("X-Factory-Latest-Attempt");
           const current = /^\d+$/.test(refusedAt ?? "") ? refusedAt : null;
-          report(account.id, response.status === 409 || response.status === 503
+          const refused = response.status === 409 || response.status === 503
             ? refusal || (response.status === 409
               ? "A " + account.provider + " sign-in is already open."
               : "Could not start the " + account.harness + " sign-in.")
-            : "Could not start the " + account.harness + " sign-in.", false,
-          current ?? seenAttempts.get(account.id) ?? "", true, true);
+            : "Could not start the " + account.harness + " sign-in.";
+          const refusedAttempt = current ?? seenAttempts.get(account.id) ?? "";
+          // Only a refusal the server says the named attempt caused is
+          // followed by that attempt's outcome. Another, for example when
+          // another console holds the profile, stays as it is until a later
+          // attempt replaces it. An outcome the row already shows is not
+          // added again; one that ended while this reply was read, but was
+          // not shown, is added after the refusal.
+          const caused = current !== null && response.headers.get("X-Factory-Refused-By-Attempt") === current;
+          const prior = signInOutcomes.get(account.id);
+          const outcomeShown = Boolean(refusedAttempt) && prior?.final && (!prior.refused || prior.caused && prior.withOutcome)
+            && Number(prior.attempt || 0) >= Number(refusedAttempt);
+          report(account.id, refused, false, refusedAttempt, true, refused);
+          signInOutcomes.get(account.id).caused = caused;
+          if (!caused || outcomeShown) signInOutcomes.get(account.id).withOutcome = true;
+          signInAttempts.delete(account.id);
           // An attempt still open, for example one started in another tab,
           // or a later one, is followed or shown here.
-          if (!signInAttempts.has(account.id)) void resumeSignIn(account);
+          void resumeSignIn(account);
           return;
         }
         const attempt = response.headers.get("X-Factory-Connect-Attempt");

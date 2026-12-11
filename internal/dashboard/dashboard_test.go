@@ -319,10 +319,13 @@ func TestSubscriptionSignInReportsVendorOutcomeToTheMatchingAttempt(t *testing.T
 	if response.Code != http.StatusAccepted || attempt == "" || response.Body.Len() != 0 {
 		t.Fatalf("sign-in attempt was not acknowledged: status %d", response.Code)
 	}
-	if response := start(); response.Code != http.StatusConflict || response.Header().Get("X-Factory-Latest-Attempt") != attempt {
-		// The refusal names the attempt current when it was refused.
-		t.Fatalf("second sign-in should be refused naming attempt %s: status %d, attempt %q",
-			attempt, response.Code, response.Header().Get("X-Factory-Latest-Attempt"))
+	if response := start(); response.Code != http.StatusConflict || response.Header().Get("X-Factory-Latest-Attempt") != attempt ||
+		response.Header().Get("X-Factory-Refused-By-Attempt") != attempt {
+		// The refusal names the attempt current when it was refused, and
+		// says that attempt caused it.
+		t.Fatalf("second sign-in should be refused by attempt %s: status %d, latest %q, refused by %q",
+			attempt, response.Code, response.Header().Get("X-Factory-Latest-Attempt"),
+			response.Header().Get("X-Factory-Refused-By-Attempt"))
 	}
 	read := func(id string) string {
 		request := httptest.NewRequest(http.MethodGet, endpoint, nil)
@@ -917,17 +920,20 @@ func TestSignInReservesBeforeReadingStatus(t *testing.T) {
 		t.Fatal("sign-in started without confirmation")
 		return nil, nil
 	}
+	causedBy := ""
 	post := func(reserve reserveSignIn) int {
 		request := httptest.NewRequest(http.MethodPost, endpoint, nil)
 		request.Header.Set("Origin", "http://"+host)
 		response := httptest.NewRecorder()
-		var connection nativeConnection
+		connection := nativeConnection{attempt: 3, state: "signed-in"}
 		connection.serveSignIn(response, request, host, t.TempDir(), status, reserve, open)
+		causedBy = response.Header().Get("X-Factory-Refused-By-Attempt")
 		return response.Code
 	}
 	busy := func() (*subscription.Reservation, error) { return nil, subscription.ErrBusy }
-	if code := post(busy); code != http.StatusConflict || reads != 0 {
-		t.Fatalf("busy profile: %d after %d status reads", code, reads)
+	// A profile held elsewhere is not caused by this console's ended attempt.
+	if code := post(busy); code != http.StatusConflict || reads != 0 || causedBy != "" {
+		t.Fatalf("busy profile: %d after %d status reads, refused by %q", code, reads, causedBy)
 	}
 	free := func() (*subscription.Reservation, error) { reserved++; return nil, nil }
 	if code := post(free); code != http.StatusPreconditionRequired || reads != 1 || reserved != 1 {
