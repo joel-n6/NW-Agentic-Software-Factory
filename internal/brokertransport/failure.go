@@ -128,7 +128,10 @@ func label(value jsontext.Value) string {
 
 // noResponse separates failures before response headers without copying the
 // transport error text.
-func noResponse(err error) Failure {
+func noResponse(ctx context.Context, err error) Failure {
+	if reason := ended(ctx); reason != "" {
+		return Failure{Reason: reason}
+	}
 	if _, ok := errors.AsType[*tls.CertificateVerificationError](err); ok {
 		return Failure{Reason: "tls_verification"}
 	}
@@ -139,9 +142,13 @@ func noResponse(err error) Failure {
 }
 
 // rejection reads a bounded error body for its labels. A slow or malformed body
-// leaves the labels empty and cannot hold the dispatch open.
-func rejection(resp *http.Response) Failure {
+// leaves the labels empty and cannot hold the dispatch open. Near the deadline,
+// the labels are skipped so that the worker still gets the established response.
+func rejection(ctx context.Context, resp *http.Response) Failure {
 	f := Failure{Reason: "http_status", Status: resp.StatusCode}
+	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < 2*errorBodyLimit {
+		return f
+	}
 	expire := time.AfterFunc(errorBodyLimit, func() { resp.Body.Close() })
 	defer expire.Stop()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody+1))
@@ -155,15 +162,25 @@ func rejection(resp *http.Response) Failure {
 	return f
 }
 
+// ended names why the exchange stopped, including an expired worker request.
+func ended(ctx context.Context) string {
+	switch {
+	case ctx.Err() == nil:
+		return ""
+	case errors.Is(context.Cause(ctx), context.DeadlineExceeded):
+		return "timeout"
+	default:
+		return "cancelled"
+	}
+}
+
 // badBody separates an expired or interrupted read from a body that arrived and
 // was refused.
 func badBody(ctx context.Context, err error, oversize bool, status int) Failure {
 	f := Failure{Reason: "credential_echo", Status: status}
 	switch {
-	case ctx.Err() == context.DeadlineExceeded:
-		f.Reason = "timeout"
 	case ctx.Err() != nil:
-		f.Reason = "cancelled"
+		f.Reason = ended(ctx)
 	case err != nil:
 		f.Reason = "response_interrupted"
 	case oversize:

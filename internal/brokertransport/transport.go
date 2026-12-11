@@ -182,9 +182,11 @@ func (h *handler) exchange(parent context.Context, permit brokerpolicy.Permit) (
 	if earlier, ok := parent.Deadline(); ok && earlier.Before(deadline) {
 		deadline = earlier
 	}
-	ctx, cancel := context.WithDeadline(context.Background(), deadline)
-	defer cancel()
-	stop := context.AfterFunc(parent, cancel)
+	base, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	ctx, expire := context.WithDeadline(base, deadline)
+	defer expire()
+	stop := context.AfterFunc(parent, func() { cancel(context.Cause(parent)) })
 	defer stop()
 	if parent.Err() != nil || ctx.Err() != nil {
 		return "", nil, errProvider
@@ -213,12 +215,12 @@ func (h *handler) exchange(parent context.Context, permit brokerpolicy.Permit) (
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := h.upstream(ip).RoundTrip(req)
 	if err != nil {
-		h.failed(permit, noResponse(err))
+		h.failed(permit, noResponse(ctx, err))
 		return "", nil, errProvider
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		h.failed(permit, rejection(resp))
+		h.failed(permit, rejection(ctx, resp))
 		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 			return "", nil, errRejectedKey
 		}

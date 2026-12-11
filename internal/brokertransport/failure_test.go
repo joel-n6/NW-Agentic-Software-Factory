@@ -180,6 +180,57 @@ func TestRefusedBodyNamesItsCause(t *testing.T) {
 	}
 }
 
+func TestExpiredWorkerRequestIsRecordedAsTimeout(t *testing.T) {
+	for _, headers := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			parent, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			var got Failure
+			h := &handler{
+				readKey: fixtureKey, report: func(f Failure) { got = f },
+				upstream: func(netip.Addr) http.RoundTripper {
+					return roundTripFunc(func(r *http.Request) (*http.Response, error) {
+						wait := readFunc(func([]byte) (int, error) { <-r.Context().Done(); return 0, r.Context().Err() })
+						if !headers {
+							_, err := wait.Read(nil)
+							return nil, err
+						}
+						resp := responseForTest(http.StatusOK, "")
+						resp.Body = io.NopCloser(wait)
+						return resp, nil
+					})
+				},
+			}
+			if _, _, err := h.exchange(parent, permitForTest()); err == nil || got.Reason != "timeout" {
+				t.Fatalf("expired request was recorded as %q: %v", got.Reason, err)
+			}
+		})
+	}
+}
+
+func TestStalledErrorBodyKeepsCredentialRejectionNearDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var got Failure
+		permit := permitForTest()
+		permit.ExpiresAt = time.Now().Add(errorBodyLimit / 2)
+		h := &handler{
+			readKey: fixtureKey, report: func(f Failure) { got = f },
+			upstream: func(netip.Addr) http.RoundTripper {
+				return roundTripFunc(func(*http.Request) (*http.Response, error) {
+					resp := responseForTest(http.StatusUnauthorized, "")
+					resp.Body = stalledBody{make(chan struct{})}
+					return resp, nil
+				})
+			},
+		}
+		begin := time.Now()
+		_, _, err := h.exchange(t.Context(), permit)
+		if err != errRejectedKey || got.Status != http.StatusUnauthorized || time.Since(begin) != 0 {
+			t.Fatalf("diagnostics delayed the credential rejection: %v %+v after %s", err, got, time.Since(begin))
+		}
+	})
+}
+
 type stalledBody struct{ closed chan struct{} }
 
 func (b stalledBody) Read([]byte) (int, error) { <-b.closed; return 0, io.ErrClosedPipe }
