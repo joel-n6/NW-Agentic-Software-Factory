@@ -1331,7 +1331,9 @@ function drawProviderEditor(target, view) {
           return;
         }
         if (!response.ok) {
-          signInAttempts.delete(account.id);
+          // The provider stays marked in flight until the refusal is
+          // recorded, so a redraw meanwhile cannot follow the attempt
+          // without it.
           const refusal = response.status === 409 || response.status === 503
             ? (await response.text()).trim() : "";
           // The server names its attempt when it refused; the refusal is
@@ -1351,9 +1353,10 @@ function drawProviderEditor(target, view) {
           if (refusedAttempt && Number(endedAttempts.get(account.id) ?? 0) >= Number(refusedAttempt)) {
             signInOutcomes.get(account.id).withOutcome = true;
           }
+          signInAttempts.delete(account.id);
           // An attempt still open, for example one started in another tab,
           // or a later one, is followed or shown here.
-          if (!signInAttempts.has(account.id)) void resumeSignIn(account);
+          void resumeSignIn(account);
           return;
         }
         const attempt = response.headers.get("X-Factory-Connect-Attempt");
