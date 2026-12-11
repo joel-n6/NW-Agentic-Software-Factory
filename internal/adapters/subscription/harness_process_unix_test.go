@@ -736,7 +736,9 @@ exit 0`
 	}
 	select {
 	case state := <-result:
-		if state != "ready" {
+		// The writer was stopped at the time limit, so nothing read the
+		// sign-in after it.
+		if state != Unconfirmed {
 			t.Fatalf("state %q", state)
 		}
 	case <-time.After(10 * time.Second):
@@ -753,6 +755,24 @@ exit 0`
 	if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
 		_ = syscall.Kill(pid, syscall.SIGKILL)
 		t.Fatalf("a writer still running at the time limit was left running: %v", err)
+	}
+
+	// A writer that signs the harness out after the confirmation decides
+	// the outcome.
+	for _, name := range []string{signedIn, wrote, writer} {
+		_ = os.Remove(name)
+	}
+	harness(t, "claude", login(`/bin/sleep 0.5; /bin/rm -f "`+signedIn+`"`))
+	if result, err = reserveAndStart(t.Context(), Claude, SignedOut); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case state := <-result:
+		if state != Unconfirmed {
+			t.Fatalf("sign-in undone by a late writer was reported %q", state)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("sign-in did not finish after its writer exited")
 	}
 }
 

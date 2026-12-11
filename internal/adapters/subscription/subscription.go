@@ -597,6 +597,12 @@ func startLogin(parent, request context.Context, reservation *Reservation, befor
 		}
 		switch {
 		case !stopped:
+		case confirmed && id == Claude && !signedIn(read()):
+			// A credential writer that outlived the confirmation may have
+			// changed the sign-in, so Claude is confirmed only by a readback
+			// after its group ended. If the time limit has passed, that
+			// readback cannot run, and the outcome stays unconfirmed.
+			state = Unconfirmed
 		case confirmed:
 			state = "ready"
 		case ctx.Err() != nil:
