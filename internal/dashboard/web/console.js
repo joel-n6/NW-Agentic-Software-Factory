@@ -1056,8 +1056,8 @@ function drawProviderEditor(target, view) {
   };
   // Records a provider's sign-in message and shows it on that provider's row
   // in the Settings view on screen now, which may have been rebuilt.
-  function report(id, text, refresh = false, attempt = "", final = false) {
-    signInOutcomes.set(id, {text, attempt, final});
+  function report(id, text, refresh = false, attempt = "", final = false, refused = false) {
+    signInOutcomes.set(id, {text, attempt, final, refused});
     const current = signInView;
     if (!current) return;
     const line = current.outcome(id);
@@ -1097,19 +1097,34 @@ function drawProviderEditor(target, view) {
       report(account.id, "Could not follow the " + account.provider + " sign-in.", true, attempt);
     }
   }
+  // The console's latest attempt for a provider, or null if it cannot be
+  // read. Attempt numbers only grow, so a reply older than one this page has
+  // already seen is discarded: readbacks can overlap and arrive out of order.
+  async function latestSignIn(account) {
+    try {
+      const response = await fetch("/api/providers/sign-in/" + account.id, {headers: {Authorization: "Bearer " + token}, cache: "no-store"});
+      if (!response.ok) return null;
+      const latest = await response.json();
+      if (!/^\d+$/.test(latest.attempt ?? "")) return null;
+      if (Number(latest.attempt) < Number(seenAttempts.get(account.id) ?? 0)) return null;
+      seenAttempts.set(account.id, latest.attempt);
+      return latest;
+    } catch {
+      return null;
+    }
+  }
   // A page that is not following a provider's latest attempt, for example
   // after a reload, asks the server for it: it follows one still open, and
   // shows the outcome of one that ended unless the row already shows it.
   async function resumeSignIn(account) {
-    let latest = null;
-    try {
-      const response = await fetch("/api/providers/sign-in/" + account.id, {headers: {Authorization: "Bearer " + token}, cache: "no-store"});
-      if (response.ok) latest = await response.json();
-    } catch {
-      return;
-    }
-    if (!latest || !/^\d+$/.test(latest.attempt ?? "") || signInAttempts.has(account.id)) return;
-    seenAttempts.set(account.id, latest.attempt);
+    const latest = await latestSignIn(account);
+    if (!latest || signInAttempts.has(account.id)) return;
+    const shown = signInOutcomes.get(account.id);
+    const covered = shown?.final && Number(shown.attempt || 0) >= Number(latest.attempt);
+    // A row showing this attempt's outcome keeps it, even if an older
+    // readback still said pending. A refused start does not hide an
+    // attempt still open, which is the usual cause of the refusal.
+    if (covered && (latest.state !== "pending" || !shown.refused)) return;
     if (latest.state === "pending") {
       signInAttempts.add(account.id);
       report(account.id, "A " + account.provider + " sign-in started earlier is still open. Finish it in the window " + account.harness + " opened.",
@@ -1117,8 +1132,6 @@ function drawProviderEditor(target, view) {
       await followSignIn(account, latest.attempt);
       return;
     }
-    const shown = signInOutcomes.get(account.id);
-    if (shown?.final && shown.attempt === latest.attempt) return;
     report(account.id, "Last sign-in from this console: " + outcomeText(account, latest.state), false, latest.attempt, true);
   }
   function signInControl(account) {
@@ -1160,6 +1173,12 @@ function drawProviderEditor(target, view) {
     show();
     arm();
     button.addEventListener("click", async () => {
+      // A sign-in this page is already following, for example one resumed
+      // after a reload before the row was redrawn, is not started again.
+      if (signInAttempts.has(account.id)) {
+        button.disabled = true;
+        return;
+      }
       button.disabled = true;
       const endpoint = "/api/providers/sign-in/" + account.id;
       const post = {Authorization: "Bearer " + token};
@@ -1203,11 +1222,20 @@ function drawProviderEditor(target, view) {
         }
         if (!response.ok) {
           signInAttempts.delete(account.id);
+          const refusal = response.status === 409 || response.status === 503
+            ? (await response.text()).trim() : "";
+          // Record the refusal against the console's attempt now, so only a
+          // later attempt replaces it.
+          const current = await latestSignIn(account);
           report(account.id, response.status === 409 || response.status === 503
-            ? (await response.text()).trim() || (response.status === 409
+            ? refusal || (response.status === 409
               ? "A " + account.provider + " sign-in is already open."
               : "Could not start the " + account.harness + " sign-in.")
-            : "Could not start the " + account.harness + " sign-in.", false, seenAttempts.get(account.id) ?? "", true);
+            : "Could not start the " + account.harness + " sign-in.", false,
+          current?.attempt ?? seenAttempts.get(account.id) ?? "", true, true);
+          // An attempt still open, for example one started in another tab,
+          // is followed here.
+          if (current?.state === "pending" && !signInAttempts.has(account.id)) void resumeSignIn(account);
           return;
         }
         const attempt = response.headers.get("X-Factory-Connect-Attempt");
