@@ -967,6 +967,9 @@ function drawProviderEditor(target, view) {
   // later read that fails or stalls cannot discard an earlier one's status.
   let refreshes = 0;
   let drawnRefresh = 0;
+  // The latest read that failed: an earlier reply drawn after it is shown as
+  // the last status read, so the failure stays visible.
+  let failedRefresh = 0;
   // Whether the rows drawn now came from lastAccounts, not a read for this view.
   let showingCached = false;
   async function refreshSubscriptions() {
@@ -985,12 +988,15 @@ function drawProviderEditor(target, view) {
       const accounts = await response.json();
       if (!subscriptions.isConnected || refresh <= drawnRefresh) return;
       drawnRefresh = refresh;
-      subscriptionError.textContent = "";
       lastAccounts = accounts;
-      showingCached = false;
       drawAccounts(accounts);
+      showingCached = failedRefresh > refresh;
+      subscriptionError.textContent = showingCached
+        ? "Subscription status is unavailable. The rows show the last status read." : "";
     } catch {
-      if (refresh !== refreshes || refresh <= drawnRefresh || !subscriptions.isConnected) return;
+      if (!subscriptions.isConnected) return;
+      failedRefresh = Math.max(failedRefresh, refresh);
+      if (refresh !== refreshes || refresh <= drawnRefresh) return;
       if (showingCached) {
         // The rows drawn above stay, with a note, until a read succeeds.
         subscriptionError.textContent = "Subscription status is unavailable. The rows show the last status read.";
@@ -1140,7 +1146,8 @@ function drawProviderEditor(target, view) {
   // refusal, if set, is the refused start this message reports, kept apart
   // from the text so later messages can show it again.
   function report(id, text, refresh = false, attempt = "", final = false, refusal = "") {
-    signInOutcomes.set(id, {text, attempt, final, refused: Boolean(refusal), refusal});
+    // A refusal carried by a later message was caused by its attempt.
+    signInOutcomes.set(id, {text, attempt, final, refused: Boolean(refusal), refusal, caused: Boolean(refusal)});
     const current = signInView;
     if (!current) return;
     const line = current.outcome(id);
@@ -1231,6 +1238,10 @@ function drawProviderEditor(target, view) {
       return;
     }
     if (covered && (latest.state !== "pending" || !shown.refused || shown.attempt !== latest.attempt)) return;
+    // A refusal this attempt did not cause, for example another console
+    // holding the profile, stays shown: a delayed reply still calling the
+    // attempt open does not replace it.
+    if (shown?.refused && shown.withOutcome && shown.attempt === latest.attempt) return;
     if (latest.state === "pending") {
       // A refusal caused by this attempt stays in front of its messages.
       const refusal = shown?.refused && !shown.withOutcome && shown.attempt === latest.attempt ? shown.refusal : "";
@@ -1368,9 +1379,10 @@ function drawProviderEditor(target, view) {
           // not shown, is added after the refusal.
           const caused = current !== null && response.headers.get("X-Factory-Refused-By-Attempt") === current;
           const prior = signInOutcomes.get(account.id);
-          const outcomeShown = Boolean(refusedAttempt) && prior?.final && (!prior.refused || prior.withOutcome)
+          const outcomeShown = Boolean(refusedAttempt) && prior?.final && (!prior.refused || prior.caused && prior.withOutcome)
             && Number(prior.attempt || 0) >= Number(refusedAttempt);
           report(account.id, refused, false, refusedAttempt, true, refused);
+          signInOutcomes.get(account.id).caused = caused;
           if (!caused || outcomeShown) signInOutcomes.get(account.id).withOutcome = true;
           signInAttempts.delete(account.id);
           // An attempt still open, for example one started in another tab,
