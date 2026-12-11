@@ -44,14 +44,16 @@ var (
 // New creates the OpenAI Responses endpoint for the broker's private listener.
 // The listener resolves peerUID using kernel credentials for the Unix socket.
 // The reservation supplies the exact forwarded body and its approved deadline.
-func New(reserve func(context.Context, uint32, string, []byte) (brokerpolicy.Permit, error), peerUID func(context.Context) (uint32, bool), readKey func() ([]byte, error)) http.Handler {
-	return &handler{reserve: reserve, peerUID: peerUID, readKey: readKey, upstream: providerTransport}
+// The optional report receives one sanitized record for each failed dispatch.
+func New(reserve func(context.Context, uint32, string, []byte) (brokerpolicy.Permit, error), peerUID func(context.Context) (uint32, bool), readKey func() ([]byte, error), report func(Failure)) http.Handler {
+	return &handler{reserve: reserve, peerUID: peerUID, readKey: readKey, report: report, upstream: providerTransport}
 }
 
 type handler struct {
 	reserve  func(context.Context, uint32, string, []byte) (brokerpolicy.Permit, error)
 	peerUID  func(context.Context) (uint32, bool)
 	readKey  func() ([]byte, error)
+	report   func(Failure)
 	upstream func(netip.Addr) http.RoundTripper
 }
 
@@ -191,6 +193,7 @@ func (h *handler) exchange(parent context.Context, permit brokerpolicy.Permit) (
 	defer clear(key)
 	if err != nil || !keySyntax.Match(key) ||
 		subtle.ConstantTimeCompare([]byte(contracts.SHA256(key)), []byte(permit.ConnectionSHA256)) != 1 {
+		h.failed(permit, nil, Failure{Reason: "credential_unavailable"})
 		return "", nil, errKeychain
 	}
 	if parent.Err() != nil || ctx.Err() != nil {
@@ -210,29 +213,53 @@ func (h *handler) exchange(parent context.Context, permit brokerpolicy.Permit) (
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := h.upstream(ip).RoundTrip(req)
 	if err != nil {
+		h.failed(permit, key, noResponse(err))
 		return "", nil, errProvider
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return "", nil, errRejectedKey
+	if resp.StatusCode != http.StatusOK {
+		h.failed(permit, key, rejection(resp))
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			return "", nil, errRejectedKey
+		}
+		return "", nil, errProvider
 	}
 
 	mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	ids := resp.Header.Values("X-Request-Id")
-	if resp.StatusCode != http.StatusOK || len(resp.Header.Values("Content-Type")) != 1 || mediaType != "text/event-stream" ||
+	if len(resp.Header.Values("Content-Type")) != 1 || mediaType != "text/event-stream" ||
 		len(ids) != 1 || !requestID.MatchString(ids[0]) || bytes.Contains([]byte(ids[0]), key) ||
 		len(resp.Header.Values("Content-Encoding")) != 0 {
+		h.failed(permit, key, Failure{Reason: "response_headers", Status: resp.StatusCode})
 		return "", nil, errProvider
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
 	if err != nil || len(raw) > maxResponse || bytes.Contains(raw, key) || ctx.Err() != nil {
+		h.failed(permit, key, Failure{Reason: "response_body", Status: resp.StatusCode, RequestID: ids[0]})
 		return "", nil, errProvider
 	}
 	stream, err := safeStream(raw, key, permit)
 	if ctx.Err() != nil {
 		return "", nil, errProvider
 	}
+	if err != nil {
+		f := Failure{Reason: "response_result"}
+		if refused, ok := errors.AsType[*streamFailure](err); ok {
+			f = refused.Failure
+		}
+		f.Status, f.RequestID = resp.StatusCode, ids[0]
+		h.failed(permit, key, f)
+	}
 	return ids[0], stream, err
+}
+
+func (h *handler) failed(permit brokerpolicy.Permit, key []byte, f Failure) {
+	if h.report == nil {
+		return
+	}
+	f = f.clean(key)
+	f.Dispatch = permit.DispatchID
+	h.report(f)
 }
 
 func providerTransport(peer netip.Addr) http.RoundTripper {

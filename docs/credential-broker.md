@@ -336,6 +336,21 @@ Start the prepared workers through their usual isolated launch path. Each author
 
 After reading the verified controller's complete request, the broker sends empty interim HTTP responses while it checks authorization and waits for the provider. The worker receives the final output after validation. The request has a three-minute limit starting before authorization. An earlier grant expiry ends the exchange. A timeout retains any committed reservation.
 
+### Find out why a dispatch failed
+
+The worker sees only a general HTTP error. For each dispatch that fails after its funds are reserved, the broker writes one record to the macOS system log. Read it from an administrator account:
+
+```sh
+/usr/bin/log show --last 1h --style compact --predicate \
+  'subsystem == "org.nwagentic.software-factory.credential-broker" AND category == "provider"'
+```
+
+A record holds the dispatch ID, a fixed reason, the HTTP status, and any short error code, type, parameter, event, model or request ID that OpenAI returned. For example, `reason=http_status status=429 code=insufficient_quota` means the OpenAI project has no available quota. `reason=model_mismatch` names a returned model that differs from the approved `observed_model`.
+
+The broker never logs provider messages, generated text, request content or the key. It replaces a label with `unrecognized` if the label has unexpected characters or repeats part of the key. Records are diagnostic. They do not release a reservation or show what OpenAI billed. macOS decides how long to keep them, so copy a record you need as evidence.
+
+A refusal before reservation returns HTTP 403 to the worker and writes no record. A cancelled or expired exchange might also leave no record.
+
 ## Cancel a funded launch
 
 Approve the broker grant before submitting the corresponding managed worker launch. Cancel a broker-backed launch through the factory's normal cancellation path. The controller asks the broker to record permanent revocation of that exact launch in its independent checkpoint and requests worker cleanup. Revocation is scoped to the original controller UID. Replaying an older worker journal, restarting either process or resubmitting the approval cannot reopen revoked spending.
