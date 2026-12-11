@@ -892,6 +892,9 @@ function credentialCheck(account) {
   let reading = false;
   let queued = false;
   let timer = 0;
+  // The attempt whose acknowledgement is in flight: **I checked** stays
+  // disabled for it, so a read replying meanwhile cannot send it twice.
+  let acknowledging = "";
   recheckFileCheck = () => void read();
   // The last check this page read, shown with **I checked** disabled
   // until a reply for this row confirms the sign-in ended.
@@ -953,7 +956,7 @@ function credentialCheck(account) {
       attempt = state.attempt;
       check.dataset.attempt = attempt;
       check.hidden = false;
-      done.disabled = !state.ended;
+      done.disabled = !state.ended || state.attempt === acknowledging;
       done.title = state.ended ? "" : "Available when the sign-in ends";
       note.textContent = "A " + account.provider + " sign-in was started. " + claudeFallback.split(". ")[1] +
         (state.ended ? "" : " Check once the sign-in ends.");
@@ -972,6 +975,7 @@ function credentialCheck(account) {
     // The reply acknowledges only the attempt sent: a recheck may show a
     // newer sign-in's reminder on this row while the request runs.
     const submitted = attempt;
+    acknowledging = submitted;
     try {
       const response = await fetch("/api/providers/sign-in-file-check", {method: "POST", cache: "no-store",
         headers: {Authorization: "Bearer " + token, "X-Factory-Connect-Attempt": submitted}});
@@ -987,6 +991,8 @@ function credentialCheck(account) {
       else void read();
     } catch {
       void read();
+    } finally {
+      if (acknowledging === submitted) acknowledging = "";
     }
   });
   // Start once the row holding this reminder is on the page.
@@ -1277,6 +1283,9 @@ function drawProviderEditor(target, view) {
   async function resumeSignIn(account) {
     const latest = await latestSignIn(account);
     if (!latest || signInAttempts.has(account.id)) return;
+    // An attempt found already ended, for example one another tab ran, may
+    // have left a file check: read it now, not only after a status refresh.
+    if (latest.state !== "pending") recheckFile(account);
     const shown = signInOutcomes.get(account.id);
     const covered = shown?.final && Number(shown.attempt || 0) >= Number(latest.attempt);
     // A row showing this attempt's outcome keeps it, even if an older

@@ -157,6 +157,24 @@ const tests = {
     assert.equal(check.hidden, false);
   },
 
+  // A read replying while an acknowledgement is in flight keeps I checked
+  // disabled for that attempt, so it cannot be sent twice.
+  async "a read during an acknowledgement keeps I checked disabled"() {
+    const check = draw();
+    await runTimers();
+    await answer(take(), 200, {pending: true, attempt: "7", ended: true});
+    button(check).click();
+    await settle();
+    const acknowledgement = take("POST");
+    fileCheck.recheck();
+    await answer(take(), 200, {pending: true, attempt: "7", ended: true});
+    assert.equal(button(check).disabled, true);
+    // A failed acknowledgement makes it available again.
+    await answer(acknowledgement, 500, null);
+    await answer(take(), 200, {pending: true, attempt: "7", ended: true});
+    assert.equal(button(check).disabled, false);
+  },
+
   // The acknowledged attempt's reminder is hidden on its row.
   async "an acknowledgement hides its own reminder"() {
     const check = draw();
