@@ -857,8 +857,9 @@ let lastAccounts = null;
 // still shows a pending reminder. It is acknowledged only after the server
 // confirms again that the sign-in ended.
 let lastFileCheck = null;
-// Counts acknowledgements, so a file-check reply requested before one
-// cannot restore the reminder it cleared.
+// The latest attempt whose file check was acknowledged, so a reply still
+// calling it pending cannot restore the reminder, while a later attempt's
+// reminder is kept.
 let fileCheckAcknowledged = 0;
 let signInView = null;
 
@@ -964,6 +965,8 @@ function drawProviderEditor(target, view) {
   // Refreshes can overlap; only the latest one started may draw, so an older
   // reply cannot redraw a status the page has already read again.
   let refreshes = 0;
+  // Whether the rows drawn now came from lastAccounts, not a read for this view.
+  let showingCached = false;
   async function refreshSubscriptions() {
     const refresh = ++refreshes;
     try {
@@ -973,14 +976,16 @@ function drawProviderEditor(target, view) {
       if (!subscriptions.isConnected || refresh !== refreshes) return;
       subscriptionError.textContent = "";
       lastAccounts = accounts;
+      showingCached = false;
       drawAccounts(accounts);
     } catch {
       if (refresh !== refreshes || !subscriptions.isConnected) return;
-      if (!subscriptionList.querySelector("fieldset") && lastAccounts) {
+      if (showingCached || (!subscriptionList.querySelector("fieldset") && lastAccounts)) {
         // A Settings view rebuilt by a save or reload has no rows yet: draw
         // the last status read, so sign-in messages and the Claude file
-        // reminder stay visible.
-        drawAccounts(lastAccounts);
+        // reminder stay visible. The note stays until a read succeeds.
+        if (!showingCached) drawAccounts(lastAccounts);
+        showingCached = true;
         subscriptionError.textContent = "Subscription status is unavailable. The rows show the last status read.";
       } else {
         subscriptionError.textContent = "Subscription status is unavailable.";
@@ -1038,7 +1043,6 @@ function drawProviderEditor(target, view) {
     async function read() {
       if (!check.isConnected) return;
       let state = null;
-      const acknowledged = fileCheckAcknowledged;
       try {
         const response = await fetch("/api/providers/sign-in-file-check", {headers: {Authorization: "Bearer " + token}, cache: "no-store"});
         if (response.ok) state = await response.json();
@@ -1048,7 +1052,7 @@ function drawProviderEditor(target, view) {
       // A row replaced while its request ran, or a reply requested before
       // an acknowledgement, must not overwrite a fresher cached check.
       if (!check.isConnected) return;
-      if (acknowledged !== fileCheckAcknowledged) state = null;
+      if (state?.pending && Number(state.attempt) <= fileCheckAcknowledged) state = {pending: false};
       if (state) lastFileCheck = state;
       if (state && !state.pending) {
         check.hidden = true;
@@ -1084,8 +1088,8 @@ function drawProviderEditor(target, view) {
           headers: {Authorization: "Bearer " + token, "X-Factory-Connect-Attempt": attempt}});
         if (response.status === 204) {
           check.hidden = true;
-          lastFileCheck = null;
-          fileCheckAcknowledged++;
+          fileCheckAcknowledged = Math.max(fileCheckAcknowledged, Number(attempt));
+          if (lastFileCheck?.attempt === attempt) lastFileCheck = null;
         }
         else void read();
       } catch {

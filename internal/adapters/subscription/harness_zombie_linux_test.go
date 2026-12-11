@@ -42,8 +42,10 @@ func TestUnreapedChildHelper(t *testing.T) {
 	}
 	confirmInterval = 20 * time.Millisecond
 	child := filepath.Join(t.TempDir(), "child")
+	// The inner shell replaces the subshell, so the PID it records is the
+	// process the helper adopts, whichever shell /bin/sh is.
 	harness(t, "codex", `case "$*" in *status) echo 'Logged in using ChatGPT'; exit 0 ;; esac
-( exec 3>&- </dev/null >/dev/null 2>&1; /bin/sh -c 'echo $$ > "`+child+`"; /bin/sleep 0.3' ) &
+( exec 3>&- </dev/null >/dev/null 2>&1; exec /bin/sh -c 'echo $$ > "`+child+`"; /bin/sleep 0.3' ) &
 exit 0`)
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 	defer cancel()
