@@ -1107,6 +1107,8 @@ function drawProviderEditor(target, view) {
       signInAttempts.delete(account.id);
       signInView?.enable(account.id);
       report(account.id, "Could not follow the " + account.provider + " sign-in.", true, attempt);
+      // Read the attempt itself too, in case the status refresh fails.
+      void resumeSignIn(account);
     }
   }
   // The console's latest attempt for a provider, or null if it cannot be
@@ -1190,6 +1192,7 @@ function drawProviderEditor(target, view) {
       if (button.isConnected && !signInAttempts.has(account.id)) {
         button.disabled = false;
         show();
+        arm();
       }
     });
     button.addEventListener("click", async () => {
@@ -1234,10 +1237,9 @@ function drawProviderEditor(target, view) {
           if (button.isConnected) {
             show();
             arm();
-          } else if (signInView) {
-            // The list was redrawn meanwhile; draw it again to show the warning.
-            void signInView.refresh();
           }
+          // A list redrawn meanwhile shows the warning on its current button
+          // when the finally block below enables it.
           return;
         }
         if (!response.ok) {
@@ -1282,8 +1284,9 @@ function drawProviderEditor(target, view) {
             show();
           } else if (signInView) {
             // The list was redrawn while the request ran, with this
-            // provider's button disabled; draw it again to enable it.
-            void signInView.refresh();
+            // provider's button disabled: enable the current one, which also
+            // shows any warning, without waiting on a status refresh.
+            signInView.enable(account.id);
           }
         }
       }
