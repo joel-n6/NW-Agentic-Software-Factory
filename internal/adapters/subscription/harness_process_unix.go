@@ -227,20 +227,19 @@ func exited(pid string) bool {
 	if err != nil {
 		return false
 	}
-	// The state follows the command name, which is in parentheses and may
-	// itself contain parentheses and spaces.
+	// The state and thread count are taken from one read of the same
+	// record, after the command name, which is in parentheses and may
+	// itself contain parentheses and spaces. A leader whose main thread
+	// exited reads as a zombie while its other threads run on, so the
+	// process has ended only when it has one thread left.
 	end := bytes.LastIndexByte(stat, ')')
-	if end < 0 || end+2 >= len(stat) || stat[end+1] != ' ' || stat[end+2] != 'Z' {
+	if end < 0 {
 		return false
 	}
-	// A leader whose main thread exited reads as a zombie while its other
-	// threads run on, so the process has ended only when the leader is its
-	// last thread.
-	tasks, err := os.ReadDir(procRoot + "/" + pid + "/task")
-	if errors.Is(err, os.ErrNotExist) {
-		return true
-	}
-	return err == nil && len(tasks) == 1 && tasks[0].Name() == pid
+	fields := strings.Fields(string(stat[end+1:]))
+	// fields[0] is the state (field 3 of stat); fields[17] is num_threads
+	// (field 20).
+	return len(fields) > 17 && fields[0] == "Z" && fields[17] == "1"
 }
 
 // lockProfile takes an exclusive, non-blocking lock on a vendor profile

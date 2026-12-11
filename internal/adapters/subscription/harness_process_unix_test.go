@@ -846,26 +846,34 @@ func TestSignInRefusedWhenProcessInspectionFails(t *testing.T) {
 // state cannot be read, or that still has a live thread, still does.
 func TestUnreapedGroupMembersCountAsExited(t *testing.T) {
 	proc := t.TempDir()
-	write := func(pid, stat string, tasks ...string) {
-		for _, task := range tasks {
-			if err := os.MkdirAll(filepath.Join(proc, pid, "task", task), 0o700); err != nil {
-				t.Fatal(err)
-			}
+	// stat writes a /proc/<pid>/stat record with the given command name,
+	// state (field 3) and thread count (field 20).
+	write := func(pid, name, state, threads string) {
+		fields := []string{pid, "(" + name + ")", state}
+		for field := 4; field < 20; field++ {
+			fields = append(fields, "0")
 		}
+		fields = append(fields, threads, "0", "0")
 		if err := os.MkdirAll(filepath.Join(proc, pid), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(proc, pid, "stat"), []byte(stat), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(proc, pid, "stat"), []byte(strings.Join(fields, " ")), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	write("101", "101 (codex (helper) Z) Z 1 101 101 0", "101")
-	write("102", "102 (codex) S 1 101 101 0", "102")
-	write("103", "103 (sh) Z", "103")
+	write("101", "codex (helper) Z", "Z", "1")
+	write("102", "codex", "S", "1")
+	write("103", "sh", "Z", "1")
 	if err := os.MkdirAll(filepath.Join(proc, "104", "stat"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	write("106", "106 (helper) Z 1 101 101 0", "106", "107") // a thread still runs
+	write("106", "helper", "Z", "2") // a thread still runs
+	if err := os.MkdirAll(filepath.Join(proc, "108"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(proc, "108", "stat"), []byte("108 (sh) Z"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	dir := t.TempDir()
 	pgrep := filepath.Join(dir, "pgrep")
 	// Each listing prints the next line of the script's input file.
@@ -897,6 +905,8 @@ n=$(/bin/cat '`+count+`' 2>/dev/null || echo 0); n=$((n + 1)); echo $n > '`+coun
 		{"100 103)\n100 103)\n", false},
 		// A zombie leader with a live thread is still running.
 		{"100 106\n100 106\n", false},
+		// A record too short to show the thread count is not proof.
+		{"100 108\n", false},
 	} {
 		if err := os.WriteFile(listings, []byte(test.listings), 0o600); err != nil {
 			t.Fatal(err)
@@ -922,10 +932,11 @@ n=$(/bin/cat '`+count+`' 2>/dev/null || echo 0); n=$((n + 1)); echo $n > '`+coun
 // killed, which reaches the missed process too.
 func TestOnlyExitedListingKillsTheGroupBeforeItCountsAsEnded(t *testing.T) {
 	proc := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(proc, "999999", "task", "999999"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(proc, "999999"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(proc, "999999", "stat"), []byte("999999 (codex) Z 1"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(proc, "999999", "stat"),
+		[]byte("999999 (codex) Z"+strings.Repeat(" 0", 16)+" 1 0 0"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()

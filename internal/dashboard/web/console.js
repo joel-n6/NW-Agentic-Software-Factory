@@ -1059,6 +1059,7 @@ function drawProviderEditor(target, view) {
         return;
       }
       if (!state && check.hidden && lastFileCheck?.pending) {
+        check.dataset.attempt = lastFileCheck.attempt;
         check.hidden = false;
         done.disabled = true;
         done.title = "Available once the console confirms the sign-in ended";
@@ -1066,6 +1067,7 @@ function drawProviderEditor(target, view) {
       }
       if (state) {
         attempt = state.attempt;
+        check.dataset.attempt = attempt;
         check.hidden = false;
         done.disabled = !state.ended;
         done.title = state.ended ? "" : "Available when the sign-in ends";
@@ -1090,6 +1092,10 @@ function drawProviderEditor(target, view) {
           check.hidden = true;
           fileCheckAcknowledged = Math.max(fileCheckAcknowledged, Number(attempt));
           if (lastFileCheck?.attempt === attempt) lastFileCheck = null;
+          // A row drawn while this request ran may show the same reminder.
+          for (const shown of document.querySelectorAll(".sign-in-check")) {
+            if (shown.dataset.attempt === attempt) shown.hidden = true;
+          }
         }
         else void read();
       } catch {
@@ -1159,7 +1165,7 @@ function drawProviderEditor(target, view) {
       if (state !== "pending" && Number(attempt) > Number(endedAttempts.get(account.id) ?? 0)) endedAttempts.set(account.id, attempt);
       signInView?.enable(account.id);
       report(account.id, prefix + outcomeText(account, state), true, attempt, state !== "pending", refusal);
-      if (refusal) signInOutcomes.get(account.id).withOutcome = true;
+      if (refusal && state !== "pending") signInOutcomes.get(account.id).withOutcome = true;
     } catch {
       signInAttempts.delete(account.id);
       signInView?.enable(account.id);
