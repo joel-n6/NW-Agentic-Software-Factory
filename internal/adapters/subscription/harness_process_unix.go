@@ -3,11 +3,13 @@
 package subscription
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
 	"os"
 	"os/exec"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -140,18 +142,57 @@ func inspectable(ctx context.Context) bool {
 
 func (g *harnessGroup) empty(ctx context.Context) bool {
 	guardian := strconv.Itoa(g.guardian.Process.Pid)
-	list := exec.CommandContext(ctx, pgrepPath, "-g", guardian)
+	return onlyExited(ctx, guardian, guardian)
+}
+
+// onlyExited reports whether every member of the process group, other than
+// except, has exited. A failed listing is not proof of that.
+func onlyExited(ctx context.Context, group, except string) bool {
+	list := exec.CommandContext(ctx, pgrepPath, "-g", group)
 	list.Dir, list.Env = "/", []string{"PATH=/usr/bin:/bin"}
 	output, err := list.Output()
 	if err != nil || ctx.Err() != nil {
 		return false
 	}
 	for _, pid := range strings.Fields(string(output)) {
-		if pid != guardian {
+		if pid != except && !exited(pid) {
 			return false
 		}
 	}
 	return true
+}
+
+// procRoot holds Linux process status, and zombiesListed is whether an
+// unreaped process can linger in a group listing. Tests replace them.
+var (
+	procRoot      = "/proc"
+	zombiesListed = runtime.GOOS == "linux"
+)
+
+// exited reports whether a listed process has exited but not been reaped.
+// On Linux, where nothing may reap an orphan (for example in a container
+// whose first process does not), such a zombie still appears in its group,
+// yet it cannot run or write credentials. A process whose state cannot be
+// read counts as running; one that has gone since it was listed has exited.
+// macOS reaps orphans, so a listed process there is treated as running.
+func exited(pid string) bool {
+	if !zombiesListed {
+		return false
+	}
+	if _, err := strconv.ParseUint(pid, 10, 32); err != nil {
+		return false
+	}
+	stat, err := os.ReadFile(procRoot + "/" + pid + "/stat")
+	if errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	if err != nil {
+		return false
+	}
+	// The state follows the command name, which is in parentheses and may
+	// itself contain parentheses and spaces.
+	end := bytes.LastIndexByte(stat, ')')
+	return end >= 0 && end+2 < len(stat) && stat[end+1] == ' ' && stat[end+2] == 'Z'
 }
 
 // lockProfile takes an exclusive, non-blocking lock on a vendor profile
@@ -214,12 +255,20 @@ func (g *harnessGroup) stop() bool {
 	case <-time.After(stopConfirmTimeout):
 		return false
 	}
-	for deadline := time.Now().Add(stopConfirmTimeout); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+	ctx, cancel := context.WithTimeout(context.Background(), stopConfirmTimeout)
+	defer cancel()
+	for ctx.Err() == nil {
 		if err := syscall.Kill(-pgid, 0); errors.Is(err, syscall.ESRCH) {
 			return true
 		} else if err != nil && !errors.Is(err, syscall.EPERM) {
 			return false
 		}
+		// The signal reaches zombies too, so a group left with only
+		// unreaped processes has also ended.
+		if zombiesListed && onlyExited(ctx, strconv.Itoa(pgid), "") {
+			return true
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	return false
 }

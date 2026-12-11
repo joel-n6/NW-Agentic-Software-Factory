@@ -850,6 +850,9 @@ const seenAttempts = new Map();
 // The latest attempt this page has seen end, for each provider. A delayed
 // reply that still calls it pending does not reopen it.
 const endedAttempts = new Map();
+// The last subscription status read, so a rebuilt Settings view can still
+// draw its rows if its first read fails.
+let lastAccounts = null;
 let signInView = null;
 
 function drawProviderEditor(target, view) {
@@ -962,37 +965,50 @@ function drawProviderEditor(target, view) {
       const accounts = await response.json();
       if (!subscriptions.isConnected || refresh !== refreshes) return;
       subscriptionError.textContent = "";
-      subscriptionList.replaceChildren();
-      signInControls.clear();
-      for (const account of accounts) {
-        const row = element("fieldset", "provider-connection");
-        row.append(element("legend", "", account.provider),
-          element("p", "", subscriptionStatus[account.status] || subscriptionStatus.unconfirmed),
-          element("p", "subtle", account.harness + " · " + account.store));
-        if (account.status !== "not-installed" && account.sign_in) {
-          // Claude Code can fall back to a plaintext file when a Keychain
-          // write fails (an accepted exception in ADR-0022), so say so first.
-          if (account.id === "claude") row.append(element("p", "subtle", claudeFallback));
-          row.append(signInControl(account));
-        }
-        else if (account.status !== "not-installed") {
-          row.append(element("p", "subtle", "Sign in with " + account.harness + " directly. The console does not start this sign-in on this platform, because the harness may store its tokens unencrypted."));
-        }
-        // A file check the server keeps for an earlier Claude sign-in stays
-        // on the row whatever the harness's state now, even if it was removed:
-        // removing Claude Code does not remove its credential file.
-        if (account.id === "claude") row.insertBefore(credentialCheck(account), row.querySelector(".sign-in-control"));
-        // The outcome line is drawn whatever the harness's state now, so a
-        // sign-in's outcome stays visible after the harness is removed.
-        const outcome = element("p", "sign-in-message", signInOutcomes.get(account.id)?.text || "");
-        outcome.setAttribute("role", "status");
-        outcome.dataset.signInOutcome = account.id;
-        row.append(outcome);
-        subscriptionList.append(row);
-        if (!signInAttempts.has(account.id)) void resumeSignIn(account);
-      }
+      lastAccounts = accounts;
+      drawAccounts(accounts);
     } catch {
-      if (refresh === refreshes) subscriptionError.textContent = "Subscription status is unavailable.";
+      if (refresh !== refreshes || !subscriptions.isConnected) return;
+      if (!subscriptionList.querySelector("fieldset") && lastAccounts) {
+        // A Settings view rebuilt by a save or reload has no rows yet: draw
+        // the last status read, so sign-in messages and the Claude file
+        // reminder stay visible.
+        drawAccounts(lastAccounts);
+        subscriptionError.textContent = "Subscription status is unavailable. The rows show the last status read.";
+      } else {
+        subscriptionError.textContent = "Subscription status is unavailable.";
+      }
+    }
+  }
+  function drawAccounts(accounts) {
+    subscriptionList.replaceChildren();
+    signInControls.clear();
+    for (const account of accounts) {
+      const row = element("fieldset", "provider-connection");
+      row.append(element("legend", "", account.provider),
+        element("p", "", subscriptionStatus[account.status] || subscriptionStatus.unconfirmed),
+        element("p", "subtle", account.harness + " · " + account.store));
+      if (account.status !== "not-installed" && account.sign_in) {
+        // Claude Code can fall back to a plaintext file when a Keychain
+        // write fails (an accepted exception in ADR-0022), so say so first.
+        if (account.id === "claude") row.append(element("p", "subtle", claudeFallback));
+        row.append(signInControl(account));
+      }
+      else if (account.status !== "not-installed") {
+        row.append(element("p", "subtle", "Sign in with " + account.harness + " directly. The console does not start this sign-in on this platform, because the harness may store its tokens unencrypted."));
+      }
+      // A file check the server keeps for an earlier Claude sign-in stays
+      // on the row whatever the harness's state now, even if it was removed:
+      // removing Claude Code does not remove its credential file.
+      if (account.id === "claude") row.insertBefore(credentialCheck(account), row.querySelector(".sign-in-control"));
+      // The outcome line is drawn whatever the harness's state now, so a
+      // sign-in's outcome stays visible after the harness is removed.
+      const outcome = element("p", "sign-in-message", signInOutcomes.get(account.id)?.text || "");
+      outcome.setAttribute("role", "status");
+      outcome.dataset.signInOutcome = account.id;
+      row.append(outcome);
+      subscriptionList.append(row);
+      if (!signInAttempts.has(account.id)) void resumeSignIn(account);
     }
   }
   const claudeFallback = "If Claude Code cannot write to the Keychain, it can save its tokens unencrypted in .credentials.json. " +
@@ -1149,6 +1165,13 @@ function drawProviderEditor(target, view) {
     // A row showing this attempt's outcome keeps it, even if an older
     // readback still said pending. A refused start does not hide an
     // attempt still open, which is the usual cause of the refusal.
+    if (covered && shown.refused && !shown.withOutcome && latest.state !== "pending" && shown.attempt === latest.attempt) {
+      // The attempt behind a refusal has ended, for example one another tab
+      // was running: show its outcome after the refusal.
+      report(account.id, shown.text + " Last sign-in from this console: " + outcomeText(account, latest.state), true, latest.attempt, true, true);
+      signInOutcomes.get(account.id).withOutcome = true;
+      return;
+    }
     if (covered && (latest.state !== "pending" || !shown.refused || shown.attempt !== latest.attempt)) return;
     if (latest.state === "pending") {
       signInAttempts.add(account.id);

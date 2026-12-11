@@ -838,3 +838,58 @@ func TestSignInRefusedWhenProcessInspectionFails(t *testing.T) {
 	}
 	reservation.Release()
 }
+
+// On Linux an orphan that nothing reaps stays listed in its group as a
+// zombie. It cannot run, so it does not keep a sign-in open; a process whose
+// state cannot be read still does.
+func TestUnreapedGroupMembersCountAsExited(t *testing.T) {
+	proc := t.TempDir()
+	write := func(pid, stat string) {
+		if err := os.MkdirAll(filepath.Join(proc, pid), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(proc, pid, "stat"), []byte(stat), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("101", "101 (codex (helper) Z) Z 1 101 101 0")
+	write("102", "102 (codex) S 1 101 101 0")
+	write("103", "103 (sh) Z")
+	if err := os.MkdirAll(filepath.Join(proc, "104", "stat"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	pgrep := filepath.Join(t.TempDir(), "pgrep")
+	listed := filepath.Join(t.TempDir(), "listed")
+	if err := os.WriteFile(pgrep, []byte("#!/bin/sh\nexec /bin/cat '"+listed+"'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	saved := [3]any{procRoot, zombiesListed, pgrepPath}
+	procRoot, zombiesListed, pgrepPath = proc, true, pgrep
+	t.Cleanup(func() {
+		procRoot, zombiesListed, pgrepPath = saved[0].(string), saved[1].(bool), saved[2].(string)
+	})
+	for _, test := range []struct {
+		members string
+		ended   bool
+	}{
+		{"100 101 103 105", true}, // the guardian, two zombies, and one gone since listed
+		{"100 101 102", false},    // a sleeping member is still running
+		{"100 104", false},        // an unreadable state is not proof of exit
+		{"100 103)", false},       // a malformed listing entry is not proof either
+	} {
+		if err := os.WriteFile(listed, []byte(test.members+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := onlyExited(t.Context(), "100", "100"); got != test.ended {
+			t.Errorf("members %q: ended %v, want %v", test.members, got, test.ended)
+		}
+	}
+	// macOS reaps orphans, so there every listed member is running.
+	zombiesListed = false
+	if err := os.WriteFile(listed, []byte("100 101\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if onlyExited(t.Context(), "100", "100") {
+		t.Error("a listed member counted as exited where zombies are not expected")
+	}
+}
