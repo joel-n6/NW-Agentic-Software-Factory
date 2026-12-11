@@ -969,6 +969,14 @@ function drawProviderEditor(target, view) {
   let showingCached = false;
   async function refreshSubscriptions() {
     const refresh = ++refreshes;
+    if (!subscriptionList.querySelector("fieldset") && lastAccounts) {
+      // A Settings view rebuilt by a save or reload has no rows yet: draw
+      // the last status read while this read runs, so sign-in messages and
+      // the Claude file reminder stay visible even if it is slow or stalls.
+      drawAccounts(lastAccounts);
+      showingCached = true;
+      subscriptionError.textContent = "Reading subscription status. The rows show the last status read.";
+    }
     try {
       const response = await fetch("/api/providers/subscriptions", {headers: {Authorization: "Bearer " + token}, cache: "no-store"});
       if (!response.ok) throw new Error();
@@ -980,12 +988,8 @@ function drawProviderEditor(target, view) {
       drawAccounts(accounts);
     } catch {
       if (refresh !== refreshes || !subscriptions.isConnected) return;
-      if (showingCached || (!subscriptionList.querySelector("fieldset") && lastAccounts)) {
-        // A Settings view rebuilt by a save or reload has no rows yet: draw
-        // the last status read, so sign-in messages and the Claude file
-        // reminder stay visible. The note stays until a read succeeds.
-        if (!showingCached) drawAccounts(lastAccounts);
-        showingCached = true;
+      if (showingCached) {
+        // The rows drawn above stay, with a note, until a read succeeds.
         subscriptionError.textContent = "Subscription status is unavailable. The rows show the last status read.";
       } else {
         subscriptionError.textContent = "Subscription status is unavailable.";
@@ -1226,7 +1230,7 @@ function drawProviderEditor(target, view) {
     if (covered && (latest.state !== "pending" || !shown.refused || shown.attempt !== latest.attempt)) return;
     if (latest.state === "pending") {
       // A refusal caused by this attempt stays in front of its messages.
-      const refusal = shown?.refused && shown.attempt === latest.attempt ? shown.refusal : "";
+      const refusal = shown?.refused && !shown.withOutcome && shown.attempt === latest.attempt ? shown.refusal : "";
       signInAttempts.add(account.id);
       signInView?.following(account.id);
       report(account.id, (refusal ? refusal + " " : "") + "A " + account.provider + " sign-in started earlier is still open. Finish it in the window " + account.harness + " opened.",
@@ -1353,15 +1357,18 @@ function drawProviderEditor(target, view) {
               : "Could not start the " + account.harness + " sign-in.")
             : "Could not start the " + account.harness + " sign-in.";
           const refusedAttempt = current ?? seenAttempts.get(account.id) ?? "";
-          // An attempt whose outcome the row already shows did not cause the
-          // refusal, for example when another console holds the profile, so
-          // its outcome is not added to it. One that ended while this reply
-          // was read, but was not shown, is added after the refusal.
+          // Only a refusal the server says the named attempt caused is
+          // followed by that attempt's outcome. Another, for example when
+          // another console holds the profile, stays as it is until a later
+          // attempt replaces it. An outcome the row already shows is not
+          // added again; one that ended while this reply was read, but was
+          // not shown, is added after the refusal.
+          const caused = current !== null && response.headers.get("X-Factory-Refused-By-Attempt") === current;
           const prior = signInOutcomes.get(account.id);
           const outcomeShown = Boolean(refusedAttempt) && prior?.final && (!prior.refused || prior.withOutcome)
             && Number(prior.attempt || 0) >= Number(refusedAttempt);
           report(account.id, refused, false, refusedAttempt, true, refused);
-          if (outcomeShown) signInOutcomes.get(account.id).withOutcome = true;
+          if (!caused || outcomeShown) signInOutcomes.get(account.id).withOutcome = true;
           signInAttempts.delete(account.id);
           // An attempt still open, for example one started in another tab,
           // or a later one, is followed or shown here.
