@@ -962,9 +962,11 @@ function drawProviderEditor(target, view) {
     "app-managed": "Sign-in is managed inside the application and cannot be read here",
     "stop-unconfirmed": "An earlier harness could not be confirmed stopped. Restart the console before signing in",
   };
-  // Refreshes can overlap; only the latest one started may draw, so an older
-  // reply cannot redraw a status the page has already read again.
+  // Refreshes can overlap. A reply draws unless a later one already has, so
+  // an older reply cannot redraw a status the page has read again, and a
+  // later read that fails or stalls cannot discard an earlier one's status.
   let refreshes = 0;
+  let drawnRefresh = 0;
   // Whether the rows drawn now came from lastAccounts, not a read for this view.
   let showingCached = false;
   async function refreshSubscriptions() {
@@ -981,13 +983,14 @@ function drawProviderEditor(target, view) {
       const response = await fetch("/api/providers/subscriptions", {headers: {Authorization: "Bearer " + token}, cache: "no-store"});
       if (!response.ok) throw new Error();
       const accounts = await response.json();
-      if (!subscriptions.isConnected || refresh !== refreshes) return;
+      if (!subscriptions.isConnected || refresh <= drawnRefresh) return;
+      drawnRefresh = refresh;
       subscriptionError.textContent = "";
       lastAccounts = accounts;
       showingCached = false;
       drawAccounts(accounts);
     } catch {
-      if (refresh !== refreshes || !subscriptions.isConnected) return;
+      if (refresh !== refreshes || refresh <= drawnRefresh || !subscriptions.isConnected) return;
       if (showingCached) {
         // The rows drawn above stay, with a note, until a read succeeds.
         subscriptionError.textContent = "Subscription status is unavailable. The rows show the last status read.";
