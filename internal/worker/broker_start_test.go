@@ -20,6 +20,9 @@ func unverified(in contracts.LaunchInvocation) contracts.RunnerObservation {
 // The guest can ask for its dispatch as soon as it verifies its files. A
 // broker that arrives during Start must see the confirmed running receipt.
 func TestBrokerDispatchWaitsForConfirmedStart(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("broker dispatch requires a non-root controller")
+	}
 	req, auth := brokerStopRequest(t)
 	in, err := req.Invocation()
 	if err != nil {
