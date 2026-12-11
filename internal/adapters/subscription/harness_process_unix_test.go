@@ -887,6 +887,7 @@ n=$(/bin/cat '`+count+`' 2>/dev/null || echo 0); n=$((n + 1)); echo $n > '`+coun
 	}
 	saved := [3]any{procRoot, zombiesListed, pgrepPath}
 	procRoot, zombiesListed, pgrepPath = proc, true, pgrep
+	fakeProcMount(t, proc, "rw")
 	t.Cleanup(func() {
 		procRoot, zombiesListed, pgrepPath = saved[0].(string), saved[1].(bool), saved[2].(string)
 	})
@@ -915,6 +916,23 @@ n=$(/bin/cat '`+count+`' 2>/dev/null || echo 0); n=$((n + 1)); echo $n > '`+coun
 		if got := onlyExited(t.Context(), "100", "100"); got != test.ended {
 			t.Errorf("listings %q: ended %v, want %v", test.listings, got, test.ended)
 		}
+	}
+	// Where /proc hides other users' processes, a running member may be
+	// missing from the listing, so no listing counts as ended but an empty one.
+	if err := os.WriteFile(listings, []byte("100 101\n100 101\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, options := range []string{"rw,hidepid=2", "rw,hidepid=invisible"} {
+		fakeProcMount(t, proc, options)
+		_ = os.Remove(count)
+		if onlyExited(t.Context(), "100", "100") {
+			t.Errorf("%s: a zombie counted as exited", options)
+		}
+	}
+	fakeProcMount(t, proc, "rw,hidepid=1")
+	_ = os.Remove(count)
+	if !onlyExited(t.Context(), "100", "100") {
+		t.Error("hidepid=1 hides no process, yet the zombie did not count as exited")
 	}
 	// macOS reaps orphans, so there every listed member is running.
 	zombiesListed = false
@@ -949,6 +967,7 @@ func TestOnlyExitedListingKillsTheGroupBeforeItCountsAsEnded(t *testing.T) {
 	}
 	saved := [3]any{procRoot, zombiesListed, pgrepPath}
 	procRoot, zombiesListed, pgrepPath = proc, true, pgrep
+	fakeProcMount(t, proc, "rw")
 	t.Cleanup(func() {
 		procRoot, zombiesListed, pgrepPath = saved[0].(string), saved[1].(bool), saved[2].(string)
 	})
@@ -971,4 +990,18 @@ func TestOnlyExitedListingKillsTheGroupBeforeItCountsAsEnded(t *testing.T) {
 	if !group.release() {
 		t.Fatal("release after the stop did not report the confirmed stop")
 	}
+}
+
+// fakeProcMount records proc as a proc mount with the given super options,
+// for tests that replace procRoot.
+func fakeProcMount(t *testing.T, proc, options string) {
+	t.Helper()
+	table := filepath.Join(t.TempDir(), "mountinfo")
+	line := "22 1 0:5 / " + proc + " rw,nosuid - proc proc " + options + "\n"
+	if err := os.WriteFile(table, []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	saved := mountInfo
+	mountInfo = table
+	t.Cleanup(func() { mountInfo = saved })
 }

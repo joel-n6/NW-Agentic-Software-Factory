@@ -205,7 +205,40 @@ func listGroup(ctx context.Context, group, except string) ([]string, bool) {
 var (
 	procRoot      = "/proc"
 	zombiesListed = runtime.GOOS == "linux"
+	// mountInfo describes the mount of procRoot, to tell whether it hides
+	// other users' processes.
+	mountInfo = "/proc/self/mountinfo"
 )
+
+// procShowsAll reports whether procRoot lists every process. With
+// hidepid=2 (or invisible), processes of other users are hidden, so a
+// listing showing only exited members could miss a running one, and the
+// zombie handling is not used. A mount table that cannot be read counts as
+// hiding.
+func procShowsAll() bool {
+	table, err := os.ReadFile(mountInfo)
+	if err != nil {
+		return false
+	}
+	// The last mount at procRoot is the one in effect.
+	shows := false
+	for _, line := range strings.Split(string(table), "\n") {
+		// Fields: ID, parent, device, root, mount point, options, ...,
+		// "-", type, source, super options.
+		fields := strings.Fields(line)
+		separator := slices.Index(fields, "-")
+		if len(fields) < 5 || fields[4] != procRoot || separator < 0 || separator+3 >= len(fields) {
+			continue
+		}
+		shows = fields[separator+1] == "proc"
+		for _, option := range strings.Split(fields[separator+3], ",") {
+			if option == "hidepid=2" || option == "hidepid=invisible" {
+				shows = false
+			}
+		}
+	}
+	return shows
+}
 
 // exited reports whether a listed process has exited but not been reaped.
 // On Linux, where nothing may reap an orphan (for example in a container
@@ -214,7 +247,7 @@ var (
 // read counts as running; one that has gone since it was listed has exited.
 // macOS reaps orphans, so a listed process there is treated as running.
 func exited(pid string) bool {
-	if !zombiesListed {
+	if !zombiesListed || !procShowsAll() {
 		return false
 	}
 	if _, err := strconv.ParseUint(pid, 10, 32); err != nil {

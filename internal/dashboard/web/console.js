@@ -1133,6 +1133,9 @@ function drawProviderEditor(target, view) {
     if (line) line.textContent = text;
     if (refresh) void current.refresh();
   }
+  function earlierRefusal(refusal) {
+    return "Your earlier request was refused (" + refusal.replace(/\.$/, "") + ").";
+  }
   function outcomeText(account, state) {
     return ({
       ready: account.provider + " subscription sign-in confirmed.",
@@ -1164,7 +1167,9 @@ function drawProviderEditor(target, view) {
       signInAttempts.delete(account.id);
       if (state !== "pending" && Number(attempt) > Number(endedAttempts.get(account.id) ?? 0)) endedAttempts.set(account.id, attempt);
       signInView?.enable(account.id);
-      report(account.id, prefix + outcomeText(account, state), true, attempt, state !== "pending", refusal);
+      // Once the attempt has ended, the refusal is reported as past.
+      report(account.id, (state !== "pending" && refusal ? earlierRefusal(refusal) + " " : prefix) + outcomeText(account, state),
+        true, attempt, state !== "pending", refusal);
       if (refusal && state !== "pending") signInOutcomes.get(account.id).withOutcome = true;
     } catch {
       signInAttempts.delete(account.id);
@@ -1206,7 +1211,8 @@ function drawProviderEditor(target, view) {
     if (shown?.refused && !shown.withOutcome && latest.state !== "pending" && shown.attempt === latest.attempt) {
       // The attempt behind a refusal has ended, for example one another tab
       // was running: show its outcome after the refusal.
-      report(account.id, shown.refusal + " Last sign-in from this console: " + outcomeText(account, latest.state), true, latest.attempt, true, shown.refusal);
+      report(account.id, earlierRefusal(shown.refusal) + " Last sign-in from this console: " + outcomeText(account, latest.state),
+        true, latest.attempt, true, shown.refusal);
       signInOutcomes.get(account.id).withOutcome = true;
       return;
     }
