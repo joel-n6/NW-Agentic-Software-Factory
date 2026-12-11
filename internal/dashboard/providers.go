@@ -365,6 +365,9 @@ func (connection *nativeConnection) serveSignIn(w http.ResponseWriter, r *http.R
 		}{connection.state})
 		return
 	}
+	// A refused start names the attempt current when it was refused, so the
+	// page can tell a later attempt's outcome from the refusal.
+	w.Header().Set("X-Factory-Latest-Attempt", strconv.FormatUint(connection.attempt, 10))
 	if connection.state == "pending" {
 		// The attempt reports its outcome only after the adapter has finished
 		// with it, so a status read now could miss the credential it saves.

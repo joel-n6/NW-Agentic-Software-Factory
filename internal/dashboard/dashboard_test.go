@@ -319,8 +319,10 @@ func TestSubscriptionSignInReportsVendorOutcomeToTheMatchingAttempt(t *testing.T
 	if response.Code != http.StatusAccepted || attempt == "" || response.Body.Len() != 0 {
 		t.Fatalf("sign-in attempt was not acknowledged: status %d", response.Code)
 	}
-	if response := start(); response.Code != http.StatusConflict {
-		t.Fatalf("second sign-in should be refused: status %d", response.Code)
+	if response := start(); response.Code != http.StatusConflict || response.Header().Get("X-Factory-Latest-Attempt") != attempt {
+		// The refusal names the attempt current when it was refused.
+		t.Fatalf("second sign-in should be refused naming attempt %s: status %d, attempt %q",
+			attempt, response.Code, response.Header().Get("X-Factory-Latest-Attempt"))
 	}
 	read := func(id string) string {
 		request := httptest.NewRequest(http.MethodGet, endpoint, nil)

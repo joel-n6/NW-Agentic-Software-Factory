@@ -928,9 +928,13 @@ function drawProviderEditor(target, view) {
 
   const subscriptions = element("section", "provider-list");
   const subscriptionList = element("div", "provider-list");
+  // A failed status refresh is reported here, leaving the rows and their
+  // sign-in messages in place.
+  const subscriptionError = element("p", "sign-in-message");
+  subscriptionError.setAttribute("role", "status");
   subscriptions.append(element("h3", "", "Subscription sign-in"),
     element("p", "", "Sign in with each vendor’s own harness. Tokens stay in the vendor’s credential store. The factory records no credential, and these sign-ins are not yet qualified for factory runs."),
-    subscriptionList);
+    subscriptionList, subscriptionError);
   const subscriptionStatus = {
     "signed-in": "Signed in with a subscription",
     "signed-in-with-credential-file": "Signed in with a subscription, and the harness’s profile also holds a credential file the console does not read",
@@ -950,6 +954,7 @@ function drawProviderEditor(target, view) {
       if (!response.ok) throw new Error();
       const accounts = await response.json();
       if (!subscriptions.isConnected) return;
+      subscriptionError.textContent = "";
       subscriptionList.replaceChildren();
       for (const account of accounts) {
         const row = element("fieldset", "provider-connection");
@@ -979,7 +984,7 @@ function drawProviderEditor(target, view) {
         if (!signInAttempts.has(account.id)) void resumeSignIn(account);
       }
     } catch {
-      subscriptionList.replaceChildren(element("p", "", "Subscription status is unavailable."));
+      subscriptionError.textContent = "Subscription status is unavailable.";
     }
   }
   const claudeFallback = "If Claude Code cannot write to the Keychain, it can save its tokens unencrypted in .credentials.json. " +
@@ -1132,7 +1137,8 @@ function drawProviderEditor(target, view) {
       await followSignIn(account, latest.attempt);
       return;
     }
-    report(account.id, "Last sign-in from this console: " + outcomeText(account, latest.state), false, latest.attempt, true);
+    // The status on the row may predate this outcome, so read it again.
+    report(account.id, "Last sign-in from this console: " + outcomeText(account, latest.state), true, latest.attempt, true);
   }
   function signInControl(account) {
     const label = !account.verifiable ? "Open " + account.harness : (account.status === "signed-in" || account.status === "signed-in-with-credential-file") ? "Sign in again" : "Sign in with " + account.provider;
@@ -1224,18 +1230,19 @@ function drawProviderEditor(target, view) {
           signInAttempts.delete(account.id);
           const refusal = response.status === 409 || response.status === 503
             ? (await response.text()).trim() : "";
-          // Record the refusal against the console's attempt now, so only a
-          // later attempt replaces it.
-          const current = await latestSignIn(account);
+          // The server names its attempt when it refused; the refusal is
+          // recorded against that one, so only a later attempt replaces it.
+          const refusedAt = response.headers.get("X-Factory-Latest-Attempt");
+          const current = /^\d+$/.test(refusedAt ?? "") ? refusedAt : null;
           report(account.id, response.status === 409 || response.status === 503
             ? refusal || (response.status === 409
               ? "A " + account.provider + " sign-in is already open."
               : "Could not start the " + account.harness + " sign-in.")
             : "Could not start the " + account.harness + " sign-in.", false,
-          current?.attempt ?? seenAttempts.get(account.id) ?? "", true, true);
+          current ?? seenAttempts.get(account.id) ?? "", true, true);
           // An attempt still open, for example one started in another tab,
-          // is followed here.
-          if (current?.state === "pending" && !signInAttempts.has(account.id)) void resumeSignIn(account);
+          // or a later one, is followed or shown here.
+          if (!signInAttempts.has(account.id)) void resumeSignIn(account);
           return;
         }
         const attempt = response.headers.get("X-Factory-Connect-Attempt");
