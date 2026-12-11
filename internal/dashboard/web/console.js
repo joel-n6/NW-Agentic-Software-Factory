@@ -1040,8 +1040,21 @@ function drawProviderEditor(target, view) {
     check.append(note, done);
     let attempt = "";
     let sawRunning = false;
+    // The last check this page read, shown with **I checked** disabled
+    // until a reply for this row confirms the sign-in ended.
+    function showCached() {
+      if (!check.hidden || !lastFileCheck?.pending || Number(lastFileCheck.attempt) <= fileCheckAcknowledged) return;
+      check.dataset.attempt = lastFileCheck.attempt;
+      check.hidden = false;
+      done.disabled = true;
+      done.title = "Available once the console confirms the sign-in ended";
+      note.textContent = "A " + account.provider + " sign-in was started. " + claudeFallback.split(". ")[1];
+    }
     async function read() {
       if (!check.isConnected) return;
+      // Show a known reminder at once, so a slow or stalled read cannot
+      // hide it.
+      showCached();
       let state = null;
       try {
         const response = await fetch("/api/providers/sign-in-file-check", {headers: {Authorization: "Bearer " + token}, cache: "no-store"});
@@ -1058,13 +1071,7 @@ function drawProviderEditor(target, view) {
         check.hidden = true;
         return;
       }
-      if (!state && check.hidden && lastFileCheck?.pending) {
-        check.dataset.attempt = lastFileCheck.attempt;
-        check.hidden = false;
-        done.disabled = true;
-        done.title = "Available once the console confirms the sign-in ended";
-        note.textContent = "A " + account.provider + " sign-in was started. " + claudeFallback.split(". ")[1];
-      }
+      if (!state) showCached();
       if (state) {
         attempt = state.attempt;
         check.dataset.attempt = attempt;
