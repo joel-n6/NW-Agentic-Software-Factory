@@ -847,6 +847,9 @@ const signInOutcomes = new Map();
 // The latest attempt this page has seen for each provider. A rejected start
 // is recorded against it, so only a later attempt replaces that message.
 const seenAttempts = new Map();
+// The latest attempt this page has seen end, for each provider. A delayed
+// reply that still calls it pending does not reopen it.
+const endedAttempts = new Map();
 let signInView = null;
 
 function drawProviderEditor(target, view) {
@@ -948,12 +951,16 @@ function drawProviderEditor(target, view) {
     "app-managed": "Sign-in is managed inside the application and cannot be read here",
     "stop-unconfirmed": "An earlier harness could not be confirmed stopped. Restart the console before signing in",
   };
+  // Refreshes can overlap; only the latest one started may draw, so an older
+  // reply cannot redraw a status the page has already read again.
+  let refreshes = 0;
   async function refreshSubscriptions() {
+    const refresh = ++refreshes;
     try {
       const response = await fetch("/api/providers/subscriptions", {headers: {Authorization: "Bearer " + token}, cache: "no-store"});
       if (!response.ok) throw new Error();
       const accounts = await response.json();
-      if (!subscriptions.isConnected) return;
+      if (!subscriptions.isConnected || refresh !== refreshes) return;
       subscriptionError.textContent = "";
       subscriptionList.replaceChildren();
       signInControls.clear();
@@ -985,7 +992,7 @@ function drawProviderEditor(target, view) {
         if (!signInAttempts.has(account.id)) void resumeSignIn(account);
       }
     } catch {
-      subscriptionError.textContent = "Subscription status is unavailable.";
+      if (refresh === refreshes) subscriptionError.textContent = "Subscription status is unavailable.";
     }
   }
   const claudeFallback = "If Claude Code cannot write to the Keychain, it can save its tokens unencrypted in .credentials.json. " +
@@ -1060,6 +1067,7 @@ function drawProviderEditor(target, view) {
   signInView = {
     refresh: refreshSubscriptions,
     enable: (id) => signInControls.get(id)?.(),
+    following: (id) => signInControls.get(id)?.(true),
     outcome: (id) => subscriptionList.isConnected
       ? [...subscriptionList.querySelectorAll("[data-sign-in-outcome]")].find((line) => line.dataset.signInOutcome === id)
       : null,
@@ -1101,6 +1109,7 @@ function drawProviderEditor(target, view) {
         ({state} = await current.json());
       }
       signInAttempts.delete(account.id);
+      if (state !== "pending" && Number(attempt) > Number(endedAttempts.get(account.id) ?? 0)) endedAttempts.set(account.id, attempt);
       signInView?.enable(account.id);
       report(account.id, outcomeText(account, state), true, attempt, state !== "pending");
     } catch {
@@ -1121,7 +1130,9 @@ function drawProviderEditor(target, view) {
       const latest = await response.json();
       if (!/^\d+$/.test(latest.attempt ?? "")) return null;
       if (Number(latest.attempt) < Number(seenAttempts.get(account.id) ?? 0)) return null;
+      if (latest.state === "pending" && Number(latest.attempt) <= Number(endedAttempts.get(account.id) ?? 0)) return null;
       seenAttempts.set(account.id, latest.attempt);
+      if (latest.state !== "pending") endedAttempts.set(account.id, latest.attempt);
       return latest;
     } catch {
       return null;
@@ -1141,6 +1152,7 @@ function drawProviderEditor(target, view) {
     if (covered && (latest.state !== "pending" || !shown.refused || shown.attempt !== latest.attempt)) return;
     if (latest.state === "pending") {
       signInAttempts.add(account.id);
+      signInView?.following(account.id);
       report(account.id, "A " + account.provider + " sign-in started earlier is still open. Finish it in the window " + account.harness + " opened.",
         true, latest.attempt);
       await followSignIn(account, latest.attempt);
@@ -1188,7 +1200,14 @@ function drawProviderEditor(target, view) {
     }
     show();
     arm();
-    signInControls.set(account.id, () => {
+    signInControls.set(account.id, (following = false) => {
+      if (following) {
+        if (button.isConnected) {
+          button.textContent = "Signing in to " + account.provider + "…";
+          button.disabled = true;
+        }
+        return;
+      }
       if (button.isConnected && !signInAttempts.has(account.id)) {
         button.disabled = false;
         show();
