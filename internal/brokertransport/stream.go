@@ -2,6 +2,7 @@ package brokertransport
 
 import (
 	"bytes"
+	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"regexp"
 	"strings"
@@ -22,6 +23,9 @@ type providerEvent struct {
 	Sequence *int           `json:"sequence_number"`
 	Response *modelResponse `json:"response"`
 	Item     *modelItem     `json:"item"`
+	// An "error" event reports these fields at its top level.
+	Code  jsontext.Value `json:"code"`
+	Param jsontext.Value `json:"param"`
 }
 
 type modelResponse struct {
@@ -32,6 +36,11 @@ type modelResponse struct {
 	Tier      string      `json:"service_tier"`
 	Output    []modelItem `json:"output"`
 	Usage     *usage      `json:"usage"`
+
+	// These describe failures only. They stay raw so that they cannot change
+	// which completed responses pass validation.
+	Error      jsontext.Value `json:"error"`
+	Incomplete jsontext.Value `json:"incomplete_details"`
 }
 
 type modelItem struct {
@@ -70,9 +79,14 @@ func safeStream(raw, key []byte, permit brokerpolicy.Permit) ([]byte, error) {
 		return nil, err
 	}
 	if !responseID.MatchString(complete.ID) || complete.ID != created.ID ||
-		complete.Status != "completed" || complete.CreatedAt < 0 ||
-		(complete.Tier != "" && complete.Tier != "default") || !validUsage(complete.Usage, permit) {
-		return nil, errProvider
+		complete.Status != "completed" || complete.CreatedAt < 0 {
+		return nil, refuse("response_identity")
+	}
+	if complete.Tier != "" && complete.Tier != "default" {
+		return nil, refuse("service_tier")
+	}
+	if !validUsage(complete.Usage, permit) {
+		return nil, refuse("usage")
 	}
 	item, err := oneOutput(complete.Output)
 	if err != nil {
@@ -82,7 +96,7 @@ func safeStream(raw, key []byte, permit brokerpolicy.Permit) ([]byte, error) {
 	// that was escaped in JSON or was spread over intermediate deltas.
 	for _, field := range []string{complete.ID, complete.Model, item.ID, item.Content[0].Text} {
 		if bytes.Contains([]byte(field), key) {
-			return nil, errProvider
+			return nil, refuse("credential_echo")
 		}
 	}
 	return makeStream(complete, item)
@@ -99,26 +113,31 @@ func readEvents(raw []byte, observed string) (*modelResponse, *modelResponse, er
 		if event == nil {
 			continue
 		}
+		if failure := providerFailure(event); failure != nil {
+			return nil, nil, failure
+		}
 		if complete != nil || event.Sequence == nil || *event.Sequence != sequence ||
-			(sequence == 0 && event.Type != "response.created") ||
-			(event.Response != nil && event.Response.Model != observed) {
-			return nil, nil, errProvider
+			(sequence == 0 && event.Type != "response.created") {
+			return nil, nil, &streamFailure{Failure{Reason: "event_order", Event: event.Type}}
+		}
+		if event.Response != nil && event.Response.Model != observed {
+			return nil, nil, &streamFailure{Failure{Reason: "model_mismatch", Model: event.Response.Model}}
 		}
 		sequence++
 		switch event.Type {
 		case "response.created":
 			if created != nil || event.Response == nil {
-				return nil, nil, errProvider
+				return nil, nil, refuse("event_fields")
 			}
 			created = event.Response
 		case "response.completed":
 			if event.Response == nil {
-				return nil, nil, errProvider
+				return nil, nil, refuse("event_fields")
 			}
 			complete = event.Response
 		case "response.output_item.added", "response.output_item.done":
 			if event.Item == nil || (event.Item.Type != "message" && event.Item.Type != "reasoning") {
-				return nil, nil, errProvider
+				return nil, nil, refuse("event_fields")
 			}
 		case "response.in_progress", "response.content_part.added", "response.content_part.done",
 			"response.output_text.delta", "response.output_text.done",
@@ -126,13 +145,39 @@ func readEvents(raw []byte, observed string) (*modelResponse, *modelResponse, er
 			"response.reasoning_summary_part.added", "response.reasoning_summary_part.done",
 			"response.reasoning_summary_text.delta", "response.reasoning_summary_text.done":
 		default:
-			return nil, nil, errProvider
+			return nil, nil, &streamFailure{Failure{Reason: "unsupported_event", Event: event.Type}}
 		}
 	}
 	if created == nil || complete == nil {
-		return nil, nil, errProvider
+		return nil, nil, refuse("stream_incomplete")
 	}
 	return created, complete, nil
+}
+
+// providerFailure reports events in which the provider ends a stream without a
+// completed response.
+func providerFailure(event *providerEvent) error {
+	f := Failure{Reason: "provider_event", Event: event.Type}
+	switch event.Type {
+	case "error":
+		f.Code, f.Param = label(event.Code), label(event.Param)
+	case "response.failed":
+		if event.Response != nil {
+			f.describe(event.Response.Error)
+		}
+	case "response.incomplete":
+		if event.Response != nil {
+			var details struct {
+				Reason jsontext.Value `json:"reason"`
+			}
+			if event.Response.Incomplete.Kind() == '{' && json.Unmarshal(event.Response.Incomplete, &details) == nil {
+				f.Code = label(details.Reason)
+			}
+		}
+	default:
+		return nil
+	}
+	return &streamFailure{f}
 }
 
 func decodeFrame(frame []byte) (*providerEvent, error) {
@@ -145,7 +190,7 @@ func decodeFrame(frame []byte) (*providerEvent, error) {
 		case name == nil && bytes.HasPrefix(line, []byte("event: ")):
 			name = line[len("event: "):]
 		default:
-			return nil, errProvider
+			return nil, refuse("event_syntax")
 		}
 	}
 	if data == nil && name == nil {
@@ -153,7 +198,7 @@ func decodeFrame(frame []byte) (*providerEvent, error) {
 	}
 	var event providerEvent
 	if err := json.Unmarshal(data, &event); err != nil || (name != nil && string(name) != event.Type) {
-		return nil, errProvider
+		return nil, refuse("event_syntax")
 	}
 	return &event, nil
 }
@@ -185,17 +230,17 @@ func oneOutput(items []modelItem) (modelItem, error) {
 		}
 		if message.ID != "" || !itemID.MatchString(item.ID) || item.Type != "message" || item.Role != "assistant" ||
 			len(item.Content) != 1 || item.Content[0].Type != "output_text" {
-			return modelItem{}, errProvider
+			return modelItem{}, refuse("output_item")
 		}
 		message = item
 	}
 	if message.ID == "" {
-		return modelItem{}, errProvider
+		return modelItem{}, refuse("output_item")
 	}
 	text := message.Content[0].Text
 	if len(text) > maxArtifact || !strings.HasSuffix(text, "\n") || strings.Contains(text, "```") ||
 		strings.ContainsFunc(text, func(r rune) bool { return unicode.IsControl(r) && r != '\n' && r != '\t' }) {
-		return modelItem{}, errProvider
+		return modelItem{}, refuse("output_text")
 	}
 	return message, nil
 }

@@ -181,7 +181,9 @@ func run(ctx context.Context, args []string) error {
 		if policy == nil {
 			return serve(ctx, dir, controllerUID, noSpendingPolicy, noSpendingPolicy, readiness)
 		}
-		return serve(ctx, dir, controllerUID, brokertransport.New(policy.Authorize, brokerPeerUID, readKey),
+		return serve(ctx, dir, controllerUID, brokertransport.New(policy.Authorize, brokerPeerUID, readKey, func(f brokertransport.Failure) {
+			brokervault.LogProviderFailure(f.String())
+		}),
 			revocations(policy.RevokeForController, policy.CloseUndispatchedForController),
 			readiness)
 	case args[0] == "approve" && len(args) == 2:
