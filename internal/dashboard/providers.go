@@ -340,6 +340,20 @@ func (connection *nativeConnection) serveSignIn(w http.ResponseWriter, r *http.R
 	defer connection.mu.Unlock()
 	if r.Method == http.MethodGet {
 		attempt := r.Header.Get("X-Factory-Connect-Attempt")
+		if len(r.Header.Values("X-Factory-Connect-Attempt")) == 0 {
+			// A page that did not start the latest attempt, for example
+			// after a reload, learns it here so it can follow it.
+			latest := ""
+			if connection.attempt != 0 {
+				latest = strconv.FormatUint(connection.attempt, 10)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(struct {
+				Attempt string `json:"attempt"`
+				State   string `json:"state"`
+			}{latest, connection.state})
+			return
+		}
 		if connection.attempt == 0 || len(r.Header.Values("X-Factory-Connect-Attempt")) != 1 ||
 			attempt != strconv.FormatUint(connection.attempt, 10) {
 			http.Error(w, "Sign-in attempt is unavailable.", http.StatusNotFound)

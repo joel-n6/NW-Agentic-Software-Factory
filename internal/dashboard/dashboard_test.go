@@ -264,7 +264,10 @@ func TestSubscriptionSignInRejectsCredentialsParametersAndCrossOriginRequests(t 
 		settings                                 bool
 		want                                     int
 	}{
-		{http.MethodGet, signInPath + "claude", "session", "", "", "", true, http.StatusNotFound},
+		// The latest attempt is readable with the session, for a reloaded page.
+		{http.MethodGet, signInPath + "claude", "session", "", "", "", true, http.StatusOK},
+		{http.MethodGet, signInPath + "claude", "", "", "", "", true, http.StatusUnauthorized},
+		{http.MethodGet, signInPath + "claude", "session", "", "?attempt=1", "", true, http.StatusBadRequest},
 		{http.MethodPost, signInPath + "claude", "", "http://" + host, "", "", true, http.StatusUnauthorized},
 		{http.MethodPost, signInPath + "codex", "session", "http://example.invalid", "", "", true, http.StatusForbidden},
 		{http.MethodPost, signInPath + "codex", "session", "http://" + host, "", "", false, http.StatusForbidden},
@@ -1009,4 +1012,42 @@ func TestClaudeFileCheckIsKeptUntilAcknowledgedAfterTheSignInEnds(t *testing.T) 
 	if pending, _, _ := read(); pending {
 		t.Fatal("check still pending after acknowledgement")
 	}
+}
+
+// A page that did not start the latest attempt, such as one reloaded during a
+// sign-in, can learn it and follow it. Nothing else is reported.
+func TestSignInReadbackNamesTheLatestAttemptForAReloadedPage(t *testing.T) {
+	const host = "127.0.0.1:8123"
+	const endpoint = "http://" + host + signInPath + "codex"
+	var connection nativeConnection
+	events := make(chan string, 1)
+	open := func(context.Context, *subscription.Reservation, string) (<-chan string, error) { return events, nil }
+	latest := func() string {
+		request := httptest.NewRequest(http.MethodGet, endpoint, nil)
+		response := httptest.NewRecorder()
+		connection.serveSignIn(response, request, host, ".", nil, noReservation, open)
+		return fmt.Sprint(response.Code, " ", strings.TrimSpace(response.Body.String()))
+	}
+	if got := latest(); got != `200 {"attempt":"","state":""}` {
+		t.Fatalf("before any sign-in: %s", got)
+	}
+	request := httptest.NewRequest(http.MethodPost, endpoint, nil)
+	request.Header.Set("Origin", "http://"+host)
+	response := httptest.NewRecorder()
+	connection.serveSignIn(response, request, host, t.TempDir(), nil, noReservation, open)
+	attempt := response.Header().Get("X-Factory-Connect-Attempt")
+	if response.Code != http.StatusAccepted || attempt == "" {
+		t.Fatalf("sign-in not started: %d", response.Code)
+	}
+	if got, want := latest(), `200 {"attempt":"`+attempt+`","state":"pending"}`; got != want {
+		t.Fatalf("pending attempt: got %s, want %s", got, want)
+	}
+	events <- "unconfirmed"
+	want := `200 {"attempt":"` + attempt + `","state":"unconfirmed"}`
+	for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		if latest() == want {
+			return
+		}
+	}
+	t.Fatalf("ended attempt: %s", latest())
 }
