@@ -50,6 +50,7 @@ func TestBrokerDispatchWaitsForConfirmedStart(t *testing.T) {
 			observes++
 			select {
 			case err := <-admitted:
+				admitted <- err
 				t.Errorf("broker read an unconfirmed launch: %v", err)
 			case <-time.After(50 * time.Millisecond):
 			}
@@ -68,8 +69,13 @@ func TestBrokerDispatchWaitsForConfirmedStart(t *testing.T) {
 	if started.State != contracts.LaunchRunning || started.RequestDigest != in.RequestDigest || starts != 1 || observes != 3 {
 		t.Fatalf("start did not confirm one launch: %+v starts=%d observes=%d", started, starts, observes)
 	}
-	if err := <-admitted; err != nil {
-		t.Fatalf("broker refused a confirmed running launch: %v", err)
+	select {
+	case err := <-admitted:
+		if err != nil {
+			t.Fatalf("broker refused a confirmed running launch: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("broker did not finish after the step lock was released")
 	}
 }
 

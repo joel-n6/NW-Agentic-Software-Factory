@@ -13,9 +13,11 @@ import (
 const operationTimeout = 30 * time.Second
 
 // A broker launch can request its provider dispatch before the first
-// observation sees verified files. Bound how long Start keeps observing.
+// observation sees verified files. BrokerStartLimit bounds how long Start keeps
+// observing under the step lock. It must leave the broker, which waits for that
+// lock and reserves funds within one deadline, enough time to reserve.
 const (
-	brokerStartLimit    = 5 * time.Second
+	BrokerStartLimit    = 2 * time.Second
 	brokerStartInterval = 100 * time.Millisecond
 )
 
@@ -139,7 +141,7 @@ func (s Service) Start(ctx context.Context, request contracts.LaunchRequest) (co
 // unit start and file verification. It never starts the launch again, and an
 // outcome that stays unconfirmed is still recorded as unknown.
 func (s Service) confirmBrokerStart(ctx context.Context, j *journal, in contracts.LaunchInvocation, r contracts.LaunchReceipt) (contracts.LaunchReceipt, error) {
-	ctx, stop := context.WithTimeout(ctx, brokerStartLimit)
+	ctx, stop := context.WithTimeout(ctx, BrokerStartLimit)
 	defer stop()
 	for r.State == contracts.LaunchUnknown {
 		select {
