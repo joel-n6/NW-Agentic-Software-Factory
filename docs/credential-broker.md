@@ -345,9 +345,9 @@ The worker sees only a general HTTP error. For each dispatch that fails after it
   'subsystem == "org.nwagentic.software-factory.credential-broker" AND category == "provider"'
 ```
 
-A record holds the dispatch ID, a fixed reason, the HTTP status, and any short error code, type, parameter, event, model or request ID that OpenAI returned. For example, `reason=http_status status=429 code=insufficient_quota` means the OpenAI project has no available quota. `reason=model_mismatch` names a returned model that differs from the approved `observed_model`.
+A record holds the dispatch ID, a fixed reason, the HTTP status, and any known error code, type, parameter or event, the model snapshot, and the request ID that OpenAI returned. For example, `reason=http_status status=429 code=insufficient_quota` means the OpenAI project has no available quota. `reason=model_mismatch` names a returned model that differs from the approved `observed_model`.
 
-The broker never logs provider messages, generated text, request content or the key. It replaces a label with `unrecognized` if the label has unexpected characters or repeats part of the key. Records are diagnostic. They do not release a reservation or show what OpenAI billed. macOS decides how long to keep them, so copy a record you need as evidence.
+The broker never logs provider messages, generated text, request content or the key. Any other value that OpenAI returns in those fields is recorded only as `unrecognized`, including a model that is not a dated snapshot of the approved one. Records are diagnostic. They do not release a reservation or show what OpenAI billed. macOS decides how long to keep them, so copy a record you need as evidence.
 
 A refusal before reservation returns HTTP 403 to the worker and writes no record. A cancelled or expired exchange might also leave no record.
 

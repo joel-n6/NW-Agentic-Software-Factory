@@ -89,7 +89,7 @@ func TestFailureRecordExplainsProviderRefusal(t *testing.T) {
 func TestFailureRecordRejectsUntrustedValues(t *testing.T) {
 	for _, value := range []string{
 		dummyKey, strings.ToUpper(dummyKey), dummyKey[3:20], "synthetic_" + dummyKey[13:21], "a b", "line\\nbreak", "Private Detail",
-		strings.Repeat("a", 65), "unsafe=value", "caf\u00e9",
+		strings.Repeat("a", 65), "unsafe=value", "caf\u00e9", "private_request_text", "gpt-6.2-sol-private",
 	} {
 		for _, reply := range []func() (*http.Response, error){
 			errorBody(400, `{"error":{"code":"`+value+`","type":"`+value+`","param":"`+value+`"}}`),
@@ -112,9 +112,19 @@ func TestFailureRecordRejectsUntrustedValues(t *testing.T) {
 					t.Fatal("record repeats part of the credential")
 				}
 			}
-			if strings.Contains(records[0], "Private") {
+			if strings.Contains(lower, "private") {
 				t.Fatal("record repeats provider text")
 			}
+		}
+	}
+}
+
+func TestDiagnosticFieldsCannotRejectCompletedStream(t *testing.T) {
+	for _, value := range []string{`1e400`, `{"reason":1e400,"code":[1e400]}`, `"text"`, `null`} {
+		body := strings.ReplaceAll(fixtureSSE, `"model":`, `"error":`+value+`,"incomplete_details":`+value+`,"model":`)
+		body = strings.ReplaceAll(body, `"sequence_number":`, `"code":`+value+`,"param":`+value+`,"sequence_number":`)
+		if out, records := dispatchForTest(fixtureKey, stream(body)); out.Code != http.StatusOK || len(records) != 0 {
+			t.Fatalf("unused field %s rejected a completed stream: %d %q", value, out.Code, records)
 		}
 	}
 }

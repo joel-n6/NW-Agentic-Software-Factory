@@ -2,6 +2,7 @@ package brokertransport
 
 import (
 	"bytes"
+	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"regexp"
 	"strings"
@@ -23,8 +24,8 @@ type providerEvent struct {
 	Response *modelResponse `json:"response"`
 	Item     *modelItem     `json:"item"`
 	// An "error" event reports these fields at its top level.
-	Code  any `json:"code"`
-	Param any `json:"param"`
+	Code  jsontext.Value `json:"code"`
+	Param jsontext.Value `json:"param"`
 }
 
 type modelResponse struct {
@@ -36,10 +37,10 @@ type modelResponse struct {
 	Output    []modelItem `json:"output"`
 	Usage     *usage      `json:"usage"`
 
-	// These describe failures only. Any shape is accepted so that they cannot
-	// change which completed responses pass validation.
-	Error      any `json:"error"`
-	Incomplete any `json:"incomplete_details"`
+	// These describe failures only. They stay raw so that they cannot change
+	// which completed responses pass validation.
+	Error      jsontext.Value `json:"error"`
+	Incomplete jsontext.Value `json:"incomplete_details"`
 }
 
 type modelItem struct {
@@ -159,15 +160,19 @@ func providerFailure(event *providerEvent) error {
 	f := Failure{Reason: "provider_event", Event: event.Type}
 	switch event.Type {
 	case "error":
-		f.describe(map[string]any{"code": event.Code, "param": event.Param})
+		f.Code, f.Param = label(event.Code), label(event.Param)
 	case "response.failed":
 		if event.Response != nil {
 			f.describe(event.Response.Error)
 		}
 	case "response.incomplete":
 		if event.Response != nil {
-			details, _ := event.Response.Incomplete.(map[string]any)
-			f.describe(map[string]any{"code": details["reason"]})
+			var details struct {
+				Reason jsontext.Value `json:"reason"`
+			}
+			if event.Response.Incomplete.Kind() == '{' && json.Unmarshal(event.Response.Incomplete, &details) == nil {
+				f.Code = label(details.Reason)
+			}
 		}
 	default:
 		return nil

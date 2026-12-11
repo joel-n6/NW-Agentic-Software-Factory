@@ -257,7 +257,7 @@ func (h *handler) failed(permit brokerpolicy.Permit, key []byte, f Failure) {
 	if h.report == nil {
 		return
 	}
-	f = f.clean(key)
+	f = f.clean(key, permit.ObservedModel)
 	f.Dispatch = permit.DispatchID
 	h.report(f)
 }

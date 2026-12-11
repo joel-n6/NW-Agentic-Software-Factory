@@ -3,6 +3,7 @@ package brokertransport
 import (
 	"bytes"
 	"crypto/tls"
+	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"errors"
 	"fmt"
@@ -15,8 +16,8 @@ import (
 )
 
 // Failure describes why a reserved dispatch returned no result. It holds fixed
-// reasons and short provider labels that passed an allowlisted syntax. It never
-// holds provider messages, generated text, request content or credentials.
+// reasons, known provider labels and the provider's request ID. It never holds
+// messages, generated text, request content or credentials.
 type Failure struct {
 	Dispatch  string
 	Reason    string
@@ -36,10 +37,39 @@ const (
 	errorBodyLimit = 2 * time.Second
 )
 
+// Only these values reach the log. A provider could reflect request content in
+// any other text, so syntax alone does not make a label safe to keep.
 var (
-	labelSyntax = regexp.MustCompile(`^[a-z][a-z_.]{0,63}$`)
-	modelSyntax = regexp.MustCompile(`^[a-z][a-z0-9.-]{0,63}$`)
+	knownEvents = labels("error", "response.failed", "response.incomplete", "response.queued",
+		"response.created", "response.in_progress", "response.completed",
+		"response.output_item.added", "response.output_item.done",
+		"response.content_part.added", "response.content_part.done",
+		"response.output_text.delta", "response.output_text.done", "response.output_text.annotation.added",
+		"response.refusal.delta", "response.refusal.done",
+		"response.reasoning_text.delta", "response.reasoning_text.done",
+		"response.reasoning_summary_part.added", "response.reasoning_summary_part.done",
+		"response.reasoning_summary_text.delta", "response.reasoning_summary_text.done",
+		"response.function_call_arguments.delta", "response.function_call_arguments.done")
+	knownCodes = labels("invalid_api_key", "account_deactivated", "insufficient_quota", "billing_hard_limit_reached",
+		"billing_not_active", "rate_limit_exceeded", "model_not_found", "unsupported_model", "missing_scope",
+		"insufficient_permissions", "ip_not_authorized", "unsupported_country_region_territory",
+		"invalid_value", "invalid_type", "invalid_prompt", "unsupported_value", "unsupported_parameter",
+		"unknown_parameter", "missing_required_parameter", "integer_below_min_value", "integer_above_max_value",
+		"context_length_exceeded", "max_output_tokens", "content_filter", "server_error", "server_overloaded")
+	knownTypes = labels("invalid_request_error", "authentication_error", "permission_error", "insufficient_quota",
+		"rate_limit_error", "requests", "tokens", "not_found_error", "server_error", "api_error")
+	knownParams = labels("model", "input", "stream", "store", "service_tier", "max_output_tokens", "tools",
+		"tool_choice", "parallel_tool_calls", "reasoning", "reasoning.effort", "text", "instructions")
+	snapshotDate = regexp.MustCompile(`^-[0-9]{4}-[0-9]{2}-[0-9]{2}$`)
 )
+
+func labels(values ...string) map[string]bool {
+	known := make(map[string]bool, len(values))
+	for _, value := range values {
+		known[value] = true
+	}
+	return known
+}
 
 func (f Failure) String() string {
 	var line strings.Builder
@@ -58,17 +88,21 @@ func (f Failure) String() string {
 	return line.String()
 }
 
-// clean drops every provider-supplied value that departs from its expected
-// syntax or repeats part of the credential.
-func (f Failure) clean(key []byte) Failure {
+// clean replaces every provider-supplied value that is not known to be safe. A
+// model must be a dated snapshot of the approved one. A request ID has the
+// syntax that the worker also accepts and cannot repeat part of the credential.
+func (f Failure) clean(key []byte, approvedModel string) Failure {
+	snapshot, related := strings.CutPrefix(f.Model, approvedModel)
 	for _, field := range []struct {
-		value  *string
-		syntax *regexp.Regexp
+		value *string
+		known bool
 	}{
-		{&f.Event, labelSyntax}, {&f.Code, labelSyntax}, {&f.Type, labelSyntax}, {&f.Param, labelSyntax},
-		{&f.Model, modelSyntax}, {&f.RequestID, requestID},
+		{&f.Event, knownEvents[f.Event]}, {&f.Code, knownCodes[f.Code]},
+		{&f.Type, knownTypes[f.Type]}, {&f.Param, knownParams[f.Param]},
+		{&f.Model, related && snapshotDate.MatchString(snapshot)},
+		{&f.RequestID, requestID.MatchString(f.RequestID) && !repeatsKey(f.RequestID, key)},
 	} {
-		if *field.value != "" && (!field.syntax.MatchString(*field.value) || repeatsKey(*field.value, key)) {
+		if *field.value != "" && !field.known {
 			*field.value = unrecognized
 		}
 	}
@@ -88,11 +122,23 @@ func repeatsKey(value string, key []byte) bool {
 
 // describe copies the labels of a provider error object. It ignores the message
 // and any value that is not a string.
-func (f *Failure) describe(object any) {
-	labels, _ := object.(map[string]any)
-	f.Code, _ = labels["code"].(string)
-	f.Type, _ = labels["type"].(string)
-	f.Param, _ = labels["param"].(string)
+func (f *Failure) describe(object jsontext.Value) {
+	var fields struct {
+		Code  jsontext.Value `json:"code"`
+		Type  jsontext.Value `json:"type"`
+		Param jsontext.Value `json:"param"`
+	}
+	if object.Kind() == '{' && json.Unmarshal(object, &fields) == nil {
+		f.Code, f.Type, f.Param = label(fields.Code), label(fields.Type), label(fields.Param)
+	}
+}
+
+func label(value jsontext.Value) string {
+	var text string
+	if value.Kind() != '"' || json.Unmarshal(value, &text) != nil {
+		return ""
+	}
+	return text
 }
 
 // noResponse separates failures before response headers without copying the
@@ -116,7 +162,7 @@ func rejection(resp *http.Response) Failure {
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody+1))
 	defer clear(raw)
 	var body struct {
-		Error any `json:"error"`
+		Error jsontext.Value `json:"error"`
 	}
 	if err == nil && len(raw) <= maxErrorBody && json.Unmarshal(raw, &body) == nil {
 		f.describe(body.Error)
