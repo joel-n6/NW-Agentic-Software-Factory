@@ -11,6 +11,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -885,7 +887,7 @@ n=$(/bin/cat '`+count+`' 2>/dev/null || echo 0); n=$((n + 1)); echo $n > '`+coun
 		ended    bool
 	}{
 		// The guardian, two zombies, and one gone since it was listed.
-		{"100 101 103 105\n100 101 103\n", true},
+		{"100 101 103 105\n", true},
 		{"100\n", true},
 		// A sleeping member is still running.
 		{"100 101 102\n100 101 102\n", false},
@@ -895,9 +897,6 @@ n=$(/bin/cat '`+count+`' 2>/dev/null || echo 0); n=$((n + 1)); echo $n > '`+coun
 		{"100 103)\n100 103)\n", false},
 		// A zombie leader with a live thread is still running.
 		{"100 106\n100 106\n", false},
-		// A member that exited after starting a child: the second listing
-		// names the child.
-		{"100 101\n100 101 102\n", false},
 	} {
 		if err := os.WriteFile(listings, []byte(test.listings), 0o600); err != nil {
 			t.Fatal(err)
@@ -915,5 +914,50 @@ n=$(/bin/cat '`+count+`' 2>/dev/null || echo 0); n=$((n + 1)); echo $n > '`+coun
 	_ = os.Remove(count)
 	if onlyExited(t.Context(), "100", "100") {
 		t.Error("a listed member counted as exited where zombies are not expected")
+	}
+}
+
+// A listing that shows only exited processes may have missed one that
+// started while it was taken. The group counts as ended only after it is
+// killed, which reaches the missed process too.
+func TestOnlyExitedListingKillsTheGroupBeforeItCountsAsEnded(t *testing.T) {
+	proc := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(proc, "999999", "task", "999999"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(proc, "999999", "stat"), []byte("999999 (codex) Z 1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	guardianFile := filepath.Join(dir, "guardian")
+	pgrep := filepath.Join(dir, "pgrep")
+	// The listing names the guardian and an exited process, but not the
+	// running member below.
+	if err := os.WriteFile(pgrep, []byte("#!/bin/sh\necho \"$(/bin/cat '"+guardianFile+"') 999999\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	saved := [3]any{procRoot, zombiesListed, pgrepPath}
+	procRoot, zombiesListed, pgrepPath = proc, true, pgrep
+	t.Cleanup(func() {
+		procRoot, zombiesListed, pgrepPath = saved[0].(string), saved[1].(bool), saved[2].(string)
+	})
+	missed := exec.CommandContext(t.Context(), "/bin/sleep", "30")
+	group, err := startHarness(missed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(guardianFile, []byte(strconv.Itoa(group.guardian.Process.Pid)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if !group.drain(ctx) {
+		t.Fatal("the group was not confirmed ended after it was killed")
+	}
+	if err := missed.Wait(); err == nil || !strings.Contains(err.Error(), "killed") {
+		t.Fatalf("the missed member was not killed: %v", err)
+	}
+	if !group.release() {
+		t.Fatal("release after the stop did not report the confirmed stop")
 	}
 }

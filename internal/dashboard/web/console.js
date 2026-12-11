@@ -1045,6 +1045,9 @@ function drawProviderEditor(target, view) {
       } catch {
         // Ask again below.
       }
+      // A row replaced while its request ran, or a reply requested before
+      // an acknowledgement, must not overwrite a fresher cached check.
+      if (!check.isConnected) return;
       if (acknowledged !== fileCheckAcknowledged) state = null;
       if (state) lastFileCheck = state;
       if (state && !state.pending) {
@@ -1324,7 +1327,14 @@ function drawProviderEditor(target, view) {
               ? "A " + account.provider + " sign-in is already open."
               : "Could not start the " + account.harness + " sign-in.")
             : "Could not start the " + account.harness + " sign-in.";
-          report(account.id, refused, false, current ?? seenAttempts.get(account.id) ?? "", true, refused);
+          const refusedAttempt = current ?? seenAttempts.get(account.id) ?? "";
+          report(account.id, refused, false, refusedAttempt, true, refused);
+          // An attempt this page already saw end did not cause the refusal,
+          // for example when another console holds the profile, so its
+          // outcome is not added to it.
+          if (refusedAttempt && Number(endedAttempts.get(account.id) ?? 0) >= Number(refusedAttempt)) {
+            signInOutcomes.get(account.id).withOutcome = true;
+          }
           // An attempt still open, for example one started in another tab,
           // or a later one, is followed or shown here.
           if (!signInAttempts.has(account.id)) void resumeSignIn(account);

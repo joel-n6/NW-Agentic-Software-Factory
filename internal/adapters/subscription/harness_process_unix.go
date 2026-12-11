@@ -27,6 +27,10 @@ type harnessGroup struct {
 	// members reaches EOF once the launcher and every process that
 	// inherited its descriptor have exited.
 	members *os.File
+	// stopped records that the group was already stopped, and confirmed
+	// whether that stop was confirmed, so a later stop or release reports
+	// the same result.
+	stopped, confirmed bool
 }
 
 func startHarness(command *exec.Cmd) (*harnessGroup, error) {
@@ -99,8 +103,17 @@ func (g *harnessGroup) settle(ctx context.Context, confirm func() bool) bool {
 // group was seen empty; a membership read that fails counts as not empty.
 func (g *harnessGroup) drain(ctx context.Context) bool {
 	for {
-		if g.empty(ctx) {
+		empty, onlyExited := g.empty(ctx)
+		if empty {
 			return true
+		}
+		if onlyExited {
+			// Only processes that have exited but were never reaped are
+			// listed. A listing is a snapshot: a process can start and be
+			// missed while it is taken. Killing the group reaches any such
+			// process, and nothing can start after it, so the group has
+			// ended if the stop confirms it.
+			return g.stop()
 		}
 		select {
 		case <-ctx.Done():
@@ -140,40 +153,30 @@ func inspectable(ctx context.Context) bool {
 	return slices.Contains(strings.Fields(string(output)), pid)
 }
 
-func (g *harnessGroup) empty(ctx context.Context) bool {
+// empty reports whether the group lists no process but the guardian, and,
+// failing that, whether every other process it lists has exited. A failed
+// listing reports neither.
+func (g *harnessGroup) empty(ctx context.Context) (empty, exitedOnly bool) {
 	guardian := strconv.Itoa(g.guardian.Process.Pid)
-	return onlyExited(ctx, guardian, guardian)
+	members, ok := listGroup(ctx, guardian, guardian)
+	if !ok {
+		return false, false
+	}
+	return len(members) == 0, allExited(members)
 }
 
 // onlyExited reports whether every member of the process group, other than
-// except, has exited. A failed listing is not proof of that.
-//
-// A member listed while running may start a child and then exit before its
-// state is read, so a listing in which any member had exited is taken again:
-// the group has ended only if the second listing names no process the first
-// did not, and every member it names has still exited. An exited process
-// cannot start another, so nothing can join between the two.
+// except, has exited. A failed listing is not proof of that. A listing is a
+// snapshot, so this is proof that the group ended only once the group has
+// been killed, when no process can start in it.
 func onlyExited(ctx context.Context, group, except string) bool {
-	first, ok := listGroup(ctx, group, except)
-	if !ok {
-		return false
-	}
-	for _, pid := range first {
+	members, ok := listGroup(ctx, group, except)
+	return ok && allExited(members)
+}
+
+func allExited(members []string) bool {
+	for _, pid := range members {
 		if !exited(pid) {
-			return false
-		}
-	}
-	if len(first) == 0 {
-		return true
-	}
-	second, ok := listGroup(ctx, group, except)
-	if !ok {
-		// pgrep reports no match as a failure; the exited members may
-		// have been reaped in between.
-		return false
-	}
-	for _, pid := range second {
-		if !slices.Contains(first, pid) || !exited(pid) {
 			return false
 		}
 	}
@@ -265,6 +268,9 @@ func lockProfile(directory string) (*os.File, error) {
 // remaining members, such as a browser the vendor opened. Only the guardian
 // is stopped, so the console never signals this group again.
 func (g *harnessGroup) release() bool {
+	if g.stopped {
+		return g.confirmed
+	}
 	_ = g.guardian.Process.Kill()
 	if g.members != nil {
 		_ = g.members.Close()
@@ -285,6 +291,13 @@ func (g *harnessGroup) release() bool {
 // stop kills the group and reports whether its end was confirmed. Sending
 // the signal is not treated as proof that the processes exited.
 func (g *harnessGroup) stop() bool {
+	if !g.stopped {
+		g.stopped, g.confirmed = true, g.kill()
+	}
+	return g.confirmed
+}
+
+func (g *harnessGroup) kill() bool {
 	pgid := g.guardian.Process.Pid
 	_ = syscall.Kill(-pgid, syscall.SIGKILL)
 	if g.members != nil {
@@ -309,7 +322,8 @@ func (g *harnessGroup) stop() bool {
 			return false
 		}
 		// The signal reaches zombies too, so a group left with only
-		// unreaped processes has also ended.
+		// unreaped processes has also ended. After the kill no process can
+		// start in the group, so one listing shows that.
 		if zombiesListed && onlyExited(ctx, strconv.Itoa(pgid), "") {
 			return true
 		}
