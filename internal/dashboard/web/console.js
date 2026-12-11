@@ -1346,13 +1346,15 @@ function drawProviderEditor(target, view) {
               : "Could not start the " + account.harness + " sign-in.")
             : "Could not start the " + account.harness + " sign-in.";
           const refusedAttempt = current ?? seenAttempts.get(account.id) ?? "";
+          // An attempt whose outcome the row already shows did not cause the
+          // refusal, for example when another console holds the profile, so
+          // its outcome is not added to it. One that ended while this reply
+          // was read, but was not shown, is added after the refusal.
+          const prior = signInOutcomes.get(account.id);
+          const outcomeShown = Boolean(refusedAttempt) && prior?.final && (!prior.refused || prior.withOutcome)
+            && Number(prior.attempt || 0) >= Number(refusedAttempt);
           report(account.id, refused, false, refusedAttempt, true, refused);
-          // An attempt this page already saw end did not cause the refusal,
-          // for example when another console holds the profile, so its
-          // outcome is not added to it.
-          if (refusedAttempt && Number(endedAttempts.get(account.id) ?? 0) >= Number(refusedAttempt)) {
-            signInOutcomes.get(account.id).withOutcome = true;
-          }
+          if (outcomeShown) signInOutcomes.get(account.id).withOutcome = true;
           signInAttempts.delete(account.id);
           // An attempt still open, for example one started in another tab,
           // or a later one, is followed or shown here.
