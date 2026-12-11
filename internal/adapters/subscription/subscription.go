@@ -55,8 +55,8 @@ const (
 	statusTimeout = 8 * time.Second
 	// inspectTimeout bounds the process-listing check before a sign-in.
 	inspectTimeout = 3 * time.Second
-	loginTimeout  = 5 * time.Minute
-	maxOutput     = 64 << 10
+	loginTimeout   = 5 * time.Minute
+	maxOutput      = 64 << 10
 )
 
 var (
@@ -200,6 +200,10 @@ func status(ctx context.Context, id string) string {
 			switch report := codexReport(configured, exit); {
 			case report == SignedIn:
 				return OtherStore
+			case report == OtherCredential:
+				// The configured store may keep this credential in auth.json,
+				// which a keyring sign-in deletes.
+				return withCredentialFile(report)
 			case report != SignedOut:
 				return report
 			}
@@ -208,17 +212,7 @@ func status(ctx context.Context, id string) string {
 			// Its file's presence, never its contents, is checked here.
 			return codexFileState()
 		case SignedIn, OtherCredential:
-			// A keyring sign-in also deletes a file-store credential, so the
-			// replacement warning, and the state its confirmation is bound
-			// to, must cover the file as well.
-			switch codexFileState() {
-			case UnreadFile:
-				return map[string]string{SignedIn: SignedInWithFile, OtherCredential: OtherWithFile}[report]
-			case SignedOut:
-				return report
-			default:
-				return Unconfirmed
-			}
+			return withCredentialFile(report)
 		default:
 			return report
 		}
@@ -302,6 +296,21 @@ func observe(ctx context.Context, name string, args ...string) (string, int, boo
 		return Unconfirmed, 0, false
 	}
 	return output.String(), command.ProcessState.ExitCode(), true
+}
+
+// withCredentialFile adds the presence of a Codex file-store credential to
+// a keyring report. A keyring sign-in also deletes that file, so the
+// replacement warning, and the state its confirmation is bound to, must
+// cover it as well.
+func withCredentialFile(report string) string {
+	switch codexFileState() {
+	case UnreadFile:
+		return map[string]string{SignedIn: SignedInWithFile, OtherCredential: OtherWithFile}[report]
+	case SignedOut:
+		return report
+	default:
+		return Unconfirmed
+	}
 }
 
 // signedIn reports a subscription sign-in in the store the console uses.

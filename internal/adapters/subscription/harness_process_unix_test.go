@@ -702,7 +702,8 @@ func TestConfirmedClaudeSignInWaitsForCredentialWriters(t *testing.T) {
 	signedIn, wrote, writer := filepath.Join(dir, "signed-in"), filepath.Join(dir, "wrote"), filepath.Join(dir, "writer")
 	login := func(linger string) string {
 		return `if [ "$2" != login ]; then if [ -e "` + signedIn + `" ]; then echo '{"loggedIn":true,"authMethod":"claude.ai"}'; else echo '{"loggedIn":false}'; exit 1; fi; exit 0; fi
-( exec 3>&- </dev/null >/dev/null 2>&1; echo $$ > "` + writer + `"; ` + linger + ` ) &
+( exec 3>&- </dev/null >/dev/null 2>&1; ` + linger + ` ) &
+echo $! > "` + writer + `"
 echo yes > "` + signedIn + `"
 exit 0`
 	}

@@ -190,7 +190,9 @@ func TestRefreshAfterASignInEndsReadsTheHarnessAgain(t *testing.T) {
 		t.Fatalf("first readback was %d", read)
 	}
 	// The sign-in ends while the first readback is still running.
-	prompts.ended.Add(1)
+	prompts.mu.Lock()
+	prompts.ended++
+	prompts.mu.Unlock()
 	late := make(chan []subscription.Account, 1)
 	go func() { late <- probe.accounts(t.Context()) }()
 	time.Sleep(50 * time.Millisecond)

@@ -425,3 +425,22 @@ func TestCodexOtherCredentialWithAuthFileIsReportedWithTheFile(t *testing.T) {
 		t.Fatalf("keyring API key with auth.json: %q", got)
 	}
 }
+
+// An API key in Codex's configured store can live in auth.json, which a
+// keyring sign-in deletes, so that case is reported with the file too.
+func TestCodexConfiguredStoreAPIKeyWithAuthFileIsReportedWithTheFile(t *testing.T) {
+	harness(t, "codex", `case "$*" in -c*status) echo 'Not logged in'; exit 1 ;; *status) echo 'Logged in using an API key' ;; esac`)
+	directory, _ := profileDirectory(Codex)
+	if got := Status(context.Background(), Codex); got != OtherCredential {
+		t.Fatalf("configured-store API key without a file: %q", got)
+	}
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(directory, "auth.json"), nil, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	if got := Status(context.Background(), Codex); got != OtherWithFile {
+		t.Fatalf("configured-store API key with auth.json: %q", got)
+	}
+}
