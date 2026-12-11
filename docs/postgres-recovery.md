@@ -153,6 +153,16 @@ registry and witness, worker journals and spend ledger. Recovery of those
 stores, an active worker, or a complete host loss still needs separate
 evidence.
 
+The two-repository publication rehearsal separately recovered completed
+handoffs from an archive of the installed programs, ownership and publication
+state, SQLite history, evidence, and candidate stores. Restore preserved
+the exact executable modes and reused the original enrolled Git checkouts.
+Both approved bundle digests matched with the pollers stopped. A copied
+checkout at the same path and base commit was refused in each repository
+because its Git common directory had a new filesystem identity. Recovery
+with replacement checkouts requires ownership reconciliation before resuming
+repository effects. [Ownership decision](adr/0012-installation-writable-repository-ownership.md)
+
 ## Rehearse delivery history compatibility across revisions
 
 Before changing the active worker, replay representative histories with both
@@ -192,6 +202,14 @@ Record each source and instrumentation revision, the captured history
 checksums, and both replay results. Keep the files in private storage.
 Histories contain serialized workflow inputs and results. Use disposable
 fixture inputs for shared qualification records.
+
+On December 7, 2026, clean checkouts of `e7b3757b` and protected `main`
+at `5c0e68a` each captured six ordinary delivery histories and three
+post-draft repair histories. Each checkout replayed all nine histories from
+the other source using its own unmodified test driver. All 18 synthetic
+histories and their checksums were retained in the local recovery set.
+This exercise covers Temporal replay. Worker compatibility and release
+activation still require their own evidence. [Signed Mac evaluation](release-candidate-attestations.md) · [Protected source](https://github.com/joel-n6/NW-Agentic-Software-Factory/commit/5c0e68adadf728beb3c4ca311dad4a8aef415e94e3f204037a1ed7a4a63b0a4d)
 
 This rehearsal covers the fixed delivery profile common to both sources.
 Plan waits on the generalized public-file route, worker and effect journals,

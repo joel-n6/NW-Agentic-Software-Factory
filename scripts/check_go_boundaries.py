@@ -20,6 +20,9 @@ CANDIDATE = f"{MODULE}/internal/candidate"
 LIMA = f"{MODULE}/internal/adapters/lima"
 SPEND = f"{MODULE}/internal/spend"
 OPERATOR = f"{MODULE}/internal/operator"
+DASHBOARD = f"{MODULE}/internal/dashboard"
+PROVIDER_CONFIG = f"{MODULE}/internal/providerconfig"
+REVIEW_EVIDENCE = f"{MODULE}/internal/reviewevidence"
 
 # Explicit allowlists prevent an accidental dependency on an SDK, process,
 # filesystem, or networking package. Time types and durations are allowed.
@@ -63,8 +66,8 @@ LIMA_IMPORTS = CONTRACT_IMPORTS | {
     "path/filepath", "runtime", "strconv", "syscall",
 }
 BROKER_IMPORTS = CONTRACT_IMPORTS | {
-    CONTRACTS, OPERATOR, "context", "net", "net/http", "os", "os/user", "path/filepath", "runtime",
-    "strconv", "syscall",
+    CONTRACTS, OPERATOR, "context", "io", "net", "net/http", "os", "os/exec", "os/user", "path/filepath", "runtime",
+    "strconv", "syscall", "golang.org/x/sys/unix",
 }
 SPEND_IMPORTS = CONTRACT_IMPORTS | {
     CONTRACTS, JSONINPUT, WORKER, "context", "crypto/rand", "crypto/subtle", "encoding/base64",
@@ -74,9 +77,28 @@ OPERATOR_IMPORTS = CONTRACT_IMPORTS | {
     CONTRACTS, JSONINPUT, "context", "io", "net", "net/http", "os", "path/filepath",
     "runtime", "syscall", "golang.org/x/sys/unix",
 }
+DASHBOARD_IMPORTS = CONTRACT_IMPORTS | {
+    BROKER, CONTRACTS, OPERATOR, PROVIDER_CONFIG, GITHUB, JSONINPUT, "context", "crypto/rand",
+    "crypto/subtle", "embed", "encoding/base64", "io", "mime", "net", "net/http",
+    "path/filepath", "strconv", "sync",
+}
+PROVIDER_CONFIG_IMPORTS = CONTRACT_IMPORTS | {
+    BROKER, CONTRACTS, GITHUB, JSONINPUT, REVIEW_EVIDENCE, "context", "crypto/ed25519", "crypto/rand",
+    "encoding/base64", "io", "os", "path/filepath",
+    "syscall", "time/tzdata", "golang.org/x/sys/unix",
+}
 
 
 def allowed_imports(package):
+    if package == DASHBOARD:
+        return DASHBOARD_IMPORTS
+    if package == PROVIDER_CONFIG:
+        return PROVIDER_CONFIG_IMPORTS
+    if package == REVIEW_EVIDENCE:
+        return CONTRACT_IMPORTS | {
+            CONTRACTS, "encoding/json/jsontext", "encoding/json/v2", "io",
+            JSONINPUT, "crypto/ed25519", "encoding/base64", "os", "path/filepath", "syscall", "golang.org/x/sys/unix",
+        }
     if package == BROKER:
         return BROKER_IMPORTS
     if package == OPERATOR or package.startswith(f"{OPERATOR}/"):
@@ -84,7 +106,7 @@ def allowed_imports(package):
     if package == LAUNCH_POLICY:
         return {CONTRACTS, LIMA, POLICY, PROFILES, "context", "io", "os", "path/filepath", "syscall", "time"}
     if package == CONTRACTS or package.startswith(f"{CONTRACTS}/"):
-        return CONTRACT_IMPORTS
+        return CONTRACT_IMPORTS | {"crypto/ed25519", "encoding/base64"}
     if package == WORKFLOWS or package.startswith(f"{WORKFLOWS}/"):
         return WORKFLOW_IMPORTS
     if package == CONTEXT or package.startswith(f"{CONTEXT}/"):
@@ -97,8 +119,8 @@ def allowed_imports(package):
         return JSONINPUT_IMPORTS
     if package == GITHUB or package.startswith(f"{GITHUB}/"):
         return CONTRACT_IMPORTS | {
-            CONTRACTS, "context", "encoding/base64", "encoding/json/jsontext", "encoding/json/v2",
-            "io", "net/http", "os", "os/exec", "path/filepath", "strconv", "sync", "syscall", "golang.org/x/sys/unix",
+            CONTRACTS, "archive/tar", "compress/gzip", "context", "encoding/base64", "encoding/json/jsontext", "encoding/json/v2",
+            "io", "io/fs", "net/http", "os", "os/exec", "path/filepath", "reflect", "strconv", "sync", "syscall", "golang.org/x/sys/unix",
         }
     if package == BEADS or package.startswith(f"{BEADS}/"):
         return BEADS_IMPORTS
@@ -133,7 +155,7 @@ def main():
         if allowed is not None:
             checked.add(package)
             failures.extend(f"{package} imports {path}" for path in imports if path not in allowed)
-    failures.extend(f"Required package was not checked: {package}" for package in {CONTRACTS, WORKFLOWS, CONTEXT, JSONINPUT, BEADS, BROKER, WORKER, LIMA, PROFILES, POLICY, LAUNCH_POLICY} - checked)
+    failures.extend(f"Required package was not checked: {package}" for package in {CONTRACTS, WORKFLOWS, CONTEXT, JSONINPUT, BEADS, BROKER, WORKER, LIMA, PROFILES, POLICY, LAUNCH_POLICY, DASHBOARD, PROVIDER_CONFIG, REVIEW_EVIDENCE} - checked)
     if failures:
         print("Go import boundary errors:", *sorted(failures), sep="\n", file=sys.stderr)
         return 1

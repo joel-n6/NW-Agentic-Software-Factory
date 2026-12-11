@@ -46,21 +46,29 @@ type reviewResponse struct {
 }
 
 func readReviews(ctx context.Context, p *probe, prPath, candidate string, now func() time.Time) Reviews {
-	first, pages, why := reviewInventory(ctx, p, prPath, now)
+	inventory, pages, why := stableReviewInventory(ctx, p, prPath, now)
 	if why != "" {
 		return Reviews{State: "unconfirmed", Reason: why, Pages: pages}
 	}
-	second, repeatedPages, why := reviewInventory(ctx, p, prPath, now)
-	pages += repeatedPages
-	if why != "" {
-		return Reviews{State: "unconfirmed", Reason: why, Pages: pages}
-	}
-	if !slices.Equal(first, second) {
-		return Reviews{State: "unconfirmed", Reason: "review_inventory_changed", Pages: pages}
-	}
-	out := summarizeReviews(first, candidate)
+	out := summarizeReviews(inventory, candidate)
 	out.Pages = pages
 	return out
+}
+
+func stableReviewInventory(ctx context.Context, p *probe, path string, now func() time.Time) ([]Review, int, string) {
+	first, pages, why := reviewInventory(ctx, p, path, now)
+	if why != "" {
+		return nil, pages, why
+	}
+	second, repeatedPages, why := reviewInventory(ctx, p, path, now)
+	pages += repeatedPages
+	if why != "" {
+		return nil, pages, why
+	}
+	if !slices.Equal(first, second) {
+		return nil, pages, "review_inventory_changed"
+	}
+	return second, pages, ""
 }
 
 func reviewInventory(ctx context.Context, p *probe, prPath string, now func() time.Time) ([]Review, int, string) {

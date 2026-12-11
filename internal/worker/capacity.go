@@ -203,15 +203,37 @@ func (s Service) reserveStart(ctx context.Context, in contracts.LaunchInvocation
 	if !s.clock().Before(in.Request.Deadline) {
 		return nil, contracts.Reject(contracts.CodeExpired, "launch deadline passed before admission")
 	}
-	j, err := openStep(ctx, root, ref, journalCreate)
+	if in.Request.Provider != nil && s.GuardReservation == nil {
+		return nil, contracts.Reject(contracts.CodeConflict, "provider selection requires controller admission")
+	}
+	var j *journal
+	reserve := func() error {
+		opened, err := openStep(ctx, root, ref, journalCreate)
+		if err != nil {
+			return err
+		}
+		if opened.fresh {
+			if err := opened.initialize(in, receipt); err != nil {
+				opened.close()
+				return err
+			}
+		}
+		j = opened
+		return nil
+	}
+	if s.GuardReservation != nil {
+		err = s.GuardReservation(ctx, in.Request, reserve)
+	} else {
+		err = reserve()
+	}
 	if err != nil {
+		if j != nil {
+			j.close()
+		}
 		return nil, err
 	}
-	if j.fresh {
-		if err := j.initialize(in, receipt); err != nil {
-			j.close()
-			return nil, err
-		}
+	if j == nil {
+		return nil, contracts.Reject(contracts.CodeConflict, "controller did not reserve the launch")
 	}
 	return j, nil
 }

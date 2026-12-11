@@ -40,7 +40,7 @@ func verifyBranchPushRefs(ctx context.Context, e contracts.Enrollment, t Target,
 }
 
 func checkBranchPush(ctx context.Context, e contracts.Enrollment, t Target, app AppInstallationTarget, objectFormat string,
-	client *http.Client, origin string, now func() time.Time, workflow bool) error {
+	client *http.Client, origin string, now func() time.Time, workflow bool) (failure error) {
 	window, err := fixturePublicationWindow(e, t, now())
 	if err != nil {
 		return err
@@ -54,6 +54,16 @@ func checkBranchPush(ctx context.Context, e contracts.Enrollment, t Target, app 
 	ctx, cancel := context.WithTimeout(ctx, window)
 	defer cancel()
 	requests := probe{client: client, origin: origin}
+	defer func() {
+		if failure == nil || requests.rateLimit == nil {
+			return
+		}
+		message := "GitHub limited anonymous branch checks. Retry after GitHub's rate limit resets"
+		if retry := requests.retryAt(now()); !retry.IsZero() {
+			message = "GitHub limited anonymous branch checks. Retry at or after " + retry.Format(time.RFC3339)
+		}
+		failure = contracts.WithCause(contracts.CodeUnknown, message, failure)
+	}()
 	root := "/repos/" + t.Owner + "/" + t.Repository
 	if err := checkBranchAccount(ctx, &requests, root, t, app.AccountID); err != nil {
 		return err
@@ -216,4 +226,39 @@ func readBranchPushRef(ctx context.Context, requests *probe, root, branch, expec
 		}
 	}
 	return DraftBranchRef{State: "not_observed", Reason: "exact_ref_not_listed"}
+}
+
+type BranchPreflightReport struct {
+	SchemaVersion int                   `json:"schema_version"`
+	Target        Target                `json:"target"`
+	Installation  AppInstallationTarget `json:"installation"`
+	State         string                `json:"state"`
+	ObjectFormat  string                `json:"object_format"`
+	ObservedAt    time.Time             `json:"observed_at"`
+}
+
+// ObserveBranchPreflight runs the same public target checks used by a fresh
+// branch dispatch. It has no App credential or reservation callback.
+func ObserveBranchPreflight(ctx context.Context, e contracts.Enrollment, intent DraftIntent, app AppInstallationTarget,
+	objectFormat string,
+) (BranchPreflightReport, error) {
+	client := anonymousClient()
+	defer client.CloseIdleConnections()
+	return observeBranchPreflight(ctx, e, intent, app, objectFormat, client, apiOrigin, time.Now)
+}
+
+func observeBranchPreflight(ctx context.Context, e contracts.Enrollment, intent DraftIntent, app AppInstallationTarget,
+	objectFormat string, client *http.Client, origin string, now func() time.Time,
+) (BranchPreflightReport, error) {
+	if _, err := stagedDraftWindow(e, intent, now()); err != nil {
+		return BranchPreflightReport{}, err
+	}
+	if app.SchemaVersion != contracts.Version || app.AppID == 0 || app.InstallationID == 0 || app.AccountID == 0 {
+		return BranchPreflightReport{}, contracts.Reject(contracts.CodeInvalid, "branch preflight requires the reviewed App, installation and account pins")
+	}
+	if err := verifyBranchPush(ctx, e, intent.Target, app, objectFormat, client, origin, now); err != nil {
+		return BranchPreflightReport{}, err
+	}
+	return BranchPreflightReport{SchemaVersion: contracts.Version, Target: intent.Target, Installation: app,
+		State: "branch_preflight_observed", ObjectFormat: objectFormat, ObservedAt: now().UTC()}, nil
 }

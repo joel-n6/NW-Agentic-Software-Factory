@@ -1,0 +1,185 @@
+package main
+
+import (
+	"context"
+	"flag"
+	"io"
+	"os"
+	"time"
+
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/github"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/jsoninput"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/providerconfig"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/reviewevidence"
+)
+
+func releaseDisposition(ctx context.Context, operation string, args []string, help io.Writer) (any, error) {
+	flags := flag.NewFlagSet("release "+operation, flag.ContinueOnError)
+	flags.SetOutput(help)
+	settings := flags.String("settings", "", "Absolute owner-only settings directory")
+	pull := flags.String("pull", "", "Independently reviewed exact PR identity JSON")
+	var target reviewevidence.LocalReviewTarget
+	flags.StringVar(&target.Settings, "revision", "", "Expected settings revision")
+	flags.StringVar(&target.CodeDirectory, "code-artifacts", "", "Private Codex CLI capture directory")
+	flags.StringVar(&target.SecurityDirectory, "security-artifacts", "", "Private Codex Security scan directory")
+	var input string
+	var role, approvedPlan, installation string
+	if operation == "prepare-disposition" {
+		flags.StringVar(&input, "input", "", "Reviewed disposition input JSON")
+	} else {
+		flags.StringVar(&input, "decision-dir", "", "Private directory with the signed disposition")
+	}
+	if operation == "publish-review-check" {
+		flags.StringVar(&role, "role", "", "One authorized public check: code or security")
+		flags.StringVar(&approvedPlan, "plan-sha256", "", "Digest of the reviewed check plan")
+		flags.StringVar(&installation, "installation", "", "Reviewed dedicated GitHub App installation pins; read its JWT from stdin")
+	}
+	if err := flags.Parse(args); err != nil {
+		return nil, err
+	}
+	if flags.NArg() != 0 || *settings == "" || *pull == "" || input == "" || !contracts.IsDigest(target.Settings) {
+		return nil, contracts.Reject(contracts.CodeInvalid, "supply the settings revision, PR identity and review evidence paths")
+	}
+	if err := jsoninput.Load(*pull, &target.Pull); err != nil {
+		return nil, err
+	}
+	snapshot, err := providerconfig.Load(*settings)
+	if err != nil {
+		return nil, err
+	}
+	if snapshot.Revision != target.Settings {
+		return nil, providerconfig.ErrConflict
+	}
+	policy, err := snapshot.ReleasePolicy(target.Pull.Scope)
+	if err != nil || policy.GitHub == nil || policy.LocalReviews == nil {
+		return nil, providerconfig.ErrDenied
+	}
+	target.Repository, target.Authority = *policy.GitHub, *policy.LocalReviews
+
+	var result any
+	switch operation {
+	case "prepare-disposition":
+		var disposition reviewevidence.DispositionInput
+		if err := jsoninput.Load(input, &disposition); err != nil {
+			return nil, err
+		}
+		result, err = reviewevidence.PrepareDisposition(target, disposition, time.Now())
+	case "verify-disposition", "retain-disposition":
+		result, err = reviewevidence.VerifyDisposition(target, input, time.Now())
+	case "merge-review-gate", "plan-review-checks", "publish-review-check":
+		if operation != "merge-review-gate" && policy.Reviews == nil {
+			return nil, contracts.Reject(contracts.CodeInvalid, "check preview requires configured code and security check producer pins")
+		}
+		var preview github.ReviewCheckPlan
+		var approval *github.Review
+		var confirmApproval func(context.Context) error
+		if operation == "merge-review-gate" && policy.IndependentReviewer != nil {
+			confirmApproval = func(ctx context.Context) error {
+				observed, err := github.ConfirmOpenReviewApproval(ctx, target.Repository, policy.Branch, target.Pull, *policy.IndependentReviewer)
+				if err != nil {
+					return err
+				}
+				approval = &observed
+				return nil
+			}
+		}
+		result, err = checkOpenDisposition(ctx,
+			operation == "merge-review-gate",
+			func(ctx context.Context) error {
+				return github.ConfirmOpenReviewPull(ctx, target.Repository, policy.Branch, policy.Strategy, target.Pull)
+			},
+			func() (reviewevidence.VerifiedLocalReview, error) {
+				verified, err := reviewevidence.VerifyDisposition(target, input, time.Now())
+				if err != nil || operation == "merge-review-gate" {
+					return verified, err
+				}
+				digest, err := contracts.Digest(verified.Statement)
+				if err != nil {
+					return verified, err
+				}
+				decision := verified.Statement.Input
+				preview, err = github.PreviewReviewChecks(ctx, target.Repository, target.Pull, policy.Branch, *policy.Reviews,
+					digest, decision.Code.Disposition.Outcome, decision.Security.Disposition.Outcome)
+				return verified, err
+			}, confirmApproval)
+		if err == nil && approval != nil {
+			result = struct {
+				reviewevidence.VerifiedLocalReview
+				IndependentApproval *github.Review `json:"independent_approval"`
+			}{VerifiedLocalReview: result.(reviewevidence.VerifiedLocalReview), IndependentApproval: approval}
+		}
+		if operation != "merge-review-gate" {
+			result = preview
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	snapshot, err = providerconfig.Load(*settings)
+	if err != nil {
+		return nil, err
+	}
+	if snapshot.Revision != target.Settings {
+		return nil, providerconfig.ErrConflict
+	}
+	if operation == "retain-disposition" {
+		return result, providerconfig.RetainLocalReview(ctx, *settings, result.(reviewevidence.VerifiedLocalReview), time.Now())
+	}
+	if operation == "plan-review-checks" || operation == "publish-review-check" {
+		plan := result.(github.ReviewCheckPlan)
+		measured, err := contracts.Digest(plan)
+		if err != nil {
+			return nil, err
+		}
+		if operation == "plan-review-checks" {
+			return struct {
+				Plan   github.ReviewCheckPlan `json:"plan"`
+				SHA256 string                 `json:"plan_sha256"`
+			}{Plan: plan, SHA256: measured}, nil
+		}
+		if measured != approvedPlan || (role != "code" && role != "security") {
+			return nil, contracts.Reject(contracts.CodeConflict, "publication requires the exact approved plan and one check role")
+		}
+		var pin github.AppInstallationTarget
+		if err := jsoninput.Load(installation, &pin); err != nil {
+			return nil, err
+		}
+		check := plan.Code
+		if role == "security" {
+			check = plan.Security
+		}
+		intent := providerconfig.ReviewCheckReservation{Scope: target.Pull.Scope, Repository: plan.Repository.ID,
+			Head: target.Pull.Head, AppID: check.Producer.AppID, Context: check.Producer.Name,
+			Settings: target.Settings, Plan: approvedPlan}
+		return github.PublishReviewCheck(ctx, plan, role, policy.Strategy, pin, os.Stdin, func(ctx context.Context) (bool, error) {
+			return providerconfig.ReserveReviewCheck(ctx, *settings, intent)
+		})
+	}
+	return result, nil
+}
+
+func checkOpenDisposition(ctx context.Context, requireAcceptance bool, confirm func(context.Context) error,
+	verify func() (reviewevidence.VerifiedLocalReview, error), confirmApproval func(context.Context) error,
+) (reviewevidence.VerifiedLocalReview, error) {
+	var empty reviewevidence.VerifiedLocalReview
+	if err := confirm(ctx); err != nil {
+		return empty, err
+	}
+	out, err := verify()
+	if err != nil {
+		return empty, err
+	}
+	if requireAcceptance && out.State != "both_reviews_accepted" {
+		return empty, contracts.Reject(contracts.CodeConflict, "the two signed local reviews have not both been accepted")
+	}
+	if confirmApproval != nil {
+		if err := confirmApproval(ctx); err != nil {
+			return empty, err
+		}
+	}
+	if err := confirm(ctx); err != nil {
+		return empty, err
+	}
+	return out, nil
+}

@@ -2,6 +2,8 @@
 
 Open source research into an AI software factory that can pick up a task, build a change, and show the evidence needed to review or ship it. The design lets projects choose from multiple model providers while keeping task ownership, permissions, and publication under separate controls.
 
+The optional [factory operator console](docs/operator-console.md) shows run history and pending reviews across local repository enrollments. Run `factory gui --demo` from a current build to try it with sample data.
+
 The optional [macOS credential broker](docs/credential-broker.md) connects an OpenAI provider once and serves preapproved worker requests under an aggregate spending cap.
 
 Open the reviewer report for the exact delivery attempt to see which checks need attention and inspect the verified Git diff. [Reviewer report](docs/operator.md#read-the-reviewer-report)
@@ -29,6 +31,7 @@ Start here:
 - [Prepare a native Codex profile](docs/native-profiles.md) for a scoped launch using reviewed Git inputs.
 - [Assemble pinned roles and context](docs/context.md) without a model or external service.
 - [Inspect ready beads and exact issues](docs/beads-intake.md) on the qualified local Dolt profile.
+- [Check optional profile support](docs/optional-profiles.md) before enabling an integration.
 - [Architecture](docs/architecture.md) explains task ownership, recovery, permissions, and publishing.
 - [Repository isolation and proving order](docs/repository-isolation.md) defines separate work across codebases and factory-first qualification.
 - [Component decisions](docs/component-decisions.md) show what to reuse, what to build, and what stays optional.

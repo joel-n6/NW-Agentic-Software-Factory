@@ -15,6 +15,7 @@ import (
 )
 
 func createPublicationCommand(ctx context.Context, command string, args []string, help io.Writer, jwt io.Reader, installed *control.Installation) (any, error) {
+	preview := command == "branch-preflight"
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	enrollmentPath := flags.String("enrollment", "", "Path to the installed repository enrollment")
@@ -23,9 +24,16 @@ func createPublicationCommand(ctx context.Context, command string, args []string
 	checkpointPath := flags.String("checkpoint", "", "Path to the saved successful delivery checkpoint")
 	candidateRoot := flags.String("candidate-root", "", "Absolute path to the enrolled managed candidate store")
 	intentPath := flags.String("intent", "", "Path to the reviewed draft intent")
-	approvalPath := flags.String("approval", "", "Path to the installation owner's approval for this operation")
-	approvalSHA := flags.String("approval-sha256", "", "SHA-256 of the independently reviewed approval bytes")
-	stdin := flags.Bool("app-jwt-stdin", false, "Read a signed App JWT on standard input for an unreserved attempt")
+	var approvalPath, approvalSHA, intentSHA, appPath string
+	var signerEnabled bool
+	if preview {
+		flags.StringVar(&intentSHA, "intent-sha256", "", "Exact reviewed SHA-256 of the proposed intent")
+		flags.StringVar(&appPath, "installation", "", "Path to the reviewed GitHub App installation pins")
+	} else {
+		flags.StringVar(&approvalPath, "approval", "", "Path to the installation owner's approval for this operation")
+		flags.StringVar(&approvalSHA, "approval-sha256", "", "SHA-256 of the independently reviewed approval bytes")
+		flags.BoolVar(&signerEnabled, "app-jwt-stdin", false, "Read a signed App JWT on standard input for an unreserved attempt")
+	}
 	err := flags.Parse(args)
 	if err == flag.ErrHelp {
 		flags.SetOutput(help)
@@ -33,19 +41,33 @@ func createPublicationCommand(ctx context.Context, command string, args []string
 		return nil, err
 	}
 	if err != nil || flags.NArg() != 0 || *enrollmentPath == "" || *receiptPath == "" || *manifestPath == "" ||
-		*checkpointPath == "" || *candidateRoot == "" || *intentPath == "" || *approvalPath == "" || !contracts.IsDigest(*approvalSHA) {
-		return nil, contracts.Reject(contracts.CodeInvalid, "supply --enrollment, --receipt, --manifest, --checkpoint, --candidate-root, --intent, --approval and --approval-sha256")
+		*checkpointPath == "" || *candidateRoot == "" || *intentPath == "" {
+		return nil, contracts.Reject(contracts.CodeInvalid, "supply --enrollment, --receipt, --manifest, --checkpoint, --candidate-root and --intent")
 	}
 	if installed == nil {
 		return nil, contracts.Reject(contracts.CodeInvalid, "publication requires the installed factory launcher")
 	}
 
 	var approval control.PublicationApproval
-	if err := jsoninput.LoadPinned(*approvalPath, *approvalSHA, &approval); err != nil {
-		return nil, err
+	var app github.AppInstallationTarget
+	if preview {
+		if appPath == "" || !contracts.IsDigest(intentSHA) {
+			return nil, contracts.Reject(contracts.CodeInvalid, "branch preflight requires --intent-sha256 and --installation")
+		}
+		if err := jsoninput.Load(appPath, &app); err != nil {
+			return nil, err
+		}
+	} else {
+		if approvalPath == "" || !contracts.IsDigest(approvalSHA) {
+			return nil, contracts.Reject(contracts.CodeInvalid, "publication requires --approval and --approval-sha256")
+		}
+		if err := jsoninput.LoadPinned(approvalPath, approvalSHA, &approval); err != nil {
+			return nil, err
+		}
+		intentSHA, app = approval.IntentSHA256, approval.AppInstallation
 	}
 	var intent github.DraftIntent
-	if err := jsoninput.LoadPinned(*intentPath, approval.IntentSHA256, &intent); err != nil {
+	if err := jsoninput.LoadPinned(*intentPath, intentSHA, &intent); err != nil {
 		return nil, err
 	}
 	enrollment, err := control.LoadEnrollment(*enrollmentPath)
@@ -73,11 +95,17 @@ func createPublicationCommand(ctx context.Context, command string, args []string
 	if err := jsoninput.Load(*checkpointPath, &checkpoint); err != nil {
 		return nil, err
 	}
-	if err := approval.Validate(installed.ID, enrollment, receipt, checkpoint, intent); err != nil {
-		return nil, err
-	}
-	if !approval.Authorizes(command) {
-		return nil, contracts.Reject(contracts.CodeConflict, "the reviewed approval does not authorize this publication operation")
+	if preview {
+		if err := control.ValidatePublicationHandoff(enrollment, checkpoint, intent); err != nil {
+			return nil, err
+		}
+	} else {
+		if err := approval.Validate(installed.ID, enrollment, receipt, checkpoint, intent); err != nil {
+			return nil, err
+		}
+		if !approval.Authorizes(command) {
+			return nil, contracts.Reject(contracts.CodeConflict, "the reviewed approval does not authorize this publication operation")
+		}
 	}
 
 	controller, err := control.OpenInstalled(ctx, enrollment, installed, false)
@@ -86,10 +114,22 @@ func createPublicationCommand(ctx context.Context, command string, args []string
 	}
 	defer controller.Close()
 	op := publicationAttempt{installed: installed, enrollment: enrollment, namespaceID: receipt.NamespaceID,
-		approval: approval, approvalSHA: *approvalSHA, intent: intent, jwt: jwt, signerEnabled: *stdin}
-	if command == "branch-create" {
+		approval: approval, approvalSHA: approvalSHA, intent: intent, jwt: jwt, signerEnabled: signerEnabled}
+	if preview || command == "branch-create" {
 		var result any
 		err := controller.WithReviewedHandoff(ctx, receipt, manifest, checkpoint, *candidateRoot, func(ctx context.Context, dir, format string) error {
+			if preview {
+				observation, err := github.ObserveBranchPreflight(ctx, enrollment, intent, app, format)
+				if err != nil {
+					return err
+				}
+				result = struct {
+					github.BranchPreflightReport
+					IntentSHA256  string `json:"intent_sha256"`
+					HandoffSHA256 string `json:"handoff_evidence_sha256"`
+				}{BranchPreflightReport: observation, IntentSHA256: intentSHA, HandoffSHA256: checkpoint.Artifact.SHA256}
+				return nil
+			}
 			var effectErr error
 			result, effectErr = op.publish(ctx, dir, format)
 			return effectErr

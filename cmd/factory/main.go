@@ -18,6 +18,7 @@ import (
 	factorycontext "github.com/joel-n6/NW-Agentic-Software-Factory/internal/context"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/control"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/dashboard"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/fixture"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/jsoninput"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/operator"
@@ -41,21 +42,112 @@ func main() {
 
 func commandSignals(args []string) []os.Signal {
 	signals := []os.Signal{os.Interrupt, syscall.SIGTERM}
-	if len(args) > 1 && args[0] == "release" && args[1] == "verify-archive" {
+	if isArchiveVerificationCommand(args) {
 		signals = append(signals, syscall.SIGHUP)
 	}
 	return signals
 }
 
+func isArchiveVerificationCommand(args []string) bool {
+	if len(args) < 2 || args[0] != "release" {
+		return false
+	}
+	switch args[1] {
+	case "verify-archive", "verify-build", "plan-activation", "plan-publication", "authorize-publication":
+		return true
+	default:
+		return false
+	}
+}
+
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
-		fmt.Fprintln(stdout, "Usage: factory <install|release|credential-status|fixture|context|profile|candidate|delivery|operator|draft-preflight|draft-observe|draft-workflow|draft-reconcile|draft-feedback|draft-app-check|branch-create|branch-reconcile|draft-create|doctor|validate|enroll|submit|status|cancel|reconcile|evidence|restore-check> [options]")
+		fmt.Fprintln(stdout, "Usage: factory <gui|settings|providers|install|release|credential-status|fixture|context|profile|candidate|delivery|operator|draft-preflight|draft-observe|draft-workflow|draft-reconcile|draft-feedback|draft-app-check|branch-preflight|branch-create|branch-reconcile|draft-create|doctor|validate|enroll|submit|status|cancel|reconcile|evidence|restore-check> [options]")
+		return 0
+	}
+	if args[0] == "gui" {
+		flags := flag.NewFlagSet("gui", flag.ContinueOnError)
+		flags.SetOutput(stderr)
+		demo := flags.Bool("demo", false, "Use synthetic sample runs")
+		var settings string
+		flags.StringVar(&settings, "settings", "", "Absolute owner-only factory settings directory")
+		flags.StringVar(&settings, "provider-settings", "", "Alias for --settings")
+		var sockets, evidenceManifests, deliveryPreviews []string
+		flags.Func("socket", "Absolute owner socket path, repeat for multiple repositories", func(value string) error {
+			sockets = append(sockets, value)
+			return nil
+		})
+		addEvidence := func(value string) error {
+			evidenceManifests = append(evidenceManifests, value)
+			return nil
+		}
+		flags.Func("evidence-manifest", "Local manifest to enable browser evidence, repeat for multiple tasks", addEvidence)
+		flags.Func("review-manifest", "Alias for --evidence-manifest", addEvidence)
+		flags.Func("delivery-preview", "Private delivery preview record, repeat for multiple tasks", func(value string) error {
+			deliveryPreviews = append(deliveryPreviews, value)
+			return nil
+		})
+		if err := flags.Parse(args[1:]); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				return 0
+			}
+			return 1
+		}
+		if flags.NArg() != 0 {
+			fmt.Fprintln(stderr, "Use factory gui --demo, --settings DIR, or --socket PATH.")
+			return 1
+		}
+		reader, err := consoleEvidenceReaders(evidenceManifests, *demo)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		preview, err := consolePreviewReader(deliveryPreviews, *demo)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		if err := dashboard.Serve(ctx, sockets, *demo, settings, reader, preview, stdout); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
 		return 0
 	}
 	limit := commandTimeout
-	verifyArchive := len(args) > 1 && args[0] == "release" && args[1] == "verify-archive"
+	verifyArchive := isArchiveVerificationCommand(args)
 	if verifyArchive {
 		limit = 3 * time.Minute
+	}
+	watch := len(args) > 1 && args[0] == "release" && args[1] == "watch"
+	if len(args) > 1 && args[0] == "release" && args[1] == "plan-review-checks" {
+		// The review gate reads GitHub both before and after local verification.
+		limit = 35 * time.Second
+	}
+	if len(args) > 1 && args[0] == "release" && args[1] == "publish-review-check" {
+		limit = 80 * time.Second
+	}
+	if len(args) > 1 && args[0] == "release" {
+		switch args[1] {
+		case "self-development-evidence":
+			limit = 2 * time.Minute
+		case "merge-protection-status":
+			limit = 40 * time.Second
+		case "merge-review-gate":
+			limit = 55 * time.Second
+		case "plan-candidate-selection", "select-candidate", "plan-build":
+			limit = 65 * time.Second
+		case "dispatch-build":
+			limit = 2 * time.Minute
+		case "plan-preview-draft":
+			limit = 40 * time.Second
+		case "stage-preview":
+			// Budget both remote prechecks and the bounded draft effect.
+			limit = 80 * time.Second
+		case "promote-preview":
+			limit = time.Minute
+		case "upload-preview-asset":
+			limit = 4 * time.Minute
+		}
 	}
 	if len(args) > 1 && args[0] == "operator" {
 		switch args[1] {
@@ -66,18 +158,24 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			limit = reviewSummaryTimeout
 		}
 	}
-	if args[0] == "branch-create" {
+	if args[0] == "branch-create" || args[0] == "branch-preflight" {
 		// The push covers local bundle restoration, Git transfer and readback.
 		limit = 90 * time.Second
 	}
-	ctx, cancel := context.WithTimeout(ctx, limit)
-	defer cancel()
-
-	result, err := execute(ctx, args, stdout)
+	var result any
+	var err error
+	if watch {
+		err = releaseWatch(ctx, args[2:], stdout)
+	} else {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, limit)
+		defer cancel()
+		result, err = execute(ctx, args, stdout)
+	}
 	if errors.Is(err, flag.ErrHelp) {
 		return 0
 	}
-	if err == nil {
+	if err == nil && !watch {
 		encoder := json.NewEncoder(stdout)
 		encoder.SetIndent("", "  ")
 		if proof, ok := result.(candidate.ReviewedMergeProof); ok {
@@ -114,6 +212,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 
 func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 	command := args[0]
+	if command == "settings" || command == "providers" {
+		return providerCommand(ctx, args[1:], help)
+	}
 	if command == "release" {
 		return releaseCommand(ctx, args[1:], help)
 	}
@@ -135,7 +236,7 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 		return candidateCommand(ctx, args[1:], help)
 	}
 	switch command {
-	case "draft-create", "branch-create":
+	case "draft-create", "branch-create", "branch-preflight":
 		return createPublicationCommand(ctx, command, args[1:], help, os.Stdin, installation)
 	case "draft-app-check":
 		return draftAppCommand(ctx, args[1:], help, os.Stdin)

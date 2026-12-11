@@ -1,0 +1,249 @@
+package dashboard
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"mime"
+	"net/http"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/broker"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/jsoninput"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/providerconfig"
+)
+
+type providerView struct {
+	Configured       bool                             `json:"configured"`
+	ConnectOpenAI    bool                             `json:"connect_openai"`
+	Settings         providerconfig.Snapshot          `json:"settings"`
+	Routes           []providerconfig.Route           `json:"routes"`
+	ReleaseCalendars []providerconfig.ReleaseCalendar `json:"release_calendars,omitempty"`
+	ReleaseProposals []releaseProposalReadback        `json:"release_proposals,omitempty"`
+}
+
+type releaseProposalReadback struct {
+	Scope             contracts.Scope                    `json:"scope"`
+	State             string                             `json:"state"`
+	Proposal          *providerconfig.ScheduledProposal  `json:"proposal,omitempty"`
+	LocalReview       *providerconfig.LocalReviewSummary `json:"local_review,omitempty"`
+	LocalReviewState  string                             `json:"local_review_state,omitempty"`
+	CandidateSelector string                             `json:"selected_by,omitempty"`
+	SelectionState    string                             `json:"selection_state,omitempty"`
+	PublicationState  string                             `json:"publication_state,omitempty"`
+	ApprovedTag       string                             `json:"approved_tag,omitempty"`
+	ApprovedPublisher string                             `json:"approved_publisher,omitempty"`
+}
+
+// settingsBodyTimeout bounds how long a Settings change may take to arrive
+// after its headers.
+var settingsBodyTimeout = 10 * time.Second
+
+func serveProviders(w http.ResponseWriter, r *http.Request, host, directory string) {
+	view := providerView{
+		Configured: directory != "", Settings: providerconfig.Snapshot{Config: providerconfig.Empty()},
+		Routes: providerconfig.Routes(), ConnectOpenAI: directory != "" && broker.ConnectAvailable(),
+	}
+	var err error
+	if r.Method == http.MethodPut || r.Method == http.MethodPost {
+		if directory == "" || len(r.Header.Values("Origin")) != 1 || r.Header.Get("Origin") != "http://"+host {
+			http.Error(w, "This session cannot edit provider settings.", http.StatusForbidden)
+			return
+		}
+		media, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if media != "application/json" || len(r.Header.Values("Content-Type")) != 1 {
+			http.Error(w, "Provider settings require JSON.", http.StatusUnsupportedMediaType)
+			return
+		}
+		const maxRequest = jsoninput.MaxBytes
+		// MaxBytesReader bounds size, not time. Bound the body read so a
+		// stalled client releases its connection. After a complete read,
+		// clear the deadline so it cannot cancel the request while the save
+		// runs. After a failed read, keep it: the server drains an unread
+		// body before replying, and that drain must not wait forever.
+		control := http.NewResponseController(w)
+		if err := control.SetReadDeadline(time.Now().Add(settingsBodyTimeout)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+			http.Error(w, "Provider settings could not be read.", http.StatusInternalServerError)
+			return
+		}
+		body, readErr := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequest))
+		if readErr == nil {
+			if err := control.SetReadDeadline(time.Time{}); err != nil && !errors.Is(err, http.ErrNotSupported) {
+				http.Error(w, "Provider settings could not be read.", http.StatusInternalServerError)
+				return
+			}
+		}
+		var change struct {
+			providerconfig.Snapshot
+			Approvals []providerconfig.PolicyApproval `json:"policy_approvals,omitempty"`
+		}
+		if readErr != nil || jsoninput.DecodeBounded(body, &change, maxRequest) != nil {
+			http.Error(w, "Invalid provider settings.", http.StatusBadRequest)
+			return
+		}
+		if r.Method == http.MethodPost {
+			var previous providerconfig.Snapshot
+			previous, err = providerconfig.Load(directory)
+			if err == nil && previous.Revision != change.Revision {
+				err = providerconfig.ErrConflict
+			}
+			if err == nil {
+				var plan []providerconfig.PolicyChangePreview
+				plan, err = providerconfig.PreviewPolicyChanges(previous, change.Config)
+				if err == nil {
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(plan)
+					return
+				}
+			}
+		} else {
+			ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+			defer cancel()
+			view.Settings, err = providerconfig.SaveWithPolicyApprovals(ctx, directory, change.Revision, change.Config, change.Approvals)
+		}
+	} else if directory != "" {
+		view.Settings, err = providerconfig.Load(directory)
+	}
+	switch {
+	case errors.Is(err, providerconfig.ErrConflict):
+		http.Error(w, "Settings changed. Reload before editing again.", http.StatusConflict)
+	case errors.Is(err, providerconfig.ErrInvalid):
+		http.Error(w, "Invalid provider settings.", http.StatusBadRequest)
+	case errors.Is(err, providerconfig.ErrDenied):
+		http.Error(w, "Release policy changes require signatures from the previous policy editors.", http.StatusForbidden)
+	case err != nil:
+		http.Error(w, "Provider settings are unavailable. Check the saved revision before retrying.", http.StatusServiceUnavailable)
+	default:
+		// Release calendars are derived from the saved policy. Repository
+		// selections and saving settings remain usable if readback fails.
+		view.ReleaseCalendars = view.Settings.ReleaseCalendars(time.Now())
+		for _, calendar := range view.ReleaseCalendars {
+			if calendar.Latest == nil {
+				continue
+			}
+			record, err := providerconfig.ReadProposal(directory, calendar.Scope, calendar.Latest.Cutoff)
+			switch {
+			case err != nil:
+				view.ReleaseProposals = append(view.ReleaseProposals, releaseProposalReadback{Scope: calendar.Scope, State: "unconfirmed"})
+			case record != nil:
+				state := "retained"
+				if record.Settings != calendar.Revision {
+					state = "earlier_settings"
+				}
+				readback := releaseProposalReadback{Scope: calendar.Scope, State: state, Proposal: record}
+				readback.LocalReview, err = providerconfig.ReadLocalReview(directory, view.Settings, *record, time.Now())
+				if err != nil {
+					readback.LocalReviewState = "unconfirmed"
+				}
+				if state == "retained" {
+					selection, err := providerconfig.ReadCandidateSelection(directory, view.Settings, *record)
+					if err != nil {
+						readback.SelectionState = "unconfirmed"
+					} else if selection != nil {
+						readback.SelectionState = "selected"
+						readback.CandidateSelector = selection.Selection.Principal
+						approval, err := providerconfig.ReadPublicationApproval(directory, view.Settings, *record)
+						if err != nil {
+							readback.PublicationState = "unconfirmed"
+						} else if approval != nil {
+							readback.PublicationState = "authorized"
+							readback.ApprovedTag, readback.ApprovedPublisher = approval.Publication.Tag, approval.Publication.Publisher
+						}
+					}
+				}
+				view.ReleaseProposals = append(view.ReleaseProposals, readback)
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(view)
+	}
+}
+
+type nativeConnection struct {
+	mu      sync.Mutex
+	attempt uint64
+	state   string
+}
+
+type openNativePrompt func(context.Context) (<-chan string, error)
+
+func (connection *nativeConnection) serveOpenAI(w http.ResponseWriter, r *http.Request, host, directory string, open openNativePrompt) {
+	if directory == "" {
+		http.Error(w, "This session cannot open the provider prompt.", http.StatusForbidden)
+		return
+	}
+	if r.Method == http.MethodPost && (len(r.Header.Values("Origin")) != 1 || r.Header.Get("Origin") != "http://"+host) {
+		http.Error(w, "This session cannot open the provider prompt.", http.StatusForbidden)
+		return
+	}
+	if r.ContentLength != 0 || len(r.TransferEncoding) != 0 || r.URL.RawQuery != "" {
+		http.Error(w, "Open the macOS prompt to enter the key.", http.StatusBadRequest)
+		return
+	}
+	connection.mu.Lock()
+	defer connection.mu.Unlock()
+	if r.Method == http.MethodGet {
+		attempt := r.Header.Get("X-Factory-Connect-Attempt")
+		if connection.attempt == 0 || len(r.Header.Values("X-Factory-Connect-Attempt")) != 1 ||
+			attempt != strconv.FormatUint(connection.attempt, 10) {
+			http.Error(w, "Provider prompt attempt is unavailable.", http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(struct {
+			State string `json:"state"`
+		}{connection.state})
+		return
+	}
+	result, err := open(r.Context())
+	if err != nil {
+		if errors.Is(err, broker.ErrConnectBusy) {
+			http.Error(w, "An OpenAI prompt is already open.", http.StatusConflict)
+		} else {
+			http.Error(w, "The installed OpenAI prompt is unavailable.", http.StatusServiceUnavailable)
+		}
+		return
+	}
+	connection.attempt++
+	attempt := connection.attempt
+	connection.state = "pending"
+	go func() {
+		state := <-result
+		switch state {
+		case "ready", "unconfirmed", "canceled":
+		default:
+			state = "failed"
+		}
+		connection.mu.Lock()
+		defer connection.mu.Unlock()
+		if connection.attempt == attempt {
+			connection.state = state
+		}
+	}()
+	w.Header().Set("X-Factory-Connect-Attempt", strconv.FormatUint(attempt, 10))
+	w.WriteHeader(http.StatusAccepted)
+}
+
+func serveProviderReadiness(w http.ResponseWriter, r *http.Request, directory string) {
+	if directory == "" {
+		http.Error(w, "This session has no provider settings directory.", http.StatusForbidden)
+		return
+	}
+	query := r.URL.Query()
+	report, err := providerconfig.Check(r.Context(), directory, query.Get("revision"), query.Get("connection"))
+	switch {
+	case errors.Is(err, providerconfig.ErrConflict):
+		http.Error(w, "Settings changed. Reload before checking.", http.StatusConflict)
+	case errors.Is(err, providerconfig.ErrDenied):
+		http.Error(w, "Saved connection not found.", http.StatusNotFound)
+	case err != nil:
+		http.Error(w, "Provider settings are unavailable.", http.StatusServiceUnavailable)
+	default:
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(report)
+	}
+}

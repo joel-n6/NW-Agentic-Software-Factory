@@ -146,9 +146,59 @@ sudo launchctl kickstart -k system/org.nwagentic.software-factory.credential-bro
 Do not run the login-account `enroll` or LaunchAgent commands from step 4 in
 System mode. Gateway requests and spending controls stay closed until the
 approved ledger is initialized and the service restarts. A fresh installation
-still needs an installed reboot qualification.
+still needs an installed reboot qualification; record it as described below.
 Keep existing broker state and spending records for a separately reviewed
 migration.
+
+#### Record the boot trial
+
+The trial shows that launchd starts the System-mode broker at boot, under its
+dedicated account and with no one signed in to that account, and that the
+broker can then read the saved Keychain item. It makes no provider request and
+needs no funding.
+
+On a disposable Mac arm64, install the exact reviewed broker, enrollment
+prompt and boot service definition as above. Enroll a synthetic key through
+the native prompt. In Settings, save an enabled OpenAI connection with route
+`openai-codex-funded-broker` and credential reference `macos-broker:openai`,
+then confirm that **Check saved connection** reports the Keychain item
+readable. Leave the dedicated broker account signed out.
+
+From the enrolled controller account, record a baseline in a persistent,
+private directory. Supply independently reviewed SHA-256 pins for the
+controller CLI, the broker, the enrollment prompt and the service definition,
+and the absolute path of the persistent Settings directory:
+
+```bash
+umask 077
+verify_boot=(python3 -I scripts/check-broker-boot.py
+  --factory "$factory" --settings "$settings_dir" --connection openai
+  --factory-sha256 "$approved_factory_sha" --broker-sha256 "$approved_binary_sha"
+  --helper-sha256 "$approved_helper_sha" --daemon-sha256 "$approved_plist_sha")
+"${verify_boot[@]}" > "$trial_dir/before.json"
+```
+
+The check is read-only. It requires the protected, signed installed artifacts
+to match the pins, the System Keychain marker and enrolled controller, a
+service definition that starts the broker at load under the dedicated account,
+a running system broker whose process belongs to that account, no GUI session
+for that account, and an authenticated `keychain-readable` result for the
+exact saved Settings revision.
+
+Reboot and sign in only as the controller. Let launchd start the broker; do
+not start, restart or kick it manually. Run the same command with the retained
+baseline:
+
+```bash
+"${verify_boot[@]}" --before "$trial_dir/before.json" > "$trial_dir/after.json"
+```
+
+The comparison additionally requires a new boot session, the same pinned
+artifacts, accounts, connection and Settings revision, and a broker on its
+first launch since boot. Keep both receipts with the reviewed digests, and
+record that the trial used no manual start. A failure prints only its reason
+and exits with status 1. This procedure records the trial; the reboot
+qualification stays open until a trial on a fresh installation passes.
 
 ## Connect the worker journal
 
@@ -327,3 +377,41 @@ Keychain. Reconcile and retire any legacy credentials separately.
 ## Verify without provider spend
 
 On macOS run `bash internal/brokervault/testdata/check_keychain.sh` to verify two unattended uses, oversized stored-item detection, refusal of a different signed executable and locked-store handling with a disposable Keychain. Run `go test -race ./cmd/factory-credential-broker ./internal/broker... ./internal/spend` for the spending, transport, native response and listener tests. Synthetic tests use a local TLS peer. No credentials from the user's login Keychain are required.
+
+Run the combined Settings and Keychain fixture on macOS with cgo enabled:
+
+```sh
+go test -race -tags integration -count=1 -run '^TestSettingsDeliveryThroughDisposableKeychain$' ./internal/brokertransport
+```
+
+It saves and restores Settings for two repository scopes and sends synthetic
+worker requests over a Unix socket authenticated with the macOS peer UID. The
+broker reads the credential from a signed, disposable Keychain fixture and
+sends it to a local TLS provider. The test covers repeated use, restarts, a
+locked vault, rotation, and reservations after a failed or uncertain dispatch.
+Afterwards it scans the original and restored Settings, the worker journals,
+the broker's spending state, and the disposable Keychain file for both
+synthetic key values. The fixture runs as the current macOS account with a
+host-side worker journal, so the dedicated broker account and the Lima guest
+still need a combined installation trial.
+
+To include the pinned Lima guest, create a new disposable worker lab on macOS
+arm64 with Lima 2.2.1 and point the same test at its state directory:
+
+```sh
+lab="$(mktemp -d /private/tmp/nwaf-custody-vm.XXXXXX)"
+bash scripts/worker-lab.sh "$lab/lima"
+FACTORY_TEST_LIMA_CUSTODY_HOME="$lab/lima" \
+  go test -race -tags integration -count=1 -run '^TestSettingsDeliveryThroughDisposableKeychain$' ./internal/brokertransport
+LIMA_HOME="$lab/lima" limactl stop factory-f03
+LIMA_HOME="$lab/lima" limactl delete factory-f03
+```
+
+The guest run uses the production SSH relay with a temporary host socket. The
+relay pins the disposable guest's SSH identity and boot, verifies that `/run`
+is tmpfs and swap is off, and retires its lease and socket afterwards. A
+client in the guest sends the synthetic requests over the relay, and the test
+checks that the unprivileged worker account cannot read the relay socket
+directly. This covers the wire and custody path with a host-side worker
+journal. The dedicated broker account and a complete installed worker launch
+remain for the installation trial.
