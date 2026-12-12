@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/broker"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/jsoninput"
 	"golang.org/x/sys/unix"
@@ -58,6 +59,9 @@ func SaveWithPolicyApprovals(ctx context.Context, path, expected string, config 
 	}
 	if previous.Revision != expected {
 		return Snapshot{}, ErrConflict
+	}
+	if previous.Config.Budget != nil && config.Budget == nil {
+		return Snapshot{}, ErrInvalid
 	}
 	if err := verifyPolicyChanges(previous, config, approvals); err != nil {
 		return Snapshot{}, err
@@ -110,6 +114,11 @@ func writePrivate(ctx context.Context, root *os.Root, target string, raw []byte)
 // GuardSelection orders settings changes against a fresh durable reservation.
 // The callback records the reservation without starting the external worker.
 func GuardSelection(ctx context.Context, path string, scope contracts.Scope, pin contracts.ProviderSelection, reserve func() error) error {
+	return GuardAttempt(ctx, path, scope, pin, 1, reserve)
+}
+
+// GuardAttempt rechecks the repository policy before a new worker reservation.
+func GuardAttempt(ctx context.Context, path string, scope contracts.Scope, pin contracts.ProviderSelection, attempt int, reserve func() error) error {
 	root, err := openRoot(path)
 	if err != nil {
 		return err
@@ -129,6 +138,24 @@ func GuardSelection(ctx context.Context, path string, scope contracts.Scope, pin
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if b := settings.Config.Budget; b != nil {
+		provider := ""
+		if pin.RouteID == BrokerRoute {
+			provider = "openai"
+		}
+		for _, limit := range b.Limits(provider, scope) {
+			if attempt < 1 || attempt > 1+limit.Repairs {
+				return ErrDenied
+			}
+		}
+	}
+	if b := settings.Config.Budget; b != nil && pin.RouteID == BrokerRoute {
+		report, err := broker.Budget(ctx, nil)
+		digest, e := contracts.Digest(b)
+		if err != nil || e != nil || report.PolicySHA256 != digest {
+			return ErrDenied
+		}
 	}
 	return reserve()
 }
@@ -248,4 +275,27 @@ func privateFile(file *os.File) bool {
 		return false
 	}
 	return info.Sys().(*syscall.Stat_t).Nlink == 1
+}
+
+// ApplySavedBudget serializes an explicit policy change against concurrent
+// edits and worker starts. A stale editor cannot replace a newer saved policy.
+func ApplySavedBudget(ctx context.Context, path, revision, brokerRevision string) (*contracts.BudgetReport, error) {
+	root, err := openRoot(path)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	lock, err := lockSettings(ctx, root)
+	if err != nil {
+		return nil, err
+	}
+	defer lock.Close()
+	saved, err := load(root)
+	if err != nil {
+		return nil, err
+	}
+	if saved.Revision != revision || saved.Config.Budget == nil {
+		return nil, ErrConflict
+	}
+	return broker.Budget(ctx, &contracts.BudgetChange{Revision: brokerRevision, Policy: *saved.Config.Budget})
 }

@@ -23,6 +23,9 @@ import (
 )
 
 type providerView struct {
+	Budget       *contracts.BudgetReport `json:"budget_status,omitempty"`
+	BudgetActive bool                    `json:"budget_active"`
+
 	Configured       bool                             `json:"configured"`
 	ConnectOpenAI    bool                             `json:"connect_openai"`
 	Settings         providerconfig.Snapshot          `json:"settings"`
@@ -53,6 +56,7 @@ func serveProviders(w http.ResponseWriter, r *http.Request, host, directory stri
 		Configured: directory != "", Settings: providerconfig.Snapshot{Config: providerconfig.Empty()},
 		Routes: providerconfig.Routes(), ConnectOpenAI: directory != "" && broker.ConnectAvailable(),
 	}
+	var budgetRevision *string
 	var err error
 	if r.Method == http.MethodPut || r.Method == http.MethodPost {
 		if directory == "" || len(r.Header.Values("Origin")) != 1 || r.Header.Get("Origin") != "http://"+host {
@@ -84,7 +88,8 @@ func serveProviders(w http.ResponseWriter, r *http.Request, host, directory stri
 		}
 		var change struct {
 			providerconfig.Snapshot
-			Approvals []providerconfig.PolicyApproval `json:"policy_approvals,omitempty"`
+			BudgetRevision *string                         `json:"budget_revision,omitempty"`
+			Approvals      []providerconfig.PolicyApproval `json:"policy_approvals,omitempty"`
 		}
 		if readErr != nil || jsoninput.DecodeBounded(body, &change, maxRequest) != nil {
 			http.Error(w, "Invalid provider settings.", http.StatusBadRequest)
@@ -108,6 +113,7 @@ func serveProviders(w http.ResponseWriter, r *http.Request, host, directory stri
 		} else {
 			ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 			defer cancel()
+			budgetRevision = change.BudgetRevision
 			view.Settings, err = providerconfig.SaveWithPolicyApprovals(ctx, directory, change.Revision, change.Config, change.Approvals)
 		}
 	} else if directory != "" {
@@ -123,6 +129,17 @@ func serveProviders(w http.ResponseWriter, r *http.Request, host, directory stri
 	case err != nil:
 		http.Error(w, "Provider settings are unavailable. Check the saved revision before retrying.", http.StatusServiceUnavailable)
 	default:
+		if directory != "" {
+			if budgetRevision != nil && view.Settings.Config.Budget != nil {
+				view.Budget, _ = providerconfig.ApplySavedBudget(r.Context(), directory, view.Settings.Revision, *budgetRevision)
+			} else {
+				view.Budget, _ = broker.Budget(r.Context(), nil)
+			}
+			if view.Budget != nil && view.Settings.Config.Budget != nil {
+				pin, e := contracts.Digest(view.Settings.Config.Budget)
+				view.BudgetActive = e == nil && pin == view.Budget.PolicySHA256
+			}
+		}
 		// Release calendars are derived from the saved policy. Repository
 		// selections and saving settings remain usable if readback fails.
 		view.ReleaseCalendars = view.Settings.ReleaseCalendars(time.Now())

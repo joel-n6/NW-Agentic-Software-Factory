@@ -21,6 +21,7 @@ const (
 var errCheckpoint = errors.New("broker spend checkpoint is missing or differs from local state; reconcile before serving")
 
 type checkpoint struct {
+	Budget                 *installedBudget  `json:"budget,omitempty"`
 	SchemaVersion          int               `json:"schema_version"`
 	ConfigSHA256           string            `json:"config_sha256"`
 	ApprovalsSHA256        string            `json:"approvals_sha256"`
@@ -63,7 +64,7 @@ func openGuard(ctx context.Context, path string, cfg configuration, inspectClose
 	}
 	current := &guard{root: root, lock: lock, inspectClosedLaunchACL: inspectClosedLaunchACL}
 	pin, err := contracts.Digest(cfg)
-	if err != nil || readJSON(root, guardName, &current.state) != nil || current.state.SchemaVersion != version ||
+	if err != nil || readJSON(root, guardName, &current.state) != nil || current.state.SchemaVersion != version || !current.state.Budget.valid() ||
 		current.state.ConfigSHA256 != pin || !contracts.IsDigest(current.state.ApprovalsSHA256) ||
 		!contracts.IsDigest(current.state.LedgerSHA256) || !validRevocations(current.state.Revoked) ||
 		!validClosedLaunchPins(current.state.ClosedLaunchesByUID) {

@@ -56,9 +56,10 @@ type Repository struct {
 }
 
 type Config struct {
-	SchemaVersion int          `json:"schema_version"`
-	Connections   []Connection `json:"connections"`
-	Repositories  []Repository `json:"repositories"`
+	Budget        *contracts.BudgetPolicy `json:"budget,omitempty"`
+	SchemaVersion int                     `json:"schema_version"`
+	Connections   []Connection            `json:"connections"`
+	Repositories  []Repository            `json:"repositories"`
 }
 
 type Snapshot struct {
@@ -118,6 +119,16 @@ func (c Config) Validate() error {
 		}
 		if repo.Selection != "" && !allowed[repo.Selection] {
 			return ErrInvalid
+		}
+	}
+	if c.Budget != nil {
+		if !c.Budget.Valid() {
+			return ErrInvalid
+		}
+		for _, r := range c.Budget.Repositories {
+			if !scopes[r.Scope] {
+				return ErrInvalid
+			}
 		}
 	}
 	return nil

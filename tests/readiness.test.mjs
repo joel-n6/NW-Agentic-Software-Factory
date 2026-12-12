@@ -70,3 +70,37 @@ test("open PR shows each effective GitHub rule and clears stale evidence", async
   pull.input();
   assert.equal(output.textContent, "");
 });
+
+test("funding defaults are suggestions, scopes stay independent and warnings include the threshold", () => {
+  const source = readFileSync(new URL("../internal/dashboard/web/console.js", import.meta.url), "utf8");
+  const element = (tag, style, text) => ({
+    tag, style, text, children: [], options: [], setAttribute(k, v) { this[k] = v; },
+    append(...items) { this.children.push(...items); }, replaceChildren() { this.children = []; this.options = []; },
+    add(option) { this.options.push(option); this.value = this.options[0].value; this.selectedOptions = [this.options[0]]; },
+    addEventListener(name, fn) { this[name] = fn; },
+  });
+  const render = runInNewContext(source.slice(source.indexOf("function fundingPanel("),
+    source.indexOf("function settingsTabs(")) + "\nfundingPanel", {
+    element, structuredClone, settingsField: (label, input) => input,
+    Option: class { constructor(text, value) { Object.assign(this, {text, value}); } },
+  });
+  const scope = {project_id: "demo", repository_id: "alpha", source_id: "local"};
+  const draft = {repositories: [{scope}]};
+  const {panel, policy} = render(draft, {budget_status: {
+    installation: {month_micro_usd: 75000000, day_micro_usd: 1000}, lifetime_micro_usd: 150000000, reserved_micro_usd: 75000000,
+  }});
+  assert.equal(draft.budget, undefined);
+  assert.deepEqual({...policy.installation}, {monthly_cents: 10000, daily_cents: 1500, task_cents: 300, repairs: 1, warning_percent: 75});
+  const flatten = item => [item, ...item.children.flatMap(flatten)];
+  const all = flatten(panel);
+  assert.equal(all.filter(item => item.style === "funding-warning").length, 1);
+  for (const add of all.filter(item => item.text === "Add limit")) add.onclick();
+  assert.deepEqual(policy.repositories[0].scope, scope);
+  const input = flatten(panel).find(item => item["aria-label"] === "OpenAI Per task ($)");
+  input.validity = {valid: true};
+  input.valueAsNumber = 1.23;
+  input.input();
+  assert.equal(policy.providers.openai.task_cents, 123);
+  assert.equal(policy.installation.task_cents, 300);
+  assert.equal(policy.repositories[0].limits.task_cents, 300);
+});

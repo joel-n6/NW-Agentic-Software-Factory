@@ -168,3 +168,33 @@ func ReserveBrokerDispatch(ctx context.Context, path, identity string, grant Gra
 	}
 	return dispatch, nil
 }
+
+// BrokerCharge contains only the reservation fields needed to evaluate limits.
+type BrokerCharge struct {
+	LaunchSHA256 string
+	Amount       int64
+	At           time.Time
+}
+
+// BrokerCharges reads the same ledger as dispatch, under the independent
+// checkpoint held by the caller. Never infer an empty ledger from an error.
+func BrokerCharges(ctx context.Context, path string, pool Pool, identity, pin string) ([]BrokerCharge, error) {
+	ctx, cancel := context.WithTimeout(ctx, reservationTimeout)
+	defer cancel()
+	var out []BrokerCharge
+	err := withLedger(ctx, path, pool, func(root *os.Root, current ledger, _ int64) error {
+		actual, err := fundingDirectory(root)
+		if err != nil || actual != identity || len(current.Pending) != 0 {
+			return ErrUnavailable
+		}
+		digest, err := contracts.Digest(current)
+		if err != nil || digest != pin {
+			return ErrUnavailable
+		}
+		for _, r := range current.Reservations {
+			out = append(out, BrokerCharge{r.LaunchSHA256, r.AmountMicroUSD, r.ReservedAt})
+		}
+		return nil
+	})
+	return out, err
+}

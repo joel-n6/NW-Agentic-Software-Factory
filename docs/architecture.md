@@ -6,6 +6,10 @@ Design rationale and status are recorded in the [ADRs](adr/README.md). The [repo
 
 ## First release and installation
 
+[ADR-0024](adr/0024-stable-broker-identity.md) selects persistent directory identity for macOS. Funded reboot qualification remains open.
+
+[Funding limits](operator-console.md#funding--budget) restrict metered work at the installation, provider and repository. The dedicated broker retains its independent lifetime cap and grant decisions. The enrolled controller can apply secondary limits and read aggregate reservations. [ADR-0025](adr/0025-scoped-funding.md) records the accounting boundary.
+
 Build one Go module with a controller, CLI and worker supervisor. Use Temporal's Go SDK for durable coordination and PostgreSQL for persistent Temporal operation. Embed OPA evaluation in the controller; do not operate a separate policy service. Begin on one macOS arm64 host with isolated Lima Linux guests and local evidence storage. A development Temporal server is an evaluation option, not proof of persistence or restore. F01/F02 measure installation steps, startup, idle resources and recovery; F11 qualifies the pinned persistent profile. Revisit Temporal if its measured operating cost exceeds the value of its recovery guarantees. Do not build a second orchestrator in parallel.
 
 The v0.1 alpha ends at a reviewed candidate handoff or scoped GitHub draft PR. A human marks the draft ready and merges through GitHub's protected review process. Automatic merge and external task closure are later, separately qualified capabilities. A successful draft never means merged or source closed. [ADR-0010](adr/0010-lean-release-and-community-planning.md) fixes this release boundary. On the installed public-file fixture, the owner can spend the remaining build on a correction to the exact draft. The original handoff stays available. The corrected commit needs independent verification, owner review and separate publication authority. [ADR-0013](adr/0013-post-draft-continuation.md)

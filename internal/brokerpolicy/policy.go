@@ -127,7 +127,7 @@ func (p *Policy) Authorize(ctx context.Context, peerUID uint32, bearer string, b
 	var approved Grant
 	// Verify the approval before consulting its journal. Release installation
 	// locks before waiting for that individual worker.
-	if err := p.withApprovedGrant(ctx, peerUID, credentialSHA, func(_ *guard, selected Grant) error {
+	if err := p.withApprovedGrant(ctx, peerUID, credentialSHA, func(_ *guard, selected Grant, _ []Grant) error {
 		approved = selected
 		return nil
 	}); err != nil {
@@ -170,10 +170,15 @@ func (p *Policy) Authorize(ctx context.Context, peerUID uint32, bearer string, b
 	err = approved.Worker.WithBrokerDispatch(ctx, approved.WorkerUID, grant.Launch, approved.WorkerProfileSHA256, grant.ExpiresAt, task, p.inspectWorkerACL, func() error {
 		// All paths acquire the installation guard before its local state locks.
 		// Only dispatch also holds the exact worker step lock.
-		return p.withApprovedGrant(ctx, peerUID, credentialSHA, func(anchor *guard, current Grant) error {
+		return p.withApprovedGrant(ctx, peerUID, credentialSHA, func(anchor *guard, current Grant, grants []Grant) error {
 			currentPin, err := contracts.Digest(current)
 			if err != nil || currentPin != pin {
 				return ErrDenied
+			}
+			if anchor.state.Budget != nil {
+				if _, err := p.usage(ctx, anchor, grants, &current, amount, time.Now().UTC()); err != nil {
+					return err
+				}
 			}
 			dispatch, err = spend.ReserveBrokerDispatch(ctx, p.path, p.config.DirectorySHA256, grant, anchor.advanceLedger)
 			return err
@@ -194,7 +199,7 @@ func (p *Policy) Authorize(ctx context.Context, peerUID uint32, bearer string, b
 	}, nil
 }
 
-func (p *Policy) withApprovedGrant(ctx context.Context, peerUID uint32, credentialSHA string, use func(*guard, Grant) error) error {
+func (p *Policy) withApprovedGrant(ctx context.Context, peerUID uint32, credentialSHA string, use func(*guard, Grant, []Grant) error) error {
 	return p.withApprovals(ctx, func(anchor *guard, approved []Grant) error {
 		for _, candidate := range approved {
 			if candidate.WorkerUID == peerUID && subtle.ConstantTimeCompare([]byte(candidate.CredentialSHA256), []byte(credentialSHA)) == 1 {
@@ -204,7 +209,7 @@ func (p *Policy) withApprovedGrant(ctx context.Context, peerUID uint32, credenti
 				if err := anchor.rejectClosedBeforeApproval(peerUID, candidate.Launch); err != nil {
 					return err
 				}
-				return use(anchor, candidate)
+				return use(anchor, candidate, approved)
 			}
 		}
 		return ErrDenied

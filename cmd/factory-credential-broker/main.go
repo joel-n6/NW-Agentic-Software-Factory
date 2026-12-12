@@ -184,7 +184,7 @@ func run(ctx context.Context, args []string) error {
 		return serve(ctx, dir, controllerUID, brokertransport.New(policy.Authorize, brokerPeerUID, readKey, func(f brokertransport.Failure) {
 			brokervault.LogProviderFailure(f.String())
 		}),
-			revocations(policy.RevokeForController, policy.CloseUndispatchedForController),
+			budgetControl(policy, revocations(policy.RevokeForController, policy.CloseUndispatchedForController)),
 			readiness)
 	case args[0] == "approve" && len(args) == 2:
 		grants, err := readPlan(os.Stdin, args[1])
