@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "scope": "synthetic owner socket; two repositories in a shared project; fresh installed signed build",
+  "attested_candidate": {
+    "schema_version": 1,
+    "repository": {
+      "owner": "joel-n6",
+      "name": "NW-Agentic-Software-Factory",
+      "id": "1480001858"
+    },
+    "revision": "5c0e68adadf728beb3c4ca311dad4a8aef415e94e3f204037a1ed7a4a63b0a4d",
+    "run_id": "47969935272",
+    "attempt": "1",
+    "archive_sha256": "00925d11b1794f1fd2deefa7b33f49bcee70da81bcbe4e9fe04c5ac9e68bc095",
+    "sbom_sha256": "b28954c04dc9cbf1d1d1869ef892cbc0a7dfda907160166a84f3c9244e234652",
+    "github_cli_sha256": "1daa8006cb83e55cc1a6e3bccbdeca1c7dd30481dcf1c96fc5c28a1114ddad35"
+  },
+  "binary_pins": {
+    "factory": "492510a03790a154c49c180fd0f608a6a38d3c4338624d857bf60bd80b51af98",
+    "factoryd": "7e830880baefd9b736fad6b8ff9c0017f42e5e21dd2c4702745806df8d3405a9",
+    "factory-worker": "16c99a4231a519f7480edb0fe5532cfc9985151357a9067ca8bcb80cef57ee0e"
+  },
+  "installed_generation": {
+    "generation_sha256": "cd11f604f5f0d8863eb9303d508ad0df54e26e30134a4be6f677f4e51917eed9",
+    "installation_id": "1b70300fd0b35524386da85f4909fe5c600c313e8b96f0e0140312204450bcc4",
+    "factory_sha256": "492510a03790a154c49c180fd0f608a6a38d3c4338624d857bf60bd80b51af98",
+    "factoryd_sha256": "7e830880baefd9b736fad6b8ff9c0017f42e5e21dd2c4702745806df8d3405a9",
+    "revision": "5c0e68adadf728beb3c4ca311dad4a8aef415e94e3f204037a1ed7a4a63b0a4d"
+  },
+  "result": "two different admitted children with colliding local IDs; foreign manifest and child denied; graceful shutdown and crash preserved invocation; exact reconciliation and two confirmed stops; peer continued",
+  "test_driver_diff_sha256": "aae664f20006bfbe2a2bd82fb0c731ef1bc0c3358ffc765088e18540dc64984c",
+  "go_test_log_sha256": "a6b12e0a472ddf08dcf8dcdf51cae38b72a108efa21c4da71a0e5a2d22e1b3fc",
+  "test_driver_diff": "--- test/integration/operator_test.go\n+++ test/integration/operator_test.go\n@@ -28,10 +28,17 @@\n \tt.Cleanup(cancel)\n \troot := t.TempDir()\n \trepo := strings.TrimSpace(string(command(t, \".\", \"git\", \"rev-parse\", \"--show-toplevel\")))\n-\tfactory, factoryd, worker := filepath.Join(root, \"factory\"), filepath.Join(root, \"factoryd\"), filepath.Join(root, \"factory-worker\")\n-\tfor _, bin := range []string{factory, factoryd, worker} {\n-\t\tcommand(t, repo, \"go\", \"build\", \"-buildvcs=false\", \"-o\", bin, \"./cmd/\"+filepath.Base(bin))\n-\t}\n+\tpackaged := os.Getenv(\"FACTORY_TEST_SIGNED_BIN\")\n+\tinstallRoot := filepath.Join(root, \"signed-install\")\n+\tif err := os.Mkdir(installRoot, 0o700); err != nil {\n+\t\tt.Fatal(err)\n+\t}\n+\tcommand(t, root, filepath.Join(packaged, \"factory\"), \"install\", \"--root\", installRoot,\n+\t\t\"--factoryd\", filepath.Join(packaged, \"factoryd\"))\n+\tfactory := filepath.Join(installRoot, \"bin\", \"factory\")\n+\tfactoryd := filepath.Join(installRoot, \"bin\", \"factoryd\")\n+\tworker := filepath.Join(packaged, \"factory-worker\")\n+\tt.Logf(\"signed installation selected: %s\", command(t, root, factory, \"release\", \"status\", \"--root\", installRoot))\n \tports := chooseTemporalFixturePorts(t)\n \tport := ports.grpc\n \taddress := net.JoinHostPort(\"127.0.0.1\", port)\n@@ -73,8 +80,8 @@\n \t\tmanifest := read[contracts.Manifest](t, target.Manifest)\n \t\tmanifest.ExecuteWorker, manifest.DelaySeconds = true, contracts.MaxDelay\n \t\twrite(t, target.Manifest, manifest)\n+\t\treceipt := decode[contracts.EnrollmentReceipt](t, command(t, root, factory, \"enroll\", \"--enrollment\", target.Enrollment, \"--receipt\", target.Receipt))\n \t\tboot := daemon(target, \"\")\n-\t\treceipt := decode[contracts.EnrollmentReceipt](t, command(t, root, factory, \"enroll\", \"--enrollment\", target.Enrollment, \"--receipt\", target.Receipt))\n \t\tuntil(t, ctx, 15*time.Second, \"bootstrap poller to process the enrollment\", func() bool {\n \t\t\tevents := history(t, ctx, c, contracts.RunRef{WorkflowID: receipt.WorkflowID, RunID: receipt.RunID})\n \t\t\treturn count(events, enumspb.EVENT_TYPE_WORKFLOW_TASK_COMPLETED) > 0\n",
+  "go_test_log": "=== RUN   TestLocalOperator\n    operator_test.go:41: signed installation selected: {\n          \"generation_sha256\": \"cd11f604f5f0d8863eb9303d508ad0df54e26e30134a4be6f677f4e51917eed9\",\n          \"installation_id\": \"1b70300fd0b35524386da85f4909fe5c600c313e8b96f0e0140312204450bcc4\",\n          \"factory_sha256\": \"492510a03790a154c49c180fd0f608a6a38d3c4338624d857bf60bd80b51af98\",\n          \"factoryd_sha256\": \"7e830880baefd9b736fad6b8ff9c0017f42e5e21dd2c4702745806df8d3405a9\",\n          \"revision\": \"5c0e68adadf728beb3c4ca311dad4a8aef415e94e3f204037a1ed7a4a63b0a4d\"\n        }\n    operator_test.go:207: two different admitted children with colliding local IDs; foreign manifest and child denied; graceful shutdown and crash preserved invocation; exact reconciliation and two confirmed stops; peer continued\n--- PASS: TestLocalOperator (6.38s)\nPASS\nok  \tgithub.com/joel-n6/NW-Agentic-Software-Factory/test/integration\t6.768s\n"
+}

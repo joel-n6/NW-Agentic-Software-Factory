@@ -1,0 +1,151 @@
+{
+  "schema_version": 1,
+  "scope": "synthetic clarification, one repair, redacted export, and cold handoff readback",
+  "attested_candidate": {
+    "schema_version": 1,
+    "repository": {
+      "owner": "joel-n6",
+      "name": "NW-Agentic-Software-Factory",
+      "id": "1480001858"
+    },
+    "revision": "5c0e68adadf728beb3c4ca311dad4a8aef415e94e3f204037a1ed7a4a63b0a4d",
+    "run_id": "47969935272",
+    "attempt": "1",
+    "archive_sha256": "00925d11b1794f1fd2deefa7b33f49bcee70da81bcbe4e9fe04c5ac9e68bc095",
+    "sbom_sha256": "b28954c04dc9cbf1d1d1869ef892cbc0a7dfda907160166a84f3c9244e234652",
+    "github_cli_sha256": "1daa8006cb83e55cc1a6e3bccbdeca1c7dd30481dcf1c96fc5c28a1114ddad35"
+  },
+  "fixture_receipt_sha256": "433155cba2908524431baa4296a5a5427f7bf731b18d74e4d48117100862d1ef",
+  "release_generation": {
+    "factory_sha256": "492510a03790a154c49c180fd0f608a6a38d3c4338624d857bf60bd80b51af98",
+    "factoryd_sha256": "7e830880baefd9b736fad6b8ff9c0017f42e5e21dd2c4702745806df8d3405a9",
+    "generation_sha256": "8ee5a627a074d3c943e18939d0a223d73da85156a0b98cfdfb2024eb52740188",
+    "installation_id": "4b77027ac7e27b4b304c36148019841d2d5286dccb0ff49555781ea5f93351c0",
+    "revision": "5c0e68adadf728beb3c4ca311dad4a8aef415e94e3f204037a1ed7a4a63b0a4d",
+    "selection_target": "releases/8ee5a627a074d3c943e18939d0a223d73da85156a0b98cfdfb2024eb52740188"
+  },
+  "packaged_program_sha256": {
+    "factory": "492510a03790a154c49c180fd0f608a6a38d3c4338624d857bf60bd80b51af98",
+    "factory-beads": "5616dd95ab50fb5e6755e626c5a3ab75ad4fc15c840fbb8046d15ac978add906",
+    "factory-spend-authz": "118287cbabe8ff4d134f626136b2880e8e5e2e155b998f284244ab815714bc3d",
+    "factory-worker": "16c99a4231a519f7480edb0fe5532cfc9985151357a9067ca8bcb80cef57ee0e",
+    "factoryd": "7e830880baefd9b736fad6b8ff9c0017f42e5e21dd2c4702745806df8d3405a9"
+  },
+  "installed_program_sha256": {
+    "factory": "492510a03790a154c49c180fd0f608a6a38d3c4338624d857bf60bd80b51af98",
+    "factoryd": "7e830880baefd9b736fad6b8ff9c0017f42e5e21dd2c4702745806df8d3405a9"
+  },
+  "clarification": {
+    "question": {
+      "attempt": 2,
+      "candidate_revision": "b44b51d3cefecc35b14e7e505ac4d72fbfe12dcbcb104fb1a6c7199c74bb1290",
+      "config_sha256": "a9ec90c8a442c92c6dbc0023400a43dffcde334d1209505fdce03315e4c296a7",
+      "expires_at": "2026-12-08T22:05:00.502106Z",
+      "request_sha256": "05e5c3c034d8b4c70bc759056145fcbee1c0b0120c665acbe4a7e1f58c281e87",
+      "review_sha256": "4a53c690cb7329c940d4ecc07f11f149398d87671c3f5dda9e670a193e6cd91d",
+      "run": {
+        "run_id": "01a25794-d18d-7670-98ad-de7665db80de",
+        "workflow_id": "fixture-run-ca98ccb7d918d7909abed4f06798f7a382889aa3e5ffc6880d4132aba8a07d68"
+      }
+    },
+    "reply": {
+      "action": "continue-current-candidate",
+      "notes_sha256": "e0a7eb5c8512095782db796ef0e243033fe17618f166e5e34066dcc2929b926f",
+      "question_sha256": "06a295e83bdea3a08c48e847fa473516a90c60eb9880ea01e5a9ddb38dd1eaab",
+      "reply_id": "clarify-minutes"
+    },
+    "record_sha256": "615eb6d5e609aef83b9fc31550fde306c03a6b110be395a17f385986e986cfb2"
+  },
+  "owner_evidence": {
+    "distinct_accepted_records": 2,
+    "guest_records_exclude_review_notes_and_hashes": true,
+    "notes_in_private_evidence": true,
+    "owner_uid_matches": true,
+    "stopped_worker_readbacks": 4,
+    "workflow_records_only_findings_digests": true
+  },
+  "decisions": [
+    {
+      "accepted": false,
+      "action": "approve",
+      "candidate": "28176a5a9d69d4e64ca4757144d57b5eaf21bbd91f0e07cc1c80c5a4c1e981b8",
+      "decision_id": "failed-verify"
+    },
+    {
+      "accepted": true,
+      "action": "request-changes",
+      "candidate": "28176a5a9d69d4e64ca4757144d57b5eaf21bbd91f0e07cc1c80c5a4c1e981b8",
+      "decision_id": "request-changes"
+    },
+    {
+      "accepted": false,
+      "action": "approve",
+      "candidate": "b44b51d3cefecc35b14e7e505ac4d72fbfe12dcbcb104fb1a6c7199c74bb1290",
+      "decision_id": "unresolved-clarification"
+    },
+    {
+      "accepted": true,
+      "action": "request-changes",
+      "candidate": "28176a5a9d69d4e64ca4757144d57b5eaf21bbd91f0e07cc1c80c5a4c1e981b8",
+      "decision_id": "request-changes"
+    },
+    {
+      "accepted": false,
+      "action": "approve",
+      "candidate": "28176a5a9d69d4e64ca4757144d57b5eaf21bbd91f0e07cc1c80c5a4c1e981b8",
+      "decision_id": "stale-candidate"
+    },
+    {
+      "accepted": false,
+      "action": "approve",
+      "candidate": "b44b51d3cefecc35b14e7e505ac4d72fbfe12dcbcb104fb1a6c7199c74bb1290",
+      "decision_id": "missing-findings"
+    },
+    {
+      "accepted": false,
+      "action": "approve",
+      "candidate": "b44b51d3cefecc35b14e7e505ac4d72fbfe12dcbcb104fb1a6c7199c74bb1290",
+      "decision_id": "findings-changed"
+    },
+    {
+      "accepted": false,
+      "action": "approve",
+      "candidate": "81de6ad6960994e229845e9d649ae35ab0c5deff697ba0873a34a9fa0bb3b484",
+      "decision_id": "foreign-candidate"
+    },
+    {
+      "accepted": true,
+      "action": "approve",
+      "candidate": "b44b51d3cefecc35b14e7e505ac4d72fbfe12dcbcb104fb1a6c7199c74bb1290",
+      "decision_id": "approve"
+    }
+  ],
+  "redacted_export": {
+    "base_revision": "81de6ad6960994e229845e9d649ae35ab0c5deff697ba0873a34a9fa0bb3b484",
+    "delivery": {
+      "candidate_revision": "b44b51d3cefecc35b14e7e505ac4d72fbfe12dcbcb104fb1a6c7199c74bb1290",
+      "recorded_bundle_sha256": "cda67a7e985dc11f694a29f4a31222952fd8b29cc95769fcbd6f104bdb9a13cf",
+      "recorded_verification_sha256": "76fbca174e2a97b96a070bdddf7f9328dd1b0bf5708bffb94062d5eb9abc3a23"
+    },
+    "evidence_sha256": "a2a1052d846ddd45378c4f9588de88bb11a92ec929e96624723de1e58351b4c1",
+    "kind": "delivery",
+    "run": {
+      "run_id": "01a25794-d18d-7670-98ad-de7665db80de",
+      "workflow_id": "fixture-run-ca98ccb7d918d7909abed4f06798f7a382889aa3e5ffc6880d4132aba8a07d68"
+    },
+    "schema_version": 1,
+    "scope": {
+      "project_id": "fixture-project",
+      "repository_id": "repo-a",
+      "source_id": "source-a"
+    },
+    "state": "SUCCEEDED"
+  },
+  "checks": {
+    "cold_restore_check": true,
+    "independent_restore": true,
+    "enrolled_source_unchanged": true,
+    "unenrolled_peer_unchanged": true,
+    "synthetic_reservations": 2
+  }
+}
