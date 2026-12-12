@@ -68,8 +68,8 @@ func releaseDisposition(ctx context.Context, operation string, args []string, he
 	case "verify-disposition", "retain-disposition":
 		result, err = reviewevidence.VerifyDisposition(target, input, time.Now())
 	case "merge-review-gate", "plan-review-checks", "publish-review-check":
-		if operation != "merge-review-gate" && policy.Reviews == nil {
-			return nil, contracts.Reject(contracts.CodeInvalid, "check preview requires configured code and security check producer pins")
+		if policy.Reviews == nil {
+			return nil, contracts.Reject(contracts.CodeInvalid, "review gate and check preview require configured code and security check producer pins")
 		}
 		var preview github.ReviewCheckPlan
 		var approval *github.Review
@@ -91,12 +91,27 @@ func releaseDisposition(ctx context.Context, operation string, args []string, he
 			},
 			func() (reviewevidence.VerifiedLocalReview, error) {
 				verified, err := reviewevidence.VerifyDisposition(target, input, time.Now())
-				if err != nil || operation == "merge-review-gate" {
+				if err != nil {
 					return verified, err
 				}
 				digest, err := contracts.Digest(verified.Statement)
 				if err != nil {
 					return verified, err
+				}
+				if operation == "merge-review-gate" {
+					if verified.State != "both_reviews_accepted" {
+						return verified, nil
+					}
+					// Read check runs before the final human approval and ref confirmations.
+					report, readErr := github.ObserveOpenReviews(ctx, target.Pull.Scope, target.Repository,
+						policy.Branch, target.Pull.PullNumber, *policy.Reviews, policy.Strategy)
+					if readErr != nil {
+						return verified, readErr
+					}
+					if !report.MatchesDisposition(target.Pull, digest) {
+						return verified, contracts.Reject(contracts.CodeConflict, "hold merge: both current reviews and GitHub requirements must match the signed PR")
+					}
+					return verified, nil
 				}
 				decision := verified.Statement.Input
 				preview, err = github.PreviewReviewChecks(ctx, target.Repository, target.Pull, policy.Branch, *policy.Reviews,

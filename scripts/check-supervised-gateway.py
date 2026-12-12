@@ -805,11 +805,36 @@ def check_partition(work, guest, port, state, receipt, request, ref, base, marke
     return ended
 
 
+def builder_input(flow, progress, *, diagnostic):
+    if diagnostic:
+        print("SYNTHETIC_PROGRESS launch_unconfirmed", file=sys.stderr, flush=True)
+    return flow.task_for_attempt(progress)
+
+
+def synthetic_progress(receipt, state):
+    # Only emit fixed observations. Never print a model response, error text,
+    # identity, launch plan, credential, or raw worker output.
+    observed = receipt.get("observation") or {}
+    native = observed.get("native") or {}
+    if state.get("received"):
+        return "upstream"
+    if "review_request" in state:
+        return "review"
+    if native.get("effective_profile"):
+        return "profile_verified"
+    if native.get("files_verified") is True:
+        return "files_verified"
+    if observed:
+        return "worker_observed"
+    return "launch_unconfirmed"
+
+
 def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, state, mode, recovery=None,
              text_only=False, projected_sha=None, compartment=None, delivery=None, progress=None, paired=False,
              foreign_review=None, public_task=None, wait_for_plan=False, public_task_quote_preview=False,
              reviewed_preview=None, funded_proposal=None, funded_gateway_sha256=None):
     funded = bool((public_task or {}).get("funded_public_task"))
+    diagnostic = bool(delivery and public_task and not funded)
     require(not funded or (mode == "success" and compartment and compartment.routed and delivery and
                            funded_proposal and re.fullmatch(r"[a-f0-9]{64}", funded_gateway_sha256 or "")))
     require(not reviewed_preview or (mode == "preview" and public_task_quote_preview and public_task == reviewed_preview["task"]))
@@ -1038,9 +1063,22 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
                 reviewer = Thread(target=review_pending,
                                   args=(owner_socket, launch, route_hash, state, finished))
                 reviewer.start()
+            receipt = {}
+            last_stage = "launch_unconfirmed"
+
+            def observe_stage():
+                nonlocal last_stage
+                if diagnostic:
+                    stage = synthetic_progress(receipt, state)
+                    if last_stage != stage:
+                        print("SYNTHETIC_PROGRESS " + stage, file=sys.stderr, flush=True)
+                        last_stage = stage
+
             try:
+                observe_stage()
                 if delivery:
                     receipt = delivery.launch(profile, progress, public_prompt, launch, grant, base, ref)
+                    observe_stage()
                 else:
                     receipt = json.loads(run(worker, "start", "--config", approved, *args))
                 if wrong_profile:
@@ -1085,8 +1123,11 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
                 end = time.monotonic() + 50
                 while receipt["lease_occupied"] and time.monotonic() < end:
                     time.sleep(0.25)
+                    observe_stage()
                     receipt = json.loads(run(worker, "status", "--config", base, "--ref", ref))
+                    observe_stage()
             finally:
+                observe_stage()
                 finished.set()
                 if reviewer is not None:
                     reviewer.join(timeout=3)
@@ -1547,7 +1588,7 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
                     modes = ("preview",)
                 if delivery_check:
                     def builder(flow, progress, foreign_review=None):
-                        attempt = flow.task_for_attempt(progress)
+                        attempt = builder_input(flow, progress, diagnostic=public_task and not funded_public_task)
                         if attempt and public_task_model:
                             attempt = {**attempt, "model": public_task_model}
                         if public_task_output_limit and progress["call"]["attempt"] == 2:
