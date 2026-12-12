@@ -56,7 +56,7 @@ func (p *Policy) Budget(ctx context.Context, uid uint32, change *contracts.Budge
 }
 
 func (p *Policy) usage(ctx context.Context, a *guard, grants []Grant, next *Grant, amount int64, now time.Time) (contracts.BudgetReport, error) {
-	charges, err := spend.BrokerCharges(ctx, p.path, p.config.Pool, p.config.DirectorySHA256, a.state.LedgerSHA256)
+	charges, err := spend.BrokerCharges(ctx, p.path, p.config.Pool, p.config.stateDirectory(), a.state.LedgerSHA256)
 	if err != nil {
 		return contracts.BudgetReport{}, errCheckpoint
 	}

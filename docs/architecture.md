@@ -6,7 +6,7 @@ Design rationale and status are recorded in the [ADRs](adr/README.md). The [repo
 
 ## First release and installation
 
-[ADR-0024](adr/0024-stable-broker-identity.md) selects persistent directory identity for macOS. Funded reboot qualification remains open.
+[ADR-0024](adr/0024-stable-broker-identity.md) selects persistent directory identity for macOS. The [funded upgrade and fresh-install trials](alpha-2.md#funded-system-broker-reboot) passed in isolated APFS guests with synthetic reservations. Login Keychain remains separate.
 
 [Funding limits](operator-console.md#funding--budget) restrict metered work at the installation, provider and repository. The dedicated broker retains its independent lifetime cap and grant decisions. The enrolled controller can apply secondary limits and read aggregate reservations. [ADR-0025](adr/0025-scoped-funding.md) records the accounting boundary.
 

@@ -496,7 +496,7 @@ func TestGrantIsRecheckedAfterWaitingForWorker(t *testing.T) {
 				if err := p.ApprovePlan(t.Context(), []Grant{second}); err != nil {
 					t.Fatal(err)
 				}
-				before, err := spend.BrokerLedgerDigest(t.Context(), state, p.config.Pool, p.config.DirectorySHA256)
+				before, err := spend.BrokerLedgerDigest(t.Context(), state, p.config.Pool, p.config.stateDirectory())
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -515,7 +515,7 @@ func TestGrantIsRecheckedAfterWaitingForWorker(t *testing.T) {
 				if err := <-awaiting; !errors.Is(err, test.want) {
 					t.Fatalf("dispatch accepted stale authority: %v", err)
 				}
-				after, err := spend.BrokerLedgerDigest(t.Context(), state, p.config.Pool, p.config.DirectorySHA256)
+				after, err := spend.BrokerLedgerDigest(t.Context(), state, p.config.Pool, p.config.stateDirectory())
 				if err != nil || before != after {
 					t.Fatalf("rejected dispatch consumed budget: %v", err)
 				}

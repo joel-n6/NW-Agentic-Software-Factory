@@ -180,7 +180,7 @@ func (p *Policy) Authorize(ctx context.Context, peerUID uint32, bearer string, b
 					return err
 				}
 			}
-			dispatch, err = spend.ReserveBrokerDispatch(ctx, p.path, p.config.DirectorySHA256, grant, anchor.advanceLedger)
+			dispatch, err = spend.ReserveBrokerDispatch(ctx, p.path, p.config.stateDirectory(), grant, anchor.advanceLedger)
 			return err
 		})
 	})

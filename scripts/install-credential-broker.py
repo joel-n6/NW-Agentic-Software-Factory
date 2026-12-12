@@ -2,6 +2,7 @@
 import ctypes
 import fcntl
 import hashlib
+import json
 import os
 from pathlib import Path
 import plistlib
@@ -78,6 +79,10 @@ def check_launch_agent(raw, system_keychain=False, *, legacy=False):
         if not legacy:
             expected["ProgramArguments"][1] = "serve-system"
     value = plistlib.loads(raw, fmt=plistlib.FMT_XML, dict_type=UniqueKeys)
+    if legacy and system_keychain and isinstance(value, dict) and value.get("ProgramArguments") == [str(BASE / BINARY), "serve-system"]:
+        # An incumbent may already use the System-only command but still
+        # carry device-based pins. New installations always require it.
+        expected["ProgramArguments"][1] = "serve-system"
     if plistlib.dumps(value) != plistlib.dumps(expected):
         raise ValueError("launch service differs from the approved service definition")
     if sys.platform == "darwin":
@@ -176,6 +181,35 @@ def checked_install_file(path):
     return path.read_bytes()
 
 
+def inspect_funding(stage, broker_uid):
+    # Only the approved, signed staging binary runs here. Give the dedicated
+    # account search access to the temporary directory, never write access.
+    account = pwd.getpwnam("nwfactorybroker")
+    if account.pw_uid != broker_uid:
+        raise ValueError("broker identity changed during upgrade")
+    stage.chmod(0o711)
+    try:
+        data = subprocess.check_output(
+            [str(stage / BINARY), "inspect-upgrade"], stdin=subprocess.DEVNULL,
+            user=broker_uid, group=account.pw_gid, extra_groups=[], cwd="/",
+            env={"PATH": "/usr/bin:/bin"}, timeout=30)
+    finally:
+        stage.chmod(0o700)
+    if data == b"null\n":
+        return b""
+    if len(data) > 4096 or not isinstance(json.loads(data), dict):
+        raise ValueError("invalid funding migration proof")
+    return data
+
+
+def sync_installation():
+    fd = os.open(BASE, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def replace_offline(stage, uid, broker_uid, old_pins):
     if checked_install_file(BASE / "controller.uid") != f"{uid}\n".encode() or (
             checked_install_file(BASE / "keychain.mode") != b"system\n"):
@@ -189,7 +223,7 @@ def replace_offline(stage, uid, broker_uid, old_pins):
     replacements = [hashlib.sha256((stage / name).read_bytes()).hexdigest() for name in (BINARY, AGENT, CONNECT)]
     plan = (" ".join([str(uid), str(broker_uid), *old_pins, *replacements]) + "\n").encode("ascii")
     resuming = os.path.lexists(marker)
-    if resuming and checked_install_file(marker) != plan:
+    if resuming and not checked_install_file(marker).startswith(plan):
         raise ValueError("pending upgrade requires the original approved inputs")
     for path, pin in zip((binary, BASE / AGENT, BASE / CONNECT, DAEMONS / AGENT), old_pins):
         if resuming and path == binary and not os.path.lexists(path):
@@ -201,12 +235,27 @@ def replace_offline(stage, uid, broker_uid, old_pins):
             raise ValueError("installed artifact differs from approved incumbent")
         if path.name == AGENT:
             check_launch_agent(data, True, legacy=True)
+    if not resuming and checked_install_file(BASE / AGENT) != checked_install_file(DAEMONS / AGENT):
+        raise ValueError("installed launch definitions disagree")
     stopped_service()
+    mapping = BASE / "broker-directories.json"
+    proof = inspect_funding(stage, broker_uid)
+    plan += proof
+    if resuming and checked_install_file(marker) != plan:
+        raise ValueError("pending upgrade requires the original funding proof")
+    if os.path.lexists(mapping) and (not proof or checked_install_file(mapping) != proof):
+        raise ValueError("installed funding proof differs")
     # Remove the executable first. Only restore it after both launch
     # definitions and the native prompt match the approved generation.
     if not resuming:
         write_install_file(stage / marker.name, plan, 0o400)
         os.replace(stage / marker.name, marker)
+        sync_installation()
+    if proof and not os.path.lexists(mapping):
+        write_install_file(stage / mapping.name, proof, 0o444)
+        publish(stage / mapping.name, mapping)
+    if inspect_funding(stage, broker_uid) != proof:
+        raise ValueError("funding changed while publishing the migration")
     binary.unlink(missing_ok=True)
     os.replace(stage / CONNECT, BASE / CONNECT)
     with tempfile.TemporaryDirectory(prefix=".factory-upgrade-", dir=DAEMONS) as scratch:
@@ -217,7 +266,9 @@ def replace_offline(stage, uid, broker_uid, old_pins):
     os.replace(stage / AGENT, BASE / AGENT)
     stopped_service()
     os.replace(stage / BINARY, binary)
+    sync_installation()
     marker.unlink()
+    sync_installation()
 
 
 def upgrade_system(argv):

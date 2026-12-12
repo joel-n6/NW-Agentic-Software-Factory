@@ -22,6 +22,7 @@ internal/
   brokertransport/        Fixed provider HTTPS route and bounded worker responses
   brokervault/            Application-specific macOS Keychain custody
   spend/                  One-use request grants and durable local spend reservations
+  spend/apfs/             Descriptor-based macOS broker volume and file identity
   worker/                 Private launch journal and identity-bound supervision
   candidate/              Trusted local checkout preparation, fixture import, and revision readback
   adapters/lima/          Pinned guest transport and systemd lifecycle evidence
