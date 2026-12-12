@@ -163,6 +163,25 @@ because its Git common directory had a new filesystem identity. Recovery
 with replacement checkouts requires ownership reconciliation before resuming
 repository effects. [Ownership decision](adr/0012-installation-writable-repository-ownership.md)
 
+### Restore results for the signed `bbb5363` archive
+
+On December 11, 2026, the three PostgreSQL drills on this page passed on their
+first attempts. They used the executables from the signed macOS arm64 archive
+for protected revision `bbb5363`, PostgreSQL 18.7, Temporal Server 1.32.2 and
+Temporal CLI 1.10.1. The archive has SHA-256
+`3d86b3df81c38212862700d2d7d9c7084b3a75b910c7f00aa91f494d922753f3`.
+[Candidate verification](release-candidate-attestations.md)
+
+| Drill | Observed result |
+| --- | --- |
+| Basic restore of two repositories | Both tasks and their artifacts were recovered with no poller running. The older copy returned `missing_lineage` for both. Swapped receipts and checkpoints returned `conflict`. |
+| Completed delivery | The candidate and bundle matched with zero pollers. A changed checkpoint returned `conflict`, and missing approval evidence returned `evidence_lost`. A test binary built from the same revision created the delivery. |
+| Installed delivery waiting for owner review | Project A resumed after the restore and handed off its candidate. Project B was unchanged. Two synthetic reservations and four worker receipts were retained. Four packaged executables matched the SPDX inventory, and the installed `factory` and `factoryd` matched the same hashes. |
+
+All work was synthetic, on one Mac, with no provider request. Losing the whole
+host, restoring onto another machine and recovering an active worker were not
+tested.
+
 ## Rehearse delivery history compatibility across revisions
 
 Before changing the active worker, replay representative histories with both
