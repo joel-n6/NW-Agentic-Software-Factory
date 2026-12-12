@@ -48,7 +48,11 @@ def verify_file(path, expected, protected=False):
         if protected:
             require(info.st_uid == 0 and info.st_nlink == 1 and not info.st_mode & 0o022,
                     "installed broker artifacts must be protected by root")
-        actual = hashlib.file_digest(source, "sha256").hexdigest()
+        # Apple Command Line Tools can ship Python 3.9, before file_digest.
+        digest = hashlib.sha256()
+        while chunk := source.read(128 * 1024):
+            digest.update(chunk)
+        actual = digest.hexdigest()
     require(actual == expected, "an installed artifact differs from its independently approved digest")
     return actual
 
