@@ -176,10 +176,12 @@ func anonymousClient() *http.Client {
 }
 
 type probe struct {
-	client    *http.Client
-	origin    string
-	count     int
-	rateLimit http.Header
+	client               *http.Client
+	origin               string
+	count                int
+	now                  func() time.Time
+	rateLimits           []time.Time
+	inspectRateLimitBody bool
 }
 
 // Response hyperlinks only indicate that another page exists. Each next
@@ -202,9 +204,16 @@ func (p *probe) get(ctx context.Context, path string, out any) (http.Header, str
 	switch response.StatusCode {
 	case http.StatusOK:
 	case http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests:
-		if response.StatusCode == http.StatusTooManyRequests || (response.StatusCode == http.StatusForbidden &&
-			(response.Header.Get("X-RateLimit-Remaining") == "0" || response.Header.Get("Retry-After") != "")) {
-			p.rateLimit = response.Header
+		var limitBody io.Reader
+		if p.inspectRateLimitBody {
+			limitBody = response.Body
+		}
+		if isGitHubRateLimit(response.StatusCode, response.Header, limitBody) {
+			when := time.Now()
+			if p.now != nil {
+				when = p.now()
+			}
+			p.rateLimits = append(p.rateLimits, githubRetryAt(response.Header, when))
 		}
 		return nil, "access_or_rate_limit"
 	case http.StatusNotFound:
@@ -221,15 +230,57 @@ func (p *probe) get(ctx context.Context, path string, out any) (http.Header, str
 	return response.Header, ""
 }
 
+func isGitHubRateLimit(status int, headers http.Header, body io.Reader) bool {
+	if status == http.StatusTooManyRequests {
+		return true
+	}
+	if status != http.StatusForbidden {
+		return false
+	}
+	if headers.Get("X-RateLimit-Remaining") == "0" || headers.Get("Retry-After") != "" {
+		return true
+	}
+	if body == nil {
+		return false
+	}
+	// GitHub can report a secondary limit only in the 403 JSON message.
+	// Read a small bounded body only on this ambiguous error path.
+	const maxRateLimitMessage = 4096
+	raw, err := io.ReadAll(io.LimitReader(body, maxRateLimitMessage+1))
+	if err != nil || len(raw) > maxRateLimitMessage {
+		return false
+	}
+	var payload struct {
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(raw, &payload) != nil {
+		return false
+	}
+	message := strings.ToLower(payload.Message)
+	return strings.Contains(message, "secondary rate limit") ||
+		strings.Contains(message, "api rate limit exceeded") ||
+		strings.Contains(message, "abuse detection mechanism")
+}
+
 func (p *probe) retryAt(now time.Time) time.Time {
 	var retry time.Time
-	if p.rateLimit.Get("X-RateLimit-Remaining") == "0" {
-		if seconds, err := strconv.ParseInt(p.rateLimit.Get("X-RateLimit-Reset"), 10, 64); err == nil && seconds > 0 && seconds <= now.Add(24*time.Hour).Unix() {
+	for _, next := range p.rateLimits {
+		if next.After(now) && next.After(retry) {
+			retry = next
+		}
+	}
+	return retry
+}
+
+func githubRetryAt(headers http.Header, now time.Time) time.Time {
+	var retry time.Time
+	if headers.Get("X-RateLimit-Remaining") == "0" {
+		if seconds, err := strconv.ParseInt(headers.Get("X-RateLimit-Reset"), 10, 64); err == nil && seconds > 0 && seconds <= now.Add(24*time.Hour).Unix() {
 			retry = time.Unix(seconds, 0).UTC()
 		}
 	}
 	var after time.Time
-	value := p.rateLimit.Get("Retry-After")
+	value := headers.Get("Retry-After")
 	if seconds, err := strconv.ParseUint(value, 10, 32); err == nil && seconds <= 86_400 {
 		after = now.Add(time.Duration(seconds) * time.Second)
 	} else if instant, err := http.ParseTime(value); err == nil && instant.Before(now.Add(24*time.Hour)) {

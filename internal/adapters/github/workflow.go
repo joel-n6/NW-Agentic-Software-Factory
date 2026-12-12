@@ -135,7 +135,7 @@ func observeWorkflow(ctx context.Context, e contracts.Enrollment, t Target, w Wo
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	p := probe{client: client, origin: origin}
+	p := probe{client: client, origin: origin, now: now}
 	out = WorkflowObservation{SchemaVersion: contracts.Version, Target: t, Workflow: w}
 	defer func() {
 		out.ObservedAt, out.APIRequests = now().UTC(), p.count

@@ -19,6 +19,7 @@ type BranchPushObservation struct {
 	Branches      *DraftBranchObservation `json:"branches,omitempty"`
 	ObservedAt    time.Time               `json:"observed_at"`
 	APIRequests   int                     `json:"api_requests"`
+	RetryAt       time.Time               `json:"retry_at,omitzero"`
 }
 
 // VerifyBranchPush verifies the public side of the disposable publishing
@@ -31,16 +32,16 @@ func VerifyBranchPush(ctx context.Context, e contracts.Enrollment, t Target, app
 
 func verifyBranchPush(ctx context.Context, e contracts.Enrollment, t Target, app AppInstallationTarget, objectFormat string,
 	client *http.Client, origin string, now func() time.Time) error {
-	return checkBranchPush(ctx, e, t, app, objectFormat, client, origin, now, true)
+	return checkBranchPush(ctx, e, t, app, objectFormat, client, origin, now, true, nil)
 }
 
 func verifyBranchPushRefs(ctx context.Context, e contracts.Enrollment, t Target, app AppInstallationTarget, objectFormat string,
-	client *http.Client, origin string, now func() time.Time) error {
-	return checkBranchPush(ctx, e, t, app, objectFormat, client, origin, now, false)
+	client *http.Client, origin string, now func() time.Time, onRetry func(time.Time)) error {
+	return checkBranchPush(ctx, e, t, app, objectFormat, client, origin, now, false, onRetry)
 }
 
 func checkBranchPush(ctx context.Context, e contracts.Enrollment, t Target, app AppInstallationTarget, objectFormat string,
-	client *http.Client, origin string, now func() time.Time, workflow bool) (failure error) {
+	client *http.Client, origin string, now func() time.Time, workflow bool, onRetry func(time.Time)) (failure error) {
 	window, err := fixturePublicationWindow(e, t, now())
 	if err != nil {
 		return err
@@ -53,14 +54,18 @@ func checkBranchPush(ctx context.Context, e contracts.Enrollment, t Target, app 
 	}
 	ctx, cancel := context.WithTimeout(ctx, window)
 	defer cancel()
-	requests := probe{client: client, origin: origin}
+	requests := probe{client: client, origin: origin, now: now, inspectRateLimitBody: true}
 	defer func() {
-		if failure == nil || requests.rateLimit == nil {
+		if failure == nil || len(requests.rateLimits) == 0 {
 			return
 		}
-		message := "GitHub limited anonymous branch checks. Retry after GitHub's rate limit resets"
-		if retry := requests.retryAt(now()); !retry.IsZero() {
-			message = "GitHub limited anonymous branch checks. Retry at or after " + retry.Format(time.RFC3339)
+		message := "GitHub limited anonymous branch checks. Do not rerun branch-create; wait at least one minute, then use read-only branch-reconcile"
+		retry := requests.retryAt(now())
+		if onRetry != nil {
+			onRetry(retry)
+		}
+		if !retry.IsZero() {
+			message = "GitHub limited anonymous branch checks. Do not rerun branch-create; use read-only branch-reconcile at or after " + retry.Format(time.RFC3339Nano)
 		}
 		failure = contracts.WithCause(contracts.CodeUnknown, message, failure)
 	}()
@@ -177,11 +182,12 @@ func observeBranchPush(ctx context.Context, e contracts.Enrollment, t Target, ap
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	requests := probe{client: client, origin: origin}
+	requests := probe{client: client, origin: origin, now: now}
 	root := "/repos/" + t.Owner + "/" + t.Repository
 	out = BranchPushObservation{SchemaVersion: contracts.Version, Target: t, State: "unconfirmed"}
 	defer func() {
 		out.ObservedAt, out.APIRequests = now().UTC(), requests.count
+		out.RetryAt = requests.retryAt(out.ObservedAt)
 	}()
 	if err := checkBranchAccount(ctx, &requests, root, t, app.AccountID); err != nil {
 		out.Reason = "repository_identity_unconfirmed_before_refs"
