@@ -21,6 +21,7 @@ type ReviewedMerge struct {
 	Base         string
 	Candidate    string
 	Merge        string
+	Strategy     string
 }
 
 type ReviewedMergeProof struct {
@@ -31,6 +32,7 @@ type ReviewedMergeProof struct {
 	Tree          string `json:"tree_object_id"`
 	BundleSHA256  string `json:"bundle_sha256"`
 	ObjectFormat  string `json:"object_format"`
+	Strategy      string `json:"strategy,omitempty"`
 }
 
 // VerifyReviewedMerge links a reviewed Git bundle to the exact objects of an
@@ -52,6 +54,9 @@ func VerifyReviewedMerge(ctx context.Context, input ReviewedMerge) (proof Review
 			resultErr = contracts.WithCause(contracts.CodeExpired, "reviewed merge verification deadline elapsed", resultErr)
 		}
 	}()
+	if input.Strategy != "" && input.Strategy != "merge" && input.Strategy != "squash" {
+		return ReviewedMergeProof{}, contracts.Reject(contracts.CodeInvalid, "reviewed bundle verification supports merge commits and squash commits")
+	}
 	if !filepath.IsAbs(input.Bundle) || !contracts.IsDigest(input.BundleSHA256) ||
 		!objectID(input.Base) || !objectID(input.Candidate) || !objectID(input.Merge) ||
 		input.Base == input.Candidate || input.Base == input.Merge || input.Candidate == input.Merge {
@@ -82,7 +87,7 @@ func VerifyReviewedMerge(ctx context.Context, input ReviewedMerge) (proof Review
 		return ReviewedMergeProof{}, err
 	}
 	return ReviewedMergeProof{SchemaVersion: contracts.Version, Base: input.Base, Candidate: input.Candidate,
-		Merge: input.Merge, Tree: bundle.Tree, BundleSHA256: bundle.BundleSHA256, ObjectFormat: repo.format}, nil
+		Merge: input.Merge, Tree: bundle.Tree, BundleSHA256: bundle.BundleSHA256, ObjectFormat: repo.format, Strategy: input.Strategy}, nil
 }
 
 func verifyMergeObject(ctx context.Context, source, restored string, input ReviewedMerge, tree string) error {
@@ -117,12 +122,19 @@ func verifyMergeObject(ctx context.Context, source, restored string, input Revie
 		return contracts.Reject(contracts.CodeConflict, "merge commit headers exceed the reviewed limit or are malformed")
 	}
 	lines := strings.Split(string(header), "\n")
-	if len(lines) < 3 || lines[1] != "parent "+input.Base || lines[2] != "parent "+input.Candidate {
-		return contracts.Reject(contracts.CodeConflict, "merge must have the enrolled base as first parent and reviewed candidate as second parent")
+	if len(lines) < 2 || lines[1] != "parent "+input.Base {
+		return contracts.Reject(contracts.CodeConflict, "integration commit must have the enrolled base as first parent")
 	}
-	for _, line := range lines[3:] {
+	next := 2
+	if input.Strategy != "squash" {
+		if len(lines) < 3 || lines[2] != "parent "+input.Candidate {
+			return contracts.Reject(contracts.CodeConflict, "merge commit must have the reviewed candidate as second parent")
+		}
+		next++
+	}
+	for _, line := range lines[next:] {
 		if strings.HasPrefix(line, "parent ") || strings.HasPrefix(line, "tree ") {
-			return contracts.Reject(contracts.CodeConflict, "merge must contain exactly two parents and one tree")
+			return contracts.Reject(contracts.CodeConflict, "integration commit has an unexpected parent or tree header")
 		}
 	}
 	if lines[0] != "tree "+tree {

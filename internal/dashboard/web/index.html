@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Factory Console</title>
+  <link rel="stylesheet" href="/console.css">
+  <script src="/console.js" defer></script>
+</head>
+<body>
+  <main id="console-access" class="console-access" aria-labelledby="access-title">
+    <div class="card access-card">
+      <span class="setting-icon" data-icon="lock"></span>
+      <h1 id="access-title">Factory console</h1>
+      <p>Enter the access code printed in the terminal running the factory.</p>
+      <form id="console-access-form" autocomplete="off">
+        <label class="provider-field" for="access-code"><span>Access code</span></label>
+        <input id="access-code" type="password" autocomplete="off" spellcheck="false" required>
+        <button class="button primary" type="submit">Connect</button>
+        <p id="access-feedback" role="status"></p>
+      </form>
+    </div>
+  </main>
+  <div id="console-workspace" hidden>
+  <a class="skip" href="#main">Skip to workspace</a>
+  <div class="layout">
+    <aside class="sidebar" aria-label="Factory navigation">
+      <div class="brand">
+        <span class="brand-icon" aria-hidden="true">
+          <svg viewBox="0 0 32 32" fill="none"><path d="M5 8.5h8v15H5zM19 8.5h8v15h-8z" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M13 12h6m-6 8h6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        </span>
+        <div><strong>Factory</strong><span>NW Agentic</span></div>
+      </div>
+      <div class="nav-label">Workspace</div>
+      <nav id="navigation" class="nav" aria-label="Workspace">
+        <button type="button" data-view="overview" aria-current="page"><span data-icon="grid"></span>Overview</button>
+        <button type="button" data-view="runs"><span data-icon="layers"></span>Runs</button>
+        <button type="button" data-view="review"><span data-icon="checklist"></span>Review queue<span id="review-count" class="nav-count" hidden></span></button>
+      </nav>
+      <div class="nav-label settings-label">Configuration</div>
+      <nav class="nav" aria-label="Configuration">
+        <button type="button" data-view="settings"><span data-icon="settings"></span>Settings</button>
+      </nav>
+      <div class="sidebar-footer">
+        <span class="footer-icon" data-icon="lock"></span>
+        <div><strong>Local session</strong><span id="mode-label">Connecting</span></div>
+      </div>
+    </aside>
+
+    <div class="workspace">
+      <header class="topbar">
+        <div class="breadcrumbs"><span>Operator console</span><span class="crumb-divider">/</span><strong id="breadcrumb">Overview</strong></div>
+        <div class="top-actions">
+          <span class="status-chip" id="connection"><span></span><b>Connecting</b></span>
+          <button type="button" class="button secondary refresh" id="refresh"><span data-icon="refresh"></span><span>Refresh</span></button>
+        </div>
+      </header>
+      <main id="main" tabindex="-1">
+        <div class="main-inner">
+          <div id="announcement" class="sr-only" role="status" aria-live="polite"></div>
+          <div id="notice" class="notice" hidden></div>
+          <section id="overview" aria-labelledby="overview-title">
+            <div class="page-heading heading-row">
+              <div>
+                <h1 id="overview-title">Operations overview</h1>
+                <p id="overview-scope">Run activity across connected repositories.</p>
+              </div>
+              <label class="filter scope-picker"><span>Repository scope</span><select id="overview-repo"><option value="">All repositories</option></select></label>
+            </div>
+
+            <div id="metrics" class="metrics" aria-label="Run activity"></div>
+
+            <div class="overview-grid">
+              <section class="card runs-card" aria-labelledby="recent-title">
+                <div class="card-header">
+                  <div><h2 id="recent-title">Recent runs</h2><p>Latest submissions in this scope.</p></div>
+                  <button type="button" class="button secondary" data-view="runs">View runs <span data-icon="arrow"></span></button>
+                </div>
+                <div id="recent"></div>
+              </section>
+              <section class="card attention-card" aria-labelledby="attention-title">
+                <div class="card-header">
+                  <div><h2 id="attention-title">Needs attention</h2><p>Failures, reviews, and requests for input.</p></div>
+                  <span class="section-icon" data-icon="alert"></span>
+                </div>
+                <div id="attention"></div>
+              </section>
+            </div>
+          </section>
+
+          <section id="runs" aria-labelledby="runs-title" hidden>
+            <div class="page-heading"><h1 id="runs-title">Runs</h1><p>Inspect submissions, reported states, and exact evidence references.</p></div>
+            <section class="card" aria-label="Run history">
+              <div class="toolbar">
+                <label class="search"><span data-icon="search"></span><input id="run-search" type="search" placeholder="Search task or repository" aria-label="Search task or repository"></label>
+                <label class="filter"><span>Repository</span><select id="repo-filter"><option value="">All repositories</option></select></label>
+                <label class="filter"><span>Status</span><select id="state-filter"><option value="">All statuses</option></select></label>
+              </div>
+              <div id="runs-table"></div>
+              <div id="pagination" class="pagination" hidden></div>
+              <div class="history-more" id="history-more" hidden>
+                <div id="history-buttons"></div>
+                <p id="history-feedback" role="status"></p>
+              </div>
+            </section>
+          </section>
+
+          <section id="review" aria-labelledby="review-title" hidden>
+            <div class="page-heading heading-row">
+              <div><h1 id="review-title">Review queue</h1><p>Inspect candidates waiting for an owner decision.</p></div>
+              <label class="filter scope-picker"><span>Repository scope</span><select id="review-repo"><option value="">All repositories</option></select></label>
+            </div>
+            <div id="review-list" class="review-list"></div>
+          </section>
+
+          <section id="settings" aria-labelledby="settings-title" hidden>
+            <div class="page-heading"><h1 id="settings-title">Settings</h1><p>Manage provider connections, repository release policies, and console preferences.</p></div>
+            <div class="settings-grid">
+              <section class="card settings-card" aria-labelledby="sources-title">
+                <div class="card-header"><div><h2 id="sources-title">Operator connections</h2><p>Repository enrollment and socket readback.</p></div><span class="setting-icon" data-icon="link"></span></div>
+                <div id="sources" class="setting-body"></div>
+              </section>
+              <section class="card settings-card" aria-labelledby="refresh-title">
+                <div class="card-header"><div><h2 id="refresh-title">Refresh</h2><p>Applies to this browser session.</p></div><span class="setting-icon" data-icon="refresh"></span></div>
+                <div class="setting-body">
+                  <label class="switch-row"><span><strong>Auto-refresh</strong><small>Read updates every 30 seconds while this tab is visible. Loading more run history pauses updates until the next manual refresh.</small></span><input type="checkbox" id="auto-refresh"></label>
+                  <div id="last-refresh" class="last-refresh">Waiting for first readback</div>
+                </div>
+              </section>
+              <section class="card settings-card" aria-labelledby="provider-title">
+                <div class="card-header"><div><h2 id="provider-title">Factory settings</h2><p>Changes are saved together to the installation’s settings store.</p></div><span class="setting-icon" data-icon="lock"></span></div>
+                <div id="provider-settings" class="setting-body"><p>Loading settings.</p></div>
+              </section>
+            </div>
+          </section>
+
+          <footer class="page-footer"><span>NW Agentic Software Factory</span><span id="snapshot-label">Read-only operator view</span></footer>
+        </div>
+      </main>
+    </div>
+  </div>
+
+  </div>
+  <dialog id="detail" aria-labelledby="detail-title">
+    <div class="detail-top"><span>Run details</span><button type="button" class="icon-button" id="close-detail" aria-label="Close run details"><span data-icon="close"></span></button></div>
+    <div id="detail-content" class="detail-content"></div>
+  </dialog>
+</body>
+</html>

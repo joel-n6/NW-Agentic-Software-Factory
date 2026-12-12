@@ -805,11 +805,36 @@ def check_partition(work, guest, port, state, receipt, request, ref, base, marke
     return ended
 
 
+def builder_input(flow, progress, *, diagnostic):
+    if diagnostic:
+        print("SYNTHETIC_PROGRESS launch_unconfirmed", file=sys.stderr, flush=True)
+    return flow.task_for_attempt(progress)
+
+
+def synthetic_progress(receipt, state):
+    # Only emit fixed observations. Never print a model response, error text,
+    # identity, launch plan, credential, or raw worker output.
+    observed = receipt.get("observation") or {}
+    native = observed.get("native") or {}
+    if state.get("received"):
+        return "upstream"
+    if "review_request" in state:
+        return "review"
+    if native.get("effective_profile"):
+        return "profile_verified"
+    if native.get("files_verified") is True:
+        return "files_verified"
+    if observed:
+        return "worker_observed"
+    return "launch_unconfirmed"
+
+
 def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, state, mode, recovery=None,
              text_only=False, projected_sha=None, compartment=None, delivery=None, progress=None, paired=False,
              foreign_review=None, public_task=None, wait_for_plan=False, public_task_quote_preview=False,
              reviewed_preview=None, funded_proposal=None, funded_gateway_sha256=None):
     funded = bool((public_task or {}).get("funded_public_task"))
+    diagnostic = bool(delivery and public_task and not funded)
     require(not funded or (mode == "success" and compartment and compartment.routed and delivery and
                            funded_proposal and re.fullmatch(r"[a-f0-9]{64}", funded_gateway_sha256 or "")))
     require(not reviewed_preview or (mode == "preview" and public_task_quote_preview and public_task == reviewed_preview["task"]))
@@ -1038,9 +1063,22 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
                 reviewer = Thread(target=review_pending,
                                   args=(owner_socket, launch, route_hash, state, finished))
                 reviewer.start()
+            receipt = {}
+            last_stage = "launch_unconfirmed"
+
+            def observe_stage():
+                nonlocal last_stage
+                if diagnostic:
+                    stage = synthetic_progress(receipt, state)
+                    if last_stage != stage:
+                        print("SYNTHETIC_PROGRESS " + stage, file=sys.stderr, flush=True)
+                        last_stage = stage
+
             try:
+                observe_stage()
                 if delivery:
                     receipt = delivery.launch(profile, progress, public_prompt, launch, grant, base, ref)
+                    observe_stage()
                 else:
                     receipt = json.loads(run(worker, "start", "--config", approved, *args))
                 if wrong_profile:
@@ -1085,8 +1123,11 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
                 end = time.monotonic() + 50
                 while receipt["lease_occupied"] and time.monotonic() < end:
                     time.sleep(0.25)
+                    observe_stage()
                     receipt = json.loads(run(worker, "status", "--config", base, "--ref", ref))
+                    observe_stage()
             finally:
+                observe_stage()
                 finished.set()
                 if reviewer is not None:
                     reviewer.join(timeout=3)
@@ -1313,7 +1354,7 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
           linux_gateway=None, custodian_home=None, delivery_check=False, paired_delivery=None, installed=False,
           postgres=None, public_task=False, public_task_model=None, wait_for_plan=False, recovery_programs=None,
           verified_distribution=None, public_task_output_limit=False, review_source=False, funded_public_task=False,
-          delivery_object_format="sha256"):
+          delivery_object_format="sha256", provider_settings=False):
     require(delivery_object_format in ("sha1", "sha256"))
     require(delivery_object_format == "sha256" or (installed and public_task and delivery_check and not paired_delivery))
     require(not funded_public_task or __debug__, "funded delivery fixture requires Python assertions")
@@ -1326,6 +1367,8 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
     require(public_task_model is None or (public_task and public_task_model == LUNA))
     require(not review_source or __debug__, "review-source conformance requires Python assertions")
     require(not review_source or (public_task and delivery_check and installed and not paired_delivery))
+    require(not provider_settings or (__debug__ and public_task and delivery_check and installed
+                                       and not public_task_model and not paired_delivery))
     require(not public_task or (text_only and not projected_sha and (not linux_gateway or funded_public_task) and not paired_delivery))
     require(verified_distribution is None or recovery_programs is None, "select one packaged program source")
     require(verified_distribution is None or (installed and public_task and delivery_check))
@@ -1545,7 +1588,7 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
                     modes = ("preview",)
                 if delivery_check:
                     def builder(flow, progress, foreign_review=None):
-                        attempt = flow.task_for_attempt(progress)
+                        attempt = builder_input(flow, progress, diagnostic=public_task and not funded_public_task)
                         if attempt and public_task_model:
                             attempt = {**attempt, "model": public_task_model}
                         if public_task_output_limit and progress["call"]["attempt"] == 2:
@@ -1577,8 +1620,11 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
                         if review_source:
                             task_flags["review_source"] = True
                         flow = delivery_probe["DeliveryFixture"](REPO, work, config, workflow_port, save, run,
-                                                                 object_format=delivery_object_format, **task_flags)
+                                                                 object_format=delivery_object_format,
+                                                                 provider_settings=provider_settings, **task_flags)
                         results, delivery_report = flow.exercise(lambda p: builder(flow, p), read_reservations, guest)
+                        if provider_settings:
+                            delivery_report["synthetic_provider_settings_revision"] = flow.settings_revision
                         if public_task and not funded_public_task:
                             first, second = [item["public_task_projection"] for item in results]
                             require(first["binding"]["prompt_sha256"] != second["binding"]["prompt_sha256"])
@@ -1649,6 +1695,8 @@ def parse_public_delivery_options(options):
     parser = argparse.ArgumentParser(prog="check-supervised-gateway.py ABS_LIMA_HOME ABS_AGENTGATEWAY --public-task-delivery",
                                      allow_abbrev=False)
     parser.add_argument("--object-format", choices=("sha1", "sha256"), default="sha256")
+    parser.add_argument("--provider-settings", action="store_true",
+                        help="Exercise saved synthetic route selection through the installed delivery")
     parser.add_argument("--verified-distribution", nargs=2, metavar=("ARCHIVE", "VERIFIED_SHA256"))
     return parser.parse_args(options)
 
@@ -1681,9 +1729,11 @@ if __name__ == "__main__":
         raise SystemExit(0)
     distribution = None
     delivery_object_format = "sha256"
+    provider_settings = False
     if option[0] == "--public-task-delivery":
         delivery_options = parse_public_delivery_options(option[1:])
         delivery_object_format = delivery_options.object_format
+        provider_settings = delivery_options.provider_settings
         if delivery_options.verified_distribution:
             archive, archive_digest = delivery_options.verified_distribution
             distribution = (Path(archive), archive_digest)
@@ -1723,7 +1773,8 @@ if __name__ == "__main__":
                         installed=delivery, public_task_model=model, wait_for_plan=option[0] == "--public-task-plan-wait",
                         verified_distribution=distribution,
                         public_task_output_limit=option[0] == "--public-task-output-limit-delivery",
-                        review_source=review_source, delivery_object_format=delivery_object_format)
+                        review_source=review_source, delivery_object_format=delivery_object_format,
+                        provider_settings=provider_settings)
     else:
         receipt = check(*fixture_args, recovery_check=option[0] == "--recovery", text_only=option[0] == "--text-only")
     print(json.dumps(receipt, sort_keys=True))

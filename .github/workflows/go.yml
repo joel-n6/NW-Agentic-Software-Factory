@@ -44,6 +44,16 @@ jobs:
           printf '%s  %s\n' "$TEMPORAL_CLI_LINUX_AMD64_SHA256" "$archive" | sha256sum --check --strict
           tar -xzf "$archive" -C "$tool_dir" temporal
           printf '%s\n' "$tool_dir" >> "$GITHUB_PATH"
+      - name: Exercise a Linux installation and its operator console
+        shell: bash
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          work="$(mktemp -d "$RUNNER_TEMP/factory-linux-install.XXXXXX")"
+          mkdir -m 700 "$work/bin"
+          go build -trimpath -mod=readonly -o "$work/bin/" ./cmd/factory ./cmd/factoryd
+          env -i PATH="$PATH" LC_ALL=C python3 -I scripts/check-distribution-install.py \
+            --factory-bin "$work/bin" --temporal "$(command -v temporal)" --check-console --check-reinstall
       - name: Exercise recovery against Temporal
         id: integration
         run: |
@@ -80,6 +90,7 @@ jobs:
           bash scripts/build-credential-broker.sh "$RUNNER_TEMP/factory-credential-broker"
           bash scripts/build-credential-broker.sh --connect "$RUNNER_TEMP/factory-openai-connect"
           bash internal/brokervault/testdata/check_keychain.sh
+          go test -race -tags integration -count=1 -run '^TestSettingsDeliveryThroughDisposableKeychain$' ./internal/brokertransport
           go test -race ./cmd/factory-credential-broker ./internal/brokerpolicy ./internal/brokertransport ./internal/brokervault
           FACTORY_TEST_MACOS_JOURNAL_ACL=1 go test -count=1 -run '^TestCrossAccountBrokerJournal$' ./internal/worker
           FACTORY_TEST_MACOS_SOCKET_ACL=1 go test -count=1 -run '^TestCrossAccountBrokerSocketTraversal$' ./internal/brokervault

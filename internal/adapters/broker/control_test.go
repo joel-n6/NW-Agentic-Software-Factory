@@ -97,11 +97,11 @@ func TestCredentialStatusUsesAuthenticatedUnixControlSocket(t *testing.T) {
 			return
 		}
 		switch reads.Add(1) {
-		case 1:
+		case 1, 7:
 			w.WriteHeader(http.StatusNoContent)
 		case 2:
 			w.WriteHeader(http.StatusConflict)
-		case 3:
+		case 3, 6:
 			w.WriteHeader(http.StatusServiceUnavailable)
 		default:
 			w.WriteHeader(http.StatusTooManyRequests)
@@ -124,6 +124,17 @@ func TestCredentialStatusUsesAuthenticatedUnixControlSocket(t *testing.T) {
 	}
 	if status := credentialStatus(t.Context(), path, uint32(os.Geteuid())); status != "probe-busy" {
 		t.Fatalf("rate-limited status = %q", status)
+	}
+	for _, response := range []int{http.StatusTooManyRequests, http.StatusServiceUnavailable} {
+		if status := legacyStatus(t.Context(), path, uint32(os.Geteuid())); status != "broker-unreachable" {
+			t.Fatalf("ambiguous HTTP %d treated as legacy: %s", response, status)
+		}
+	}
+	if status := legacyStatus(t.Context(), path, uint32(os.Geteuid())); status != "broker-upgrade-required" {
+		t.Fatalf("legacy response = %q", status)
+	}
+	if status := legacyStatus(t.Context(), path+".missing", uint32(os.Geteuid())); status != "broker-unreachable" {
+		t.Fatalf("stopped broker = %q", status)
 	}
 	if status := credentialStatus(t.Context(), path, uint32(os.Geteuid())+1); status != "broker-unreachable" {
 		t.Fatalf("foreign broker status = %q", status)
