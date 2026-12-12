@@ -29,3 +29,4 @@ Accepted means the project has chosen a direction, not that the implementation e
 | [0019](0019-pin-manual-comparison-inputs.md) | Proposed | Pin inputs and evidence for prospective manual comparisons |
 | [0021](0021-trusted-release-verifier.md) | Accepted | Trusted native GitHub CLI for manual release verification |
 | [0022](0022-local-operator-console.md) | Proposed | Optional local browser console and owner settings |
+| [0023](0023-defer-manual-comparison.md) | Accepted | Release the alpha without a manual-work comparison |

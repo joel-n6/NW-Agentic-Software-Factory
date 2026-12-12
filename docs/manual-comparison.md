@@ -1,33 +1,60 @@
-# F11 manual single-agent comparison
+# Manual single-agent comparison
+
+This comparison is not complete and is not an alpha requirement.
+[ADR-0023](adr/0023-defer-manual-comparison.md) moved it from F11 to F16. No
+result here supports a claim that the factory is faster, cheaper or better
+than working by hand.
 
 [Proposed ADR-0019](adr/0019-pin-manual-comparison-inputs.md) records the
 preregistration and historical compatibility decision.
 
 ## Results recorded so far
 
-One paid factory task has a published outcome. The published record
-contains no matched manual run or prospective timing.
+Two paid factory tasks have a published outcome. One manual run was recorded
+and failed. No task has a matched pair of runs.
 
 | Run | Observed outcome | Time and spend |
 | --- | --- | --- |
 | Live factory run, public `percent.py` clamp | One reviewed model dispatch produced a candidate that passed independent checks. The owner separately approved that exact candidate through the authenticated socket. Temporal recorded the first-attempt handoff with zero repairs, and a fresh restore reproduced its reviewed Git bundle. | Elapsed task time and active operator time are unknown. Reported usage was 96 input and 21 output tokens, with zero cached input and reasoning tokens. The durable pre-dispatch hold was $4.617680 and remained reserved pending reconciliation. The list-price estimate was $0.000402. Actual billed cost is unknown. [Live receipt](model-gateway-fixture.md#first-live-gateway-result) |
+| Live factory run, public `signed_magnitude.py` | The fourth funded attempt produced a candidate that passed the independent check, and the owner accepted it. Three earlier attempts failed on a launch-ordering defect, an unrecorded provider failure and a rejected API key. | Operator time was not measured. Reported usage was 92 input and 47 output tokens. The list-price estimate was $0.00006, and the hold was $0.577923. Billed cost is unknown. The task is now solved and is ineligible for the comparison. [Broker result](credential-broker.md#first-live-broker-result) |
 | Credential-free delivery exercise | The verifier rejected the first synthetic proposal. One owner-authorized repair passed and yielded a verified bundle. | No paid model dispatch. Comparable task and operator times were not measured. [Delivery fixture](delivery-fixture.md#reproduce-failure-repair-and-handoff) |
 | Credential-free gateway fault exercises | Synthetic rejection, outage and interrupted-stream cases exercised dispatch and retained-reservation behavior. These are transport tests with no task outcome. | No paid model dispatch. Comparable time was not measured. [Gateway fixture](model-gateway-fixture.md) |
 | Recorder rehearsal on an already-solved public `minutes.py` task | A signed factory installation handed off a verified Git bundle after one synthetic repair. The clock started before submission and stopped after independent bundle verification and cold readback. The manual arm was unstarted. | 37.64 seconds elapsed, two synthetic dispatches, zero paid requests. Human effort and billed cost were recorded as unknown. This rehearsal is excluded from the comparison. [Signed factory build](https://github.com/joel-n6/NW-Agentic-Software-Factory/actions/runs/47027277796) |
 | Earlier macOS gateway release drill | Seatbelt rejected the exact public-IP rules. The tested external route moved to a separate Linux gateway guest. | Blocked before a paid task run. No comparable time. [External transport release](model-gateway-fixture.md#prepare-a-future-external-transport-release) |
 | Independent direct-provider route | Qualification remains open. No comparable task run is recorded. | Usage, billed spend and time unavailable. [Direct route qualification](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/29) |
-| Manually operated single-agent comparator | No prospective comparator was run. The independent reviewer verified the factory candidate. | Acceptance, rework, usage, spend and time are unknown. |
+| Manual run, synthetic `duration.py` | Failed, with 0 of 8 checks passing. The operator's prompt asked for an unrelated program. The factory arm was never started. | 139.9 seconds elapsed, including 104.5 seconds writing the prompt. One model request. Reported usage was 8,198 input and 25 output tokens through a ChatGPT login. Billed cost is unknown. [Attempts](#attempts-on-december-11-2026) |
 
 The provider reported the model alias `gpt-6.2-sol`. The pre-dispatch hold
 sets the conservative exposure bound. Billed cost per accepted outcome and
 comparative time, acceptance, and spend remain unknown.
+
+## Attempts on December 11, 2026
+
+One operator was assigned both arms of two small synthetic tasks, with one
+model request per run and no repairs. The manual arm used `gpt-6-luna` through
+Codex CLI 0.175.0. The factory arm would have used the signed `bbb5363` archive.
+
+1. **First study, stopped after one run.** The manual `duration.py` run failed
+   as described above. The operator agreed to stop because a mistaken prompt
+   says little about either way of working.
+2. **Second study, replaced before any run.** The operator asked for the timer
+   and its 15-minute limit to be removed.
+3. **Third study, stopped before any run was recorded.** The operator typed a
+   partial prompt and stopped the script before anything was sent to the model.
+   They described the script as a bad user experience, and the owner dropped
+   the comparison from the alpha.
+
+No factory run was started and the broker was not asked to approve any spend.
+The operator and the project owner are the same person. The study records are
+kept privately outside this repository, so readers cannot check them
+independently.
 
 ## Experimental protocol
 
 This experiment ends at a verified Git handoff. It can tell us whether the factory saves operator time on a matched task. Measuring the effect on a service in production requires that service’s deployment and recovery records. [DORA delivery metrics and their scope](engineering.md#measuring-delivery)
 
 Three matched task pairs are a suggested descriptive starting sample for this
-experiment. F11 requires a small comparison with a manual baseline.
+experiment. F16 requires a small comparison with a manual baseline.
 
 1. **Freeze tasks and conditions before starting.** Select small tasks against
    pinned public repository revisions, each with a bounded change and

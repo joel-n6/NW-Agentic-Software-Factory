@@ -13,11 +13,11 @@ evaluation candidate. The standalone alpha has its own acceptance checks.
 | --- | --- |
 | Host and worker | macOS 27.2.1 arm64, Lima 2.2.1 with VZ, and the pinned Ubuntu 24.04 arm64 guest. The isolated worker fixture exercised deterministic execution, bounded results, and confirmed stop. [Worker runbook](worker-fixture.md) |
 | Controller and state | Go 1.27.4 and Temporal Go SDK 1.52.0. Temporal CLI 1.10.1 with embedded Server 1.32.2 runs the local SQLite fixture. Two fresh installations of the signed candidate each completed two deterministic runs and verified their evidence after a cold physical restore using PostgreSQL 18.7 and Temporal Server and SQL Tool 1.32.2. [Version pins](../deploy/local/versions.env) · [Persistent host measurements](postgres-recovery.md#what-the-persistent-host-services-cost-in-the-two-repository-fixture) |
-| Packaged installation | The signed macOS arm64 archive for protected revision `9af7270` matched two independent local builds. The downloaded archive completed a two-project install. Its CLI, daemon, worker and spend authorizer also ran a synthetic delivery through same-host restoration of PostgreSQL, evidence and candidate bundles. [Installed recovery drill](postgres-recovery.md#rehearse-an-installed-delivery-waiting-for-owner-review) The verification guide records the full revision, archive digest, and signed inventory. [Candidate verification](release-candidate-attestations.md) · [Hosted build](https://github.com/joel-n6/NW-Agentic-Software-Factory/actions/runs/47027277796/attempts/1) |
+| Packaged installation | The signed macOS arm64 archive for protected revision `9af7270` matched two independent local builds. The downloaded archive completed a two-project install. Its CLI, daemon, worker and spend authorizer also ran a synthetic delivery through same-host restoration of PostgreSQL, evidence and candidate bundles. [Installed recovery drill](postgres-recovery.md#rehearse-an-installed-delivery-waiting-for-owner-review) The verification guide records the full revision, archive digest, and signed inventory. The signed archive for `bbb5363` later passed the same PostgreSQL recovery drills. [Restore results](postgres-recovery.md#restore-results-for-the-signed-bbb5363-archive) · [Candidate verification](release-candidate-attestations.md) · [Hosted build](https://github.com/joel-n6/NW-Agentic-Software-Factory/actions/runs/47027277796/attempts/1) |
 | Linux controller fixture | Source-built Linux arm64 CLI and daemon completed two separate projects, rejected unauthenticated and cross-repository console requests, exported both records, and cold-restored both runs. [Linux install and recovery check](#exercise-the-installed-console-on-linux) |
 | Mac evaluation reinstall | The signed archive for protected revision `e7b3757b` completed two deterministic project runs and owner-socket inspection with the pinned local SQLite profile. A separate fresh installation had its own identity. Restoring the original evaluation recovered both runs and verified the retained generation and Git identities. [Candidate verification](release-candidate-attestations.md) · [Hosted attempt](https://github.com/joel-n6/NW-Agentic-Software-Factory/actions/runs/47556153513/attempts/1) |
-| Coding tasks | Codex CLI 0.173.0 on Linux arm64 has a credential-free synthetic Responses fixture. The earlier protected revision `bb1b4c2` handed off one verified `percent.py` candidate using OpenAI Responses, the observed `gpt-6.2-sol` alias, and Agentgateway 1.8.0 in a dedicated guest. That live result covers the exact reviewed request with tools disabled. [Synthetic delivery](delivery-fixture.md) · [Live result](model-gateway-fixture.md#first-live-gateway-result) |
-| Operator controls | The owner socket uses the OS peer UID and a private socket path. On a hosted macOS 15.8.2 arm64 installation, a second account connected to a public control socket and received `EACCES` at both enrolled project sockets. The owner recovered both original work lists and results. Earlier drills exercised export, restart and cancellation. [Two-account run](https://github.com/joel-n6/NW-Agentic-Software-Factory/actions/runs/47092528061) · [Owner socket and drills](operator.md) |
+| Coding tasks | Codex CLI 0.173.0 on Linux arm64 has a credential-free synthetic Responses fixture. The earlier protected revision `bb1b4c2` handed off one verified `percent.py` candidate using OpenAI Responses, the observed `gpt-6.2-sol` alias, and Agentgateway 1.8.0 in a dedicated guest. That live result covers the exact reviewed request with tools disabled. The signed archive for protected revision `bbb5363` handed off one verified `signed_magnitude.py` candidate from `gpt-6-luna` through the macOS credential broker. [Synthetic delivery](delivery-fixture.md) · [Gateway result](model-gateway-fixture.md#first-live-gateway-result) · [Broker result](credential-broker.md#first-live-broker-result) |
+| Operator controls | The owner socket uses the OS peer UID and a private socket path. On a hosted macOS 15.8.2 arm64 installation, a second account connected to a public control socket and received `EACCES` at both enrolled project sockets. The owner recovered both original work lists and results. The signed archive for `bbb5363` listed and inspected work, recorded a clarification, continued after a requested repair, cancelled a waiting task and exported verified evidence. The same signed programs passed the [local control drill](operator.md) for restart, crash recovery, reconciliation and two-project separation. That drill ran them unpacked, outside an installation root. [Two-account run](https://github.com/joel-n6/NW-Agentic-Software-Factory/actions/runs/47092528061) · [Owner socket and drills](operator.md) |
 | Git and publication | The fixture uses Git with SHA-256 support and hands off a checksummed Git bundle for independent verification and human review. GitHub Issues is the public planning surface. On the two disposable GitHub targets, the scoped App pushed the reviewed commits and created drafts. GitHub shows passing push and PR checks, followed by exact-head human approval and merge. [Bundle handoff](delivery-fixture.md) · [Publication trial](github-draft-observation.md#live-two-repository-publication-trial) |
 | Optional task sources | Native manifest intake works without a tracker. Beads 1.3.4 with Dolt 2.7.3 is qualified for read-only intake on the pinned local SQL setup. Linear is an optional planning projection with its own qualification. [Beads profile](beads-intake.md) · [Linear plan](implementation-plan.md) |
 
@@ -26,10 +26,26 @@ source-based exercise, or [verify and install the archive](distribution.md#verif
 to evaluate the packaged binaries. Follow the [recovery and retention runbook](postgres-recovery.md#keep-a-complete-recovery-set)
 when evaluating persistent state.
 
-F11 still requires a reviewed live coding task from a clean installation of
-the pinned artifact, qualification of the remaining owner controls,
-retained Factory pull-request workflow receipts for the scoped draft path, and a measured
-comparison with manual single-agent work. Factory self-development follows as its own adoption
+The owner's release decision is the last F11 step for the signed `bbb5363`
+candidate. The owner has accepted the
+[broker run](credential-broker.md#first-live-broker-result) as the alpha's
+qualified live route, within the limits recorded there.
+
+GitHub draft publishing is an optional preview in this alpha. No single trial
+ties both workflow receipts, human approval and protected merge to the same
+candidates. The owner decided on December 11, 2026 to release without that
+trial. The verified Git bundle is the supported handoff.
+[Current trials](github-draft-observation.md#live-two-repository-publication-trial)
+
+The alpha has no measured comparison with manual single-agent work, so it
+makes no claim to be faster, cheaper or better than working by hand. The owner
+moved that comparison to F16. [ADR-0023](adr/0023-defer-manual-comparison.md)
+
+The hosted two-account check last passed on `65e52a3`, also on December 11,
+2026. No file that triggers that check changed between that revision and
+`bbb5363`. It was not repeated on the signed archive.
+
+Factory self-development follows as its own adoption
 trial. [Alpha acceptance](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/43) ·
 [Manual comparison](manual-comparison.md) ·
 [Factory adoption](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/74)

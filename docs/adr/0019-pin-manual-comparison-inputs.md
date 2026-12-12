@@ -6,7 +6,7 @@ Decision authority: Pending maintainer review
 
 ## Context
 
-F11 compares factory delivery with a manually operated agent on the same
+The comparison, now part of F16, sets factory delivery beside a manually operated agent on the same
 public task. A run log can identify an assignment by name while leaving the
 underlying task or starting checkout ambiguous. Both arms need to start from
 one independently reviewed input, and reviewers need to recover that input
@@ -47,7 +47,7 @@ formats so a historical result keeps its original interpretation.
 
 ## Evidence and revisit conditions
 
-The [F11 comparison protocol](../manual-comparison.md) describes how to
+The [comparison protocol](../manual-comparison.md) describes how to
 freeze the exact assignment, stage both arms, record observations and compare
 outcomes. Local tests cover changed and missing pins, independent checkouts,
 stale or incompatible bundle input, and historical readback. Live comparison

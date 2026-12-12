@@ -448,6 +448,49 @@ with their original metadata for audit and recovery. If you are retiring the
 connection, revoke its provider key and remove the same item from System
 Keychain. Reconcile and retire any legacy credentials separately.
 
+## First live broker result
+
+On December 11, 2026, the signed macOS arm64 archive for protected revision
+`bbb5363` completed one funded public coding task through this broker. The
+broker was built from the same revision, installed in System Keychain mode,
+and read a key saved through the console. Codex CLI 0.173.0 ran in a Lima
+guest with tools and network access disabled. [Candidate verification](release-candidate-attestations.md)
+
+| Observation | Result |
+| --- | --- |
+| Public task | Print the magnitude of one signed decimal integer in `signed_magnitude.py`. The model changed `print(value)` to `print(abs(value))`. |
+| Dispatch | One approved request to `gpt-6-luna` through OpenAI Responses. The returned model ID was also `gpt-6-luna`. |
+| Usage and spend | 92 input and 47 output tokens, including 27 reasoning tokens and no cached input. The list-price estimate is $0.00006. The $0.577923 worst-case hold remains reserved. Billed cost is unknown. |
+| Candidate | `40ebe9a658cb5cc097a66ccb1ffb1df64097ec26ce382e4f7a1f45f5bdbb9752`, with the single parent `ff44d086754a30eb8a963289a9dca7a069cd8660154e840dbd56bc617fa8af07`. The isolated behavioral verifier passed. |
+| Handoff | The owner reviewed the diff and accepted that exact candidate through the owner socket. A cold restore check reproduced the handoff. The 1,239-byte Git bundle has SHA-256 `5da718060997e44b6c3e56d48a5843f69c93035c7768b69c3edac2d49e2f64cd`. |
+
+Three earlier funded attempts on the same day ended without a candidate:
+
+| Factory revision | Outcome |
+| --- | --- |
+| `65e52a3` | The broker refused the launch with HTTP 403 before any provider request. The worker dispatched before the controller had confirmed it was running. [PR 120](https://github.com/joel-n6/NW-Agentic-Software-Factory/pull/120) fixed the ordering. |
+| `f0e69ad` | The provider exchange failed and the worker received HTTP 502. That broker recorded no reason. [PR 121](https://github.com/joel-n6/NW-Agentic-Software-Factory/pull/121) added the failure record. |
+| `bbb5363` | OpenAI returned HTTP 401 with `invalid_api_key`. The operator saved a working key, and the next run succeeded. |
+
+The second and third attempts each had an approved $0.577923 plan and reached
+the provider exchange, so the cap should still hold both amounts. The ledger
+was not read back.
+
+One synthetic delivery from the same archive also failed before three passes.
+The worker exited during its Codex profile check, about one second after it
+started and before any gateway request. The check discards the underlying
+error, so the cause is unknown.
+
+This result covers one file, one request and one model with tools disabled. It
+does not cover tool traffic, other models or concurrent funded launches.
+
+On December 11, 2026, the project owner, Joel Nelson, accepted this run as the
+qualified live route for the F11 alpha. The acceptance covers small,
+single-file public tasks with tools disabled, using `gpt-6-luna` through OpenAI
+Responses with one request per task, on a macOS arm64 host with a Lima Linux
+guest. It rests on one successful task. The fresh reboot trial, other models
+and other providers keep their own qualifications.
+
 ## Verify without provider spend
 
 On macOS run `bash internal/brokervault/testdata/check_keychain.sh` to verify two unattended uses, oversized stored-item detection, refusal of a different signed executable and locked-store handling with a disposable Keychain. Run `go test -race ./cmd/factory-credential-broker ./internal/broker... ./internal/spend` for the spending, transport, native response and listener tests. Synthetic tests use a local TLS peer. No credentials from the user's login Keychain are required.
