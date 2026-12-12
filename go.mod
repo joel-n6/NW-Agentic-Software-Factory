@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	github.com/open-policy-agent/opa v1.23.1
-	go.temporal.io/api v1.64.4
+	go.temporal.io/api v1.64.5
 	go.temporal.io/sdk v1.53.0
 	golang.org/x/sys v0.51.0
 	golang.org/x/time v0.16.0
