@@ -5,6 +5,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -25,6 +26,8 @@ type workflowAPIFixture struct {
 	jobCount                                             int
 	jobLink                                              string
 	redirect                                             string
+	checkFailureStatus                                   int
+	checkFailureHeaders                                  http.Header
 }
 
 func newWorkflowAPIFixture(t *testing.T, target Target, event string) workflowAPIFixture {
@@ -130,6 +133,15 @@ func simulateWorkflow(t *testing.T, event string, change func(*workflowAPIFixtur
 			}
 			body = map[string]any{"total_count": fixture.jobCount, "jobs": jobs}
 		case fixtureActionsCheck:
+			if fixture.checkFailureStatus != 0 {
+				for key, values := range fixture.checkFailureHeaders {
+					for _, value := range values {
+						w.Header().Add(key, value)
+					}
+				}
+				w.WriteHeader(fixture.checkFailureStatus)
+				return
+			}
 			body = fixture.check
 		case testRepo + "/git/ref/heads/main":
 			body = json.RawMessage(wireRef("main", baseSHA))
@@ -169,6 +181,36 @@ func TestObserveWorkflowBindsEventAttemptAndCheck(t *testing.T) {
 				t.Fatalf("workflow receipt retained remote content: %s, %v", data, err)
 			}
 		})
+	}
+}
+
+func TestObserveWorkflowPreservesRateLimitRetryTime(t *testing.T) {
+	reset := observedTime.Add(time.Hour).Truncate(time.Second)
+	for _, tc := range []struct {
+		name    string
+		status  int
+		headers http.Header
+		want    time.Time
+	}{
+		{"primary quota", http.StatusForbidden, http.Header{
+			"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {strconv.FormatInt(reset.Unix(), 10)},
+		}, reset},
+		{"secondary throttle", http.StatusTooManyRequests, http.Header{"Retry-After": {"45"}}, observedTime.Add(45 * time.Second)},
+		{"access denied without hint", http.StatusForbidden, nil, time.Time{}},
+	} {
+		// PR events also confirm the pull before the job and check reads.
+		for event, reads := range map[string]int{"push": 4, "pull_request": 5} {
+			t.Run(event+"/"+tc.name, func(t *testing.T) {
+				got, err := simulateWorkflow(t, event, func(f *workflowAPIFixture) {
+					f.checkFailureStatus, f.checkFailureHeaders = tc.status, tc.headers
+				})
+				if err != nil || got.State != "unconfirmed" || got.Reason != "access_or_rate_limit" ||
+					got.Check != nil || got.APIRequests != reads || !got.RetryAt.Equal(tc.want) {
+					t.Fatalf("workflow retry receipt = %+v, %v", got, err)
+				}
+			})
+		}
+
 	}
 }
 
