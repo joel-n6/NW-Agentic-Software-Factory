@@ -60,15 +60,28 @@ def run_fixture(command, timeout=900, grace=90):
             try:
                 _, stderr = child.communicate(timeout=grace)
             except subprocess.TimeoutExpired:
-                try:
-                    os.killpg(child.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
+                # Pipes might still be open in descendants.
+                stop_group(child.pid)
                 _, stderr = child.communicate()
+            else:
+                # Children with redirected output do not hold our pipes open.
+                stop_group(child.pid)
             if isinstance(error, subprocess.TimeoutExpired):
                 error.stderr = stderr
             raise
         return subprocess.CompletedProcess(command, child.returncode, stdout, stderr)
+
+
+def stop_group(pid):
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
+def checkout_revision():
+    return subprocess.check_output(["git", "rev-parse", "--verify", "HEAD^{commit}"],
+                                   cwd=FIXTURE.resolve().parents[1], text=True).strip()
 
 
 def run(args):
@@ -76,8 +89,11 @@ def run(args):
     root.mkdir(mode=0o700, exist_ok=True)
     if root.is_symlink() or root.stat().st_uid != os.getuid() or root.stat().st_mode & 0o077:
         raise ValueError("use a private results directory")
-    if not DIGEST.fullmatch(args.sha256) or not re.fullmatch("[a-f0-9]+", args.revision):
-        raise ValueError("supply verified revision and digest")
+    if not DIGEST.fullmatch(args.sha256) or args.revision != checkout_revision():
+        raise ValueError("supply the complete checkout revision and archive digest")
+    with args.archive.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != args.sha256:
+            raise ValueError("archive digest mismatch before trial")
     plan = dict(archive_sha256=args.sha256, revision=args.revision, cases=list(CASES),
                 fixture_sha256=hashlib.sha256(FIXTURE.read_bytes()).hexdigest(),
                 gateway_sha256=hashlib.sha256(args.gateway.read_bytes()).hexdigest())

@@ -828,6 +828,9 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
              foreign_review=None, public_task=None, wait_for_plan=False, public_task_quote_preview=False,
              reviewed_preview=None, funded_proposal=None, funded_gateway_sha256=None):
     funded = bool((public_task or {}).get("funded_public_task"))
+    diagnostic = bool(delivery and public_task and not funded)
+    if diagnostic:
+        print("SYNTHETIC_PROGRESS launch_unconfirmed", file=sys.stderr, flush=True)
     require(not funded or (mode == "success" and compartment and compartment.routed and delivery and
                            funded_proposal and re.fullmatch(r"[a-f0-9]{64}", funded_gateway_sha256 or "")))
     require(not reviewed_preview or (mode == "preview" and public_task_quote_preview and public_task == reviewed_preview["task"]))
@@ -1056,9 +1059,8 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
                 reviewer = Thread(target=review_pending,
                                   args=(owner_socket, launch, route_hash, state, finished))
                 reviewer.start()
-            diagnostic = bool(delivery and public_task and not funded)
             receipt = {}
-            last_stage = None
+            last_stage = "launch_unconfirmed"
 
             def observe_stage():
                 nonlocal last_stage

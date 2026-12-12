@@ -13,7 +13,8 @@ from unittest.mock import Mock, patch
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 CHECK = runpy.run_path(str(SCRIPTS / "check-alpha-repeatability.py"))
-PROGRESS = runpy.run_path(str(SCRIPTS / "check-supervised-gateway.py"))["synthetic_progress"]
+GATEWAY = runpy.run_path(str(SCRIPTS / "check-supervised-gateway.py"))
+PROGRESS = GATEWAY["synthetic_progress"]
 
 
 class RepeatabilityTest(unittest.TestCase):
@@ -24,6 +25,9 @@ class RepeatabilityTest(unittest.TestCase):
         self.args = SimpleNamespace(results=self.root / "trials", gateway=Path(__file__), revision="a"*64,
                                     sha256="b"*64, case="cold-a", lima_home=self.root,
                                     archive=self.root / "archive", retry=False)
+        self.args.archive.write_bytes(b"fixture")
+        self.args.sha256 = hashlib.sha256(b"fixture").hexdigest()
+        self.enterContext(patch.dict(CHECK["run"].__globals__, checkout_revision=Mock(return_value=self.args.revision)))
         self.receipt = {"synthetic_only": True,
                         "distribution": {"source_revision": self.args.revision, "archive_sha256": self.args.sha256},
                         "delivery": {"git_object_format": "sha1", "independent_restore": True,
@@ -33,6 +37,33 @@ class RepeatabilityTest(unittest.TestCase):
                                      "delivery": {"candidate_revision": hashlib.sha1(b"fixture").hexdigest(),
                                                   "recorded_verification_sha256": "d"*64,
                                                   "recorded_bundle_sha256": "e"*64}}}}
+
+    def test_wrong_revision_or_archive_does_not_consume_an_attempt(self):
+        revision = self.args.revision
+        self.args.revision = revision[:7]
+        with self.assertRaisesRegex(ValueError, "checkout revision"):
+            CHECK["run"](self.args)
+        self.args.revision = revision
+        self.args.archive.write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "archive digest"):
+            CHECK["run"](self.args)
+        self.assertEqual(list(self.args.results.iterdir()), [])
+
+    def test_setup_failure_resets_prior_builder_progress(self):
+        stderr = io.StringIO("SYNTHETIC_PROGRESS upstream\n")
+        stderr.seek(0, 2)
+        with contextlib.redirect_stderr(stderr), self.assertRaises(FileNotFoundError):
+            GATEWAY["exercise"](self.root / "absent", {}, None, 0, 0, "", None, None, {}, "success",
+                                delivery=True, public_task={"name": "fixture"}, progress={"call": {"attempt": 2}})
+        self.assertEqual(CHECK["stages"](stderr.getvalue().encode()), ["upstream", "launch_unconfirmed"])
+
+    def test_timeout_checks_group_even_after_driver_exits(self):
+        with patch("subprocess.Popen") as spawn, patch("os.killpg") as stop:
+            driver = spawn.return_value.__enter__.return_value
+            driver.communicate.side_effect = [subprocess.TimeoutExpired("fixture", 1), (b"", b"")]
+            with self.assertRaises(subprocess.TimeoutExpired):
+                CHECK["run_fixture"](["fixture"])
+            stop.assert_called_once_with(driver.pid, CHECK["signal"].SIGKILL)
 
     def test_skip_cold_or_interrupted_predecessor_never_launches(self):
         call = Mock()

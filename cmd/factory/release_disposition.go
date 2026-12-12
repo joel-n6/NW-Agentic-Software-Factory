@@ -91,29 +91,33 @@ func releaseDisposition(ctx context.Context, operation string, args []string, he
 			},
 			func() (reviewevidence.VerifiedLocalReview, error) {
 				verified, err := reviewevidence.VerifyDisposition(target, input, time.Now())
-				if err != nil || operation == "merge-review-gate" {
+				if err != nil {
 					return verified, err
 				}
 				digest, err := contracts.Digest(verified.Statement)
 				if err != nil {
 					return verified, err
 				}
+				if operation == "merge-review-gate" {
+					if verified.State != "both_reviews_accepted" {
+						return verified, nil
+					}
+					// Read check runs before the final human approval and ref confirmations.
+					report, readErr := github.ObserveOpenReviews(ctx, target.Pull.Scope, target.Repository,
+						policy.Branch, target.Pull.PullNumber, *policy.Reviews, policy.Strategy)
+					if readErr != nil {
+						return verified, readErr
+					}
+					if !report.MatchesDisposition(target.Pull, digest) {
+						return verified, contracts.Reject(contracts.CodeConflict, "hold merge: both current reviews and GitHub requirements must match the signed PR")
+					}
+					return verified, nil
+				}
 				decision := verified.Statement.Input
 				preview, err = github.PreviewReviewChecks(ctx, target.Repository, target.Pull, policy.Branch, *policy.Reviews,
 					digest, decision.Code.Disposition.Outcome, decision.Security.Disposition.Outcome)
 				return verified, err
 			}, confirmApproval)
-		if err == nil && operation == "merge-review-gate" {
-			report, readErr := github.ObserveOpenReviews(ctx, target.Pull.Scope, target.Repository,
-				policy.Branch, target.Pull.PullNumber, *policy.Reviews, policy.Strategy)
-			if readErr != nil {
-				return nil, readErr
-			}
-			digest, digestErr := contracts.Digest(result.(reviewevidence.VerifiedLocalReview).Statement)
-			if digestErr != nil || !report.MatchesDisposition(target.Pull, digest) {
-				return nil, contracts.Reject(contracts.CodeConflict, "hold merge: both current reviews and GitHub requirements must match the signed PR")
-			}
-		}
 		if err == nil && approval != nil {
 			result = struct {
 				reviewevidence.VerifiedLocalReview
