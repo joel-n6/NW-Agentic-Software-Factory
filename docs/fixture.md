@@ -26,13 +26,16 @@ source-based exercise, or [verify and install the archive](distribution.md#verif
 to evaluate the packaged binaries. Follow the [recovery and retention runbook](postgres-recovery.md#keep-a-complete-recovery-set)
 when evaluating persistent state.
 
-These F11 checks are still pending for the signed `bbb5363` candidate:
+The owner's release decision is the last F11 step for the signed `bbb5363`
+candidate. The owner has accepted the
+[broker run](credential-broker.md#first-live-broker-result) as the alpha's
+qualified live route, within the limits recorded there.
 
-- One draft-publication trial that ties both workflow receipts, human approval
-  and protected merge to the same candidates. [Current trials](github-draft-observation.md#live-two-repository-publication-trial)
-- The owner's release decision. The owner has accepted the
-  [broker run](credential-broker.md#first-live-broker-result) as the alpha's
-  qualified live route, within the limits recorded there.
+GitHub draft publishing is an optional preview in this alpha. No single trial
+ties both workflow receipts, human approval and protected merge to the same
+candidates. The owner decided on December 11, 2026 to release without that
+trial. The verified Git bundle is the supported handoff.
+[Current trials](github-draft-observation.md#live-two-repository-publication-trial)
 
 The alpha has no measured comparison with manual single-agent work, so it
 makes no claim to be faster, cheaper or better than working by hand. The owner
