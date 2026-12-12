@@ -546,6 +546,8 @@ receipts are captured. A successful branch creation already includes
 independent public ref readback. Reconcile separately when the effect or
 token cleanup is uncertain.
 
+App scope checks, public readback and post-mint checks retain the latest usable retry time even when a later response omits the deadline. A rate-limited post-mint recheck produces a structured receipt on stdout and a nonzero exit. Check the revocation status separately. If stdout is closed, stderr reports the lost receipt. Use the deadline for read-only reconciliation. Never replay the write automatically.
+
 Prepare the same intent and approval fields described in the [draft
 procedure below](#create-one-draft-from-an-operator-staged-candidate). For the
 branch approval add `"effect": "push"` before reviewing and pinning its exact
@@ -738,7 +740,7 @@ commit must also match the merge SHA reported by that PR.
 Missing evidence, a superseded attempt or a different check producer prevents
 success. A skipped job is inconclusive even when the overall workflow passed.
 If GitHub rate-limits the read, the receipt stays unconfirmed. It includes
-`retry_at` when GitHub reports a usable reset or retry time.
+`retry_at` when GitHub reports a usable reset or retry time. Retry only the read for the same run, attempt and candidate after that deadline.
 
 For the two-repository qualification, capture both successful receipts for
 each candidate while its draft is open, before handing it to a human to mark

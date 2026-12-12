@@ -77,9 +77,9 @@ func observeRepairFeedback(ctx context.Context, e contracts.Enrollment, intent D
 	t.Deadline = now().UTC().Add(window)
 	ctx, cancel := context.WithTimeout(ctx, window)
 	defer cancel()
-	requests := probe{client: client, origin: origin}
+	requests := probe{client: client, origin: origin, now: now}
 	defer func() {
-		if failure != nil && requests.rateLimit != nil {
+		if failure != nil && len(requests.rateLimits) != 0 {
 			limit := &contracts.DraftRepairReadLimitError{RetryAt: requests.retryAt(now())}
 			failure = contracts.WithCause(contracts.CodeUnknown, limit.Error(), limit)
 		}

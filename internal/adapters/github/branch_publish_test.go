@@ -25,6 +25,8 @@ func TestCreateBranchDispatchAndReadback(t *testing.T) {
 	cases := []struct {
 		name, dispatch, state, reason, outcome, errorCode    string
 		visible, moved, limited, expired, cancel, revokeLost bool
+		limitedNoHint                                        bool
+		scopeLimited, readbackLimited                        bool
 		callerWindow, targetWindow, tokenWindow              time.Duration
 		mints, reservations, pushes, revocations             int32
 	}{
@@ -48,7 +50,18 @@ func TestCreateBranchDispatchAndReadback(t *testing.T) {
 		{name: "candidate changed after mint", dispatch: "not_attempted", state: "blocked",
 			moved: true, errorCode: contracts.CodeConflict, mints: 1, revocations: 1},
 		{name: "public recheck rate limited after mint", dispatch: "not_attempted", state: "blocked",
-			limited: true, errorCode: contracts.CodeUnknown, mints: 1, revocations: 1},
+			reason: "public_recheck_rate_limited", limited: true, errorCode: contracts.CodeUnknown, mints: 1, revocations: 1},
+		{name: "rate-limited recheck and lost token revocation", dispatch: "not_attempted", state: "unconfirmed",
+			reason: "token_revocation_unconfirmed", limited: true, revokeLost: true,
+			errorCode: contracts.CodeUnknown, mints: 1, revocations: 1},
+		{name: "secondary rate-limited recheck without headers and lost revocation", dispatch: "not_attempted", state: "unconfirmed",
+			reason: "token_revocation_unconfirmed", limited: true, limitedNoHint: true, revokeLost: true,
+			errorCode: contracts.CodeUnknown, mints: 1, revocations: 1},
+		{name: "App bot read rate limited before mint", dispatch: "not_attempted", state: "unconfirmed",
+			reason: "app_bot_identity_access_or_rate_limit", scopeLimited: true},
+		{name: "public readback rate limited after push", dispatch: "attempted", state: "unconfirmed",
+			reason: "branch_effect_unconfirmed", outcome: "new_ref_acknowledged", readbackLimited: true,
+			mints: 1, reservations: 1, pushes: 1, revocations: 1},
 		{name: "deadline followed the reservation", dispatch: "reserved", state: "unconfirmed",
 			reason: "dispatch_window_ended_after_reservation", expired: true, mints: 1, reservations: 1, revocations: 1},
 		{name: "cancellation during push", dispatch: "attempted", state: "unconfirmed",
@@ -87,6 +100,11 @@ func TestCreateBranchDispatchAndReadback(t *testing.T) {
 				case r.Method == http.MethodGet && r.URL.Path == "/app":
 					auth, value = credential, map[string]any{"id": app.AppID, "slug": "factory-trial"}
 				case r.Method == http.MethodGet && r.URL.Path == "/users/factory-trial[bot]":
+					if tc.scopeLimited {
+						w.Header().Set("Retry-After", "120")
+						w.WriteHeader(http.StatusTooManyRequests)
+						return
+					}
 					value = appAccount{ID: intent.AppBotID, Type: "Bot", Login: "factory-trial[bot]"}
 				case r.Method == http.MethodPost && r.URL.Path == mintPath:
 					auth, status, value = credential, http.StatusCreated, fixture.mint
@@ -116,10 +134,21 @@ func TestCreateBranchDispatchAndReadback(t *testing.T) {
 						return
 					}
 					switch r.URL.Path {
-					case fixtureNamespaceInventory:
-						if tc.limited && mints.Load() > 0 {
+					case testRepo:
+						if tc.readbackLimited && revocations.Load() > 0 {
 							w.Header().Set("Retry-After", "120")
 							w.WriteHeader(http.StatusTooManyRequests)
+							return
+						}
+					case fixtureNamespaceInventory:
+						if tc.limited && mints.Load() > 0 {
+							if tc.limitedNoHint {
+								w.WriteHeader(http.StatusForbidden)
+								_, _ = w.Write([]byte(`{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`))
+							} else {
+								w.Header().Set("Retry-After", "120")
+								w.WriteHeader(http.StatusTooManyRequests)
+							}
 							return
 						}
 						if tc.moved && mints.Load() > 0 {
@@ -214,8 +243,11 @@ func TestCreateBranchDispatchAndReadback(t *testing.T) {
 				if !errors.As(err, &typed) || typed.Code != tc.errorCode {
 					t.Fatalf("got %v, want %s", err, tc.errorCode)
 				}
-				if tc.limited && !strings.Contains(typed.Message, "Retry at or after "+observedTime.Add(2*time.Minute).Format(time.RFC3339)) {
+				if tc.limited && !tc.limitedNoHint && !strings.Contains(typed.Message, "branch-reconcile at or after "+observedTime.Add(2*time.Minute).Format(time.RFC3339)) {
 					t.Fatalf("rate-limited recheck returned no retry time: %v", err)
+				}
+				if tc.limitedNoHint && !strings.Contains(typed.Message, "wait at least one minute, then use read-only branch-reconcile") {
+					t.Fatalf("headerless secondary limit returned no fallback wait: %v", err)
 				}
 			}
 			if got.DispatchStatus != tc.dispatch || got.State != tc.state || got.Reason != tc.reason ||
@@ -229,9 +261,25 @@ func TestCreateBranchDispatchAndReadback(t *testing.T) {
 				if tc.visible {
 					wantObservation = "branch_observed"
 				}
+				if tc.readbackLimited {
+					wantObservation = "unconfirmed"
+				}
 				if got.Observation == nil || got.Observation.State != wantObservation {
 					t.Fatalf("independent ref observation got %+v; want %s", got.Observation, wantObservation)
 				}
+			}
+			retry := observedTime.Add(2 * time.Minute)
+			if tc.limited && !tc.limitedNoHint && tc.revokeLost && !got.RetryAt.Equal(retry) {
+				t.Fatalf("lost token revocation erased recheck retry time: %+v", got)
+			}
+			if tc.limitedNoHint && !got.RetryAt.IsZero() {
+				t.Fatalf("headerless secondary limit invented a retry time: %+v", got)
+			}
+			if tc.scopeLimited && (got.AppScope == nil || !got.AppScope.RetryAt.Equal(retry)) {
+				t.Fatalf("App-scope receipt lost the retry time: %+v", got.AppScope)
+			}
+			if tc.readbackLimited && (got.Observation == nil || !got.Observation.RetryAt.Equal(retry)) {
+				t.Fatalf("branch readback lost the retry time: %+v", got.Observation)
 			}
 			encoded, err := json.Marshal(got)
 			if err != nil || strings.Contains(string(encoded), testAppToken) || strings.Contains(string(encoded), credential) {
