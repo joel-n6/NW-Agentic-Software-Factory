@@ -365,9 +365,11 @@ function readinessControl(connection, revision, checkOnLoad) {
         "fixture-no-credential": "No credential needed for this fixture",
         "keychain-readable": "Keychain credential readable",
         "keychain-unavailable": "Keychain credential unavailable",
+        "broker-upgrade-required": "Older broker detected. Upgrade the broker before reconnecting.",
+        "probe-busy": "Another check is running. Try again shortly.",
         "broker-unreachable": "Local broker unavailable",
       };
-      result.textContent = (messages[report.local_status] || "Unknown state") + " · " + formattedDate(report.checked_at);
+      result.textContent = (Object.hasOwn(messages, report.local_status) ? messages[report.local_status] : "Unknown state") + " · " + formattedDate(report.checked_at);
     } catch (error) {
       result.textContent = error.message;
     } finally {
@@ -380,26 +382,39 @@ function readinessControl(connection, revision, checkOnLoad) {
   return control;
 }
 
-function releaseReviewControl(proposal) {
+function releaseReviewControl(proposal, open = false) {
   const group = element("div", "provider-repositories");
   const button = element("button", "button secondary", "Check pull request reviews");
   button.type = "button";
+  const pull = element("input", "");
+  if (open) {
+    pull.placeholder = "Ready PR number";
+    pull.setAttribute("aria-label", "Ready PR number");
+    pull.inputMode = "numeric";
+    group.append(pull);
+  }
   const output = element("div", "provider-repositories");
   output.setAttribute("aria-live", "polite");
   button.addEventListener("click", async () => {
-    button.disabled = true;
+    if (open && !/^[1-9][0-9]*$/.test(pull.value)) {
+      output.textContent = "Enter a PR number.";
+      return;
+    }
+    button.disabled = pull.disabled = true;
     output.textContent = "Reading code review and security review…";
     const query = new URLSearchParams({
       project: proposal.scope.project_id, repository: proposal.scope.repository_id,
       source: proposal.scope.source_id, revision: proposal.settings_revision,
     });
+    if (open) query.set("pull", pull.value);
     try {
       const response = await fetch("/api/releases/reviews?" + query, {
         headers: {Authorization: "Bearer " + token}, cache: "no-store",
       });
       if (!response.ok) throw new Error((await response.text()).trim() || "Reviews could not be read.");
       const report = await response.json();
-      if (report.integration_sha !== proposal.revision || report.head_sha !== proposal.pull_head ||
+      if (open ? report.pull_number !== pull.value :
+          report.integration_sha !== proposal.revision || report.head_sha !== proposal.pull_head ||
           report.pull_id !== proposal.pull_id) throw new Error("The review report describes a different proposal. Reload Settings.");
       const states = {check_succeeded: "Passed", check_failed: "Failed", pending: "Pending",
         missing: "Missing", inconclusive: "Skipped or neutral", unconfirmed: "Unconfirmed",
@@ -408,10 +423,14 @@ function releaseReviewControl(proposal) {
         element("strong", "", report.state === "reviews_passed" ? "Both review checks passed" : "Review evidence incomplete"),
         element("p", "", "Reviewed PR head " + report.head_sha),
       );
+      if (open) output.append(element("p", "", report.policy === "required" ? "GitHub requires both reviews on an up-to-date branch and resolved conversations."
+          : "Hold merge · " + (report.policy || "review rules unconfirmed").replaceAll("_", " ")));
       for (const [label, result] of [["Code review", report.code], ["Security review", report.security]]) {
         const row = element("div", "release-preview");
         row.append(element("strong", "", label + " · " + (states[result.state] || "Unconfirmed")),
           element("p", "", result.expected.name + " · GitHub App " + result.expected.app_id));
+        const required = result === report.code ? report.code_required : report.security_required;
+        if (open) row.append(element("p", "", required ? "Required by GitHub" : "GitHub requirement not confirmed"));
         if (result.check?.completed_at) row.append(element("p", "", "Completed " + formattedDate(result.check.completed_at)));
         if (result.evidence) {
           const link = element("a", "", "View check on GitHub");
@@ -425,9 +444,10 @@ function releaseReviewControl(proposal) {
     } catch (error) {
       output.textContent = error.message;
     } finally {
-      button.disabled = false;
+      button.disabled = pull.disabled = false;
     }
   });
+  pull.addEventListener("input", () => { output.textContent = ""; });
   group.append(button, output);
   return group;
 }
@@ -594,6 +614,7 @@ function releaseEditor(repository, calendar, readback, revision) {
   fields.append(githubSource.control, policyEditor.control, localReviewer.control, candidateSelector.control, releasePublisher.control);
   outer.append(enabledLabel, fields);
   if (policy.github) outer.append(mergeProtectionControl(scope, revision));
+  if (policy.github && policy.reviews) outer.append(releaseReviewControl({scope, settings_revision: revision}, true));
   if (calendar?.mode === "scheduled") {
     const saved = element("div", "release-preview");
     const formatWindow = (window) => {
@@ -1026,12 +1047,12 @@ function drawProviderEditor(target, view) {
     [...list.querySelectorAll("input[required]")].at(-1)?.focus();
   });
 
-  const connect = element("button", "button secondary", "Connect OpenAI");
-  connect.type = "button";
   const openAIRoute = routes.find((route) => route.credential_ref === "macos-broker:openai");
-  connect.addEventListener("click", async () => {
-    connect.disabled = true;
-    const endpoint = "/api/providers/connect-openai";
+  // Each button opens the broker's own macOS prompt. The key, if any, is
+  // typed there; the page sends no body and reads back only an outcome.
+  const openAIButtons = [];
+  async function openAIPrompt(endpoint, messages, onDone) {
+    for (const button of openAIButtons) button.disabled = true;
     const headers = {Authorization: "Bearer " + token};
     try {
       const response = await fetch(endpoint, {method: "POST", headers, cache: "no-store"});
@@ -1045,37 +1066,67 @@ function drawProviderEditor(target, view) {
       headers["X-Factory-Connect-Attempt"] = attempt;
       const deadline = Date.now() + 240000;
       let state = "pending";
-      while (state === "pending" && Date.now() < deadline && connect.isConnected) {
+      while (state === "pending" && Date.now() < deadline && update.isConnected) {
         await new Promise((resolve) => window.setTimeout(resolve, 1000));
-        if (!connect.isConnected) return;
+        if (!update.isConnected) return;
         const current = await fetch(endpoint, {headers, cache: "no-store"});
         if (!current.ok) throw new Error();
         ({state} = await current.json());
       }
-      if (state !== "ready") {
-        update.textContent = {
-          canceled: "Connection canceled.",
-          unconfirmed: "Saved in Keychain. Broker access is unconfirmed.",
-          failed: "OpenAI key was not saved.",
-          pending: "The macOS prompt is still open.",
-        }[state] || "Could not verify the OpenAI connection.";
+      if (state === messages.done) {
+        onDone();
         return;
       }
-      if (!draft.connections.some((item) => item.route_id === openAIRoute.id)) {
-        const used = new Set(draft.connections.map((item) => item.id));
-        let id = "openai";
-        for (let suffix = 2; used.has(id); suffix++) id = "openai-" + suffix;
-        draft.connections.push({id, route_id: openAIRoute.id, credential_ref: openAIRoute.credential_ref, enabled: true});
-        renderConnections();
-        update.textContent = "Keychain credential readable. Save settings to add the connection.";
-      } else {
-        update.textContent = "Keychain credential readable.";
-      }
+      update.textContent = {
+        canceled: messages.canceled,
+        unconfirmed: messages.unconfirmed,
+        failed: messages.failed,
+        pending: "The macOS prompt is still open.",
+      }[state] || "Could not verify the OpenAI connection.";
     } catch {
       update.textContent = "Could not open the macOS prompt.";
     } finally {
-      connect.disabled = false;
+      for (const button of openAIButtons) button.disabled = false;
     }
+  }
+  function openAIButton(label, endpoint, messages, onDone) {
+    const button = element("button", "button secondary", label);
+    button.type = "button";
+    button.addEventListener("click", () => void openAIPrompt(endpoint, messages, onDone));
+    openAIButtons.push(button);
+    return button;
+  }
+  const keyReadable = () => {
+    if (!draft.connections.some((item) => item.route_id === openAIRoute.id)) {
+      const used = new Set(draft.connections.map((item) => item.id));
+      let id = "openai";
+      for (let suffix = 2; used.has(id); suffix++) id = "openai-" + suffix;
+      draft.connections.push({id, route_id: openAIRoute.id, credential_ref: openAIRoute.credential_ref, enabled: true});
+      renderConnections();
+      update.textContent = "Keychain credential readable. Save settings to add the connection.";
+    } else {
+      update.textContent = "Keychain credential readable.";
+    }
+  };
+  const connect = openAIButton("Connect OpenAI", "/api/providers/connect-openai", {
+    done: "ready",
+    canceled: "Connection canceled.",
+    unconfirmed: "Saved in Keychain. Broker access is unconfirmed.",
+    failed: "OpenAI key was not saved.",
+  }, keyReadable);
+  const replaceKey = openAIButton("Replace OpenAI key", "/api/providers/replace-openai", {
+    done: "ready",
+    canceled: "Replacement canceled. The saved key is unchanged.",
+    unconfirmed: "The new key is saved, but broker access is unconfirmed.",
+    failed: "OpenAI key was not replaced. The old key may already be removed; check the saved connection.",
+  }, keyReadable);
+  const removeKey = openAIButton("Remove OpenAI key", "/api/providers/remove-openai", {
+    done: "removed",
+    canceled: "Removal canceled. The saved key is unchanged.",
+    unconfirmed: "The prompt finished, but the broker still reads a key or cannot be reached.",
+    failed: "OpenAI key was not removed.",
+  }, () => {
+    update.textContent = "OpenAI key removed from Keychain. Saved connections stay and report the key unavailable until you connect one.";
   });
 
   const subscriptions = element("section", "provider-list");
@@ -1108,8 +1159,6 @@ function drawProviderEditor(target, view) {
   // The latest read that failed: an earlier reply drawn after it is shown as
   // the last status read, so the failure stays visible.
   let failedRefresh = 0;
-  // Whether the rows drawn now came from lastAccounts, not a read for this view.
-  let showingCached = false;
   async function refreshSubscriptions() {
     const refresh = ++refreshes;
     if (!subscriptionList.querySelector("fieldset") && lastAccounts) {
@@ -1117,7 +1166,6 @@ function drawProviderEditor(target, view) {
       // the last status read while this read runs, so sign-in messages and
       // the Claude file reminder stay visible even if it is slow or stalls.
       drawAccounts(lastAccounts);
-      showingCached = true;
       subscriptionError.textContent = "Reading subscription status. The rows show the last status read.";
     }
     try {
@@ -1128,8 +1176,7 @@ function drawProviderEditor(target, view) {
       drawnRefresh = refresh;
       lastAccounts = accounts;
       drawAccounts(accounts);
-      showingCached = failedRefresh > refresh;
-      subscriptionError.textContent = showingCached
+      subscriptionError.textContent = failedRefresh > refresh
         ? "Subscription status is unavailable. The rows show the last status read." : "";
     } catch {
       if (!subscriptions.isConnected) return;
@@ -1140,7 +1187,6 @@ function drawProviderEditor(target, view) {
       if (refresh <= drawnRefresh) return;
       if (subscriptionList.querySelector("fieldset")) {
         // The rows drawn stay, with a note, until a read succeeds.
-        showingCached = true;
         subscriptionError.textContent = "Subscription status is unavailable. The rows show the last status read.";
       } else {
         subscriptionError.textContent = "Subscription status is unavailable.";
@@ -1597,7 +1643,11 @@ function drawProviderEditor(target, view) {
   buttons.append(reload, save);
   const connections = element("section", "provider-list");
   connections.append(element("h3", "", "Provider connections"), list, add);
-  if (canConnect && openAIRoute) connections.append(connect);
+  if (canConnect && openAIRoute) {
+    const keyButtons = element("div", "provider-buttons");
+    keyButtons.append(connect, replaceKey, removeKey);
+    connections.append(keyButtons);
+  }
   if (draft.repositories.length) {
     connections.append(element("h4", "", "Repository model selection"), repositories);
   }

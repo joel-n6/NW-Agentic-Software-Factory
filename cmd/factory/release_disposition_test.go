@@ -52,13 +52,15 @@ func TestOpenDispositionChecksIndependentApprovalBeforeFinalRefRead(t *testing.T
 	missing := errors.New("independent approval missing")
 	for _, want := range []error{nil, missing} {
 		calls := 0
+		verified := false
 		got, err := checkOpenDisposition(t.Context(), true, func(context.Context) error {
 			calls++
 			return nil
 		}, func() (reviewevidence.VerifiedLocalReview, error) {
+			verified = true
 			return reviewevidence.VerifiedLocalReview{State: "both_reviews_accepted"}, nil
 		}, func(context.Context) error {
-			if calls != 1 {
+			if calls != 1 || !verified {
 				t.Fatal("human approval read must run before the final ref check")
 			}
 			return want

@@ -192,6 +192,20 @@ const (
 
 type openNativePrompt func(context.Context) (<-chan string, error)
 
+// openAIPrompt is one native broker prompt the console can open, with the
+// outcomes it can report. The path chooses the prompt; the request carries
+// nothing else.
+type openAIPrompt struct {
+	open       openNativePrompt
+	reportable []string
+}
+
+var openAIPrompts = map[string]openAIPrompt{
+	"/api/providers/connect-openai": {broker.StartConnect, []string{"ready", "unconfirmed", "canceled"}},
+	"/api/providers/replace-openai": {broker.StartReplace, []string{"ready", "unconfirmed", "canceled"}},
+	"/api/providers/remove-openai":  {broker.StartRemove, []string{"removed", "unconfirmed", "canceled"}},
+}
+
 // reserveSignIn claims a provider's sign-in slot, across every console run by
 // this account, before the server reads its status.
 type reserveSignIn func() (*subscription.Reservation, error)
@@ -214,7 +228,12 @@ func signInError(w http.ResponseWriter, err error) {
 	}
 }
 
-func (connection *nativeConnection) serveOpenAI(w http.ResponseWriter, r *http.Request, host, directory string, open openNativePrompt) {
+// serveOpenAI opens one native broker prompt, or reports the latest one's
+// outcome. Without reportable outcomes it reports a key connection's.
+func (connection *nativeConnection) serveOpenAI(w http.ResponseWriter, r *http.Request, host, directory string, open openNativePrompt, reportable ...string) {
+	if len(reportable) == 0 {
+		reportable = []string{"ready", "unconfirmed", "canceled"}
+	}
 	if directory == "" {
 		http.Error(w, "This session cannot open the provider prompt.", http.StatusForbidden)
 		return
@@ -251,7 +270,7 @@ func (connection *nativeConnection) serveOpenAI(w http.ResponseWriter, r *http.R
 		}
 		return
 	}
-	connection.follow(w, result, "ready", "unconfirmed", "canceled")
+	connection.follow(w, result, reportable...)
 }
 
 // follow records a started native attempt. The caller holds the lock.

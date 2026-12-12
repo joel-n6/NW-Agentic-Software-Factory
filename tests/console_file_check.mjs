@@ -115,6 +115,41 @@ function draw() {
 const button = (check) => check.children.find((node) => node.textContent === "I checked");
 
 const tests = {
+  async "a failed refresh stays visible until a newer success"() {
+    const start = source.indexOf("let refreshes = 0;");
+    const stop = source.indexOf("function drawAccounts(", start);
+    assert.ok(start >= 0 && stop > start);
+    const requests = [];
+    const subscriptionError = {textContent: ""};
+    let drawn;
+    const refresh = vm.runInNewContext(source.slice(start, stop) + "\nrefreshSubscriptions", {
+      subscriptionList: {querySelector: () => drawn},
+      subscriptions: {isConnected: true}, subscriptionError, lastAccounts: null, token: "fixture",
+      drawAccounts: (accounts) => { drawn = accounts; },
+      fetch: () => new Promise(resolve => requests.push(resolve)),
+    });
+    const first = refresh();
+    requests[0]({ok: true, json: async () => "initial"});
+    await first;
+    const older = refresh(), failed = refresh(), stalled = refresh();
+    requests[2]({ok: false});
+    await failed;
+    assert.equal(drawn, "initial");
+    assert.match(subscriptionError.textContent, /unavailable/);
+    requests[1]({ok: true, json: async () => "intermediate"});
+    await older;
+    assert.equal(drawn, "intermediate");
+    assert.match(subscriptionError.textContent, /unavailable/);
+    const latest = refresh();
+    requests[4]({ok: true, json: async () => "current"});
+    await latest;
+    assert.equal(subscriptionError.textContent, "");
+    requests[3]({ok: false});
+    await stalled;
+    assert.equal(drawn, "current");
+    assert.equal(subscriptionError.textContent, "");
+  },
+
   // A read that started before the sign-in reports nothing pending; the
   // recheck asked for while it ran still shows the new sign-in's reminder.
   async "a recheck during a stale read is kept"() {

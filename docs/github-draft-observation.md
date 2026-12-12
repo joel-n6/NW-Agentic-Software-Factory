@@ -1,7 +1,7 @@
 # Publish and observe a disposable public GitHub draft
 
 `factory draft-observe` reads one existing same-repository draft and observes
-one expected check. It is a read-only part of [F09](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/50).
+one expected check. It is a read-only part of [F09](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/4).
 The installed `branch-create` command can publish the exact reviewed commit.
 The separately approved `draft-create` command opens a draft from that branch
 or from an operator-staged candidate on the disposable profile. The local Git bundle
@@ -177,6 +177,37 @@ The report records each check's identity, commit, outcome and evidence URL indep
 
 This adapter consumes structured Checks API results from dedicated review producers. GitHub Actions, CodeQL, PR comments, and reactions cannot supply evidence through this adapter. On factory PR #101 the Codex connector posted error comments and its two review results were absent from the head's Checks inventory. Official local review evidence and any future Codex producer integration require their own verified intake. [GitHub Checks API](https://docs.github.com/en/rest/checks/runs?apiVersion=2026-03-10#list-check-runs-for-a-git-reference)
 
+### Compare saved reviews with GitHub enforcement
+
+In Settings, save the public repository and its two review producers, then
+enter a ready PR number and select **Check pull request reviews**. The CLI
+equivalent is `factory release review-status` with the same two pins and
+exact target above. Compare the head, each App ID, name, outcome and link.
+`code_required` and `security_required` reflect active branch rules returned
+by GitHub. Missing or conflicting App bindings, unavailable rules, a branch
+that need not be current or missing thread resolution hold this review gate.
+A repository relying only on classic branch protection needs separate
+verification and stays on hold when the rules endpoint cannot prove these
+requirements. This observation does not establish bypass permissions or
+independent human approval.
+
+For a local disposition publisher, use two distinct contexts such as
+`Codex code review` and `Codex Security`, pinned to the verified numeric ID
+of the dedicated review App. These are example names. Do not assume an App
+or rule is installed. Preserve every existing CI and human requirement.
+Resolve blocking findings before signing an acceptance. Use
+`changes_required` for unresolved findings. During an outage hold the merge,
+retain the private evidence and reconcile uncertain writes. After recovery
+verify the live head and both results again. Never post a substitute success.
+
+For a disposable trial, capture the current effective rules, then add both
+required checks without granting bypass. Record each exact head, public check
+link, producer and merge state. With all other requirements met, show a hold
+with either result absent and success with both present. Push a new commit
+to the same PR and confirm ordinary merge is blocked again. Collect fresh
+reviews, CI and any required human approval before confirming eligibility.
+Retain only redacted observations in public evidence.
+
 ## Inspect local Codex code and security reviews
 
 The factory's local Codex CLI capture uses four private files. The `provenance.json` receipt records the original base, head, CLI version, model, clean checkout status, and read-only sandbox settings. The `verify-after.json` receipt records the unchanged revisions, clean checkout status, and transcript hash. The `status` file records the CLI exit code and `review.log` contains the transcript. Inspect the capture with independently retained receipt digests:
@@ -189,7 +220,7 @@ factory release inspect-code --artifacts "$private_code_review_dir" \
 
 The command checks the receipts, clean checkout before and after, a zero CLI exit, and the transcript hash and CLI header. It reports the matching session and digests. The reviewer evaluates the transcript and dispositions separately from CLI completion. [Codex CLI review command](https://learn.chatgpt.com/docs/developer-commands?surface=cli#codex-review)
 
-The existing PR #101 capture matched CLI version `0.174.0-alpha.17`, base `3512935f`, head `f36abf8e`, and transcript SHA-256 `d8f1865982793f539406e6cd662401135ea5de479137b7b1dcf9517dcc796a92`. The inspection reused the existing capture without making a model request. [Factory PR #101](https://github.com/joel-n6/NW-Agentic-Software-Factory/pull/101)
+The existing PR #101 capture matched CLI version `0.174.0-alpha.17`, base `3512935f`, head `f36abf8e`, and transcript SHA-256 `d8f1865982793f539406e6cd662401135ea5de479137b7b1dcf9517dcc796a92`. The inspection reused the existing capture without making a model request. [Factory PR #101](https://github.com/joel-n6/NW-Agentic-Software-Factory-sha256/pull/101)
 
 ### Codex Security plugin artifacts
 
@@ -203,7 +234,7 @@ factory release inspect-security --artifacts "$private_scan_dir" \
 
 The command checks the plugin's version 1.0 manifest, the completed scan's exact base and head, and the sealed findings digest and scan ID. Its output contains counts and identifiers, so the full findings and scope details stay in the private directory. An `evidence_matched` result means the bytes match the supplied pins. The operator still verifies provenance, assesses limitations and exclusions, resolves findings, and reviews the exact commit before making a merge decision. [Codex Security plugin review artifacts](https://learn.chatgpt.com/docs/security/plugin/code-changes)
 
-The local PR #101 artifact inspection matched plugin version `0.1.95`, base `3512935f`, head `f36abf8e`, manifest SHA-256 `a5094b32a59a947806108f5799d4ddaa3b9af559829e239a6806e32d66a6fba5`, and findings SHA-256 `85d0186a89ff023c8f50bd1e0537703e9943b79a60fbeebd38a4228d9abca694`. It reported zero findings and five scope limitations. This inspection used the existing scan files and made no model request. [Factory PR #101](https://github.com/joel-n6/NW-Agentic-Software-Factory/pull/101)
+The local PR #101 artifact inspection matched plugin version `0.1.95`, base `3512935f`, head `f36abf8e`, manifest SHA-256 `a5094b32a59a947806108f5799d4ddaa3b9af559829e239a6806e32d66a6fba5`, and findings SHA-256 `85d0186a89ff023c8f50bd1e0537703e9943b79a60fbeebd38a4228d9abca694`. It reported zero findings and five scope limitations. This inspection used the existing scan files and made no model request. [Factory PR #101](https://github.com/joel-n6/NW-Agentic-Software-Factory-sha256/pull/101)
 
 ### Sign both local review dispositions
 
@@ -241,6 +272,12 @@ To display the record beside a release proposal, run `retain-disposition` with t
 ### Check the open PR before merge
 
 Use `factory release merge-review-gate` with the same flags as `verify-disposition` for an open, ready PR from a branch in the same public repository. It rechecks the known GitHub repository, active PR rule, protected base tip, PR identity and head ref before and after verifying both local review dispositions. A refusal, unavailable readback, changed settings, stale commit or either signed hold exits nonzero. A positive result covers the two review decisions at the observed revisions. GitHub still checks branch protection, required CI and permissions when an authorized operator merges. The command writes no GitHub status or merge. [GitHub pull request REST API](https://docs.github.com/en/rest/pulls/pulls)
+
+The merge command additionally requires both GitHub results from the
+saved App and contexts, with external IDs bound to the same signed
+statement. A local signature alone cannot pass the command. Inspect the
+read-only status first to identify a missing rule or check. Publish the
+checks through the separately authorized flow below.
 
 When the repository has a saved independent reviewer, this command also
 requires that account's current approval on the exact PR head. It refuses
@@ -721,6 +758,35 @@ the Factory's separate `pull_request` receipt while an eligible PR is open.
 Both historical Actions run responses omitted their PR associations when
 rechecked after merge. An exact head, App actor, and successful result
 still require GitHub's explicit PR association for the Factory receipt.
+
+On December 11, 2026, `draft-workflow` built from protected revision `65e52a3`
+captured both receipts for draft PR #4 in each repository while the drafts were
+open. All four receipts report `success` for attempt 1.
+
+| Repository and draft | Exact candidate | Successful receipts |
+| --- | --- | --- |
+| [test-a #4](https://github.com/joel-n6/factory-publish-test-a/pull/4) | `8e81837592d5e9c5102025d4341fb8522d963390` | [Push](https://github.com/joel-n6/factory-publish-test-a/actions/runs/48422953842/job/148728872187), [PR](https://github.com/joel-n6/factory-publish-test-a/actions/runs/48428775490/job/148749404706) |
+| [test-b #4](https://github.com/joel-n6/factory-publish-test-b/pull/4) | `7fca02cba5c073c10438d85c475847dcb1233fcf` | [Push](https://github.com/joel-n6/factory-publish-test-b/actions/runs/48422980813/job/148728970383), [PR](https://github.com/joel-n6/factory-publish-test-b/actions/runs/48428804886/job/148749509265) |
+
+The observation inputs were created for this read because the original
+publication enrollments were not located. The receipts and input checksums are
+retained locally. The operator then reviewed and merged the same heads.
+GitHub's timeline records the following transitions on December 12, 2026 UTC
+(December 11 Pacific).
+
+| PR | Ready UTC | Owner approval on the head above | Protected main at readback |
+| --- | --- | --- | --- |
+| test-a #4 | 05:34:57 | [05:40:13](https://github.com/joel-n6/factory-publish-test-a/pull/4#pullrequestreview-6311070999) | [05:40:39 · 216dd3a](https://github.com/joel-n6/factory-publish-test-a/commit/216dd3abdb40d6b3cf11d1ab0f5b62c03f068622) |
+| test-b #4 | 05:34:59 | [05:43:38](https://github.com/joel-n6/factory-publish-test-b/pull/4#pullrequestreview-6311092508) | [05:43:46 · 72ce3c1](https://github.com/joel-n6/factory-publish-test-b/commit/72ce3c188d04ade9abf997b751883f9d1043bede) |
+
+Both heads came from the trial App. The repository owner approved the exact
+commits and merged both PRs. The observed rulesets (28679245 and 28679264)
+required one approval, stale review dismissal, last-push approval, resolved
+threads and an up-to-date `Factory fixture draft` check from App 15368.
+This joins both event receipts to human review and merge for each #4. It
+does not reconstruct missing historical enrollments or prove autonomous
+merge authority.
+
 Lost-response reconciliation remains covered by the local TLS fixture.
 
 A local follow-up used the factory binaries from protected revision

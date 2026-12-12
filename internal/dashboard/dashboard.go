@@ -19,7 +19,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/broker"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/subscription"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/operator"
@@ -114,6 +113,8 @@ func handler(prompts *subscriptionPrompts, host, token string, sockets []string,
 	inFlight := make(chan struct{}, 1)
 	evidenceInFlight := make(chan struct{}, 1)
 	reviewInFlight := make(chan struct{}, 1)
+	// The three OpenAI prompt actions share one attempt record: the broker
+	// opens one prompt at a time.
 	connect := &nativeConnection{}
 	probe := &subscriptionProbe{prompts: prompts, read: subscription.Accounts}
 	signIns := map[string]*nativeConnection{}
@@ -135,7 +136,8 @@ func handler(prompts *subscriptionPrompts, host, token string, sockets []string,
 		}
 		signIn := signIns[r.URL.Path]
 		checkFile := r.URL.Path == fileCheckPath
-		providerConnect := r.URL.Path == "/api/providers/connect-openai" || signIn != nil || checkFile
+		openAI, openAIAction := openAIPrompts[r.URL.Path]
+		providerConnect := openAIAction || signIn != nil || checkFile
 		providerEdit := r.URL.Path == "/api/providers" && (r.Method == http.MethodPut || r.Method == http.MethodPost)
 		if r.Method != http.MethodGet && !providerEdit && !(providerConnect && r.Method == http.MethodPost) {
 			w.Header().Set("Allow", http.MethodGet)
@@ -195,8 +197,8 @@ func handler(prompts *subscriptionPrompts, host, token string, sockets []string,
 					})
 				return
 			}
-			if providerConnect {
-				connect.serveOpenAI(w, r, host, settings, broker.StartConnect)
+			if openAIAction {
+				connect.serveOpenAI(w, r, host, settings, openAI.open, openAI.reportable...)
 				return
 			}
 			if r.URL.Path == "/api/providers" {

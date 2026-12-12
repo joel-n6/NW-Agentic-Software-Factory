@@ -54,12 +54,28 @@ func exactConnectMarker(path, expected string) bool {
 // StartConnect opens only the administrator-installed native prompt. Its
 // arguments, streams and environment carry no input from the browser.
 func StartConnect(ctx context.Context) (<-chan string, error) {
+	return startPrompt(ctx, "", "ready")
+}
+
+// StartReplace opens the same prompt to save a new key in place of the
+// saved one. The mode is a fixed argument, never browser input.
+func StartReplace(ctx context.Context) (<-chan string, error) {
+	return startPrompt(ctx, "replace", "ready")
+}
+
+// StartRemove opens the prompt's removal confirmation. The removal is
+// confirmed only once the broker reports no readable key.
+func StartRemove(ctx context.Context) (<-chan string, error) {
+	return startPrompt(ctx, "remove", "removed")
+}
+
+func startPrompt(ctx context.Context, mode, done string) (<-chan string, error) {
 	select {
 	case connectPending <- struct{}{}:
 	default:
 		return nil, ErrConnectBusy
 	}
-	prompt, err := startConnect(ctx)
+	prompt, err := startConnect(ctx, mode)
 	if err != nil {
 		<-connectPending
 		return nil, err
@@ -72,11 +88,7 @@ func StartConnect(ctx context.Context) (<-chan string, error) {
 		var exit *exec.ExitError
 		switch {
 		case err == nil:
-			if CredentialStatus(context.Background()) == "keychain-readable" {
-				result <- "ready"
-			} else {
-				result <- "unconfirmed"
-			}
+			result <- confirmPrompt(done, CredentialStatus(context.Background()))
 		case errors.As(err, &exit) && exit.ExitCode() == 2:
 			result <- "canceled"
 		default:
@@ -86,7 +98,16 @@ func StartConnect(ctx context.Context) (<-chan string, error) {
 	return result, nil
 }
 
-func startConnect(ctx context.Context) (*exec.Cmd, error) {
+// confirmPrompt maps the broker's readback after a prompt that reported
+// success. A save needs a readable key; a removal needs an unavailable one.
+func confirmPrompt(done, status string) string {
+	if done == "removed" && status == "keychain-unavailable" || done != "removed" && status == "keychain-readable" {
+		return done
+	}
+	return "unconfirmed"
+}
+
+func startConnect(ctx context.Context, mode string) (*exec.Cmd, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	root := filepath.Dir(brokerRunPath)
@@ -106,7 +127,11 @@ func startConnect(ctx context.Context) (*exec.Cmd, error) {
 	if signature.Run() != nil {
 		return nil, errConnect
 	}
-	prompt := exec.Command(path)
+	var args []string
+	if mode != "" {
+		args = []string{mode}
+	}
+	prompt := exec.Command(path, args...)
 	prompt.Dir = "/"
 	prompt.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C"}
 	if prompt.Start() != nil {

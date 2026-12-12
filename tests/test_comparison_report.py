@@ -255,6 +255,43 @@ class ComparisonReportTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertEqual(json.loads(result.stdout)["unassigned_records"], 1)
 
+    def test_historical_v2_read_only(self):
+        manifest = self.root / "one.manifest.json"
+        study = self.root / "study.json"
+        task = json.loads(study.read_bytes())["tasks"][0]
+
+        def freeze(**extra):
+            manifest.write_text(json.dumps({"base_revision": task["base_revision"], **extra}))
+            task["manifest_sha256"] = hash_bytes(manifest.read_bytes())
+            study.write_text(json.dumps({"version": 2, "tasks": [task]}))
+            return hash_bytes(study.read_bytes())
+
+        pin = freeze()
+        before = {p.name: p.read_bytes() for p in self.root.iterdir()}
+        with self.assertRaises(REPORT["Invalid"]):
+            REPORT["load_study"](self.root, pin)
+        for args, expected in [([], "not_supplied"), (["--study-sha256", pin], "verified")]:
+            result = subprocess.run([sys.executable, str(SCRIPT), str(self.root), "--historical-v2", *args],
+                                    capture_output=True, check=True)
+            report = json.loads(result.stdout)
+            self.assertTrue(report["historical_v2"])
+            self.assertEqual(report["study_pin"], expected)
+            self.assertEqual(report["tasks"][0]["bundle_pin"], "unavailable")
+            self.assertEqual(report["tasks"][0]["frozen_manifest"], "verified")
+        self.assertEqual(before, {p.name: p.read_bytes() for p in self.root.iterdir()})
+        with self.assertRaises(REPORT["Invalid"]):
+            REPORT["build_report"](self.root, "0" * 64, historical_v2=True)
+        manifest.write_text("{}")
+        with self.assertRaises(REPORT["Invalid"]):
+            REPORT["build_report"](self.root, pin, historical_v2=True)
+        for value in [None, "bad"]:
+            with self.assertRaises(REPORT["Invalid"]):
+                REPORT["build_report"](self.root, freeze(base_bundle_sha256=value), historical_v2=True)
+        pin = freeze(base_bundle_sha256="a" * 64)
+        self.assertFalse(REPORT["build_report"](self.root, pin)["historical_v2"])
+        with self.assertRaises(REPORT["Invalid"]):
+            REPORT["build_report"](self.root, historical_v2=True)
+
     def test_cli_requires_pin_or_explicit_legacy_opt_in(self):
         command = [sys.executable, str(SCRIPT), str(self.root)]
         result = subprocess.run(command, capture_output=True, text=True, timeout=5)
