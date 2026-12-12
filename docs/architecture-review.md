@@ -14,7 +14,7 @@
 | R4 — Isolated verification and target automation | Trusted prescribed checks, isolated secret-free verification, and safety review of both push and PR execution before publication. | F05/F18/F09 |
 | R5 — Complete small operator surface | Local authenticated control, actionable run states, Git bundle handoff, redacted export and verified recovery. | F02/F08/F11 |
 | R6 — Independent extensions | Second native route before beta; F14 has no fleet dependency; F28 separates ACP and F29 separates Backstage. | F12/F14/F15/F17/F24/F28/F29 |
-| R7 — Early effectiveness evidence | JSON/CSV manual-agent comparison in F11; optional research services need a named gap. | F11/F16/F25 |
+| R7 — Early effectiveness evidence | JSON/CSV manual-agent comparison, moved from F11 to F16 by [ADR-0023](adr/0023-defer-manual-comparison.md); optional research services need a named gap. | F16/F25 |
 
 This resolves the findings in the specification. It does not claim that their implementation or qualification has passed. Temporal is now the accepted first implementation choice, with measured setup/resource/recovery criteria for revisiting it.
 

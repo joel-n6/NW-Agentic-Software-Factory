@@ -28,12 +28,15 @@ when evaluating persistent state.
 
 These F11 checks are still pending for the signed `bbb5363` candidate:
 
-- A measured comparison with manual single-agent work.
 - PostgreSQL restore and the two-account check. Both passed on earlier revisions only.
 - One draft-publication trial that ties both workflow receipts, human approval
   and protected merge to the same candidates. [Current trials](github-draft-observation.md#live-two-repository-publication-trial)
 - The owner's decision that the [broker run](credential-broker.md#first-live-broker-result)
   qualifies this live route, followed by the release decision.
+
+The alpha has no measured comparison with manual single-agent work, so it
+makes no claim to be faster, cheaper or better than working by hand. The owner
+moved that comparison to F16. [ADR-0023](adr/0023-defer-manual-comparison.md)
 
 Factory self-development follows as its own adoption
 trial. [Alpha acceptance](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/43) ·
