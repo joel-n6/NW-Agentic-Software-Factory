@@ -1,0 +1,148 @@
+# Alpha 2 operational reliability
+
+[Milestone 1](https://github.com/joel-n6/NW-Agentic-Software-Factory/milestone/1)
+covers eight issues. A passing local fixture is development evidence.
+Record separate measurements for each signed candidate. Never combine
+observations from different heads into one successful trial.
+
+## Installation and recovery (#12)
+
+On a clean macOS arm64 host verify both the published Alpha 1 and proposed
+Alpha 2 archives using the [attestation procedure](release-candidate-attestations.md).
+Retain workflow URL, attempt, source revision, archive and SPDX digests.
+Use the [distribution guide](distribution.md) for installation and the
+[pinned environment](fixture.md). Run in an empty private evaluation.
+
+```sh
+python3 -I scripts/check-distribution-install.py --archive "$archive" \
+  --sha256 "$verified_sha256" --temporal "$temporal" --check-console --check-reinstall
+```
+
+Require two separate runs, two matching console exports, absent parked
+launchers, a distinct new installation and two cold-restored runs. Require
+both `restored_review_exports` and `external_review_exports` to equal two.
+The fresh installation must start without the parked review records. Preserve
+the original installation, Settings, review records and Temporal data as a
+unit. Follow the [uninstall procedure](distribution.md#uninstall-and-keep-your-data)
+for the separate operator-managed files.
+
+For the transition test, extract each verified archive into a separate
+empty private directory. Verify its SHA256SUMS and REVISION against the
+attested inputs. Supply the absolute directories, independently verified
+revisions and the two program digests from each authenticated checksum file.
+
+```sh
+export FACTORY_PREVIOUS_RELEASE="$alpha1" FACTORY_CANDIDATE_RELEASE="$alpha2"
+export FACTORY_PREVIOUS_RELEASE_REVISION="$alpha1_revision"
+export FACTORY_CANDIDATE_RELEASE_REVISION="$alpha2_revision"
+export FACTORY_PREVIOUS_RELEASE_FACTORY_SHA256="$alpha1_cli"
+export FACTORY_PREVIOUS_RELEASE_FACTORYD_SHA256="$alpha1_daemon"
+export FACTORY_CANDIDATE_RELEASE_FACTORY_SHA256="$alpha2_cli"
+export FACTORY_CANDIDATE_RELEASE_FACTORYD_SHA256="$alpha2_daemon"
+PATH="$(dirname "$temporal"):$PATH" go test -tags integration -v -count=1 \
+  -timeout 150s -run '^TestInstalledReleaseGeneration$' ./test/integration
+```
+
+Verify both revisions appear in the log. Without the release variables the
+test builds two synthetic revisions. It admits work before stopping the
+pollers, checks the same run after upgrade and compares enrollment, evidence
+and closed histories after rollback. Both projects must complete new work.
+For incompatible releases, stop intake, finish or reconcile pending work and
+reservations, stop all pollers and preserve a consistent restore point before
+switching. Never roll an older reader onto incompatible records. Restore the
+matching state and binaries together, reconcile external effects, then resume.
+
+## Delivery repeatability (#13)
+
+[Alpha 1 evidence](credential-broker.md#first-live-broker-result) records
+one synthetic failure before three successes. The worker exited during
+profile checking before any gateway request. The discarded error prevents a
+root cause determination. A later pass cannot classify that first failure.
+
+Before testing, record macOS arm64, Temporal CLI and server pins, Lima,
+Codex and gateway versions from the [delivery fixture](delivery-fixture.md).
+Use a clean checkout at the exact attested revision, the credential-free
+synthetic route and a private evidence directory outside the checkout.
+Predeclare four first attempts in order. Use a freshly started disposable
+worker for cold-a and cold-b, then the same running worker for the respective
+warm case. A uses SHA-1 and B uses SHA-256. Each invocation constructs fresh
+disposable Git inputs. These labels describe the worker state, not persistence
+of an individual repository across runs. Record guest boot identity separately.
+
+```sh
+# Set trial_case to cold-a, warm-a, cold-b and warm-b in turn.
+python3 -I scripts/check-alpha-repeatability.py "$results" "$lima_home" \
+  "$agentgateway" "$archive" "$verified_sha256" "$alpha2_revision" "$trial_case"
+```
+
+Require the expected rejected initial proposal, repaired minutes.py, exact
+owner handoff, independent Git restore, unchanged repositories and cold
+readback. The expected repair belongs to one trial. The reader records fixed stage labels
+as each builder progresses. Each launch starts with `launch_unconfirmed`.
+On timeout, the driver receives an interrupt and up to 90 seconds to clean
+up before forced termination. Confirm the guest bridge and pollers are gone
+before any retry. Raw responses stay out of the trial record. A files_verified
+observation without a profile or upstream narrows a recurrence to profile
+readback. It does not identify an internal Codex error.
+
+Inspect any timeout or failure before continuing. Reconcile active processes
+and reservations before the single allowed diagnostic retry with `--retry`.
+Keep every start and result. A start without a result is interrupted and a
+missing start is skipped. Publish first-attempt passes out of four and eventual
+passes out of four separately. Require four first-attempt passes for a clean
+series. Any reproduction requires diagnosis and a regression test before a
+new candidate series. Four passes still leave uncertainty about rare failures.
+
+## Remaining observations
+
+- #9 requires [offline upgrade and boot proof](credential-broker.md#upgrade-an-older-system-broker).
+  Keep the synthetic credential isolated from any real operator installation.
+- #10 exercises busy, retry, readable, unavailable, disabled and unknown
+  states with `node --test tests/readiness.test.mjs`.
+- #11 covers [historical read-only studies](manual-comparison.md#read-an-archived-comparison).
+- #2 records [managed Go coverage](github-features.md). Keep the issue open
+  until the inventory change merges.
+- #4 requires [both event receipts](github-draft-observation.md#live-two-repository-publication-trial)
+  plus protected human review and merge for the same PR. Preserve the
+  existing publication records. Reconcile an uncertain write before retry.
+- #14 requires [current review enforcement](github-draft-observation.md#compare-saved-reviews-with-github-enforcement).
+  Record live blocked and eligible states separately. F27 still requires
+  independent human approval.
+
+For each gate publish revision, platform, relevant fixture versions, outcome
+(pass, fail, interrupted or skipped), evidence links and remaining uncertainty.
+Keep local paths, credentials and restricted findings out of the public record.
+
+## Development evidence, December 11, 2026
+
+The local macOS arm64 rehearsal used Go 1.27.5, Temporal CLI 1.10.1 and
+Server 1.32.2. The initial attempt refused the installed CLI 1.10.2. An early
+test submitted after both pollers stopped and failed to confirm admission.
+The revised test admitted delayed work before stopping the final poller.
+
+- [Alpha 1 run 48894180757, attempt 1](https://github.com/joel-n6/NW-Agentic-Software-Factory-sha256/actions/runs/48894180757/attempts/1)
+  passed archive checksum, provenance, invocation, SPDX and payload checks.
+  The archive SHA-256 was `3d86b3df81c38212862700d2d7d9c7084b3a75b910c7f00aa91f494d922753f3`.
+- The transition from Alpha 1 at `bbb5363` to local source build `9ece60c`
+  and back passed across two projects. Pending work kept its identity.
+  The separate source smoke test verified two console exports and restored
+  two original runs after a clean reinstall.
+- The disposable draft feedback and cold repair fixtures passed. The
+  admission, original and successor histories replayed. The
+  [two live PRs](github-draft-observation.md#live-two-repository-publication-trial)
+  reached protected merge.
+- Signed Alpha 2 installation and repeatability, System broker reboot and
+  live required review checks remain unverified by this rehearsal.
+
+
+## SHA-1 recovery rehearsal
+
+On December 11, 2026, the local macOS arm64 build of
+`4b5af1ec4fe20f39936184ba3ff6a4223bc32a7d` produced archive SHA-256
+`2e834f912827f9baa5b3ea47879963ac00c98a5c695cf147201430013e6c64b2`.
+The first test stopped when the export loop overwrote the installer path.
+After isolating archive writes, the revised test passed against the same
+binaries. Both original runs were readable after cold recovery. Both project
+exports matched byte for byte inside the restored evaluation and in the
+separate archive. This exercise used Go 1.27.5 and Temporal CLI 1.10.1 with
+Server 1.32.2. Signed candidate testing remains open.

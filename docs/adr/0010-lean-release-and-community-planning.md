@@ -4,6 +4,9 @@ Status: Accepted
 Date: 2026-12-01
 Decision authority: Joel Nelson's direction to finalize the architecture and implementation plan after the completeness, bloat and publication reviews
 
+[ADR-0023](0023-defer-manual-comparison.md) replaces this record's requirement for a
+manual-work comparison in F11. The rest of this decision still applies.
+
 ## Context
 
 The initial specification covered the desired capabilities, but its dependency graph made a native release wait for Beads claims, automatic merge and distributed quota work. The public project also needs a contribution path that does not require a private planning service. The [architecture review](../architecture-review.md) identified these couplings and missing operator, verification and feedback journeys.

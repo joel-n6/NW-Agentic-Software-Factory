@@ -6,11 +6,30 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
+	"syscall"
 	"testing"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/fixture"
 )
+
+func TestHangupHandlerIsScopedToArchiveVerificationAndTheConsole(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want bool
+	}{
+		{[]string{"release", "verify-archive"}, true},
+		{[]string{"gui"}, true},
+		{[]string{"release", "status"}, false},
+		{[]string{"branch-create"}, false},
+		{nil, false},
+	} {
+		if got := slices.Contains(commandSignals(tc.args), os.Signal(syscall.SIGHUP)); got != tc.want {
+			t.Fatalf("SIGHUP handler for %v = %t, want %t", tc.args, got, tc.want)
+		}
+	}
+}
 
 func TestValidateFromFixtureWithoutTemporal(t *testing.T) {
 	var out, stderr bytes.Buffer

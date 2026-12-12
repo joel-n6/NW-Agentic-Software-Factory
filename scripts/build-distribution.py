@@ -18,7 +18,7 @@ from tempfile import TemporaryDirectory
 
 REPO = Path(__file__).resolve().parents[1]
 MODULE = "github.com/joel-n6/NW-Agentic-Software-Factory"
-GO_VERSION = "go1.27.4"
+GO_VERSION = "go1.27.5"
 ARCHIVE = "nw-agentic-software-factory-darwin-arm64.tar.gz"
 PROGRAMS = ("factory", "factoryd", "factory-worker", "factory-beads", "factory-spend-authz")
 LICENSE_TOOL = "github.com/google/go-licenses/v2"
@@ -71,6 +71,18 @@ def check_source(tool, path, env, revision):
     require(not git(tool, path, env, "status", "--porcelain=v1", "--untracked-files=all",
                     "--ignored=matching", "--ignore-submodules=none"),
             "use a pristine checkout without modified, untracked, or ignored files")
+
+
+def checkout_revision(tool, repo, env, source, revision):
+    # Go derives the module version from reachable Git tags. Fetch just the
+    # reviewed history without configuring an upstream or copying local refs.
+    fmt = git(tool, repo, env, "rev-parse", "--show-object-format").decode().strip()
+    git(tool, repo, env, "init", "--quiet", "--object-format=" + fmt, str(source))
+    git(tool, source, env, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", str(repo), revision)
+    git(tool, source, env, "checkout", "--quiet", "--detach", revision)
+    require(not git(tool, source, env, "for-each-ref") and not git(tool, source, env, "remote"),
+            "unexpected references in distribution checkout")
+    check_source(tool, source, env, revision)
 
 
 def build_info(go, path, env, binary):
@@ -203,10 +215,7 @@ def build(revision, out, modules):
         goroot = Path(command([go, "env", "GOROOT"], REPO, env, capture=True).decode().strip())
         check_source(git_tool, REPO, env, revision)
         source = scratch / "source"
-        git(git_tool, REPO, env, "clone", "--quiet", "--local", "--no-hardlinks", "--no-tags",
-            "--no-checkout", str(REPO), str(source))
-        git(git_tool, source, env, "checkout", "--quiet", "--detach", revision)
-        check_source(git_tool, source, env, revision)
+        checkout_revision(git_tool, REPO, env, source, revision)
         bin_root = scratch / "bin"
         bin_root.mkdir()
         packages = [f"./cmd/{name}" for name in PROGRAMS]

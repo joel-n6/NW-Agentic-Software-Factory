@@ -105,6 +105,44 @@ func assertWorkerCode(t *testing.T, err error, code string) {
 	}
 }
 
+func TestAdmissionGuardLeavesExistingReservationRecoverable(t *testing.T) {
+	request := fixture()
+	rejected := errors.New("connection disabled")
+	starts := 0
+	guards := 0
+	svc := Service{
+		Root: privateRoot(t),
+		Runner: testRunner{
+			start: func(ctx context.Context, in contracts.LaunchInvocation) (contracts.RunnerObservation, error) {
+				starts++
+				return running(ctx, in)
+			},
+			observe: running,
+		},
+		GuardReservation: func(_ context.Context, _ contracts.LaunchRequest, reserve func() error) error {
+			guards++
+			if guards == 1 {
+				return reserve()
+			}
+			return rejected
+		},
+	}
+	first := mustStart(t, svc, request)
+	replayed := mustStart(t, svc, request)
+	if first.RequestDigest != replayed.RequestDigest || guards != 1 || starts != 1 {
+		t.Fatalf("existing launch was readmitted: guards=%d starts=%d", guards, starts)
+	}
+	request.Ref.Run.RunID = "run-2"
+	if _, err := svc.Start(t.Context(), request); !errors.Is(err, rejected) {
+		t.Fatalf("fresh admission should be refused: %v", err)
+	}
+	_, err := svc.Observe(t.Context(), request.Ref)
+	assertWorkerCode(t, err, contracts.CodeMissingLineage)
+	if starts != 1 || guards != 2 {
+		t.Fatalf("a denied launch dispatched: guards=%d starts=%d", guards, starts)
+	}
+}
+
 func TestLostStartReplyKeepsJournalAndRetryOnlyObserves(t *testing.T) {
 	root, request := privateRoot(t), fixture()
 	svc := Service{Root: root, Runner: testRunner{start: func(_ context.Context, in contracts.LaunchInvocation) (contracts.RunnerObservation, error) {

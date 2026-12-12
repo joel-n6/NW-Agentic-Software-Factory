@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"sort"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/candidate"
@@ -78,6 +79,15 @@ func readReviewSummary(ctx context.Context, socket string, request operator.Requ
 	}
 	request.EvidenceSHA256 = out.Diff.ReviewEvidenceSHA256
 	source, err := operator.CallReviewSource(ctx, socket, request)
+	legacySource := false
+	if failure, ok := errors.AsType[*contracts.Error](err); request.Operation == operator.ReviewSummarySource &&
+		ok && failure.Code == contracts.CodeInvalid && failure.Message == "invalid bounded operator request" {
+		// Earlier receivers support the exact source read, but cannot provide
+		// the extra retained evidence required for a ready review decision.
+		request.Operation = operator.ReviewSource
+		source, err = operator.CallReviewSource(ctx, socket, request)
+		legacySource = err == nil
+	}
 	if err == nil && source.Review.CandidateRevision != out.CandidateRevision {
 		err = contracts.Reject(contracts.CodeConflict, "review source differs from the summarized candidate")
 	}
@@ -104,7 +114,9 @@ func readReviewSummary(ctx context.Context, socket string, request operator.Requ
 		check := taskReviewCheck{Name: "Retained verifier evidence", Status: "unconfirmed", RequiredForLocalHandoff: true,
 			Detail:         "The retained passing verifier receipt or its exact applied candidate could not be verified.",
 			EvidenceSHA256: source.Review.VerificationSHA256}
-		if verifierEvidenceReady {
+		if legacySource {
+			check.Detail = "The installed daemon verifies the candidate source. Its operator protocol cannot confirm the retained verifier evidence."
+		} else if verifierEvidenceReady {
 			check.Status, check.Detail = "passed", "The retained passing verifier receipt matches the exact applied candidate."
 		}
 		out.Checks = append(out.Checks, check)
@@ -132,12 +144,15 @@ func readReviewSummary(ctx context.Context, socket string, request operator.Requ
 		out.Checks = append(out.Checks, check)
 		out.rankChecks()
 	}
-	if !request.RetainedHandoff && (source.ReviewStateChanged || source.CurrentReviewState != admission.State) {
+	if !request.RetainedHandoff && (legacySource || source.ReviewStateChanged || source.CurrentReviewState != admission.State) {
+		detail := "The owner review state changed during this read. Refresh the report for the current state."
+		if legacySource {
+			detail = "The installed daemon does not report the current owner decision state with its verified diff."
+		}
 		for i := range out.Checks {
 			check := &out.Checks[i]
 			if check.Name == ownerDecisionCheck || check.Name == ownerClarificationCheck {
-				check.Status = "unconfirmed"
-				check.Detail = "The owner review state changed during this read. Refresh the report for the current state."
+				check.Status, check.Detail = "unconfirmed", detail
 				check.EvidenceSHA256 = ""
 			}
 		}

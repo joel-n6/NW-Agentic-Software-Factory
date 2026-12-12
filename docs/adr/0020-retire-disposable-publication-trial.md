@@ -53,7 +53,7 @@ recovery mode.
 
 ## Evidence and revisit conditions
 
-[Publication runbook](../github-draft-observation.md#retire-a-disposable-trial-and-reuse-its-repositories) · [F09](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/50) · [Durable reservation](0016-reserve-one-draft-attempt.md)
+[Publication runbook](../github-draft-observation.md#retire-a-disposable-trial-and-reuse-its-repositories) · [F09](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/4) · [Durable reservation](0016-reserve-one-draft-attempt.md)
 
 Qualification requires live readback of the active restrictions, exact
 published refs, draft identity, and both workflow events on each repository.
