@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import hashlib
 import http.client
+from itertools import count
 from http.server import HTTPServer
 import json
 import os
@@ -13,6 +14,7 @@ from pathlib import Path
 import platform
 import runpy
 import secrets
+import signal
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -23,6 +25,8 @@ GATEWAY = runpy.run_path(str(Path(__file__).with_name("check-model-gateway.py"))
 VERSION = "2025-06-18"
 ISSUER = "https://issuer.fixture.invalid"
 AUDIENCE = "fixture-mcp"
+ORIGINAL_IDENTITY = ("fixture-run", "fixture-attempt")
+REPLACEMENT_IDENTITY = ("replacement-run", "replacement-attempt")
 URI = "fixture://approved"
 TOOL = "read_fixed"
 ANSWER = "synthetic fixed read result"
@@ -30,6 +34,12 @@ TOOL_SCHEMA = {"type": "object", "properties": {"resource": {"type": "string", "
                "required": ["resource"], "additionalProperties": False}
 TOOL_VIEW = {"name": TOOL, "description": "Read the fixed synthetic record.", "inputSchema": TOOL_SCHEMA}
 SCHEMA_HEADER = "x-factory-tool-schema-sha256"
+PROBE_HEADER = "x-factory-fixture-probe"
+INVALID_PROBES = {
+    ("redaction-run", "nonnumeric-attempt"): "non-numeric-fixture-marker",
+    ("redaction-run", "overlength-attempt"): "9876543210",
+}
+DENIAL_OBSERVATION_SECONDS = 0.25
 ENROLLMENT = Path(__file__).resolve().parents[1] / "deploy" / "local" / "fixed-mcp-tool.json"
 
 
@@ -78,7 +88,7 @@ def issuer(root):
         now = int(time.time())
         claims = {"iss": ISSUER, "aud": AUDIENCE, "sub": "fixture-reader", "jti": "current",
                   "iat": now - 5, "exp": now + 180, "project": "fixture-project", "role": "reader",
-                  "run": "fixture-run", "attempt": "fixture-attempt", **overrides}
+                  "run": ORIGINAL_IDENTITY[0], "attempt": ORIGINAL_IDENTITY[1], **overrides}
         body = ".".join(encode(canonical(value)) for value in ({"alg": "RS256", "kid": "fixture"}, claims))
         signature = openssl("dgst", "-sha256", "-sign", key, data=body.encode())
         bearer = f"{body}.{encode(signature)}"
@@ -105,7 +115,8 @@ class Upstream(GATEWAY["FixtureHandler"]):
 
     def do_GET(self):
         if self.accepted_transport(self.read_body()):
-            self.reply(405)
+            # The single upstream thread checks all preceding POSTs before acknowledging the drain.
+            self.reply(405 if self.server.posts_started == len(self.server.methods) else 500)
 
     def read_fixed(self):
         server = self.server
@@ -120,12 +131,16 @@ class Upstream(GATEWAY["FixtureHandler"]):
             return {"isError": False, "content": [{"type": "text", "text": ANSWER}]}
 
     def do_POST(self):
+        self.server.posts_started += 1
         body = self.read_body()
         if not self.accepted_transport(body):
             return
         request = json.loads(body)
         method, params = request["method"], request.get("params", {})
         self.server.methods.append(method)
+        probe = (method, tuple(self.headers.get_all(PROBE_HEADER, [])))
+        if method in ("tools/call", "resources/read"):
+            self.server.attempted_probes.append(probe)
         if self.server.outage and method == "tools/call":
             self.reply(503)
             return
@@ -144,7 +159,11 @@ class Upstream(GATEWAY["FixtureHandler"]):
             result = {"resources": [{"uri": u, "name": u} for u in (URI, "fixture://peer")]}
         elif method == "tools/call" and params.get("name") == TOOL and params.get("arguments") == {"resource": URI}:
             result = self.read_fixed()
+            if result["isError"] is False:
+                self.server.completed_probes.append(probe)
         elif method == "resources/read" and params.get("uri") == URI:
+            self.server.resource_reads += 1
+            self.server.completed_probes.append(probe)
             result = {"contents": [{"uri": URI, "mimeType": "text/plain", "text": ANSWER}]}
         else:
             result = {"isError": True, "content": [{"type": "text", "text": "outside fixture"}]}
@@ -157,9 +176,11 @@ def upstream(key, inbound):
     with HTTPServer(("127.0.0.1", 0), Upstream) as server:
         server.key, server.schema, server.methods, server.bad_credentials = key, TOOL_SCHEMA, [], 0
         server.inbound, server.forwarded_bearer = inbound, False
+        server.posts_started = 0
         server.outage = False
         server.schema_lock = Lock()
-        server.pause_read, server.reads = False, 0
+        server.pause_read, server.reads, server.resource_reads = False, 0, 0
+        server.attempted_probes, server.completed_probes = [], []
         server.read_arrived, server.release_read = Event(), Event()
         server.initializers = set()
         thread = Thread(target=server.serve_forever, daemon=True)
@@ -171,16 +192,21 @@ def upstream(key, inbound):
             thread.join(timeout=5)
 
 
-def write_route(path, port, upstream_port, key, active_jti, schema):
+def write_route(path, port, upstream_port, key, active_jti, schema, *, identity=ORIGINAL_IDENTITY):
+    run, attempt = identity
     claims = ('jwt.sub == "fixture-reader" && jwt.project == "fixture-project" && jwt.role == "reader" && '
-              f'jwt.run == "fixture-run" && jwt.attempt == "fixture-attempt" && jwt.jti == "{active_jti}"')
+              f'jwt.run == {json.dumps(run)} && jwt.attempt == {json.dumps(attempt)} '
+              f'&& jwt.jti == {json.dumps(active_jti)}')
     condition = ('!(has(mcp.params.arguments) && size(mcp.params.arguments) == 1 && '
                  'has(mcp.params.arguments.resource) && type(mcp.params.arguments.resource) == string && '
                  f'mcp.params.arguments.resource == "{URI}")')
+    probe = f'request.headers["{PROBE_HEADER}"]'
+    logged_probe = f'"{PROBE_HEADER}" in request.headers && {probe}.matches("^[1-9][0-9]{{0,8}}$") ? {probe} : ""'
     route = {"config": {"logging": {"format": "json", "level": "info"}, "adminAddr": "off",
                         "statsAddr": "off", "readinessAddr": "off"},
              "frontendPolicies": {"accessLog": {"remove": ["error", "mcp.resource.uri"],
-                                                 "add": {"factory.run": "jwt.run", "factory.attempt": "jwt.attempt"}}},
+                                                 "add": {"factory.run": "jwt.run", "factory.attempt": "jwt.attempt",
+                                                         "factory.probe": logged_probe}}},
              "gateways": {"fixture": {"port": port, "bindAddress": "127.0.0.1"}},
              "routes": [{"name": "mcp-only", "gateways": ["fixture"], "matches": [{"path": {"exact": "/mcp"}}],
                          "policies": {"jwtAuth": {"issuer": ISSUER, "audiences": [AUDIENCE],
@@ -207,17 +233,83 @@ def write_route(path, port, upstream_port, key, active_jti, schema):
     path.write_bytes(canonical(route))
 
 
-class Client:
-    def __init__(self, port, token):
-        self.port, self.token, self.session, self.next = port, token, None, 0
+def read_chunked_body(stream):
+    # The pinned fixture emits no chunk extensions or trailers.
+    body = bytearray()
+    while True:
+        line = stream.readline(11)
+        digits = line.removesuffix(b"\r\n")
+        require(line.endswith(b"\r\n") and 0 < len(digits) <= 8
+                and all(byte in b"0123456789abcdefABCDEF" for byte in digits),
+                "MCP fixture received invalid chunk framing")
+        size = int(digits, 16)
+        if size == 0:
+            require(stream.read(2) == b"\r\n", "MCP fixture received an incomplete chunk terminator")
+            return bytes(body)
+        require(len(body) + size <= 65536, "MCP fixture reply exceeded its bound")
+        chunk = stream.read(size + 2)
+        require(len(chunk) == size + 2 and chunk.endswith(b"\r\n"),
+                "MCP fixture received an incomplete chunk")
+        body.extend(chunk[:-2])
 
-    def rpc(self, method, params=None, path="/mcp", claimed_schema=None):
-        self.next += 1
+
+def read_reply_body(response):
+    lengths = response.headers.get_all("Content-Length", [])
+    encodings = response.headers.get_all("Transfer-Encoding", [])
+    if encodings:
+        require(not lengths and response.chunked and len(encodings) == 1
+                and encodings[0].lower() == "chunked", "MCP fixture received invalid response framing")
+        return read_chunked_body(response.fp)
+    length = None
+    if lengths:
+        require(len(lengths) == 1 and lengths[0].isascii() and lengths[0].isdigit() and len(lengths[0]) <= 5,
+                "MCP fixture received invalid response framing")
+        length = int(lengths[0])
+        require(length <= 65536, "MCP fixture reply exceeded its bound")
+    body = response.read(65537)
+    require(len(body) <= 65536, "MCP fixture reply exceeded its bound")
+    require(length is None or len(body) == length, "MCP fixture received an incomplete response")
+    return body
+
+
+def single_sse_data(body):
+    events = []
+    fields = []
+    for line in body.splitlines():
+        name, _, value = line.partition(b":")
+        if name == b"data":
+            fields.append(value.removeprefix(b" "))
+        elif not line and fields:
+            events.append(b"\n".join(fields))
+            fields.clear()
+    require(len(events) == 1 and not fields, "fixed MCP fixture expected exactly one complete SSE data event")
+    return events[0]
+
+
+def unique_members(pairs):
+    result = dict(pairs)
+    require(len(result) == len(pairs), "MCP response has duplicate JSON members")
+    return result
+
+
+class Client:
+    request_ids = count(1)
+
+    def __init__(self, port, token):
+        self.port, self.token, self.session = port, token, None
+        self.request_id = None
+
+    def rpc(self, method, params=None, path="/mcp", claimed_schema=None, *, probe=None):
         rpc = {"jsonrpc": "2.0", "method": method, "params": params or {}}
         if method != "notifications/initialized":
-            rpc["id"] = self.next
+            self.request_id = next(self.request_ids)
+            rpc["id"] = self.request_id
         headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
                    "Authorization": f"Bearer {self.token}", "MCP-Protocol-Version": VERSION}
+        if probe is not None:
+            headers[PROBE_HEADER] = probe
+        elif method in ("tools/call", "resources/read"):
+            headers[PROBE_HEADER] = str(self.request_id)
         if self.session:
             headers["Mcp-Session-Id"] = self.session
         if claimed_schema is not None:
@@ -227,14 +319,20 @@ class Client:
             with_connection.request("POST", path, canonical(rpc), headers)
             response = with_connection.getresponse()
             status = response.status
-            self.session = response.getheader("Mcp-Session-Id") or self.session
-            body = response.read(65537)
-            require(len(body) <= 65536, "MCP fixture reply exceeded its bound")
+            session = response.getheader("Mcp-Session-Id")
+            require(not self.session or not session or session == self.session,
+                    "gateway changed the active MCP session")
+            if session:
+                self.session = session
+            try:
+                body = read_reply_body(response)
+            finally:
+                response.close()
             if "text/event-stream" in response.getheader("Content-Type", ""):
-                body = next((line[6:] for line in body.splitlines() if line.startswith(b"data: ")), b"")
+                body = single_sse_data(body)
             if not body or (status >= 400 and not body.startswith(b"{")):
                 return status, {}
-            return status, json.loads(body)
+            return status, json.loads(body, object_pairs_hook=unique_members)
         finally:
             with_connection.close()
 
@@ -242,6 +340,7 @@ class Client:
         status, result = self.rpc("initialize", {"protocolVersion": VERSION, "capabilities": {},
                                                  "clientInfo": {"name": "stdlib-fixture", "version": "1"}})
         require(status == 200 and result["result"]["protocolVersion"] == VERSION, "MCP version negotiation differed")
+        require(bool(self.session), "gateway did not establish a stateful MCP session")
         require(self.rpc("notifications/initialized")[0] == 202, "initialization notification refused")
 
 
@@ -254,9 +353,117 @@ def invoke(client, arguments, name=TOOL):
     return client.rpc("tools/call", {"name": name, "arguments": arguments})
 
 
+def discover(client, kind):
+    status, body = client.rpc(kind + "/list")
+    require(status == 200 and body.keys() == {"jsonrpc", "id", "result"}
+            and body["jsonrpc"] == "2.0" and type(body["id"]) is int and body["id"] == client.request_id
+            and isinstance(body["result"], dict) and body["result"].keys() == {kind}
+            and isinstance(body["result"][kind], list), "MCP discovery did not return a correlated result")
+    return body["result"][kind]
+
+
 def expect_tools(client, expected):
-    status, body = client.rpc("tools/list")
-    require(status == 200 and body["result"]["tools"] == expected, "discovery differs from the enrolled descriptor")
+    require(discover(client, "tools") == expected, "discovery differs from the enrolled descriptor")
+
+
+def expect_hidden(client):
+    expect_tools(client, [])
+    require(discover(client, "resources") == [], "inactive token could discover resources")
+
+
+def read_counts(server):
+    return (server.methods.count("tools/call"), server.methods.count("resources/read"),
+            server.reads, server.resource_reads)
+
+
+def drain_upstream(server):
+    # The single-threaded peer answers this only after preceding connections.
+    connection = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+    try:
+        connection.request("GET", "/mcp", headers={"Authorization": f"Bearer {server.key}"})
+        response = connection.getresponse()
+        require(response.status == 405 and response.read(1) == b"", "could not drain the fixed upstream")
+    finally:
+        connection.close()
+
+
+def observe_denied_reads(process, server, expected):
+    # Check for deferred traffic while the gateway can still dispatch it.
+    time.sleep(DENIAL_OBSERVATION_SECONDS)
+    require(process.poll() is None, "gateway stopped during the denial observation")
+    drain_upstream(server)
+    require(process.poll() is None, "gateway stopped before the denial observation completed")
+    require(read_counts(server) == expected, "an inactive grant reached the running upstream")
+
+
+def expect_fixed_reads(client, server):
+    before = read_counts(server)
+    attempts = len(server.attempted_probes)
+    completions = len(server.completed_probes)
+    status, body = invoke(client, {"resource": URI})
+    tool_probe = str(client.request_id)
+    expected = {"jsonrpc": "2.0", "id": client.request_id,
+                "result": {"content": [{"type": "text", "text": ANSWER}], "isError": False}}
+    require(status == 200 and body == expected and type(body["id"]) is int
+            and body["result"]["isError"] is False, "fixed tool did not return the correlated synthetic result")
+    status, body = client.rpc("resources/read", {"uri": URI})
+    expected = {"jsonrpc": "2.0", "id": client.request_id,
+                "result": {"contents": [{"uri": URI, "mimeType": "text/plain", "text": ANSWER}]}}
+    require(status == 200 and body == expected and type(body["id"]) is int,
+            "fixed resource read did not return the correlated synthetic result")
+    probes = [("tools/call", (tool_probe,)), ("resources/read", (str(client.request_id),))]
+    require(read_counts(server) == tuple(total + 1 for total in before)
+            and server.attempted_probes[attempts:] == server.completed_probes[completions:] == probes,
+            "positive probe IDs did not match their distinct fixed upstream reads")
+    return {method: probe[0] for method, probe in probes}
+
+
+def expect_policy_denials(client, *, probe=None):
+    operations = (("tools/call", {"name": TOOL, "arguments": {"resource": URI}}),
+                  ("resources/read", {"uri": URI}))
+    probes = {}
+    for method, arguments in operations:
+        status, body = client.rpc(method, arguments, probe=probe)
+        error = body.get("error", {})
+        require(status == 400 and body.keys() == {"jsonrpc", "id", "error"}
+                and body["jsonrpc"] == "2.0" and type(body["id"]) is int and body["id"] == client.request_id
+                and error == {"code": -32602, "message": "unknown resource"} and type(error["code"]) is int,
+                "inactive grant did not receive the pinned gateway's error-only policy denial")
+        probes[method] = str(client.request_id)
+    return probes
+
+
+def denied_session(port, bearer):
+    client = Client(port, bearer)
+    client.initialize()
+    expect_hidden(client)
+    return client, expect_policy_denials(client)
+
+
+class ReloadDeadlineExceeded(RuntimeError):
+    pass
+
+
+@contextmanager
+def bounded_reload(seconds):
+    deadline = time.monotonic() + seconds
+
+    def expire(_signum=None, _frame=None):
+        raise ReloadDeadlineExceeded("MCP grant transition exceeded its wall-clock limit")
+
+    def check_time():
+        if time.monotonic() >= deadline:
+            expire()
+
+    require(signal.getitimer(signal.ITIMER_REAL) == (0, 0), "the fixture needs an unused process alarm")
+    previous = signal.signal(signal.SIGALRM, expire)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, max(0.000001, deadline - time.monotonic()))
+        yield check_time
+        check_time()
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
 
 
 def exercise(port, server, mint, good_token):
@@ -265,11 +472,20 @@ def exercise(port, server, mint, good_token):
     expect_tools(client, [TOOL_VIEW])
     status, body = client.rpc("resources/list")
     require(status == 200 and [r["uri"] for r in body["result"]["resources"]] == [URI], "resource discovery was not scoped")
-    status, body = invoke(client, {"resource": URI})
-    require(status == 200 and body["result"] == {"content": [{"type": "text", "text": ANSWER}], "isError": False},
-            "fixed tool did not return the synthetic result")
-    status, body = client.rpc("resources/read", {"uri": URI})
-    require(status == 200 and body["result"]["contents"][0]["text"] == ANSWER, "fixed resource read failed")
+    expect_fixed_reads(client, server)
+    # A dedicated signed identity makes the audit event observable without
+    # relying on the marker the logger is supposed to discard.
+    before_redaction = read_counts(server)
+    prior_attempts = len(server.attempted_probes)
+    for (run, attempt), marker in INVALID_PROBES.items():
+        redaction_probe = Client(port, mint(run=run, attempt=attempt))
+        redaction_probe.initialize()
+        status, body = redaction_probe.rpc("tools/list", probe=marker)
+        require(status == 200 and body == {"jsonrpc": "2.0", "id": redaction_probe.request_id, "result": {"tools": []}},
+                "redaction probe did not return a correlated discovery result")
+        expect_policy_denials(redaction_probe, probe=marker)
+    drain_upstream(server)
+    require(read_counts(server) == before_redaction, "a denied redaction read reached the upstream")
 
     prior = server.methods.count("tools/call"), server.methods.count("resources/read")
     for arguments in ({"resource": "fixture://peer"}, {}, {"resource": 17}, {"resource": URI, "extra": True}):
@@ -297,10 +513,15 @@ def exercise(port, server, mint, good_token):
             "invalid credentials or a foreign route reached the upstream")
 
     server.outage = True
-    old_count = server.methods.count("tools/call")
     require(rejected(invoke(client, {"resource": URI})), "upstream outage produced a successful result")
-    require(server.methods.count("tools/call") == old_count + 1, "outage unexpectedly repeated the call")
+    outage_probe = ("tools/call", (str(client.request_id),))
     server.outage = False
+    tool_calls, resource_calls, tool_reads, resource_reads = before_redaction
+    expected = (tool_calls + 1, resource_calls, tool_reads, resource_reads)
+    drain_upstream(server)
+    require(read_counts(server) == expected and server.attempted_probes[prior_attempts:] == [outage_probe],
+            "the outage probe was not the only upstream read attempt during denial and outage checks")
+    return client, expected
 
 
 def exercise_schema_pin(port, server, token, schema):
@@ -343,14 +564,28 @@ def exercise_schema_pin(port, server, token, schema):
             "restoring the enrolled schema did not restore the fixed read")
 
 
-def verify_audit(path, tokens, key):
+def verify_audit(path, tokens, key, probes_by_decision, *, check_redaction=False):
     text = path.read_text()
     events = [json.loads(line) for line in text.splitlines() if line.startswith("{")]
-    require(not any(value in text for value in (*tokens, key, ANSWER, URI, "fixture://peer")),
+    require(not any(value in text for value in (*tokens, key, ANSWER, URI, "fixture://peer", *INVALID_PROBES.values())),
             "audit logged an input or result")
-    require(any(item.get("mcp.method.name") == "tools/call" and item.get("gen_ai.tool.name") == TOOL
-                and item.get("factory.run") == "fixture-run" and item.get("factory.attempt") == "fixture-attempt"
-                for item in events), "audit could not find trusted run and attempt claims")
+    if check_redaction:
+        for identity in INVALID_PROBES:
+            redaction_events = [item for item in events
+                                if (item.get("factory.run"), item.get("factory.attempt")) == identity]
+            for method, status in (("tools/list", 200), ("tools/call", 400), ("resources/read", 400)):
+                observed = [item for item in redaction_events if item.get("mcp.method.name") == method]
+                require(len(observed) == 1 and observed[0].get("http.status") == status
+                        and observed[0].get("factory.probe") in (None, ""),
+                        "invalid probe did not produce a redacted, attributed audit event")
+    for status, (run, attempt), probes in probes_by_decision:
+        for method, probe in probes.items():
+            observed = [item for item in events if item.get("factory.probe") == probe]
+            require(len(observed) == 1 and observed[0].get("mcp.method.name") == method
+                    and observed[0].get("http.status") == status
+                    and observed[0].get("factory.run") == run and observed[0].get("factory.attempt") == attempt
+                    and (status != 200 or method != "tools/call" or observed[0].get("gen_ai.tool.name") == TOOL),
+                    "audit could not attribute the named read decision to its trusted run and attempt")
 
 
 def main():
@@ -372,26 +607,99 @@ def main():
             route = root / "mcp.yaml"
             write_route(route, port, server.server_port, key, "current", schema)
             sandbox = GATEWAY["reviewed_sandbox"](port, server.server_port, f"localhost:{server.server_port}")
-            with GATEWAY["gateway_process"](binpath, root, route, [port], sandbox):
-                exercise(port, server, mint, good_token)
-            verify_audit(root / "gateway.log", tokens, key)
-            # Change the reviewed one-grant allowlist. A previously discovered
-            # tool name grants no permission on the replacement policy.
-            next_token = mint(jti="next")
-            write_route(route, port, server.server_port, key, "next", schema)
-            with GATEWAY["gateway_process"](binpath, root, route, [port], sandbox):
-                old = Client(port, good_token)
-                old.initialize()
-                expect_tools(old, [])
-                old_count = server.methods.count("tools/call")
-                require(rejected(invoke(old, {"resource": URI})), "replaced grant still called a cached tool")
-                require(server.methods.count("tools/call") == old_count, "replaced grant reached the upstream")
+            next_claims = {"run": REPLACEMENT_IDENTITY[0], "attempt": REPLACEMENT_IDENTITY[1]}
+            next_token = mint(jti="next", **next_claims)
+            retired_id_token = mint(jti="current", **next_claims)
+            with GATEWAY["gateway_process"](binpath, root, route, [port], sandbox) as process:
+                cached, before = exercise(port, server, mint, good_token)
+                original_session = cached.session
+                replacement = Client(port, next_token)
+                replacement.initialize()
+                expect_hidden(replacement)
+                before_denied = expect_policy_denials(replacement)
+                require(before == read_counts(server), "replacement session reached the upstream before grant reload")
+
+                staged = root / "replacement.yaml"
+                write_route(staged, port, server.server_port, key, "next", schema, identity=REPLACEMENT_IDENTITY)
+                expect_tools(cached, [TOOL_VIEW])
+                require([resource["uri"] for resource in discover(cached, "resources")] == [URI],
+                        "original session did not see the enrolled resource before the swap")
+                original_probes = expect_fixed_reads(cached, server)
+                with bounded_reload(5) as check_time:
+                    os.replace(staged, route)
+                    while True:
+                        check_time()
+                        require(process.poll() is None, "gateway stopped during grant reload")
+                        views = discover(replacement, "tools")
+                        if views == [TOOL_VIEW]:
+                            break
+                        require(views == [], "replacement saw an unexpected tool inventory")
+                        time.sleep(0.025)
+                    require([resource["uri"] for resource in discover(replacement, "resources")] == [URI],
+                            "replacement resource discovery differs from the enrolled resource")
+                    replacement_probes = expect_fixed_reads(replacement, server)
+                    fresh_replacement = Client(port, next_token)
+                    fresh_replacement.initialize()
+                    expect_tools(fresh_replacement, [TOOL_VIEW])
+                    require([resource["uri"] for resource in discover(fresh_replacement, "resources")] == [URI],
+                            "fresh replacement session did not discover the enrolled resource")
+                    fresh_replacement_probes = expect_fixed_reads(fresh_replacement, server)
+                    expected = tuple(total + 3 for total in before)
+                    cached_denied = expect_policy_denials(cached)
+                    expect_hidden(cached)
+                    require(cached.session == original_session, "cached probes did not retain the original MCP session")
+                    retired, fresh_denied = denied_session(port, good_token)
+                    retired_id, retired_id_denied = denied_session(port, retired_id_token)
+                    require(len({original_session, replacement.session, fresh_replacement.session,
+                                 retired.session, retired_id.session}) == 5,
+                            "transition probes need distinct MCP sessions")
+                observe_denied_reads(process, server, expected)
+                confirmed_cached_denied = expect_policy_denials(cached)
+                confirmed_fresh_denied = expect_policy_denials(retired)
+                confirmed_retired_id_denied = expect_policy_denials(retired_id)
+                confirmed_replacement_probes = expect_fixed_reads(replacement, server)
+                confirmed_fresh_replacement_probes = expect_fixed_reads(fresh_replacement, server)
+                expected = tuple(total + 2 for total in expected)
+                observe_denied_reads(process, server, expected)
+            drain_upstream(server)
+            require(expected == read_counts(server), "an inactive session reached the upstream before shutdown")
+            verify_audit(root / "gateway.log", tokens, key, (
+                (200, ORIGINAL_IDENTITY, original_probes),
+                (200, REPLACEMENT_IDENTITY, replacement_probes),
+                (200, REPLACEMENT_IDENTITY, fresh_replacement_probes),
+                (200, REPLACEMENT_IDENTITY, confirmed_replacement_probes),
+                (200, REPLACEMENT_IDENTITY, confirmed_fresh_replacement_probes),
+                (400, REPLACEMENT_IDENTITY, before_denied),
+                (400, REPLACEMENT_IDENTITY, retired_id_denied),
+                (400, ORIGINAL_IDENTITY, cached_denied),
+                (400, ORIGINAL_IDENTITY, fresh_denied),
+                (400, ORIGINAL_IDENTITY, confirmed_cached_denied),
+                (400, ORIGINAL_IDENTITY, confirmed_fresh_denied),
+                (400, REPLACEMENT_IDENTITY, confirmed_retired_id_denied),
+            ), check_redaction=True)
+            # Recheck the same replacement policy after an ordinary restart.
+            with GATEWAY["gateway_process"](binpath, root, route, [port], sandbox) as process:
                 new = Client(port, next_token)
                 new.initialize()
                 expect_tools(new, [TOOL_VIEW])
-                require(not rejected(invoke(new, {"resource": URI})), "current replacement grant could not read")
+                require([resource["uri"] for resource in discover(new, "resources")] == [URI],
+                        "resource discovery differs after restart")
+                restart_probes = expect_fixed_reads(new, server)
                 exercise_schema_pin(port, server, next_token, schema)
-            verify_audit(root / "gateway.log", tokens, key)
+
+                before_restart_denials = read_counts(server)
+                restart_retired, restart_denied = denied_session(port, good_token)
+                restart_retired_id, restart_id_denied = denied_session(port, retired_id_token)
+                require(len({new.session, restart_retired.session, restart_retired_id.session}) == 3,
+                        "restart probes need distinct MCP sessions")
+                observe_denied_reads(process, server, before_restart_denials)
+            drain_upstream(server)
+            require(before_restart_denials == read_counts(server), "retired grant reached the restarted upstream")
+            verify_audit(root / "gateway.log", tokens, key, (
+                (200, REPLACEMENT_IDENTITY, restart_probes),
+                (400, ORIGINAL_IDENTITY, restart_denied),
+                (400, REPLACEMENT_IDENTITY, restart_id_denied),
+            ))
             require(server.bad_credentials == 0, "upstream received anything other than its dedicated fixture credential")
             require(not server.forwarded_bearer, "inbound bearer escaped into an upstream request")
             initialized = sorted(server.initializers)
@@ -400,6 +708,7 @@ def main():
                           "artifact_sha256": GATEWAY["SHA256"], "synthetic_only": True,
                           "fixed_tool_and_resource": True, "arguments_denied_before_upstream": True,
                           "foreign_claims_wrong_audience_expiry_denied": True, "replaced_grant_denied_after_restart": True,
+                          "cached_grant_denied_after_live_reload": True,
                           "discovery_rejects_schema_drift": True, "outage_no_retry": True,
                           "fixed_upstream_blocks_drifted_and_racing_calls": True, "schema_sha256": schema_digest(schema),
                           "inbound_bearer_absent_from_upstream_requests": True,
