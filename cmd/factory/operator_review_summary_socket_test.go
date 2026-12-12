@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/dashboard"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/operator"
 )
 
@@ -245,5 +248,112 @@ func TestOperatorReviewSummaryReadsMatchingOwnerEvidence(t *testing.T) {
 			got.Checks[0].Status != test.status || got.Checks[0].EvidenceSHA256 != retainedRejection.EvidenceSHA256 {
 			t.Fatalf("rejected verification did not distinguish proven and unavailable evidence: %+v %v", got, err)
 		}
+	}
+	rejected.Store(false)
+	completed.Store(false)
+	expired.Store(false)
+	readers, err := consoleEvidenceReaders([]string{manifestPath}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader := readers.Review
+	target := dashboard.ReviewTarget{RequestSHA256: admission.RequestDigest, RunID: source.Run.RunID,
+		Candidate: source.Review.CandidateRevision, EvidenceSHA256: source.EvidenceSHA256}
+	evidence, err := reader(t.Context(), socket, target)
+	if report, ok := evidence.(taskReviewSummary); err != nil || !ok ||
+		!strings.Contains(report.UnifiedDiff, "\n-print('before')\n+print('after')\n") {
+		t.Fatalf("browser reader failed to reuse exact owner evidence: %v", err)
+	}
+	target.EvidenceSHA256 = manifest.BaseRevision
+	if evidence, err := reader(t.Context(), socket, target); err == nil || evidence != nil {
+		t.Fatal("browser reader accepted a different evidence digest")
+	}
+	target.EvidenceSHA256 = source.EvidenceSHA256
+	expired.Store(true)
+	if evidence, err := reader(t.Context(), socket, target); err == nil || evidence != nil {
+		t.Fatal("browser reader returned source for an expired review")
+	}
+}
+
+// The legacy daemon rejects the new operation before it reaches the
+// enrolled task handler, so this fixture uses the legacy wire response.
+func TestOperatorReviewSummaryLegacySource(t *testing.T) {
+	manifest, admission, source := reviewSummaryFixture(t)
+	dir, err := os.MkdirTemp("", "review-legacy-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	socket := filepath.Join(dir, "owner.sock")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reads atomic.Int32
+	var expired atomic.Bool
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request operator.Request
+		body := map[string]any{"schema_version": contracts.Version}
+		if r.URL.Path != "/v1/operate" || json.NewDecoder(r.Body).Decode(&request) != nil ||
+			request.Manifest.Scope != manifest.Scope || request.Manifest.TaskID != manifest.TaskID || request.RunID != source.Run.RunID {
+			t.Error("unexpected request to legacy daemon")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		switch request.Operation {
+		case operator.Status:
+			body["admission"] = admission
+		case operator.ReviewSummarySource, operator.ReviewSource:
+			reads.Add(1)
+			if request.EvidenceSHA256 != source.EvidenceSHA256 || request.RetainedHandoff {
+				t.Error("unexpected review evidence requested")
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if request.Operation == operator.ReviewSummarySource {
+				w.WriteHeader(http.StatusBadRequest)
+				body["error"] = map[string]string{"code": contracts.CodeInvalid, "message": "invalid bounded operator request"}
+			} else if expired.Load() {
+				w.WriteHeader(http.StatusConflict)
+				body["error"] = map[string]string{"code": contracts.CodeConflict, "message": "review input changed"}
+			} else {
+				body["review_source"] = source
+			}
+		default:
+			t.Errorf("unexpected legacy operation %q", request.Operation)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if err := json.NewEncoder(w).Encode(body); err != nil {
+			t.Error(err)
+		}
+	})}
+	serving := make(chan error, 1)
+	go func() { serving <- server.Serve(listener) }()
+	t.Cleanup(func() {
+		if err := server.Close(); err != nil {
+			t.Error(err)
+		}
+		if err := <-serving; err != http.ErrServerClosed {
+			t.Error(err)
+		}
+	})
+	request := operator.Request{SchemaVersion: contracts.Version, Manifest: manifest, RunID: source.Run.RunID}
+	report, err := readReviewSummary(t.Context(), socket, request, true)
+	if err != nil || report.Decision != "hold" ||
+		!strings.Contains(report.UnifiedDiff, "\n-print('before')\n+print('after')\n") || reads.Load() != 2 {
+		t.Fatalf("legacy daemon did not return a held report with the exact Git diff: %+v %v", report, err)
+	}
+	statuses := make(map[string]string)
+	for _, check := range report.Checks {
+		statuses[check.Name] = check.Status
+	}
+	if statuses[ownerDecisionCheck] != "unconfirmed" || statuses["Retained verifier evidence"] != "unconfirmed" ||
+		statuses[gitReviewSourceCheck] != "passed" {
+		t.Fatalf("legacy daemon presented unavailable evidence as confirmed: %+v", statuses)
+	}
+	expired.Store(true)
+	if report, err := readReviewSummary(t.Context(), socket, request, true); err == nil || report.UnifiedDiff != "" {
+		t.Fatal("reader returned legacy source for an expired review")
 	}
 }

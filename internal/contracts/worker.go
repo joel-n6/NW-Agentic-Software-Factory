@@ -78,7 +78,16 @@ type LaunchRequest struct {
 	Verification   *CandidateCheck      `json:"verification,omitempty"`
 	ClaudeReview   *ClaudeReviewBinding `json:"claude_review,omitempty"`
 
-	CredentialBroker bool `json:"credential_broker,omitempty"`
+	CredentialBroker bool               `json:"credential_broker,omitempty"`
+	Provider         *ProviderSelection `json:"provider_selection,omitempty"`
+}
+
+// ProviderSelection identifies the repository settings used at preparation.
+// It contains no credential references. The exact launch digest seals it.
+type ProviderSelection struct {
+	ConnectionID string `json:"connection_id"`
+	RouteID      string `json:"route_id"`
+	Revision     string `json:"revision"`
 }
 
 // CandidateBinding selects one prepared attempt at its exact enrolled base.
@@ -154,6 +163,10 @@ func (r LaunchRequest) Validate() error {
 	}
 	if (r.Kind == KindPublicTaskCodex) != (r.PublicTask != nil) {
 		return Reject(CodeConflict, "only an explicitly selected public task launch may carry task input")
+	}
+	if r.Provider != nil && (r.Kind != KindPublicTaskCodex ||
+		!IsSlug(r.Provider.ConnectionID) || !IsSlug(r.Provider.RouteID) || !IsDigest(r.Provider.Revision)) {
+		return Reject(CodeInvalid, "provider selection requires a public task and exact settings revision")
 	}
 	if r.CredentialBroker && r.Kind != KindReviewedCodex &&
 		(r.PublicTask == nil || !r.PublicTask.FundedPublicTask) {

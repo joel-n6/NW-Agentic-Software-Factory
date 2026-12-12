@@ -153,6 +153,35 @@ registry and witness, worker journals and spend ledger. Recovery of those
 stores, an active worker, or a complete host loss still needs separate
 evidence.
 
+The two-repository publication rehearsal separately recovered completed
+handoffs from an archive of the installed programs, ownership and publication
+state, SQLite history, evidence, and candidate stores. Restore preserved
+the exact executable modes and reused the original enrolled Git checkouts.
+Both approved bundle digests matched with the pollers stopped. A copied
+checkout at the same path and base commit was refused in each repository
+because its Git common directory had a new filesystem identity. Recovery
+with replacement checkouts requires ownership reconciliation before resuming
+repository effects. [Ownership decision](adr/0012-installation-writable-repository-ownership.md)
+
+### Restore results for the signed `bbb5363` archive
+
+On December 11, 2026, the three PostgreSQL drills on this page passed on their
+first attempts. They used the executables from the signed macOS arm64 archive
+for protected revision `bbb5363`, PostgreSQL 18.7, Temporal Server 1.32.2 and
+Temporal CLI 1.10.1. The archive has SHA-256
+`3d86b3df81c38212862700d2d7d9c7084b3a75b910c7f00aa91f494d922753f3`.
+[Candidate verification](release-candidate-attestations.md)
+
+| Drill | Observed result |
+| --- | --- |
+| Basic restore of two repositories | Both tasks and their artifacts were recovered with no poller running. The older copy returned `missing_lineage` for both. Swapped receipts and checkpoints returned `conflict`. |
+| Completed delivery | The candidate and bundle matched with zero pollers. A changed checkpoint returned `conflict`, and missing approval evidence returned `evidence_lost`. A test binary built from the same revision created the delivery. |
+| Installed delivery waiting for owner review | Project A resumed after the restore and handed off its candidate. Project B was unchanged. Two synthetic reservations and four worker receipts were retained. Four packaged executables matched the SPDX inventory, and the installed `factory` and `factoryd` matched the same hashes. |
+
+All work was synthetic, on one Mac, with no provider request. Losing the whole
+host, restoring onto another machine and recovering an active worker were not
+tested.
+
 ## Rehearse delivery history compatibility across revisions
 
 Before changing the active worker, replay representative histories with both
@@ -192,6 +221,14 @@ Record each source and instrumentation revision, the captured history
 checksums, and both replay results. Keep the files in private storage.
 Histories contain serialized workflow inputs and results. Use disposable
 fixture inputs for shared qualification records.
+
+On December 7, 2026, clean checkouts of `e7b3757b` and protected `main`
+at `5c0e68a` each captured six ordinary delivery histories and three
+post-draft repair histories. Each checkout replayed all nine histories from
+the other source using its own unmodified test driver. All 18 synthetic
+histories and their checksums were retained in the local recovery set.
+This exercise covers Temporal replay. Worker compatibility and release
+activation still require their own evidence. [Signed Mac evaluation](release-candidate-attestations.md) · [Protected source](https://github.com/joel-n6/NW-Agentic-Software-Factory/commit/5c0e68adadf728beb3c4ca311dad4a8aef415e94e3f204037a1ed7a4a63b0a4d)
 
 This rehearsal covers the fixed delivery profile common to both sources.
 Plan waits on the generalized public-file route, worker and effect journals,
@@ -338,7 +375,7 @@ uses a generation-aware build.
 ```sh
 set -eu
 umask 077
-test "$(go version)" = 'go version go1.27.4 darwin/arm64'
+test "$(go version)" = 'go version go1.27.5 darwin/arm64'
 test -z "$(git status --porcelain --untracked-files=all)"
 revision="$(git rev-parse HEAD)"
 out="$(mktemp -d)"

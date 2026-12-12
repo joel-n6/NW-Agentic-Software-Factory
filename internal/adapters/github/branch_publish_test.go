@@ -23,10 +23,10 @@ func TestCreateBranchDispatchAndReadback(t *testing.T) {
 		t.Fatal(err)
 	}
 	cases := []struct {
-		name, dispatch, state, reason, outcome, errorCode string
-		visible, moved, expired, cancel, revokeLost       bool
-		callerWindow, targetWindow, tokenWindow           time.Duration
-		mints, reservations, pushes, revocations          int32
+		name, dispatch, state, reason, outcome, errorCode    string
+		visible, moved, limited, expired, cancel, revokeLost bool
+		callerWindow, targetWindow, tokenWindow              time.Duration
+		mints, reservations, pushes, revocations             int32
 	}{
 		{name: "acknowledged and independently observed", dispatch: "attempted", state: "branch_observed",
 			reason: "exact_candidate_branch_observed", outcome: "new_ref_acknowledged", visible: true, mints: 1, reservations: 1, pushes: 1, revocations: 1},
@@ -47,6 +47,8 @@ func TestCreateBranchDispatchAndReadback(t *testing.T) {
 			reason: "git_push_start_unconfirmed", outcome: "not_attempted", mints: 1, reservations: 1, pushes: 1, revocations: 1},
 		{name: "candidate changed after mint", dispatch: "not_attempted", state: "blocked",
 			moved: true, errorCode: contracts.CodeConflict, mints: 1, revocations: 1},
+		{name: "public recheck rate limited after mint", dispatch: "not_attempted", state: "blocked",
+			limited: true, errorCode: contracts.CodeUnknown, mints: 1, revocations: 1},
 		{name: "deadline followed the reservation", dispatch: "reserved", state: "unconfirmed",
 			reason: "dispatch_window_ended_after_reservation", expired: true, mints: 1, reservations: 1, revocations: 1},
 		{name: "cancellation during push", dispatch: "attempted", state: "unconfirmed",
@@ -115,6 +117,11 @@ func TestCreateBranchDispatchAndReadback(t *testing.T) {
 					}
 					switch r.URL.Path {
 					case fixtureNamespaceInventory:
+						if tc.limited && mints.Load() > 0 {
+							w.Header().Set("Retry-After", "120")
+							w.WriteHeader(http.StatusTooManyRequests)
+							return
+						}
 						if tc.moved && mints.Load() > 0 {
 							reply = branchInventory(target.HeadBranch)(reply)
 						}
@@ -206,6 +213,9 @@ func TestCreateBranchDispatchAndReadback(t *testing.T) {
 				var typed *contracts.Error
 				if !errors.As(err, &typed) || typed.Code != tc.errorCode {
 					t.Fatalf("got %v, want %s", err, tc.errorCode)
+				}
+				if tc.limited && !strings.Contains(typed.Message, "Retry at or after "+observedTime.Add(2*time.Minute).Format(time.RFC3339)) {
+					t.Fatalf("rate-limited recheck returned no retry time: %v", err)
 				}
 			}
 			if got.DispatchStatus != tc.dispatch || got.State != tc.state || got.Reason != tc.reason ||

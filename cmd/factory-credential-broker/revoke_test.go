@@ -127,7 +127,7 @@ func TestControllerRevocationIsUnavailableOnDataSocket(t *testing.T) {
 	}, brokerPeerUID, func() ([]byte, error) {
 		t.Error("control request opened the key")
 		return nil, errors.New("unexpected key access")
-	})
+	}, nil)
 	operation := func(_ context.Context, uid uint32, ref contracts.LaunchRef) error {
 		durable <- uid == uint32(os.Geteuid()) && ref.LaunchID == "launch"
 		return nil

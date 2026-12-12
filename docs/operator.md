@@ -1,5 +1,7 @@
 # Operate an admitted local task
 
+For a graphical overview across local repository enrollments, open the [factory operator console](operator-console.md).
+
 The local owner socket lists work for one enrollment and supports status, cancellation, and reconciliation of an already-admitted child. Each socket belongs to one enrollment and one existing receipt. Use the exact manifest and child run ID from that submission, even when multiple repositories use the same local task ID.
 
 ## Start the socket

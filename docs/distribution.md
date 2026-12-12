@@ -8,7 +8,7 @@ The adjacent checksum covers the compressed archive.
 
 ## Build from clean source
 
-Use a fresh, full checkout of the reviewed commit, Go 1.27.4 for Darwin arm64
+Use a fresh, full checkout of the reviewed commit, Go 1.27.5 for Darwin arm64
 and Python 3.11 or newer with zlib. Populate a Go module cache before running
 the build. It needs the project modules and the dependencies of the already
 pinned `github.com/google/go-licenses/v2@v2.0.1` tool. Running
@@ -26,10 +26,14 @@ python3 -I scripts/build-distribution.py --revision "$revision" \
 ```
 
 Pass a new directory outside Git checkouts. The build rejects modified, ignored,
-untracked and hidden index inputs. It checks out the exact commit into its own
-scratch directory, verifies cached modules, normalizes archive metadata and
+untracked and hidden index inputs. It fetches the exact commit into an
+empty local repository without copying tags or setting an upstream. This
+keeps release tags out of Go module version selection. The build verifies
+cached modules, normalizes archive metadata and
 checks that every packaged executable carries the requested commit and target.
 Compare two independent builds with the same Go distribution and zlib version.
+The [release candidate workflow](release-candidate-attestations.md) checks
+both archive and checksum bytes before creating the SPDX inventory.
 The packager fixes gzip compression at level 6 across supported Python
 versions. Archive member timestamps, ownership, modes and order are fixed.
 
@@ -374,6 +378,25 @@ also reports the verified generation and its executable hashes in
 `release_generation`. The check follows the exact binary aliases on earlier
 signed flat installations. Live model use, persistent recovery and factory
 self-development have separate qualification gates.
+
+For a candidate that includes the operator console, add `--check-console`.
+The check starts the installed `factory gui`, reads its embedded assets and
+compares both redacted exports with the CLI. The receipt includes a `console`
+record with the number of verified exports and the access checks. The
+console's temporary access code stays in memory during the check.
+
+Add `--check-reinstall` to exercise the uninstall and recovery steps in the
+disposable evaluation. The check stops the pollers, verifies both completed
+runs, and stops Temporal before parking the evaluation. It installs the
+verified binaries at the now-vacant path and checks for a new installation ID
+and an empty history location. It then puts the original evaluation back,
+starts its SQLite service, and verifies the original release selection, Git
+directory identities, and both runs against their checkpoints. The JSON
+receipt reports these results under `reinstall`. Combine `--check-console`
+and `--check-reinstall` to save both verified project exports inside the
+evaluation and in a separate disposable archive. The fresh installation
+must have no inherited reviews. The check reads the separate archive during
+the reinstall and compares both copies byte for byte after recovery.
 [Implementation plan](implementation-plan.md)
 
 Add `--check-owner-socket` to inspect both completed tasks through their

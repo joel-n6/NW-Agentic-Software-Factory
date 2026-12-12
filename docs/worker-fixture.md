@@ -252,6 +252,14 @@ FACTORY_TEST_LIMA_REBOOT=1 FACTORY_TEST_LIMA_HOME="$lima_state" FACTORY_TEST_LIM
   go test -tags integration -count=1 -timeout 170s -v ./test/integration -run '^TestLimaGuestReboot$'
 ```
 
+On December 7, 2026, the local development build passed the owner-socket,
+late Activity response, session-detached child cleanup, and guest reboot
+checks on disposable Lima 2.2.1 VZ guests. The two-project exercises denied
+foreign run control, preserved the peer's invocation during cancellation,
+and kept an unconfirmed lease occupied across the reboot. The separate
+[synthetic Keychain relay test](credential-broker.md#verify-without-provider-spend)
+also passed on a fresh pinned guest.
+
 The disposable guest additionally passed natural completion, a duplicate with the same invocation, cancellation with unit/cgroup/fence proof, deadline termination with exit 124, and output truncation. The exact embedded payload, invoked after its deadline, exited 124 with no output or fixture work. Substituted Lima executables were refused before preflight and during later observations; their side-effect markers were absent and the host retained the lease. An initial namespace setup failure was detected and corrected before the passing runs. Exact local evidence remains outside source control.
 
 The supervised native smoke exercised completion and duplicate retry with the same two invocation IDs, 48-byte retained truncation, a lost observation that held its lease, exact recovery, cancellation, and deadline cleanup without a synthetic result. The published scope is the credential-free trusted fixture. This satisfies the credential-free F03 lifecycle criteria on the pinned tuple. Live provider supervision is tracked separately for the [gateway](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/28) and [direct](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/29) routes.

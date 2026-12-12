@@ -12,6 +12,7 @@ on:
       - 'go.mod'
       - 'go.sum'
       - 'internal/contracts/**'
+      - 'internal/dashboard/**'
       - 'internal/control/controller*.go'
       - 'internal/control/doctor*.go'
       - 'internal/control/installation*.go'
@@ -78,7 +79,7 @@ jobs:
             owner_check=--check-other-user
           fi
           env -i PATH="$PATH" LC_ALL=C python3 -I scripts/check-distribution-install.py \
-            --factory-bin "$work/bin" --temporal "$work/temporal" "$owner_check"
+            --factory-bin "$work/bin" --temporal "$work/temporal" "$owner_check" --check-console --check-reinstall
 
           # A revised installation check must still work with the default branch's shipped interface.
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then

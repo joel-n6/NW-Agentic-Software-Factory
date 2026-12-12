@@ -52,7 +52,7 @@ class DeliveryFixture:
     overflow_candidate = 'import sys\n\nsys.stdout.write("x" * 257)\n'
 
     def __init__(self, repo, work, cfg, port, save, run, *, public_task=False, output_limit=False,
-                 review_source=False, object_format="sha256"):
+                 review_source=False, object_format="sha256", provider_settings=False):
         if object_format not in ("sha1", "sha256"):
             raise ValueError("delivery fixture requires SHA-1 or SHA-256")
         self.repo = repo
@@ -69,6 +69,7 @@ class DeliveryFixture:
         self.statuses = []
         self.output_limit = output_limit
         self.check_review_source = review_source
+        self.check_provider_settings = provider_settings
         self.funded = bool(cfg.get("funded_public_task_gateway"))
         self.public_task = public_task_input(funded=self.funded, output_limit=output_limit) if public_task else None
         self.file = self.public_task["task"]["file"] if self.public_task else "percent.py"
@@ -147,6 +148,23 @@ class DeliveryFixture:
         self.peer = Path(peer["repository_path"])
         self.peer_base = peer["base_revision"]
         scope = old["scope"]
+        if self.check_provider_settings:
+            self.settings = work / "provider-settings"
+            self.settings.mkdir(mode=0o700)
+            route = "openai-codex-synthetic"
+            self.settings_input = {
+                "schema_version": 1,
+                "connections": [
+                    {"id": "builder", "route_id": route, "enabled": False},
+                    {"id": "peer", "route_id": route, "enabled": True},
+                ],
+                "repositories": [
+                    {"scope": scope, "allowed": ["builder"], "selection": "builder"},
+                    {"scope": peer["scope"], "allowed": ["peer"], "selection": "peer"},
+                ],
+            }
+            self.settings_revision = self.save_provider_settings()
+            config["provider_settings_root"] = str(self.settings)
         old["base_revision"] = base
         original = save(work / "ordinary-enrollment.json", old)
         config["source_enrollment"] = old
@@ -694,13 +712,41 @@ class DeliveryFixture:
                                      "--request", profile / "request.json", "--out", profile / "out"))
         return profile / "out" / receipt["directory"]
 
+    def save_provider_settings(self, *extra):
+        settings_file = self.save(self.work / "provider-settings-input.json", self.settings_input)
+        snapshot = json.loads(self.run(self.bin, "settings", "save", "--settings", self.settings,
+                                       "--input", settings_file, *extra))
+        assert snapshot == json.loads(self.run(self.bin, "settings", "show", "--settings", self.settings))
+        return snapshot["revision"]
+
     def prepare_attempt(self, profile, *extra):
         args = (self.bin, "delivery", "prepare-attempt", "--enrollment", self.enrollment,
                 "--delivery-config", self.config, "--manifest", self.manifest,
                 "--socket", self.socket, "--run-id", self.admitted["run"]["run_id"],
                 "--profile-template", profile / "config.json", "--context-request", profile / "request.json",
                 "--profile-root", profile / "out", "--subject-bundle", profile / "project.bundle")
-        return json.loads(self.run(*args, *extra))
+        if self.check_provider_settings and not self.settings_input["connections"][0]["enabled"]:
+            assert not extra
+            try:
+                self.run(*args)
+            except subprocess.CalledProcessError as error:
+                assert json.loads(error.stderr.splitlines()[-1])["code"] == "conflict", error.stderr
+                assert b"no enabled selected provider connection" in error.stderr, error.stderr
+            else:
+                raise AssertionError("disabled provider reached launch preparation")
+            assert not any((self.work / "plans").iterdir())
+            self.settings_input["connections"][0]["enabled"] = True
+            previous_revision = self.settings_revision
+            self.settings_revision = self.save_provider_settings("--revision", previous_revision)
+            assert self.settings_revision != previous_revision
+        result = json.loads(self.run(*args, *extra))
+        if self.check_provider_settings:
+            assert result["request"]["provider_selection"] == {
+                "connection_id": "builder",
+                "route_id": "openai-codex-synthetic",
+                "revision": self.settings_revision,
+            }
+        return result
 
     def launch(self, profile, progress, prompt, request, grant, worker_config, ref_file):
         if self.public_task:

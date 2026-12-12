@@ -262,3 +262,31 @@ setting, and one returns success immediately. Compare the per-case
 observations and stop receipts. The detached source checkout stays clean.
 Factory-authored delivery and protected release are separate [F27
 milestones](repository-isolation.md#1-the-factory-develops-the-factory).
+
+To prepare that bounded task for a reviewed live attempt, export the inputs
+from the exact factory revision selected for enrollment:
+
+```sh
+umask 077
+task_dir=$(python3 -I scripts/check-candidate-verifier.py "$lab" \
+  --prepare-python-repository-task "$reviewed_revision")
+"$factory" delivery prepare-task --enrollment "$factory_enrollment" \
+  --instructions "$task_dir/instructions.txt" --check "$task_dir/check.json" \
+  > "$task_dir/task.json"
+```
+
+Compare the enrolled base and test identity with `inputs.json` before
+approving a launch. The enrollment must point to a disposable checkout of the
+selected revision. The public task binds the file preimage and the exact
+independent check digest. Keep the driver and test cases with the verifier.
+The preparation exports the instructions and checks without applying a patch
+or sending a provider request. Follow the [self-development qualification
+gates](repository-isolation.md#1-the-factory-develops-the-factory) before
+starting a live run.
+
+On factory revision `1a805fb92ef6ef10cab832eec8da4a99bdca598a8299d8a374d6b0917ccc87f8`,
+the isolated verifier rejected the base behavior, the partial correction and
+the always-pass variant. It accepted the complete operator-prepared
+correction. The separately prepared task matched the rehearsal's check digest
+`94826c485f98db8bf5b99e6ec605d0be8f5bcd5e40bf94dd6149ed0d3d3427f2`.
+The live builder, protected review and release checks remain open.

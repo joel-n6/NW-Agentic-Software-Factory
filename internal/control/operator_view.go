@@ -80,6 +80,9 @@ func (c *Controller) decisionDeadline(ctx context.Context, run contracts.RunRef,
 func operatorWork(m contracts.Manifest, a contracts.Admission, now time.Time, funded bool) contracts.OperatorWork {
 	w := contracts.OperatorWork{TaskID: m.TaskID, SubmissionID: m.SubmissionID, Run: a.Run,
 		IssuedAt: m.IssuedAt, RequestSHA256: a.RequestDigest, PermittedNextActions: []string{}}
+	if repair := a.DraftRepair; repair != nil && m.CheckChildRun(a.Run, &repair.OriginalRun) {
+		w.OriginalHandoff = &contracts.OperatorHandoffRef{Run: repair.OriginalRun, ArtifactSHA256: repair.HandoffEvidenceSHA256}
+	}
 	if a.Artifact != nil && contracts.IsDigest(a.Artifact.SHA256) {
 		w.ArtifactSHA256 = a.Artifact.SHA256
 	}

@@ -103,7 +103,8 @@ def load_study(directory, expected_study_sha256=None, *, allow_unpinned_legacy=F
         return load_study_at(directory_fd, expected_study_sha256, allow_unpinned_legacy=allow_unpinned_legacy)
 
 
-def load_study_at(directory_fd, expected_study_sha256=None, *, allow_unpinned_legacy=False):
+def load_study_at(directory_fd, expected_study_sha256=None, *, allow_unpinned_legacy=False,
+                  historical_v2=False):
     data = read_file("study.json", MAX_RECORD_BYTES, directory_fd=directory_fd)
     digest = hashlib.sha256(data).hexdigest()
     if expected_study_sha256 is not None:
@@ -113,7 +114,9 @@ def load_study_at(directory_fd, expected_study_sha256=None, *, allow_unpinned_le
     require(plan.keys() == {"version", "tasks"} and type(plan["version"]) is int
             and plan["version"] in (1, 2) and isinstance(plan["tasks"], list) and plan["tasks"],
             "study must declare a nonempty supported task list")
-    require(expected_study_sha256 is not None or (plan["version"] == 1 and allow_unpinned_legacy),
+    if historical_v2:
+        require(plan["version"] == 2, "historical v2 reporting requires a version 2 study")
+    require(expected_study_sha256 is not None or historical_v2 or (plan["version"] == 1 and allow_unpinned_legacy),
             "a study requires its independently retained --study-sha256; use --allow-unpinned-legacy only for historical records")
     by_id = {}
     for task in plan["tasks"]:
@@ -124,8 +127,13 @@ def load_study_at(directory_fd, expected_study_sha256=None, *, allow_unpinned_le
                 raw = read_file(task["id"] + ".manifest.json", MAX_RECORD_BYTES, directory_fd=directory_fd)
             except (OSError, Invalid) as err:
                 raise Invalid(f"frozen task manifest unavailable for {task['id']}") from err
-            validate_manifest_assignment(task, raw)
+            pinned = validate_manifest_assignment(task, raw, historical_v2=historical_v2)
+            if historical_v2:
+                task = {**task, "bundle_pin": "present" if pinned else "unavailable"}
         by_id[task["id"]] = {**task, "frozen_manifest": "verified"} if plan["version"] == 2 else task
+    if historical_v2:
+        require(any(task["bundle_pin"] == "unavailable" for task in by_id.values()),
+                "fully pinned manifests require normal reporting with --study-sha256")
     return digest, by_id
 
 
@@ -137,7 +145,7 @@ def validate_assignment(task):
             "invalid task assignment")
 
 
-def validate_manifest_assignment(task, raw):
+def validate_manifest_assignment(task, raw, *, historical_v2=False):
     require(hashlib.sha256(raw).hexdigest() == task["manifest_sha256"],
             f"frozen task manifest differs for {task['id']}")
     manifest = decode(raw)
@@ -148,8 +156,11 @@ def validate_manifest_assignment(task, raw):
             "A frozen study requires a full lowercase Git commit ID for the base.")
     require("planned_first_arm" not in manifest or manifest["planned_first_arm"] == task["first_arm"],
             f"Frozen manifest for {task['id']} must name the assigned first arm.")
+    if historical_v2 and "base_bundle_sha256" not in manifest:
+        return False
     require(matches(DIGEST, manifest.get("base_bundle_sha256")),
             f"Frozen manifest for {task['id']} must pin base_bundle_sha256.")
+    return True
 
 
 def timestamp(value):
@@ -398,13 +409,15 @@ def pairing_status(arms):
     return "both_terminal"
 
 
-def build_report(directory, expected_study_sha256=None, *, allow_unpinned_legacy=False):
+def build_report(directory, expected_study_sha256=None, *, allow_unpinned_legacy=False, historical_v2=False):
     with open_study_directory(directory) as directory_fd:
-        return build_report_at(directory_fd, expected_study_sha256, allow_unpinned_legacy=allow_unpinned_legacy)
+        return build_report_at(directory_fd, expected_study_sha256, allow_unpinned_legacy=allow_unpinned_legacy,
+                                   historical_v2=historical_v2)
 
 
-def build_report_at(directory_fd, expected_study_sha256, *, allow_unpinned_legacy):
-    digest, tasks = load_study_at(directory_fd, expected_study_sha256, allow_unpinned_legacy=allow_unpinned_legacy)
+def build_report_at(directory_fd, expected_study_sha256, *, allow_unpinned_legacy, historical_v2=False):
+    digest, tasks = load_study_at(directory_fd, expected_study_sha256, allow_unpinned_legacy=allow_unpinned_legacy,
+                                   historical_v2=historical_v2)
     assigned = {arm: [] for arm in ARMS}
     rows = []
     for task, definition in tasks.items():
@@ -432,6 +445,7 @@ def build_report_at(directory_fd, expected_study_sha256, *, allow_unpinned_legac
         study_pin = "verified" if study_version == 2 else "legacy_file_digest_verified"
     return {"version": 1, "study_version": study_version, "study_sha256": digest, "tasks": rows,
             "study_pin": study_pin,
+            "historical_v2": historical_v2,
             "evidence_check": "local_digest_matching_only",
             "order_basis": "recorded UTC start times when both are distinguishable and neither clock moved backward",
             "pairing": {
@@ -450,10 +464,12 @@ def main():
     parser.add_argument("--study-sha256", help="Preregistration digest retained outside the study directory")
     parser.add_argument("--allow-unpinned-legacy", action="store_true",
                         help="Read a historical version 1 study without a retained digest")
+    parser.add_argument("--historical-v2", action="store_true",
+                        help="Report earlier v2 manifests missing bundle pins, with reduced assurance")
     args = parser.parse_args()
     try:
         report = build_report(args.study_dir, args.study_sha256,
-                              allow_unpinned_legacy=args.allow_unpinned_legacy)
+                              allow_unpinned_legacy=args.allow_unpinned_legacy, historical_v2=args.historical_v2)
     except (OSError, Invalid) as error:
         parser.exit(1, f"cannot report study: {error}\n")
     print(json.dumps(report, indent=2, sort_keys=True))

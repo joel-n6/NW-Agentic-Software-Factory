@@ -174,6 +174,22 @@ func TestColdDraftRepairRestore(t *testing.T) {
 	if pending.Delivery.Call.Candidate != input.CandidateRevision || pending.Delivery.Call.Attempt != 2 || buildStarts(t, history(t, ctx, temporal, successor.Run)) != 0 {
 		t.Fatalf("successor did not wait for a fresh plan against its original candidate: %+v", pending)
 	}
+	page, err := operator.List(ctx, socket, "")
+	wantOriginal := contracts.OperatorHandoffRef{Run: original.Run, ArtifactSHA256: original.Artifact.SHA256}
+	if err != nil || len(page.Items) != 1 || page.Items[0].Run != successor.Run || page.Items[0].OriginalHandoff == nil ||
+		*page.Items[0].OriginalHandoff != wantOriginal {
+		t.Fatalf("owner work page did not retain the verified original handoff identity: %+v, %v", page, err)
+	}
+	raw, err := json.Marshal(page)
+	if err != nil || strings.Contains(string(raw), repair.Correction) {
+		t.Fatal("owner work page included the private draft correction")
+	}
+	prior, err := operator.CallExport(ctx, socket, operator.Request{SchemaVersion: contracts.Version,
+		Operation: operator.Export, RunID: wantOriginal.Run.RunID, Manifest: m})
+	if err != nil || prior.Run != wantOriginal.Run || prior.EvidenceSHA256 != wantOriginal.ArtifactSHA256 ||
+		prior.OriginalRun != nil || prior.Delivery == nil || prior.Delivery.CandidateRevision != input.CandidateRevision {
+		t.Fatalf("original handoff could not be verified during corrective work: %+v, %v", prior, err)
+	}
 	owner.stop(t, syscall.SIGTERM)
 	temporal.Close()
 	server.stop(t, syscall.SIGTERM)

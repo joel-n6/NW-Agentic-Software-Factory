@@ -50,6 +50,10 @@ func PrepareDeliveryPlan(ctx context.Context, enrollment contracts.Enrollment, c
 	if _, err := cfg.bind(enrollment); err != nil {
 		return DeliveryPlanPreparation{}, err
 	}
+	provider, err := prepareProviderSelection(cfg.ProviderSettingsRoot, call.Scope, cfg.Native)
+	if err != nil {
+		return DeliveryPlanPreparation{}, err
+	}
 	if enrollment.Delivery.FundedPublicTask && call.Attempt != 1 {
 		return DeliveryPlanPreparation{}, contracts.Reject(contracts.CodeConflict, "funded public task admits only its initial builder")
 	}
@@ -129,7 +133,7 @@ func PrepareDeliveryPlan(ctx context.Context, enrollment contracts.Enrollment, c
 		RunnerID: cfg.NativeTarget.RunnerID, BootID: cfg.NativeTarget.BootID,
 		IssuedAt: call.IssuedAt, Deadline: call.Deadline, OutputLimit: publicTaskOutputLimit,
 		ProfileSHA256: cfg.Native.NativeProfileSHA256, PolicySHA256: policy.Digest(), PublicTask: &task,
-		CredentialBroker: cfg.Native.CredentialBroker,
+		CredentialBroker: cfg.Native.CredentialBroker, Provider: provider,
 		Prepared: &contracts.PreparedProfile{ManifestSHA256: manifest.Digest, SubjectRevision: manifest.SubjectRevision,
 			ConfigSHA256: contracts.SHA256([]byte(files["config.toml"]))},
 	}

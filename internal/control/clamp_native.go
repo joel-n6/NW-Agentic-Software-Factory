@@ -16,6 +16,7 @@ import (
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/control/launchpolicy"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/jsoninput"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/policy"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/providerconfig"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/worker"
 )
 
@@ -33,24 +34,28 @@ type ClampNativePlan struct {
 }
 
 type clampNative struct {
-	config lima.WorkerConfig
-	target contracts.WorkerTarget
-	plans  string
-	task   *contracts.PublicFileTask
-	repair func(context.Context, contracts.DeliveryCall) (contracts.PublicTaskRepair, error)
+	config           lima.WorkerConfig
+	target           contracts.WorkerTarget
+	plans            string
+	providerSettings string
+	task             *contracts.PublicFileTask
+	repair           func(context.Context, contracts.DeliveryCall) (contracts.PublicTaskRepair, error)
 }
 
 func (n clampNative) Proposal(ctx context.Context, call contracts.DeliveryCall, ref contracts.LaunchRef, action, planSHA256 string) (ClampProposal, error) {
 	runner := n.config.Runner()
 	service := worker.Service{Root: n.config.StateRoot, Runner: runner, CapacitySHA256: n.target.CapacitySHA256}
-	if call.Stage == contracts.DeliveryBuild && (action == contracts.DeliveryCancel ||
-		action == contracts.DeliveryObserve && !time.Now().Before(call.Deadline)) {
+	fence := func() (*worker.NoDispatch, error) {
 		digest, _ := contracts.Digest(call)
 		var closeBroker func(context.Context, contracts.LaunchRef) error
 		if n.config.CredentialBroker {
 			closeBroker = runner.CloseUndispatchedBrokerGrant
 		}
-		proof, err := fenceNativeBuild(ctx, service, worker.NoDispatch{Ref: ref, CallSHA256: digest, JournalID: n.target.JournalID}, closeBroker)
+		return fenceNativeBuild(ctx, service, worker.NoDispatch{Ref: ref, CallSHA256: digest, JournalID: n.target.JournalID}, closeBroker)
+	}
+	if call.Stage == contracts.DeliveryBuild && (action == contracts.DeliveryCancel ||
+		action == contracts.DeliveryObserve && !time.Now().Before(call.Deadline)) {
+		proof, err := fence()
 		if err != nil || proof != nil {
 			return ClampProposal{NoDispatch: proof}, err
 		}
@@ -66,6 +71,11 @@ func (n clampNative) Proposal(ctx context.Context, call contracts.DeliveryCall, 
 		}
 	}
 	request := plan.Request
+	if request.Provider != nil {
+		service.GuardReservation = func(ctx context.Context, request contracts.LaunchRequest, reserve func() error) error {
+			return providerconfig.GuardSelection(ctx, n.providerSettings, request.Ref.Scope, *request.Provider, reserve)
+		}
+	}
 	var receipt contracts.LaunchReceipt
 	switch action {
 	case contracts.DeliveryStart:
@@ -98,6 +108,13 @@ func (n clampNative) Proposal(ctx context.Context, call contracts.DeliveryCall, 
 			return launchpolicy.Authorize(ctx, plan.Grant, request, prepared.Manifest, identity, time.Now().UTC())
 		}
 		receipt, err = service.Start(ctx, request)
+		if request.Provider != nil && errors.Is(err, providerconfig.ErrDenied) {
+			proof, fenceErr := fence()
+			if fenceErr != nil || proof != nil {
+				return ClampProposal{NoDispatch: proof}, fenceErr
+			}
+			receipt, err = service.Observe(ctx, ref)
+		}
 	case contracts.DeliveryObserve:
 		receipt, err = service.Observe(ctx, ref)
 	case contracts.DeliveryCancel:
@@ -158,6 +175,15 @@ func (n clampNative) CheckPlan(ctx context.Context, call contracts.DeliveryCall,
 		now.Before(plan.Grant.NotBefore) || !now.Before(plan.Grant.ExpiresAt) {
 		return "", contracts.Reject(contracts.CodeConflict, "private plan lacks a current grant for its exact request")
 	}
+	if selection := plan.Request.Provider; selection != nil {
+		settings, err := providerconfig.Load(n.providerSettings)
+		if err != nil {
+			return "", contracts.Reject(contracts.CodeConflict, "provider settings could not be verified")
+		}
+		if !settings.Allows(ref.Scope, *selection) {
+			return "", nil
+		}
+	}
 	return contracts.Digest(plan)
 }
 
@@ -208,6 +234,9 @@ func (n clampNative) validatePlan(call contracts.DeliveryCall, ref contracts.Lau
 		r.ProfileSHA256 != n.config.NativeProfileSHA256 || r.PolicySHA256 != policy.Digest() || r.Prepared == nil ||
 		!r.IssuedAt.Equal(stage.IssuedAt) || !r.Deadline.Equal(stage.Deadline) || r.Validate() != nil {
 		return contracts.Reject(contracts.CodeConflict, "native request differs from the scheduled stage and reviewed worker")
+	}
+	if (n.providerSettings != "") != (r.Provider != nil) || r.Provider != nil && !matchesProviderSelection(r.Provider, n.config) {
+		return contracts.Reject(contracts.CodeConflict, "native request differs from its configured provider route")
 	}
 	prompt, base := contracts.ReviewedClampPrompt, contracts.SHA256([]byte(clampBase))
 	if n.task == nil {

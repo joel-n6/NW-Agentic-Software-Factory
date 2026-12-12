@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"path/filepath"
 	"time"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/lima"
@@ -13,15 +14,16 @@ import (
 // ClampDeliveryConfig enrolls one reviewed single-file task or the legacy fixture. The
 // native plan and exact OPA authorization remain per-launch approvals.
 type ClampDeliveryConfig struct {
-	SchemaVersion    int                       `json:"schema_version"`
-	SourceEnrollment contracts.Enrollment      `json:"source_enrollment"`
-	CandidateRoot    string                    `json:"candidate_root"`
-	PlansRoot        string                    `json:"plans_root"`
-	Native           lima.WorkerConfig         `json:"native_worker"`
-	Verifier         lima.WorkerConfig         `json:"verifier_worker"`
-	NativeTarget     contracts.WorkerTarget    `json:"native_target"`
-	VerifierTarget   contracts.WorkerTarget    `json:"verifier_target"`
-	Task             *contracts.PublicFileTask `json:"public_task,omitempty"`
+	SchemaVersion        int                       `json:"schema_version"`
+	SourceEnrollment     contracts.Enrollment      `json:"source_enrollment"`
+	CandidateRoot        string                    `json:"candidate_root"`
+	PlansRoot            string                    `json:"plans_root"`
+	ProviderSettingsRoot string                    `json:"provider_settings_root,omitempty"`
+	Native               lima.WorkerConfig         `json:"native_worker"`
+	Verifier             lima.WorkerConfig         `json:"verifier_worker"`
+	NativeTarget         contracts.WorkerTarget    `json:"native_target"`
+	VerifierTarget       contracts.WorkerTarget    `json:"verifier_target"`
+	Task                 *contracts.PublicFileTask `json:"public_task,omitempty"`
 }
 
 func (v ClampDeliveryConfig) bind(e contracts.Enrollment) (contracts.Enrollment, error) {
@@ -54,6 +56,16 @@ func (v ClampDeliveryConfig) bind(e contracts.Enrollment) (contracts.Enrollment,
 		}
 		for _, b := range roots[i+1:] {
 			if err := lima.SeparateStateRoots(a, b); err != nil {
+				return e, err
+			}
+		}
+	}
+	if v.ProviderSettingsRoot != "" {
+		if v.Task == nil || !filepath.IsAbs(v.ProviderSettingsRoot) || filepath.Clean(v.ProviderSettingsRoot) != v.ProviderSettingsRoot {
+			return e, contracts.Reject(contracts.CodeInvalid, "provider settings require a private absolute directory for a public task")
+		}
+		for _, root := range append(roots[:len(roots):len(roots)], v.Native.LimaHome, v.Verifier.LimaHome) {
+			if err := lima.SeparateStateRoots(v.ProviderSettingsRoot, root); err != nil {
 				return e, err
 			}
 		}
@@ -196,6 +208,6 @@ func (c *Controller) ServeClampDelivery(ctx context.Context, cfg ClampDeliveryCo
 		Enrollment: c.enrollment, CandidateRoot: cfg.CandidateRoot, Task: cfg.Task,
 		Verifier: cfg.Verifier, VerificationTarget: verify,
 	}
-	delivery.Builder = clampNative{config: cfg.Native, target: native, plans: cfg.PlansRoot, task: cfg.Task, repair: delivery.repairInput}
+	delivery.Builder = clampNative{config: cfg.Native, target: native, plans: cfg.PlansRoot, providerSettings: cfg.ProviderSettingsRoot, task: cfg.Task, repair: delivery.repairInput}
 	return c.ServeDelivery(ctx, bound.Delivery.ConfigSHA256, delivery)
 }

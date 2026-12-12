@@ -11,3 +11,6 @@ var ErrAccessPolicy = errors.New("provider Keychain access policy differs from t
 
 // ErrInvalidStoredKey means a readable item is not a usable provider key.
 var ErrInvalidStoredKey = errors.New("Keychain item is not an OpenAI-issued key")
+
+// ErrNoStoredKey means the vault holds no broker item to remove.
+var ErrNoStoredKey = errors.New("no broker key is saved")

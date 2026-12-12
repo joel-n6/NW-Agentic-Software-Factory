@@ -174,13 +174,41 @@ def exercise(lab):
                          "--status=blocked", check=False)
     must(guard.returncode == 13 and show(a, "lab-race")["status"] == "in_progress", "owner/status guard did not fence")
 
+    lab.bd_write(a, "fixture", "update", "lab-race", "--assignee=intervening-owner", "--force")
+    must(show(a, "lab-race")["assignee"] == "intervening-owner", "owner transfer did not take effect")
+    lab.bd_write(a, "fixture", "update", "lab-race", f"--assignee={winner}", "--force")
+    returned = show(a, "lab-race")
+    must(returned["assignee"] == winner and returned["status"] == "in_progress"
+         and returned["revision"] != claimed["revision"], "the ownership round trip did not change the revision")
+    lab.bd_write(a, winner, "update", "lab-race", f"--if-assignee={winner}", "--if-status=in_progress",
+                 "--status=blocked")
+    must(show(a, "lab-race")["status"] == "blocked", "the stale generation guard did not reproduce")
+
     must("lab-stale" in ready(a), "the stale-read fixture never began ready")
+    lab.bd_write(a, "fixture", "label", "add", "lab-stale", "factory-claim-collision")
+    lab.bd_write(a, "fixture", "create", "--id", "lab-decoy", "Different task with the same label")
     lab.bd_write(a, "human", "dep", "add", "lab-stale", "lab-blocker")
     must("lab-stale" not in ready(a), "the dependency did not invalidate readiness")
+    lab.bd_write(a, "fixture", "label", "add", "lab-decoy", "factory-claim-collision")
+    claimed_by_label = json.loads(lab.bd_write(a, "label-claimer", "ready", "--claim",
+                                              "--label=factory-claim-collision").stdout)
+    must([issue["id"] for issue in claimed_by_label] == ["lab-decoy"]
+         and show(a, "lab-stale")["status"] == "open",
+         "the claim filter did not reproduce the different ready issue")
     lab.bd_write(a, "stale-reader", "update", "lab-stale", "--claim")
     must(show(a, "lab-stale")["status"] == "in_progress" and show(b, "lab-stale")["status"] == "open",
          "the pinned stale-readiness failure did not reproduce")
-    print("Beads read intake passed on two separate stores. Exact-ID claim still accepts stale readiness.")
+
+    first_server, _ = lab.processes
+    first_server.terminate()
+    first_server.wait(timeout=5)
+    unavailable = lab.read(config, a, "ready", check=False)
+    must(unavailable.returncode != 0 and not unavailable.stdout and json.loads(unavailable.stderr)["code"] == "unknown",
+         "an unavailable source looked like a successful empty result")
+    must("lab-same" in ready(b) and show(b, "lab-same")["title"] == "b same",
+         "an unavailable store interrupted a separate enrollment")
+    print("Beads read intake passed on two separate stores, including a one-store outage. "
+          "Claim tests reproduced stale readiness, a colliding selector, and a stale ownership generation.")
 
 
 def main():
