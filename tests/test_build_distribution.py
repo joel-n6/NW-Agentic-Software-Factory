@@ -14,6 +14,29 @@ BUILD = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/build-
 
 
 class DistributionTest(unittest.TestCase):
+    def test_review_archive_requires_both_original_project_exports(self):
+        install = runpy.run_path(str(BUILD["REPO"] / "scripts/check-distribution-install.py"))
+        verify = install["verify_review_archive"]
+        save = install["save_review_archive"]
+        exports = [b'{"run":{"run_id":"a"}}', b'{"run":{"run_id":"b"}}']
+        with TemporaryDirectory() as temp:
+            directory = Path(temp) / "reviews"
+            with self.assertRaisesRegex(ValueError, "one review export"):
+                save(directory, exports[:1])
+            save(directory, exports)
+            verify(directory, exports)
+            self.assertEqual(directory.stat().st_mode & 0o777, 0o700)
+            second = directory / "review-2.json"
+            second.unlink()
+            with self.assertRaises(FileNotFoundError):
+                verify(directory, exports)
+            for replacement in (exports[0], exports[1] + b" ", b"invalid"):
+                second.write_bytes(replacement)
+                with self.assertRaisesRegex(ValueError, "review export 2 changed"):
+                    verify(directory, exports)
+            second.write_bytes(exports[1])
+            verify(directory, exports)
+
     def test_stage_verified_delivery_uses_exact_signed_source_and_programs(self):
         stage = runpy.run_path(str(BUILD["REPO"] / "scripts/check-supervised-gateway.py"))["stage_verified_distribution"]
         with TemporaryDirectory() as temp:

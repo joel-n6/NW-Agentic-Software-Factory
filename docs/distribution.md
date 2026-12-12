@@ -390,7 +390,11 @@ verified binaries at the now-vacant path and checks for a new installation ID
 and an empty history location. It then puts the original evaluation back,
 starts its SQLite service, and verifies the original release selection, Git
 directory identities, and both runs against their checkpoints. The JSON
-receipt reports these results under `reinstall`.
+receipt reports these results under `reinstall`. Combine `--check-console`
+and `--check-reinstall` to save both verified project exports inside the
+evaluation and in a separate disposable archive. The fresh installation
+must have no inherited reviews. The check reads the separate archive during
+the reinstall and compares both copies byte for byte after recovery.
 [Implementation plan](implementation-plan.md)
 
 Add `--check-owner-socket` to inspect both completed tasks through their

@@ -1,7 +1,7 @@
 # Publish and observe a disposable public GitHub draft
 
 `factory draft-observe` reads one existing same-repository draft and observes
-one expected check. It is a read-only part of [F09](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/50).
+one expected check. It is a read-only part of [F09](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/4).
 The installed `branch-create` command can publish the exact reviewed commit.
 The separately approved `draft-create` command opens a draft from that branch
 or from an operator-staged candidate on the disposable profile. The local Git bundle
@@ -220,7 +220,7 @@ factory release inspect-code --artifacts "$private_code_review_dir" \
 
 The command checks the receipts, clean checkout before and after, a zero CLI exit, and the transcript hash and CLI header. It reports the matching session and digests. The reviewer evaluates the transcript and dispositions separately from CLI completion. [Codex CLI review command](https://learn.chatgpt.com/docs/developer-commands?surface=cli#codex-review)
 
-The existing PR #101 capture matched CLI version `0.174.0-alpha.17`, base `3512935f`, head `f36abf8e`, and transcript SHA-256 `d8f1865982793f539406e6cd662401135ea5de479137b7b1dcf9517dcc796a92`. The inspection reused the existing capture without making a model request. [Factory PR #101](https://github.com/joel-n6/NW-Agentic-Software-Factory/pull/101)
+The existing PR #101 capture matched CLI version `0.174.0-alpha.17`, base `3512935f`, head `f36abf8e`, and transcript SHA-256 `d8f1865982793f539406e6cd662401135ea5de479137b7b1dcf9517dcc796a92`. The inspection reused the existing capture without making a model request. [Factory PR #101](https://github.com/joel-n6/NW-Agentic-Software-Factory-sha256/pull/101)
 
 ### Codex Security plugin artifacts
 
@@ -234,7 +234,7 @@ factory release inspect-security --artifacts "$private_scan_dir" \
 
 The command checks the plugin's version 1.0 manifest, the completed scan's exact base and head, and the sealed findings digest and scan ID. Its output contains counts and identifiers, so the full findings and scope details stay in the private directory. An `evidence_matched` result means the bytes match the supplied pins. The operator still verifies provenance, assesses limitations and exclusions, resolves findings, and reviews the exact commit before making a merge decision. [Codex Security plugin review artifacts](https://learn.chatgpt.com/docs/security/plugin/code-changes)
 
-The local PR #101 artifact inspection matched plugin version `0.1.95`, base `3512935f`, head `f36abf8e`, manifest SHA-256 `a5094b32a59a947806108f5799d4ddaa3b9af559829e239a6806e32d66a6fba5`, and findings SHA-256 `85d0186a89ff023c8f50bd1e0537703e9943b79a60fbeebd38a4228d9abca694`. It reported zero findings and five scope limitations. This inspection used the existing scan files and made no model request. [Factory PR #101](https://github.com/joel-n6/NW-Agentic-Software-Factory/pull/101)
+The local PR #101 artifact inspection matched plugin version `0.1.95`, base `3512935f`, head `f36abf8e`, manifest SHA-256 `a5094b32a59a947806108f5799d4ddaa3b9af559829e239a6806e32d66a6fba5`, and findings SHA-256 `85d0186a89ff023c8f50bd1e0537703e9943b79a60fbeebd38a4228d9abca694`. It reported zero findings and five scope limitations. This inspection used the existing scan files and made no model request. [Factory PR #101](https://github.com/joel-n6/NW-Agentic-Software-Factory-sha256/pull/101)
 
 ### Sign both local review dispositions
 

@@ -5,7 +5,7 @@ covers eight issues. A passing local fixture is development evidence.
 Record separate measurements for each signed candidate. Never combine
 observations from different heads into one successful trial.
 
-## Installation and recovery (#127)
+## Installation and recovery (#12)
 
 On a clean macOS arm64 host verify both the published Alpha 1 and proposed
 Alpha 2 archives using the [attestation procedure](release-candidate-attestations.md).
@@ -19,7 +19,9 @@ python3 -I scripts/check-distribution-install.py --archive "$archive" \
 ```
 
 Require two separate runs, two matching console exports, absent parked
-launchers, a distinct new installation and two cold-restored runs. Preserve
+launchers, a distinct new installation and two cold-restored runs. Require
+both `restored_review_exports` and `external_review_exports` to equal two.
+The fresh installation must start without the parked review records. Preserve
 the original installation, Settings, review records and Temporal data as a
 unit. Follow the [uninstall procedure](distribution.md#uninstall-and-keep-your-data)
 for the separate operator-managed files.
@@ -50,7 +52,7 @@ reservations, stop all pollers and preserve a consistent restore point before
 switching. Never roll an older reader onto incompatible records. Restore the
 matching state and binaries together, reconcile external effects, then resume.
 
-## Delivery repeatability (#128)
+## Delivery repeatability (#13)
 
 [Alpha 1 evidence](credential-broker.md#first-live-broker-result) records
 one synthetic failure before three successes. The worker exited during
@@ -90,17 +92,17 @@ new candidate series. Four passes still leave uncertainty about rare failures.
 
 ## Remaining observations
 
-- #124 requires [offline upgrade and boot proof](credential-broker.md#upgrade-an-older-system-broker).
+- #9 requires [offline upgrade and boot proof](credential-broker.md#upgrade-an-older-system-broker).
   Keep the synthetic credential isolated from any real operator installation.
-- #125 exercises busy, retry, readable, unavailable, disabled and unknown
+- #10 exercises busy, retry, readable, unavailable, disabled and unknown
   states with `node --test tests/readiness.test.mjs`.
-- #126 covers [historical read-only studies](manual-comparison.md#read-an-archived-comparison).
-- #9 records [managed Go coverage](github-features.md). Keep the issue open
+- #11 covers [historical read-only studies](manual-comparison.md#read-an-archived-comparison).
+- #2 records [managed Go coverage](github-features.md). Keep the issue open
   until the inventory change merges.
-- #50 requires [both event receipts](github-draft-observation.md#live-two-repository-publication-trial)
+- #4 requires [both event receipts](github-draft-observation.md#live-two-repository-publication-trial)
   plus protected human review and merge for the same PR. Preserve the
   existing publication records. Reconcile an uncertain write before retry.
-- #129 requires [current review enforcement](github-draft-observation.md#compare-saved-reviews-with-github-enforcement).
+- #14 requires [current review enforcement](github-draft-observation.md#compare-saved-reviews-with-github-enforcement).
   Record live blocked and eligible states separately. F27 still requires
   independent human approval.
 
@@ -115,7 +117,7 @@ Server 1.32.2. The initial attempt refused the installed CLI 1.10.2. An early
 test submitted after both pollers stopped and failed to confirm admission.
 The revised test admitted delayed work before stopping the final poller.
 
-- [Alpha 1 run 48894180757, attempt 1](https://github.com/joel-n6/NW-Agentic-Software-Factory/actions/runs/48894180757/attempts/1)
+- [Alpha 1 run 48894180757, attempt 1](https://github.com/joel-n6/NW-Agentic-Software-Factory-sha256/actions/runs/48894180757/attempts/1)
   passed archive checksum, provenance, invocation, SPDX and payload checks.
   The archive SHA-256 was `3d86b3df81c38212862700d2d7d9c7084b3a75b910c7f00aa91f494d922753f3`.
 - The transition from Alpha 1 at `bbb5363` to local source build `9ece60c`
@@ -128,3 +130,16 @@ The revised test admitted delayed work before stopping the final poller.
   reached protected merge.
 - Signed Alpha 2 installation and repeatability, System broker reboot and
   live required review checks remain unverified by this rehearsal.
+
+
+## SHA-1 recovery rehearsal
+
+On December 11, 2026, the local macOS arm64 build of
+`4b5af1ec4fe20f39936184ba3ff6a4223bc32a7d` produced archive SHA-256
+`2e834f912827f9baa5b3ea47879963ac00c98a5c695cf147201430013e6c64b2`.
+The first test stopped when the export loop overwrote the installer path.
+After isolating archive writes, the revised test passed against the same
+binaries. Both original runs were readable after cold recovery. Both project
+exports matched byte for byte inside the restored evaluation and in the
+separate archive. This exercise used Go 1.27.5 and Temporal CLI 1.10.1 with
+Server 1.32.2. Signed candidate testing remains open.
