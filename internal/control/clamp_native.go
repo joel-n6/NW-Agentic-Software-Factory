@@ -73,7 +73,7 @@ func (n clampNative) Proposal(ctx context.Context, call contracts.DeliveryCall, 
 	request := plan.Request
 	if request.Provider != nil {
 		service.GuardReservation = func(ctx context.Context, request contracts.LaunchRequest, reserve func() error) error {
-			return providerconfig.GuardSelection(ctx, n.providerSettings, request.Ref.Scope, *request.Provider, reserve)
+			return providerconfig.GuardAttempt(ctx, n.providerSettings, request.Ref.Scope, *request.Provider, call.Attempt, reserve)
 		}
 	}
 	var receipt contracts.LaunchReceipt

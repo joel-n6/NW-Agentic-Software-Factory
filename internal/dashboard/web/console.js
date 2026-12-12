@@ -1022,6 +1022,161 @@ function credentialCheck(account) {
 }
 // end file-check reminder
 
+function fundingPanel(draft, view) {
+  const panel = element("section", "funding");
+  const report = view.budget_status;
+  const money = (micro) => new Intl.NumberFormat("en-US", {
+    style: "currency", currency: "USD", maximumFractionDigits: 6,
+  }).format(micro / 1e6);
+  const defaults = {monthly_cents: 10000, daily_cents: 1500, task_cents: 300, repairs: 1, warning_percent: 75};
+  const policy = draft.budget ?? {installation: defaults, providers: {}, repositories: []};
+  const status = element("strong", "funding-status", view.budget_active ? "Applied" :
+    draft.budget ? "Saved · awaiting broker" : "Suggested limits");
+  const title = element("div", "funding-heading");
+  title.append(element("h3", "", "Funding & budget"), status);
+  const note = element("p", "", "Limits apply to metered API reservations. Saving cannot add funds or authorize a run.");
+  const protection = element("p", "funding-protection", "Hard stop on  ·  Automatic increases off  ·  UTC calendar periods");
+  panel.append(title, note, protection);
+  const total = element("div", "funding-total");
+  total.append(element("span", "", "Broker lifetime budget"),
+    element("strong", "", report ? money(report.lifetime_micro_usd) : "Unavailable"),
+    element("span", "", report ? money(report.reserved_micro_usd) + " reserved" : "Reload after connecting a funded, compatible broker."));
+  panel.append(total);
+  const fields = [
+    ["monthly_cents", "Monthly ($)", 1000000], ["daily_cents", "Daily ($)", 1000000],
+    ["task_cents", "Per task ($)", 1000000], ["repairs", "Repairs", 1], ["warning_percent", "Warn at (%)", 100],
+  ];
+  function editor(name, limits, usage, remove) {
+    const box = element("fieldset", "funding-box");
+    box.append(element("legend", "", name));
+    const row = element("div", "funding-inputs");
+    const meters = element("div", "funding-meters");
+    function refresh() {
+      meters.replaceChildren();
+      if (!usage) return;
+      for (const [label, used, cap] of [["Month", usage.month_micro_usd, limits.monthly_cents], ["Day", usage.day_micro_usd, limits.daily_cents]]) {
+        const ceiling = cap * 10000;
+        const warning = used >= ceiling * limits.warning_percent / 100;
+        const line = element("div", warning ? "funding-warning" : "");
+        const state = !ceiling ? "Paused" : used >= ceiling ? "Limit reached" : warning ? "Warning" : label;
+        const meter = element("progress");
+        meter.max = ceiling || 1;
+        meter.value = ceiling ? Math.min(used, ceiling) : 1;
+        meter.setAttribute("aria-label", name + " " + label);
+        line.append(element("span", "", label + " · " + money(used) + " reserved" + (warning ? " · " + state : "")), meter);
+        meters.append(line);
+      }
+    }
+    for (const [key, label, max] of fields) {
+      const input = element("input");
+      input.type = "number";
+      input.required = true;
+      input.min = key === "warning_percent" ? "1" : "0";
+      input.max = String(max);
+      const usd = key.endsWith("_cents");
+      input.step = usd ? "0.01" : "1";
+      input.value = usd ? (limits[key] / 100).toFixed(2) : String(limits[key]);
+      input.addEventListener("input", () => {
+        if (!input.validity.valid) return;
+        limits[key] = Math.round(input.valueAsNumber * (usd ? 100 : 1));
+        refresh();
+      });
+      const field = settingsField(label, input);
+      input.setAttribute("aria-label", name + " " + label);
+      row.append(field);
+    }
+    box.append(row, meters);
+    refresh();
+    if (remove) {
+      const reset = element("button", "button secondary", "Remove limit");
+      reset.type = "button";
+      reset.onclick = () => { remove(); box.remove(); };
+      box.append(reset);
+    }
+    return box;
+  }
+  panel.append(editor("Installation ceiling", policy.installation, report?.installation),
+    element("p", "", "The lowest applicable limit wins. Set a dollar limit to zero to pause spending. Repairs are also subject to the workflow’s attempt limit."));
+  function picker(label, options, selected, create, clear, usage) {
+    const container = element("div", "funding-picker");
+    const select = element("select");
+    const add = element("button", "button secondary", "Add limit");
+    add.type = "button";
+    const rows = element("div", "funding-rows");
+    function choices() {
+      select.replaceChildren();
+      for (const [id, name] of options) if (!selected(id)) select.add(new Option(name, id));
+      select.disabled = add.disabled = !select.options.length;
+      if (select.disabled) select.add(new Option(options.length ? "All limits added" : "No repositories configured", ""));
+    }
+    function draw(id, name, limits) {
+      rows.append(editor(name, limits, usage(id), () => { clear(id); choices(); }));
+    }
+    add.onclick = () => {
+      const id = select.value;
+      const limits = structuredClone(policy.installation);
+      create(id, limits);
+      draw(id, select.selectedOptions[0].text, limits);
+      choices();
+    };
+    choices();
+    for (const [id, name] of options) if (selected(id)) draw(id, name, selected(id));
+    container.append(settingsField(label, select), add);
+    panel.append(container, rows);
+  }
+  picker("Provider", [["openai","OpenAI"],["anthropic","Anthropic"],["google","Google"],["xai","xAI"],["cursor","Cursor"]],
+    id => policy.providers[id], (id, limits) => { policy.providers[id] = limits; },
+    id => { delete policy.providers[id]; }, id => id === "openai" ? report?.installation : null);
+  panel.append(element("p", "", "Only OpenAI API usage is metered today. Other providers can be planned here. Subscription usage is excluded."));
+  const key = scope => [scope.project_id, scope.repository_id, scope.source_id].join(" / ");
+  const repos = draft.repositories.map(({scope}) => [key(scope), key(scope)]);
+  picker("Repository", repos, id => policy.repositories.find(r => key(r.scope) === id)?.limits,
+    (id, limits) => policy.repositories.push({scope: draft.repositories.find(r => key(r.scope) === id).scope, limits}),
+    id => { policy.repositories = policy.repositories.filter(r => key(r.scope) !== id); },
+    id => report?.repositories?.find(r => key(r.scope) === id)?.usage);
+  return {panel, policy};
+}
+
+function settingsTabs(target, form, sections, onSelect) {
+  const tabs = element("div", "settings-tabs");
+  tabs.setAttribute("role", "tablist");
+  tabs.setAttribute("aria-label", "Factory settings");
+  function show(index) {
+    target.dataset.tab = String(index);
+    onSelect(index);
+    sections.forEach(([, section], i) => {
+      section.hidden = index !== i;
+      tabs.children[i].setAttribute("aria-selected", String(index === i));
+      tabs.children[i].tabIndex = index === i ? 0 : -1;
+    });
+  }
+  sections.forEach(([label, section], i) => {
+    const tab = element("button", "", label);
+    tab.type = "button";
+    tab.id = "settings-tab-" + i;
+    section.id = "settings-pane-" + i;
+    tab.setAttribute("role", "tab");
+    tab.setAttribute("aria-controls", section.id);
+    section.setAttribute("role", "tabpanel");
+    section.setAttribute("aria-labelledby", tab.id);
+    tab.onclick = () => show(i);
+    tab.onkeydown = event => {
+      const next = {ArrowRight: i+1, ArrowLeft: i-1, Home: 0, End: sections.length-1}[event.key];
+      if (typeof next !== "number") return;
+      event.preventDefault();
+      tabs.children[(next+sections.length)%sections.length].click();
+      tabs.children[Number(target.dataset.tab)].focus();
+    };
+    tabs.append(tab);
+  });
+  form.addEventListener("invalid", event => {
+    const index = sections.findIndex(([, section]) => section.contains(event.target));
+    if (index >= 0 && event.target === form.querySelector(":invalid:not(fieldset)")) show(index);
+  }, true);
+  form.append(tabs, ...sections.map(([, section]) => section));
+  show(Number(target.dataset.tab || 0));
+}
+
 function drawProviderEditor(target, view) {
   const {configured, settings, routes, connect_openai: canConnect, release_calendars: calendars = [], release_proposals: proposals = []} = view;
   if (!configured) {
@@ -1651,9 +1806,32 @@ function drawProviderEditor(target, view) {
   if (draft.repositories.length) {
     connections.append(element("h4", "", "Repository model selection"), repositories);
   }
-  form.append(connections, subscriptions, releases, buttons, update);
+  const funding = fundingPanel(draft, view);
+  const apply = element("button", "button primary", "Save & apply limits");
+  apply.type = "submit";
+  buttons.append(apply);
+  if (view.budget_status) funding.panel.append(
+    element("p", "", "Applying replaces the active installation limits. Saving alone holds new managed paid launches until the broker confirms a match."));
+  const changed = () => {
+    draft.budget = funding.policy;
+    const status = funding.panel.querySelector(".funding-status");
+    status.textContent = "Unsaved changes";
+  };
+  funding.panel.addEventListener("input", e => { if (e.target.matches("input")) changed(); });
+  funding.panel.addEventListener("click", e => { if (e.target.closest("button[type=button]")) changed(); });
+  settingsTabs(target, form, [["Connections", connections], ["Subscriptions", subscriptions],
+    ["Funding & budget", funding.panel], ["Releases & reviews", releases]], index => {
+      apply.hidden = index !== 2 || !view.budget_status;
+      save.textContent = index === 2 && view.budget_status ? "Save draft" : "Save settings";
+      save.className = apply.hidden ? "button primary" : "button secondary";
+    });
+  form.append(buttons, update);
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
+    const activating = event.submitter === apply && !apply.hidden;
+    if (save.disabled) return;
+    if (target.dataset.tab === "2") draft.budget = funding.policy;
+    apply.disabled = true;
     save.disabled = true;
     reload.disabled = true;
     update.textContent = "Saving factory settings…";
@@ -1661,15 +1839,20 @@ function drawProviderEditor(target, view) {
       const response = await fetch("/api/providers", {
         method: "PUT", headers: {Authorization: "Bearer " + token, "Content-Type": "application/json"},
         body: JSON.stringify({revision: settings.revision, config: draft,
+          budget_revision: activating ? view.budget_status.revision : undefined,
           policy_approvals: policySignatures.filter(({signature}) => signature.value.trim())
             .map(({scope, signature}) => ({scope, signature: signature.value.trim()}))}),
       });
       if (!response.ok) throw new Error((await response.text()).trim() || "The settings could not be saved.");
-      drawProviderEditor(target, await response.json());
-      target.querySelector(".provider-message").textContent = "Factory settings saved.";
+      const saved = await response.json();
+      drawProviderEditor(target, saved);
+      target.querySelector(".provider-message").textContent = saved.settings.config.budget && !saved.budget_active
+        ? "Settings saved. Limits are unconfirmed. New managed paid launches are held. Reload to check the broker."
+        : activating ? "Limits saved and applied." : "Factory settings saved.";
     } catch (error) {
       update.textContent = error.message;
     } finally {
+      apply.disabled = false;
       save.disabled = false;
       reload.disabled = false;
     }

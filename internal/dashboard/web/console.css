@@ -268,3 +268,27 @@ dialog::backdrop { background: #141e3559; }
 .access-card input { min-width: 0; min-height: 38px; border: 1px solid var(--border); border-radius: 7px; padding: 8px 10px; }
 .access-card .button { justify-self: start; margin-top: 3px; }
 #access-feedback:empty { display: none; }
+
+.settings-tabs { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px; background: var(--canvas); border-radius: 10px; }
+.settings-tabs button { border: 1px solid transparent; background: transparent; color: var(--muted); font-weight: 600; font-size: 13px; padding: 8px 12px; border-radius: 7px; }
+.settings-tabs button[aria-selected=true] { color: var(--blue); background: white; border-color: var(--border); box-shadow: 0 1px 3px #1723350c; }
+.provider-form > section[role=tabpanel] { border: 0; margin: 0; padding: 0; min-width: 0; }
+.funding, .funding-rows { display: grid; gap: 12px; min-width: 0; }
+.funding-rows:empty, .funding-meters:empty { display: none; }
+.funding-heading, .funding-total { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+.funding-status { background: var(--blue-soft); color: var(--blue); border-radius: 12px; font-size: 12px; padding: 3px 10px; }
+.funding-total { border-radius: 10px; background: var(--navy-light); color: #dce6fa; padding: 15px; }
+.funding-total strong { color: white; font-size: 18px; font-variant-numeric: tabular-nums; }
+.funding-protection { font-size: 12px; color: var(--green); }
+.funding-box { border: 1px solid var(--border); border-radius: 10px; margin: 0; padding: 12px; min-width: 0; }
+.funding-box legend { color: var(--ink); font-weight: 700; padding: 0 5px; overflow-wrap: anywhere; max-width: 100%; }
+.funding-inputs { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(120px,100%),1fr)); gap: 10px; }
+.funding-picker { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: end; gap: 10px; max-width: 600px; }
+.funding-picker label, .funding-inputs label { min-width: 0; }
+.funding-meters { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(210px,100%),1fr)); gap: 14px; margin-top: 10px; font-size: 12px; }
+.funding-meters progress { display: block; width: 100%; height: 7px; margin-top: 4px; accent-color: var(--blue); }
+.funding-warning { color: var(--amber); font-weight: 600; }
+.funding-warning progress { accent-color: var(--amber); }
+.funding-box .button { margin-top: 10px; }
+.provider-form > .provider-buttons > button:nth-child(2) { margin-left: auto; }
+.provider-form > .provider-buttons > button:nth-child(3) { margin-left: 0; }

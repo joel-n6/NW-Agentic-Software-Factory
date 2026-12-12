@@ -112,6 +112,29 @@ The OpenAI connection matches only the pinned, broker-backed Codex/Luna profile 
 
 Settings checks enabled, saved OpenAI connections when you open the page. Use **Check saved connection** or `factory settings check --settings "$settings_dir" --connection "$connection_id" --revision "$saved_revision"` to repeat the check. The result records the exact revision and timestamp and reports whether the local broker can read its Keychain item. The check runs through the authenticated controller socket without making a provider request or holding a spending reservation.
 
+### Funding & budget
+
+In **Settings → Funding & budget**, start with the suggested USD limits. They are editable and confer no spending authority.
+
+| Setting | Initial suggestion |
+| --- | --- |
+| Installation monthly ceiling | $100 |
+| Daily ceiling | $15 |
+| Per task | $3 |
+| Repair attempts | 1 |
+| Warning threshold | 75% |
+| Automatic increases | Off, fixed |
+| Hard stop | On, fixed |
+
+1. Set the installation ceiling. Choose a provider or an enrolled project / repository / source and select **Add limit**. A new row copies the current installation values. The strictest applicable limit wins. A zero dollar ceiling pauses paid work at that scope. Removing a row restores the broader limits.
+2. **Save settings** stores a draft. If a saved budget differs from the broker or cannot be verified, new Settings-managed paid launches wait. Existing grants and direct requests are still governed by the last applied policy. Other settings can be saved without adopting the initial suggestions.
+3. With a compatible, funded broker running, select **Save & apply limits**. This replaces the secondary policy for that installation. Confirm **Applied**. Reload after a conflict or uncertain response before deciding whether to retry. Use one private Settings store for the installation. The [broker lifetime cap](credential-broker.md#fund-the-broker) and separate grant approvals always apply. Changing a limit cannot replenish the pool.
+4. Reload to refresh usage. The meters compare worst-case reservations against UTC calendar days and months. They show warnings at the configured percentage. Reservations remain counted even when a provider result is uncertain. The display is a snapshot, independent of a provider invoice.
+
+The OpenAI API broker currently meters all its connections together. Anthropic, Google, xAI and Cursor limits can be saved for planning. Subscription activity and unconnected routes are outside these meters. Task accounting groups launches by repository scope and workflow run. Settings-managed repairs also obey the workflow attempt limit. The funded route still permits only its first build. Reducing a limit never cancels an already dispatched request.
+
+A saved budget requires a compatible console and an applied budget requires a compatible broker. Older versions may reject the additional fields. Preserve Settings and both spending records during upgrades. Never erase a checkpoint to regain access.
+
 ### Sign in to provider subscriptions
 
 **Settings → Subscription sign-in** lists Claude, ChatGPT and Gemini with the harness each vendor supports for its subscription. The section appears when the console starts with a settings directory.

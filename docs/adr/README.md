@@ -31,3 +31,5 @@ Accepted means the project has chosen a direction, not that the implementation e
 | [0021](0021-trusted-release-verifier.md) | Accepted | Trusted native GitHub CLI for manual release verification |
 | [0022](0022-local-operator-console.md) | Proposed | Optional local browser console and owner settings |
 | [0023](0023-defer-manual-comparison.md) | Accepted | Release the alpha without a manual-work comparison |
+| [0024](0024-stable-broker-identity.md) | Accepted | Stable macOS broker directory identity |
+| [0025](0025-scoped-funding.md) | Proposed | Scoped budgets for metered provider work |
