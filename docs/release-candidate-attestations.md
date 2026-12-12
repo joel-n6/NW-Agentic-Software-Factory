@@ -69,6 +69,18 @@ repository and signer. To verify a fork's candidate, independently review and
 pin the fork's exact repository, workflow, and source revision before using
 the same verification procedure with those identities.
 
+On December 11, 2026, the workflow built protected revision
+`bbb53639bef1c3af420b95937600300bb7d3185d223930f7684bd589f9c26d51`.
+The archive SHA-256 is
+`3d86b3df81c38212862700d2d7d9c7084b3a75b910c7f00aa91f494d922753f3`.
+The SPDX file SHA-256 is
+`f04a556402f57fa6291209bba58387f2f001f904054f11089ae11ca3de358a46`.
+An independent check verified both attestations against attempt 1 and matched
+the downloaded SPDX file to the signed predicate. The downloaded archive passed
+the clean installation, reinstall, console and owner-socket checks, then
+completed one funded live task. PostgreSQL recovery has not been repeated on
+this archive. [Hosted build](https://github.com/joel-n6/NW-Agentic-Software-Factory/actions/runs/48894180757/attempts/1) · [Live result](credential-broker.md#first-live-broker-result)
+
 ## Verify a selected build with the factory CLI
 
 For a [signed release selection](operator-console.md#select-a-scheduled-candidate), use `factory release build-status` to identify the exact Actions artifact. Download and extract it to a fresh local directory. Run the following with the [reviewed native GitHub CLI and temporary token](#verify-a-manually-reviewed-build-with-the-factory-cli):

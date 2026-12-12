@@ -5,12 +5,13 @@ preregistration and historical compatibility decision.
 
 ## Results recorded so far
 
-One paid factory task has a published outcome. The published record
+Two paid factory tasks have a published outcome. The published record
 contains no matched manual run or prospective timing.
 
 | Run | Observed outcome | Time and spend |
 | --- | --- | --- |
 | Live factory run, public `percent.py` clamp | One reviewed model dispatch produced a candidate that passed independent checks. The owner separately approved that exact candidate through the authenticated socket. Temporal recorded the first-attempt handoff with zero repairs, and a fresh restore reproduced its reviewed Git bundle. | Elapsed task time and active operator time are unknown. Reported usage was 96 input and 21 output tokens, with zero cached input and reasoning tokens. The durable pre-dispatch hold was $4.617680 and remained reserved pending reconciliation. The list-price estimate was $0.000402. Actual billed cost is unknown. [Live receipt](model-gateway-fixture.md#first-live-gateway-result) |
+| Live factory run, public `signed_magnitude.py` | The fourth funded attempt produced a candidate that passed the independent check, and the owner accepted it. Three earlier attempts failed on a launch-ordering defect, an unrecorded provider failure and a rejected API key. | Operator time was not measured. Reported usage was 92 input and 47 output tokens. The list-price estimate was $0.00006, and the hold was $0.577923. Billed cost is unknown. The task is now solved and is ineligible for the comparison. [Broker result](credential-broker.md#first-live-broker-result) |
 | Credential-free delivery exercise | The verifier rejected the first synthetic proposal. One owner-authorized repair passed and yielded a verified bundle. | No paid model dispatch. Comparable task and operator times were not measured. [Delivery fixture](delivery-fixture.md#reproduce-failure-repair-and-handoff) |
 | Credential-free gateway fault exercises | Synthetic rejection, outage and interrupted-stream cases exercised dispatch and retained-reservation behavior. These are transport tests with no task outcome. | No paid model dispatch. Comparable time was not measured. [Gateway fixture](model-gateway-fixture.md) |
 | Recorder rehearsal on an already-solved public `minutes.py` task | A signed factory installation handed off a verified Git bundle after one synthetic repair. The clock started before submission and stopped after independent bundle verification and cold readback. The manual arm was unstarted. | 37.64 seconds elapsed, two synthetic dispatches, zero paid requests. Human effort and billed cost were recorded as unknown. This rehearsal is excluded from the comparison. [Signed factory build](https://github.com/joel-n6/NW-Agentic-Software-Factory/actions/runs/47027277796) |

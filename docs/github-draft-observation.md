@@ -721,6 +721,21 @@ the Factory's separate `pull_request` receipt while an eligible PR is open.
 Both historical Actions run responses omitted their PR associations when
 rechecked after merge. An exact head, App actor, and successful result
 still require GitHub's explicit PR association for the Factory receipt.
+
+On December 11, 2026, `draft-workflow` built from protected revision `65e52a3`
+captured both receipts for draft PR #4 in each repository while the drafts were
+open. All four receipts report `success` for attempt 1.
+
+| Repository and draft | Exact candidate | Successful receipts |
+| --- | --- | --- |
+| [test-a #4](https://github.com/joel-n6/factory-publish-test-a/pull/4) | `8e81837592d5e9c5102025d4341fb8522d963390` | [Push](https://github.com/joel-n6/factory-publish-test-a/actions/runs/48422953842/job/148728872187), [PR](https://github.com/joel-n6/factory-publish-test-a/actions/runs/48428775490/job/148749404706) |
+| [test-b #4](https://github.com/joel-n6/factory-publish-test-b/pull/4) | `7fca02cba5c073c10438d85c475847dcb1233fcf` | [Push](https://github.com/joel-n6/factory-publish-test-b/actions/runs/48422980813/job/148728970383), [PR](https://github.com/joel-n6/factory-publish-test-b/actions/runs/48428804886/job/148749509265) |
+
+The observation inputs were created for this read because the original
+publication enrollments were not located. The receipts and input checksums are
+retained locally. Drafts #4 had not been approved or merged when the receipts
+were captured, so no single trial covers the full sequence yet.
+
 Lost-response reconciliation remains covered by the local TLS fixture.
 
 A local follow-up used the factory binaries from protected revision
