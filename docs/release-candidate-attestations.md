@@ -78,8 +78,11 @@ The SPDX file SHA-256 is
 An independent check verified both attestations against attempt 1 and matched
 the downloaded SPDX file to the signed predicate. The downloaded archive passed
 the clean installation, reinstall, console and owner-socket checks, then
-completed one funded live task. PostgreSQL recovery has not been repeated on
-this archive. [Hosted build](https://github.com/joel-n6/NW-Agentic-Software-Factory/actions/runs/48894180757/attempts/1) · [Live result](credential-broker.md#first-live-broker-result)
+completed one funded live task and passed the
+[PostgreSQL recovery drills](postgres-recovery.md#restore-results-for-the-signed-bbb5363-archive).
+The owner published these files unchanged as
+[v0.1.0-alpha.1](https://github.com/joel-n6/NW-Agentic-Software-Factory/releases/tag/v0.1.0-alpha.1).
+[Hosted build](https://github.com/joel-n6/NW-Agentic-Software-Factory/actions/runs/48894180757/attempts/1) · [Live result](credential-broker.md#first-live-broker-result)
 
 ## Verify a selected build with the factory CLI
 

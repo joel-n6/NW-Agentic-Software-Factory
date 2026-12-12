@@ -6,8 +6,10 @@ This is the F01/F02 evaluation path. It runs on loopback under one trusted opera
 
 ## Pinned support matrix
 
-These are the configurations exercised so far. The signed build is an
-evaluation candidate. The standalone alpha has its own acceptance checks.
+These are the configurations exercised so far. The first standalone alpha,
+[v0.1.0-alpha.1](https://github.com/joel-n6/NW-Agentic-Software-Factory/releases/tag/v0.1.0-alpha.1),
+is the signed build of protected revision `bbb5363`. Rows that name another
+revision record evidence from that earlier build.
 
 | Area | Tested configuration and scope |
 | --- | --- |
@@ -26,15 +28,14 @@ source-based exercise, or [verify and install the archive](distribution.md#verif
 to evaluate the packaged binaries. Follow the [recovery and retention runbook](postgres-recovery.md#keep-a-complete-recovery-set)
 when evaluating persistent state.
 
-The owner's release decision is the last F11 step for the signed `bbb5363`
-candidate. The owner has accepted the
+The owner released the signed `bbb5363` build as v0.1.0-alpha.1 on
+December 11, 2026. The owner accepted the
 [broker run](credential-broker.md#first-live-broker-result) as the alpha's
 qualified live route, within the limits recorded there.
 
 GitHub draft publishing is an optional preview in this alpha. No single trial
 ties both workflow receipts, human approval and protected merge to the same
-candidates. The owner decided on December 11, 2026 to release without that
-trial. The verified Git bundle is the supported handoff.
+candidates. The owner decided to release without that trial, and F09 stays open. The verified Git bundle is the supported handoff.
 [Current trials](github-draft-observation.md#live-two-repository-publication-trial)
 
 The alpha has no measured comparison with manual single-agent work, so it
