@@ -1,6 +1,8 @@
 """Exercise reboot evidence comparisons without rebooting the host."""
+import hashlib
 from pathlib import Path
 import runpy
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -8,6 +10,18 @@ CHECK = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts" / "ch
 
 
 class BrokerBootEvidence(unittest.TestCase):
+    def test_verify_entire_artifact_on_command_line_tools_python(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory).resolve() / "artifact"
+            data = b"x" * (256 * 1024) + b"end"
+            expected = hashlib.sha256(data).hexdigest()
+            path.write_bytes(data)
+            with patch.object(hashlib, "file_digest", None, create=True):
+                self.assertEqual(CHECK["verify_file"](path, expected), expected)
+                path.write_bytes(data[:-1] + b"!")
+                with self.assertRaisesRegex(ValueError, "differs"):
+                    CHECK["verify_file"](path, expected)
+
     def test_comparison_requires_a_new_boot_and_exact_same_artifacts(self):
         baseline = {
             "schema_version": 1, "broker_gui_domain_absent": True, "local_status": "keychain-readable",
