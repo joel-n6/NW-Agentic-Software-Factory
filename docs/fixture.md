@@ -33,9 +33,11 @@ December 11, 2026. The owner accepted the
 [broker run](credential-broker.md#first-live-broker-result) as the alpha's
 qualified live route, within the limits recorded there.
 
-GitHub draft publishing is an optional preview in this alpha. No single trial
-ties both workflow receipts, human approval and protected merge to the same
-candidates. The owner decided to release without that trial, and F09 stays open. The verified Git bundle is the supported handoff.
+Alpha 1 shipped GitHub draft publishing as an optional preview with the
+verified Git bundle as the supported handoff. After release, both disposable
+PRs numbered 4 completed the two workflow receipts, human approval and
+protected merge on the same candidates. The trial used reconstructed
+observation inputs. Keep the Alpha 1 support boundary unchanged.
 [Current trials](github-draft-observation.md#live-two-repository-publication-trial)
 
 The alpha has no measured comparison with manual single-agent work, so it

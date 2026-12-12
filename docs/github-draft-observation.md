@@ -770,8 +770,22 @@ open. All four receipts report `success` for attempt 1.
 
 The observation inputs were created for this read because the original
 publication enrollments were not located. The receipts and input checksums are
-retained locally. Drafts #4 had not been approved or merged when the receipts
-were captured, so no single trial covers the full sequence yet.
+retained locally. The operator then reviewed and merged the same heads.
+GitHub's timeline records the following transitions on December 12, 2026 UTC
+(December 11 Pacific).
+
+| PR | Ready UTC | Owner approval on the head above | Protected main at readback |
+| --- | --- | --- | --- |
+| test-a #4 | 05:34:57 | [05:40:13](https://github.com/joel-n6/factory-publish-test-a/pull/4#pullrequestreview-6311070999) | [05:40:39 · 216dd3a](https://github.com/joel-n6/factory-publish-test-a/commit/216dd3abdb40d6b3cf11d1ab0f5b62c03f068622) |
+| test-b #4 | 05:34:59 | [05:43:38](https://github.com/joel-n6/factory-publish-test-b/pull/4#pullrequestreview-6311092508) | [05:43:46 · 72ce3c1](https://github.com/joel-n6/factory-publish-test-b/commit/72ce3c188d04ade9abf997b751883f9d1043bede) |
+
+Both heads came from the trial App. The repository owner approved the exact
+commits and merged both PRs. The observed rulesets (28679245 and 28679264)
+required one approval, stale review dismissal, last-push approval, resolved
+threads and an up-to-date `Factory fixture draft` check from App 15368.
+This joins both event receipts to human review and merge for each #4. It
+does not reconstruct missing historical enrollments or prove autonomous
+merge authority.
 
 Lost-response reconciliation remains covered by the local TLS fixture.
 

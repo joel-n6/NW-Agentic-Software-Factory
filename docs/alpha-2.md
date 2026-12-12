@@ -107,3 +107,24 @@ new candidate series. Four passes still leave uncertainty about rare failures.
 For each gate publish revision, platform, relevant fixture versions, outcome
 (pass, fail, interrupted or skipped), evidence links and remaining uncertainty.
 Keep local paths, credentials and restricted findings out of the public record.
+
+## Development evidence, December 11, 2026
+
+The local macOS arm64 rehearsal used Go 1.27.5, Temporal CLI 1.10.1 and
+Server 1.32.2. The initial attempt refused the installed CLI 1.10.2. An early
+test submitted after both pollers stopped and failed to confirm admission.
+The revised test admitted delayed work before stopping the final poller.
+
+- [Alpha 1 run 48894180757, attempt 1](https://github.com/joel-n6/NW-Agentic-Software-Factory/actions/runs/48894180757/attempts/1)
+  passed archive checksum, provenance, invocation, SPDX and payload checks.
+  The archive SHA-256 was `3d86b3df81c38212862700d2d7d9c7084b3a75b910c7f00aa91f494d922753f3`.
+- The transition from Alpha 1 at `bbb5363` to local source build `9ece60c`
+  and back passed across two projects. Pending work kept its identity.
+  The separate source smoke test verified two console exports and restored
+  two original runs after a clean reinstall.
+- The disposable draft feedback and cold repair fixtures passed. The
+  admission, original and successor histories replayed. The
+  [two live PRs](github-draft-observation.md#live-two-repository-publication-trial)
+  reached protected merge.
+- Signed Alpha 2 installation and repeatability, System broker reboot and
+  live required review checks remain unverified by this rehearsal.
