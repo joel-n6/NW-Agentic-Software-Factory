@@ -189,7 +189,7 @@ func (out *ReviewGateReport) observeReviewRules(ctx context.Context, p *probe, r
 		return
 	}
 	var protection MergeProtectionObservation
-	summarizeMergeProtection(&protection, rules, "squash", contracts.ReviewProfiles{
+	summarizeMergeProtection(&protection, rules, "", contracts.ReviewProfiles{
 		Code: out.Code.Expected, Security: out.Security.Expected,
 	})
 	for _, reason := range protection.Reasons {

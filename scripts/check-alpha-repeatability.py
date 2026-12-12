@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -47,6 +48,29 @@ def record(path, row):
         os.fsync(stream.fileno())
 
 
+def run_fixture(command, timeout=900, grace=90):
+    # Interrupt the Python driver first so it can cancel work, close the
+    # installation and remove its guest bridge before we reap descendants.
+    with subprocess.Popen(command, start_new_session=True, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE) as child:
+        try:
+            stdout, stderr = child.communicate(timeout=timeout)
+        except (subprocess.TimeoutExpired, KeyboardInterrupt) as error:
+            child.send_signal(signal.SIGINT)
+            try:
+                _, stderr = child.communicate(timeout=grace)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(child.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                _, stderr = child.communicate()
+            if isinstance(error, subprocess.TimeoutExpired):
+                error.stderr = stderr
+            raise
+        return subprocess.CompletedProcess(command, child.returncode, stdout, stderr)
+
+
 def run(args):
     root = args.results
     root.mkdir(mode=0o700, exist_ok=True)
@@ -71,9 +95,9 @@ def run(args):
     row = dict(case=args.case, attempt=attempt, object_format=fmt, started_utc=int(time.time()))
     record(root / (prefix + ".start.json"), row)
     try:
-        result = subprocess.run([sys.executable, "-I", str(FIXTURE), str(args.lima_home), str(args.gateway),
+        result = run_fixture([sys.executable, "-I", str(FIXTURE), str(args.lima_home), str(args.gateway),
                                  "--public-task-delivery", "--object-format", fmt, "--verified-distribution",
-                                 str(args.archive), args.sha256], capture_output=True, timeout=900)
+                                 str(args.archive), args.sha256])
         row["stages"] = stages(result.stderr)
         if result.returncode:
             row.update(outcome="failed", exit_code=result.returncode)

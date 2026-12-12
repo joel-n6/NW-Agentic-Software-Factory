@@ -77,8 +77,11 @@ python3 -I scripts/check-alpha-repeatability.py "$results" "$lima_home" \
 
 Require the expected rejected initial proposal, repaired minutes.py, exact
 owner handoff, independent Git restore, unchanged repositories and cold
-readback. The expected repair belongs to one trial. The reader records the
-last observed stage for each builder, with no raw responses. A files_verified
+readback. The expected repair belongs to one trial. The reader records fixed stage labels
+as each builder progresses. Each launch starts with `launch_unconfirmed`.
+On timeout, the driver receives an interrupt and up to 90 seconds to clean
+up before forced termination. Confirm the guest bridge and pollers are gone
+before any retry. Raw responses stay out of the trial record. A files_verified
 observation without a profile or upstream narrows a recurrence to profile
 readback. It does not identify an internal Codex error.
 

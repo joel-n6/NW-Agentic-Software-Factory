@@ -4,10 +4,11 @@ import json
 from pathlib import Path
 import runpy
 import subprocess
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 CHECK = runpy.run_path(str(SCRIPTS / "check-alpha-repeatability.py"))
@@ -36,7 +37,8 @@ class RepeatabilityTest(unittest.TestCase):
         message = b"other private output\nSYNTHETIC_PROGRESS files_verified\n"
         timeout = subprocess.TimeoutExpired("synthetic", 900, stderr=message)
         success = subprocess.CompletedProcess([], 0, json.dumps(self.receipt), message)
-        with patch("subprocess.run", side_effect=[timeout, success]) as call, contextlib.redirect_stdout(io.StringIO()):
+        call = Mock(side_effect=[timeout, success])
+        with patch.dict(CHECK["run"].__globals__, run_fixture=call), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(CHECK["run"](self.args), 1)
             with self.assertRaises(FileExistsError):
                 CHECK["run"](self.args)
@@ -49,6 +51,22 @@ class RepeatabilityTest(unittest.TestCase):
         self.assertEqual(json.loads(first)["stages"], ["files_verified"])
         self.assertEqual(json.loads(first)["outcome"], "timeout")
         self.assertEqual(json.loads((self.args.results / "cold-b-2.json").read_bytes())["outcome"], "passed")
+
+    def test_stalled_fixture_flushes_progress_and_runs_cleanup(self):
+        marker = self.root / "closed"
+        code = """
+import pathlib, sys, time
+try:
+    print("SYNTHETIC_PROGRESS upstream", file=sys.stderr, flush=True)
+    print("SYNTHETIC_PROGRESS launch_unconfirmed", file=sys.stderr, flush=True)
+    time.sleep(30)
+finally:
+    pathlib.Path(sys.argv[1]).touch()
+"""
+        with self.assertRaises(subprocess.TimeoutExpired) as caught:
+            CHECK["run_fixture"]([sys.executable, "-I", "-c", code, str(marker)], timeout=2, grace=5)
+        self.assertTrue(marker.exists())
+        self.assertEqual(CHECK["stages"](caught.exception.stderr), ["upstream", "launch_unconfirmed"])
 
     def test_require_exact_restored_delivery(self):
         for key in ("cold_restore_check", "independent_restore", "installed_ownership"):

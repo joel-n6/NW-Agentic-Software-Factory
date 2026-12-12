@@ -23,6 +23,7 @@ import (
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/fixture"
+	enumspb "go.temporal.io/api/enums/v1"
 	historypb "go.temporal.io/api/history/v1"
 	"google.golang.org/protobuf/proto"
 )
@@ -197,6 +198,17 @@ func TestInstalledReleaseGeneration(t *testing.T) {
 		t.Fatal("expected pending work before stopping the poller")
 	}
 	pollers[1].stop(t, syscall.SIGTERM)
+	// An idempotent submit can also return an already completed run.
+	// Observe the exact execution while neither generation is polling.
+	execution, err := c.DescribeWorkflowExecution(ctx, pending.Run.WorkflowID, pending.Run.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := execution.GetWorkflowExecutionInfo()
+	if info.GetExecution().GetRunId() != pending.Run.RunID || info.GetStatus() != enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING {
+		t.Fatalf("expected pending execution after old poller stopped, got %v", info.GetStatus())
+	}
+	t.Log("confirmed pending execution after old poller stopped")
 	// A stale CAS can never be mistaken for the successful operator's
 	// transition, even when two operators choose the same trusted build.
 	type attempt struct {

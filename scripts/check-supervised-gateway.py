@@ -1058,9 +1058,21 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
                 reviewer.start()
             diagnostic = bool(delivery and public_task and not funded)
             receipt = {}
+            last_stage = None
+
+            def observe_stage():
+                nonlocal last_stage
+                if diagnostic:
+                    stage = synthetic_progress(receipt, state)
+                    if last_stage != stage:
+                        print("SYNTHETIC_PROGRESS " + stage, file=sys.stderr, flush=True)
+                        last_stage = stage
+
             try:
+                observe_stage()
                 if delivery:
                     receipt = delivery.launch(profile, progress, public_prompt, launch, grant, base, ref)
+                    observe_stage()
                 else:
                     receipt = json.loads(run(worker, "start", "--config", approved, *args))
                 if wrong_profile:
@@ -1105,10 +1117,11 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
                 end = time.monotonic() + 50
                 while receipt["lease_occupied"] and time.monotonic() < end:
                     time.sleep(0.25)
+                    observe_stage()
                     receipt = json.loads(run(worker, "status", "--config", base, "--ref", ref))
+                    observe_stage()
             finally:
-                if diagnostic:
-                    print("SYNTHETIC_PROGRESS " + synthetic_progress(receipt, state), file=sys.stderr, flush=True)
+                observe_stage()
                 finished.set()
                 if reviewer is not None:
                     reviewer.join(timeout=3)

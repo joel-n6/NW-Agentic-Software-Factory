@@ -135,3 +135,43 @@ func TestReviewGateRejectsGeneralCIAndDuplicateReviewerIdentity(t *testing.T) {
 		}
 	}
 }
+
+func TestReviewPolicyIndependentOfMergeStrategyAndRuleOrder(t *testing.T) {
+	for _, method := range []string{"merge", "rebase"} {
+		for _, checksFirst := range []bool{true, false} {
+			for _, tc := range []struct {
+				strict, resolve bool
+				want            string
+			}{
+				{true, true, "required"},
+				{false, true, "up_to_date_checks_missing"},
+				{true, false, "review_thread_resolution_missing"},
+			} {
+				t.Run(fmt.Sprintf("%s/checksFirst=%t/%s", method, checksFirst, tc.want), func(t *testing.T) {
+					pr := fmt.Sprintf(`{"type":"pull_request","ruleset_id":1,"parameters":{
+      "required_approving_review_count":0,"dismiss_stale_reviews_on_push":false,
+      "require_last_push_approval":false,"required_review_thread_resolution":%t,
+      "allowed_merge_methods":[%q]}}`, tc.resolve, method)
+					checks := fmt.Sprintf(`{"type":"required_status_checks","ruleset_id":2,"parameters":{
+      "strict_required_status_checks_policy":%t,"required_status_checks":[
+      {"context":"Review code","integration_id":20},{"context":"Review security","integration_id":21}]}}`, tc.strict)
+					first, second := pr, checks
+					if checksFirst {
+						first, second = checks, pr
+					}
+					server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						fmt.Fprintf(w, "[%s,%s]", first, second)
+					}))
+					defer server.Close()
+					var out ReviewGateReport
+					out.Code.Expected = ReviewCheck{AppID: 20, Name: "Review code"}
+					out.Security.Expected = ReviewCheck{AppID: 21, Name: "Review security"}
+					out.observeReviewRules(t.Context(), &probe{client: server.Client(), origin: server.URL}, testRepo, "main")
+					if out.Policy != tc.want || !out.CodeRequired || !out.SecurityRequired {
+						t.Fatalf("policy = %+v", out)
+					}
+				})
+			}
+		}
+	}
+}
