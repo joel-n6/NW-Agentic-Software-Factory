@@ -87,10 +87,11 @@ Give only trusted operators access to the broker login.
 
 ## Upgrade an older System broker
 
-Run `factory credential-status` from the enrolled controller. A response
-on the authenticated legacy control socket when the readiness socket is
-absent gives `broker-upgrade-required`. A stopped service gives
-`broker-unreachable`. With a current service, `probe-busy` means retry
+Run `factory credential-status` from the enrolled controller. A successful status
+response on the authenticated legacy control socket when the readiness socket
+is absent gives `broker-upgrade-required`. A stopped service or an ambiguous
+busy or unavailable response on the control socket gives `broker-unreachable`.
+Check the installed service definition before deciding to upgrade. With a current service, `probe-busy` means retry
 shortly and `keychain-unavailable` means the selected item could not be
 read. Checking does not change Settings or authorize spending.
 

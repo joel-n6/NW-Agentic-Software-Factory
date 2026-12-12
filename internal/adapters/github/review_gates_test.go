@@ -17,6 +17,7 @@ func TestReviewGateReadbackRequiresTwoExactAttributedPasses(t *testing.T) {
 		staleHead                                      bool
 	}{
 		{"security rule missing", "unpinned", "hold", "check_succeeded", "check_succeeded", false},
+		{"open draft", "draft", "hold", "check_succeeded", "check_succeeded", false},
 		{"both pass", "success", "reviews_passed", "check_succeeded", "check_succeeded", false},
 		{"security failed", "failure", "hold", "check_succeeded", "check_failed", false},
 		{"security skipped", "skipped", "hold", "check_succeeded", "inconclusive", false},
@@ -50,6 +51,9 @@ func TestReviewGateReadbackRequiresTwoExactAttributedPasses(t *testing.T) {
 				case testRepo + "/pulls/3":
 					reads++
 					body := strings.Replace(wirePR(), `"draft":true`, `"draft":false`, 1)
+					if c.security == "draft" {
+						body = wirePR()
+					}
 					if reads > 1 && c.staleHead {
 						body = strings.ReplaceAll(body, headSHA, newSHA)
 					}
@@ -64,7 +68,7 @@ func TestReviewGateReadbackRequiresTwoExactAttributedPasses(t *testing.T) {
 						switch c.security {
 						case "foreign":
 							app, conclusion = 22, "success"
-						case "old", "rerun", "unpinned":
+						case "old", "rerun", "unpinned", "draft":
 							conclusion = "success"
 						}
 					} else {
@@ -94,6 +98,9 @@ func TestReviewGateReadbackRequiresTwoExactAttributedPasses(t *testing.T) {
 			if err != nil || out.State != c.report || out.Code.State != c.code || out.Security.State != c.expectedSecurity {
 				t.Fatalf("unexpected review report: %+v, %v", out, err)
 			}
+			if c.security == "draft" && out.Reason != "pull_request_draft" {
+				t.Fatalf("draft report: %+v", out)
+			}
 			if c.report == "reviews_passed" {
 				id := contracts.ReviewPullIdentity{Scope: pr.Scope, PullID: pr.DraftID, PullNumber: pr.DraftNumber, Head: pr.HeadSHA, Base: pr.BaseSHA}
 				if !out.MatchesDisposition(id, strings.Repeat("d", 64)) || out.MatchesDisposition(id, strings.Repeat("c", 64)) {
@@ -101,12 +108,12 @@ func TestReviewGateReadbackRequiresTwoExactAttributedPasses(t *testing.T) {
 				}
 				repo := contracts.PublicGitHubRepository{Owner: pr.Owner, Name: pr.Repository, ID: pr.RepositoryID}
 				settings, err := observeOpenReviews(t.Context(), p, pr.Scope, repo, pr.BaseBranch, pr.DraftNumber,
-					contracts.ReviewProfiles{Code: target.Code, Security: target.Security})
+					contracts.ReviewProfiles{Code: target.Code, Security: target.Security}, "")
 				if err != nil || !settings.MatchesDisposition(id, strings.Repeat("d", 64)) {
 					t.Fatalf("saved policy readback: %+v, %v", settings, err)
 				}
 			}
-			if c.security == "unpinned" && (!out.CodeRequired || out.SecurityRequired || out.Reason != "pinned_security_review_check_missing_or_conflicting") {
+			if c.security == "unpinned" && (out.CodeRequired == nil || !*out.CodeRequired || out.SecurityRequired == nil || *out.SecurityRequired || out.Reason != "pinned_security_review_check_missing_or_conflicting") {
 				t.Fatalf("unexpected effective policy: %+v", out)
 			}
 			if out.State == "reviews_passed" && (out.Code.Evidence == "" || out.Security.Evidence == "" ||
@@ -166,9 +173,13 @@ func TestReviewPolicyIndependentOfMergeStrategyAndRuleOrder(t *testing.T) {
 					var out ReviewGateReport
 					out.Code.Expected = ReviewCheck{AppID: 20, Name: "Review code"}
 					out.Security.Expected = ReviewCheck{AppID: 21, Name: "Review security"}
-					out.observeReviewRules(t.Context(), &probe{client: server.Client(), origin: server.URL}, testRepo, "main")
-					if out.Policy != tc.want || !out.CodeRequired || !out.SecurityRequired {
+					out.observeReviewRules(t.Context(), &probe{client: server.Client(), origin: server.URL}, testRepo, "main", "")
+					if out.Policy != tc.want || out.CodeRequired == nil || !*out.CodeRequired || out.SecurityRequired == nil || !*out.SecurityRequired {
 						t.Fatalf("policy = %+v", out)
+					}
+					out.observeReviewRules(t.Context(), &probe{client: server.Client(), origin: server.URL}, testRepo, "main", "squash")
+					if out.Policy != "configured_merge_method_disallowed" {
+						t.Fatalf("disallowed strategy passed: %+v", out)
 					}
 				})
 			}

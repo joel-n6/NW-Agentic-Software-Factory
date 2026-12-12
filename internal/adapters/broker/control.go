@@ -146,7 +146,10 @@ func CredentialStatus(ctx context.Context) string {
 // Recognize only an authenticated response on the old endpoint. A legacy
 // response never authorizes a connection or confirms the key to the caller.
 func legacyStatus(ctx context.Context, path string, uid uint32) string {
-	if path != "" && credentialStatus(ctx, path, uid) != "broker-unreachable" {
+	// A generic busy or unavailable response also comes from a current
+	// controller without a readiness listener. Only a successful status
+	// response identifies the older combined listener.
+	if path != "" && credentialStatus(ctx, path, uid) == "keychain-readable" {
 		return "broker-upgrade-required"
 	}
 	return "broker-unreachable"

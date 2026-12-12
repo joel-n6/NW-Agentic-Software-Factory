@@ -50,7 +50,7 @@ func TestInstalledReleaseGeneration(t *testing.T) {
 	}
 	repo := strings.TrimSpace(string(command(t, ".", "git", "rev-parse", "--show-toplevel")))
 	var first, second releaseBuild
-	if _, supplied := os.LookupEnv("FACTORY_PREVIOUS_RELEASE"); supplied || os.Getenv("FACTORY_CANDIDATE_RELEASE") != "" {
+	if hasReleaseInput(os.LookupEnv) {
 		first = verifiedReleaseInput(t, "FACTORY_PREVIOUS_RELEASE")
 		second = verifiedReleaseInput(t, "FACTORY_CANDIDATE_RELEASE")
 		if first.revision == second.revision {
@@ -301,6 +301,25 @@ func TestInstalledReleaseGeneration(t *testing.T) {
 
 // Use only private extractions of independently attested archives. Check the
 // approved binaries and their embedded revision before executing either pair.
+func hasReleaseInput(lookup func(string) (string, bool)) bool {
+	for _, prefix := range []string{"FACTORY_PREVIOUS_RELEASE", "FACTORY_CANDIDATE_RELEASE"} {
+		for _, suffix := range []string{"", "_REVISION", "_FACTORY_SHA256", "_FACTORYD_SHA256"} {
+			if _, ok := lookup(prefix + suffix); ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func TestReleaseInputSelection(t *testing.T) {
+	for _, key := range []string{"", "FACTORY_PREVIOUS_RELEASE_REVISION", "FACTORY_CANDIDATE_RELEASE_FACTORYD_SHA256", "FACTORY_CANDIDATE_RELEASE", "FACTORY_PREVIOUS_RELEASE_FACTORY_SHA256"} {
+		if hasReleaseInput(func(k string) (string, bool) { return "", k == key }) != (key != "") {
+			t.Fatalf("incorrect selection for %q", key)
+		}
+	}
+}
+
 func verifiedReleaseInput(t *testing.T, key string) releaseBuild {
 	t.Helper()
 	root, revision := os.Getenv(key), os.Getenv(key+"_REVISION")

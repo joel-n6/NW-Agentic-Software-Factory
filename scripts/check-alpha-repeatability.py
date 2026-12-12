@@ -87,6 +87,16 @@ def run(args):
         raise ValueError("trial inputs changed")
     fmt = "sha1" if args.case.endswith("-a") else "sha256"
     attempt = 2 if args.retry else 1
+    for earlier in CASES[:CASES.index(args.case)]:
+        prior = root / (earlier + "-1.json")
+        if not prior.exists():
+            raise ValueError("complete earlier delivery cases in plan order")
+        result = json.loads(prior.read_bytes())
+        if result.get("case") != earlier or result.get("attempt") != 1 or result.get("outcome") != "passed":
+            raise ValueError("reconcile the failed series before starting a new one")
+    if args.retry and any((root / (later + "-1.start.json")).exists()
+                          for later in CASES[CASES.index(args.case)+1:]):
+        raise ValueError("a later trial already started")
     if args.retry:
         prior = json.loads((root / (args.case + "-1.json")).read_bytes())
         if prior["outcome"] not in ("failed", "timeout", "invalid_receipt"):

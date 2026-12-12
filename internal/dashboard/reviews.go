@@ -83,7 +83,7 @@ func serveReleaseReviews(w http.ResponseWriter, r *http.Request, directory strin
 			http.Error(w, "Save the repository and both review producers.", http.StatusNotFound)
 			return
 		}
-		report, err := github.ObserveOpenReviews(r.Context(), scope, *policy.GitHub, policy.Branch, number, *policy.Reviews)
+		report, err := github.ObserveOpenReviews(r.Context(), scope, *policy.GitHub, policy.Branch, number, *policy.Reviews, "")
 		if err != nil {
 			http.Error(w, "Cannot verify a ready PR in this repository. Hold merge.", http.StatusServiceUnavailable)
 			return

@@ -31,8 +31,8 @@ type ReviewGateResult struct {
 }
 
 type ReviewGateReport struct {
-	CodeRequired     bool             `json:"code_required"`
-	SecurityRequired bool             `json:"security_required"`
+	CodeRequired     *bool            `json:"code_required,omitempty"`
+	SecurityRequired *bool            `json:"security_required,omitempty"`
 	Policy           string           `json:"policy,omitempty"`
 	SchemaVersion    int              `json:"schema_version"`
 	Scope            contracts.Scope  `json:"scope"`
@@ -53,7 +53,7 @@ type ReviewGateReport struct {
 // statement. Arbitrary external IDs are never returned in the public report.
 func (out ReviewGateReport) MatchesDisposition(id contracts.ReviewPullIdentity, digest string) bool {
 	return id.Validate() == nil && contracts.IsDigest(digest) && out.State == "reviews_passed" &&
-		out.Policy == "required" && out.CodeRequired && out.SecurityRequired && out.Scope == id.Scope &&
+		out.Policy == "required" && out.CodeRequired != nil && *out.CodeRequired && out.SecurityRequired != nil && *out.SecurityRequired && out.Scope == id.Scope &&
 		out.PullID == id.PullID && out.PullNumber == id.PullNumber && out.HeadSHA == id.Head && out.BaseSHA == id.Base &&
 		out.Code.externalID == "nwaf-review-code-"+digest && out.Security.externalID == "nwaf-review-security-"+digest
 }
@@ -82,20 +82,21 @@ func observeReviewGates(ctx context.Context, e contracts.Enrollment, t ReviewGat
 	if err := t.validate(e); err != nil {
 		return out, err
 	}
-	return readOpenReviews(ctx, t, p, now)
+	return readOpenReviews(ctx, t, p, now, false, "")
 }
 
 // ObserveOpenReviews resolves a PR number only inside the saved repository.
-// Merge callers must additionally compare all identities with the signed review.
+// Pass an empty strategy for display only. Merge callers supply the configured
+// method and must also compare all identities with the signed review.
 func ObserveOpenReviews(ctx context.Context, scope contracts.Scope, repo contracts.PublicGitHubRepository,
-	branch string, number uint64, pins contracts.ReviewProfiles) (ReviewGateReport, error) {
+	branch string, number uint64, pins contracts.ReviewProfiles, strategy string) (ReviewGateReport, error) {
 	client := anonymousClient()
 	defer client.CloseIdleConnections()
-	return observeOpenReviews(ctx, &probe{client: client, origin: apiOrigin}, scope, repo, branch, number, pins)
+	return observeOpenReviews(ctx, &probe{client: client, origin: apiOrigin}, scope, repo, branch, number, pins, strategy)
 }
 
 func observeOpenReviews(ctx context.Context, p *probe, scope contracts.Scope, repo contracts.PublicGitHubRepository,
-	branch string, number uint64, pins contracts.ReviewProfiles) (ReviewGateReport, error) {
+	branch string, number uint64, pins contracts.ReviewProfiles, strategy string) (ReviewGateReport, error) {
 	var empty ReviewGateReport
 	if scope.Validate() != nil || repo.Validate() != nil || !validRef(branch) || number == 0 || pins.Validate() != nil {
 		return empty, contracts.Reject(contracts.CodeInvalid, "review lookup requires a saved repository, branch, PR and review pins")
@@ -113,10 +114,10 @@ func observeOpenReviews(ctx context.Context, p *probe, scope contracts.Scope, re
 	target := Target{SchemaVersion: contracts.Version, Scope: scope, Owner: repo.Owner, Repository: repo.Name,
 		RepositoryID: repo.ID, DraftNumber: number, DraftID: pr.ID, BaseBranch: branch, BaseSHA: id.Base,
 		HeadRepositoryID: repo.ID, HeadBranch: pr.Head.Ref, HeadSHA: id.Head, Deadline: time.Now().UTC().Add(timeout)}
-	return readOpenReviews(ctx, ReviewGateTarget{Pull: target, Code: pins.Code, Security: pins.Security}, p, time.Now)
+	return readOpenReviews(ctx, ReviewGateTarget{Pull: target, Code: pins.Code, Security: pins.Security}, p, time.Now, true, strategy)
 }
 
-func readOpenReviews(ctx context.Context, t ReviewGateTarget, p *probe, now func() time.Time) (out ReviewGateReport, err error) {
+func readOpenReviews(ctx context.Context, t ReviewGateTarget, p *probe, now func() time.Time, readyOnly bool, strategy string) (out ReviewGateReport, err error) {
 	pr := t.Pull
 	out = ReviewGateReport{SchemaVersion: contracts.Version, Scope: pr.Scope, RepositoryID: pr.RepositoryID,
 		PullID: pr.DraftID, PullNumber: pr.DraftNumber, BaseSHA: pr.BaseSHA, HeadSHA: pr.HeadSHA,
@@ -144,14 +145,16 @@ func readOpenReviews(ctx context.Context, t ReviewGateTarget, p *probe, now func
 		hold("repository_identity_unconfirmed")
 		return out, nil
 	}
+	draft := false
 	readPull := func() string {
 		var observed pull
 		if _, why := p.get(ctx, prPath, &observed); why != "" {
 			return why
 		}
-		if observed.State != "open" || observed.Draft == nil || *observed.Draft || observed.Merged == nil || *observed.Merged {
+		if observed.State != "open" || observed.Draft == nil || (readyOnly && *observed.Draft) || observed.Merged == nil || *observed.Merged {
 			return "pull_request_not_open"
 		}
+		draft = draft || *observed.Draft
 		return pr.matchPull(observed, false)
 	}
 	if why := readPull(); why != "" {
@@ -163,9 +166,13 @@ func readOpenReviews(ctx context.Context, t ReviewGateTarget, p *probe, now func
 			return evaluateCheck(pr, run, now())
 		})
 	})
-	out.observeReviewRules(ctx, p, repoPath, pr.BaseBranch)
+	out.observeReviewRules(ctx, p, repoPath, pr.BaseBranch, strategy)
 	if why := readPull(); why != "" {
 		hold(why)
+		return out, nil
+	}
+	if draft {
+		out.Reason = "pull_request_draft"
 		return out, nil
 	}
 	if out.Policy != "required" {
@@ -182,24 +189,24 @@ func readOpenReviews(ctx context.Context, t ReviewGateTarget, p *probe, now func
 
 // Check the active rules independently of check outcomes. Full merge
 // protection (including human approvals and bypass) remains a separate gate.
-func (out *ReviewGateReport) observeReviewRules(ctx context.Context, p *probe, root, branch string) {
+func (out *ReviewGateReport) observeReviewRules(ctx context.Context, p *probe, root, branch, strategy string) {
 	rules, err := stagedBranchRules[mergeProtectionRule](ctx, p, root, branch)
 	if err != nil {
 		out.Policy = "review_rules_unconfirmed"
 		return
 	}
 	var protection MergeProtectionObservation
-	summarizeMergeProtection(&protection, rules, "", contracts.ReviewProfiles{
+	summarizeMergeProtection(&protection, rules, strategy, contracts.ReviewProfiles{
 		Code: out.Code.Expected, Security: out.Security.Expected,
 	})
 	for _, reason := range protection.Reasons {
 		switch reason {
-		case "rule_provenance_unconfirmed", "pull_request_rule_incomplete", "required_check_rule_incomplete":
+		case "configured_merge_method_disallowed", "rule_provenance_unconfirmed", "pull_request_rule_incomplete", "required_check_rule_incomplete":
 			out.Policy = reason
 			return
 		}
 	}
-	out.CodeRequired, out.SecurityRequired = protection.PinnedCodeReview, protection.PinnedSecurity
+	out.CodeRequired, out.SecurityRequired = &protection.PinnedCodeReview, &protection.PinnedSecurity
 	out.Policy = "required"
 	for _, reason := range protection.Reasons {
 		switch reason {

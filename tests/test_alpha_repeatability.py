@@ -1,4 +1,5 @@
 import contextlib
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -21,17 +22,28 @@ class RepeatabilityTest(unittest.TestCase):
         self.addCleanup(scratch.cleanup)
         self.root = Path(scratch.name)
         self.args = SimpleNamespace(results=self.root / "trials", gateway=Path(__file__), revision="a"*64,
-                                    sha256="b"*64, case="cold-b", lima_home=self.root,
+                                    sha256="b"*64, case="cold-a", lima_home=self.root,
                                     archive=self.root / "archive", retry=False)
         self.receipt = {"synthetic_only": True,
                         "distribution": {"source_revision": self.args.revision, "archive_sha256": self.args.sha256},
-                        "delivery": {"git_object_format": "sha256", "independent_restore": True,
+                        "delivery": {"git_object_format": "sha1", "independent_restore": True,
                                      "cold_restore_check": True, "installed_ownership": True,
                                      "enrolled_source_unchanged": True, "unenrolled_peer_unchanged": True,
                                      "redacted_owner_export": {"state": "SUCCEEDED", "kind": "delivery",
-                                     "delivery": {"candidate_revision": "c"*64,
+                                     "delivery": {"candidate_revision": hashlib.sha1(b"fixture").hexdigest(),
                                                   "recorded_verification_sha256": "d"*64,
                                                   "recorded_bundle_sha256": "e"*64}}}}
+
+    def test_skip_cold_or_interrupted_predecessor_never_launches(self):
+        call = Mock()
+        with patch.dict(CHECK["run"].__globals__, run_fixture=call):
+            self.args.case = "warm-a"
+            with self.assertRaisesRegex(ValueError, "plan order"):
+                CHECK["run"](self.args)
+            (self.args.results / "cold-a-1.start.json").write_text("{}")
+            with self.assertRaisesRegex(ValueError, "plan order"):
+                CHECK["run"](self.args)
+            call.assert_not_called()
 
     def test_timeout_retry_and_safe_projection(self):
         message = b"other private output\nSYNTHETIC_PROGRESS files_verified\n"
@@ -46,11 +58,11 @@ class RepeatabilityTest(unittest.TestCase):
             self.assertEqual(CHECK["run"](self.args), 0)
             self.assertEqual(call.call_count, 2)
             self.assertIn("--public-task-delivery", call.call_args.args[0])
-        first = (self.args.results / "cold-b-1.json").read_text()
+        first = (self.args.results / "cold-a-1.json").read_text()
         self.assertNotIn("private", first)
         self.assertEqual(json.loads(first)["stages"], ["files_verified"])
         self.assertEqual(json.loads(first)["outcome"], "timeout")
-        self.assertEqual(json.loads((self.args.results / "cold-b-2.json").read_bytes())["outcome"], "passed")
+        self.assertEqual(json.loads((self.args.results / "cold-a-2.json").read_bytes())["outcome"], "passed")
 
     def test_stalled_fixture_flushes_progress_and_runs_cleanup(self):
         marker = self.root / "closed"
@@ -71,9 +83,9 @@ finally:
     def test_require_exact_restored_delivery(self):
         for key in ("cold_restore_check", "independent_restore", "installed_ownership"):
             with patch.dict(self.receipt["delivery"], {key: False}), self.assertRaises(ValueError):
-                CHECK["projection"](self.receipt, self.args.sha256, self.args.revision, "sha256")
+                CHECK["projection"](self.receipt, self.args.sha256, self.args.revision, "sha1")
         with self.assertRaises(ValueError):
-            CHECK["projection"](self.receipt, self.args.sha256, "f"*64, "sha256")
+            CHECK["projection"](self.receipt, self.args.sha256, "f"*64, "sha1")
 
     def test_progress_marks_last_observed_boundary(self):
         self.assertEqual(PROGRESS({}, {}), "launch_unconfirmed")

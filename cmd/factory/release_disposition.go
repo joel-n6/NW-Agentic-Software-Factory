@@ -105,7 +105,7 @@ func releaseDisposition(ctx context.Context, operation string, args []string, he
 			}, confirmApproval)
 		if err == nil && operation == "merge-review-gate" {
 			report, readErr := github.ObserveOpenReviews(ctx, target.Pull.Scope, target.Repository,
-				policy.Branch, target.Pull.PullNumber, *policy.Reviews)
+				policy.Branch, target.Pull.PullNumber, *policy.Reviews, policy.Strategy)
 			if readErr != nil {
 				return nil, readErr
 			}
