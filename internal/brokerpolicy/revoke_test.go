@@ -23,7 +23,7 @@ func TestCloseUndispatchedForController(t *testing.T) {
 	}
 	saved := saveState(t, state)
 	before := readClosureCheckpoint(t, p)
-	ledgerBefore, err := spend.BrokerLedgerDigest(t.Context(), state, p.config.Pool, p.config.DirectorySHA256)
+	ledgerBefore, err := spend.BrokerLedgerDigest(t.Context(), state, p.config.Pool, p.config.stateDirectory())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +49,7 @@ func TestCloseUndispatchedForController(t *testing.T) {
 	if !reflect.DeepEqual(before, after) {
 		t.Fatal("prefunding closures changed checkpoint outside their dedicated index")
 	}
-	ledgerAfter, err := spend.BrokerLedgerDigest(t.Context(), state, p.config.Pool, p.config.DirectorySHA256)
+	ledgerAfter, err := spend.BrokerLedgerDigest(t.Context(), state, p.config.Pool, p.config.stateDirectory())
 	if err != nil || ledgerBefore != ledgerAfter {
 		t.Fatalf("closing absent or foreign grants changed spending state: %v", err)
 	}
@@ -385,7 +385,7 @@ func TestAdministratorRevokesConsumedGrantWithoutRefund(t *testing.T) {
 	if _, err := p.Authorize(t.Context(), first.WorkerUID, firstBearer, body); err != nil {
 		t.Fatal(err)
 	}
-	before, err := spend.BrokerLedgerDigest(t.Context(), state, p.config.Pool, p.config.DirectorySHA256)
+	before, err := spend.BrokerLedgerDigest(t.Context(), state, p.config.Pool, p.config.stateDirectory())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -397,7 +397,7 @@ func TestAdministratorRevokesConsumedGrantWithoutRefund(t *testing.T) {
 	if err := p.Revoke(t.Context(), first.Launch); err != nil {
 		t.Fatalf("could not revoke a launch that already held funds: %v", err)
 	}
-	after, err := spend.BrokerLedgerDigest(t.Context(), state, p.config.Pool, p.config.DirectorySHA256)
+	after, err := spend.BrokerLedgerDigest(t.Context(), state, p.config.Pool, p.config.stateDirectory())
 	if err != nil || before != after {
 		t.Fatalf("revocation rewrote prior spend: %v", err)
 	}

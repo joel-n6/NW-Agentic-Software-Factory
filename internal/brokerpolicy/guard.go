@@ -52,8 +52,9 @@ func openGuard(ctx context.Context, path string, cfg configuration, inspectClose
 	if err != nil {
 		return nil, errCheckpoint
 	}
-	id, err := spend.BrokerLedgerIdentity(path)
-	if err != nil || id != cfg.GuardDirectorySHA256 {
+	guardPin := cfg.guardDirectory()
+	id, err := spend.BrokerDirectoryDigest(root, guardPin.APFS)
+	if err != nil || id != guardPin.SHA256 {
 		root.Close()
 		return nil, errCheckpoint
 	}
@@ -78,8 +79,8 @@ func openGuard(ctx context.Context, path string, cfg configuration, inspectClose
 		return nil, errCheckpoint
 	}
 	current.closures = closures
-	closureID, err := spend.BrokerLedgerIdentity(closurePath)
-	if err != nil || closureID != current.state.ClosureDirectorySHA256 {
+	closureID, err := spend.BrokerDirectoryDigest(closures, guardPin.APFS)
+	if err != nil || !cfg.matchesClosure(current.state.ClosureDirectorySHA256, closureID) {
 		current.close()
 		return nil, errCheckpoint
 	}
@@ -109,7 +110,7 @@ func (g *guard) verifyApprovals(approved []Grant) error {
 }
 
 func (g *guard) verifyLedger(ctx context.Context, state string, cfg configuration) error {
-	pin, err := spend.BrokerLedgerDigest(ctx, state, cfg.Pool, cfg.DirectorySHA256)
+	pin, err := spend.BrokerLedgerDigest(ctx, state, cfg.Pool, cfg.stateDirectory())
 	if err != nil || g.state.LedgerSHA256 != pin {
 		return errCheckpoint
 	}

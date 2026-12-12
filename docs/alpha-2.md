@@ -148,3 +148,38 @@ binaries. Both original runs were readable after cold recovery. Both project
 exports matched byte for byte inside the restored evaluation and in the
 separate archive. This exercise used Go 1.27.5 and Temporal CLI 1.10.1 with
 Server 1.32.2. Signed candidate testing remains open.
+
+## Funded System broker reboot
+
+On December 12, 2026, two offline macOS 26.6.2 (25G83) arm64 guests ran
+the [boot comparison](credential-broker.md#record-the-boot-trial) using the
+controller CLI from the [b143dcf candidate](https://github.com/joel-n6/NW-Agentic-Software-Factory/actions/runs/49007938686).
+Each synthetic pool had a 400 micro-USD limit and one 2 micro-USD reservation
+through the guarded ledger transaction. Neither guest contacted a provider.
+
+| System install | Device before → after | First launch after reboot | Funding records |
+| --- | --- | --- | --- |
+| Legacy `serve` upgraded offline | 16777230 → 16777231 | Keychain readable | Unchanged |
+| Fresh `serve-system` | 16777227 → 16777226 | Keychain readable | Unchanged |
+
+Each comparison verified a different boot session, one automatic launch,
+no broker desktop login, unchanged artifact pins, controller, broker UID
+and saved Settings revision. Separate SHA-256 comparisons covered the
+ledger, approvals and independent checkpoint. The old service reported
+`broker-upgrade-required` with an enrolled synthetic key and
+`broker-unreachable` when stopped. The ad hoc signing change required
+synthetic re-enrollment after upgrade. No second enrollment occurred
+after reboot. Enrollment used the installed broker interface, without
+testing the native prompt or login Keychain mode.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Legacy broker | `058b834bcf0cafa7877bfac05cfa62e56fd167e2a311b951b3ed9d2471e65dc5` |
+| Tested broker | `b5b488452c0be136816fed1f698698407fa254f1b0c948ae1afe075424fee7b6` |
+| Installer | `0853df5653f50084f0096d2d4f22941cbcea5550473c855766d222a4c3bb7dc9` |
+| Upgrade after-boot receipt | `f1599aaa745f9fbe31df3f56c2dfecbfe3eae29cf1ae7b495a9404020632dadc` |
+| Fresh after-boot receipt | `610ab03332e230f22b54fa661a264cd7dbfd4d6a1dcd118a7ce84c152bb1b543` |
+
+The installer unit test interrupted replacement and required the same
+funding proof to resume. The macOS policy tests rejected copied directories,
+a changed mapping and stale state. The VM upgrades ran without interruption.

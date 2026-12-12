@@ -26,6 +26,9 @@ const (
 )
 
 type configuration struct {
+	DirectoryFormat string `json:"directory_format,omitempty"`
+	// The root-owned mapping is never serialized into the original checkpoint.
+	migration            *DirectoryMigration
 	SchemaVersion        int        `json:"schema_version"`
 	DirectorySHA256      string     `json:"directory_sha256"`
 	GuardDirectorySHA256 string     `json:"guard_directory_sha256"`
@@ -45,6 +48,15 @@ type Policy struct {
 // Initialize fixes the cap once for a new state and independent guard
 // directory. Neither path can be initialized again after an interrupted setup.
 func Initialize(path, guardPath string, limitMicroUSD int64) error {
+	return initialize(path, guardPath, limitMicroUSD, false)
+}
+
+// InitializeAPFS creates a dedicated macOS broker without any device-number pins.
+func InitializeAPFS(path, guardPath string, limitMicroUSD int64) error {
+	return initialize(path, guardPath, limitMicroUSD, true)
+}
+
+func initialize(path, guardPath string, limitMicroUSD int64, apfs bool) error {
 	if limitMicroUSD <= 0 {
 		return errors.New("broker requires a positive spending limit")
 	}
@@ -56,7 +68,7 @@ func Initialize(path, guardPath string, limitMicroUSD int64) error {
 		return err
 	}
 	defer root.Close()
-	id, err := spend.BrokerLedgerIdentity(path)
+	id, err := spend.BrokerDirectoryDigest(root, apfs)
 	if err != nil {
 		return err
 	}
@@ -65,7 +77,7 @@ func Initialize(path, guardPath string, limitMicroUSD int64) error {
 		return errCheckpoint
 	}
 	defer anchor.Close()
-	guardID, err := spend.BrokerLedgerIdentity(guardPath)
+	guardID, err := spend.BrokerDirectoryDigest(anchor, apfs)
 	if err != nil {
 		return errCheckpoint
 	}
@@ -83,7 +95,12 @@ func Initialize(path, guardPath string, limitMicroUSD int64) error {
 	if anchor.Mkdir(ClosedLaunchDirectory, 0o700) != nil || syncDirectory(anchor) != nil {
 		return errCheckpoint
 	}
-	closureID, err := spend.BrokerLedgerIdentity(filepath.Join(guardPath, ClosedLaunchDirectory))
+	closures, err := anchor.OpenRoot(ClosedLaunchDirectory)
+	if err != nil {
+		return errCheckpoint
+	}
+	defer closures.Close()
+	closureID, err := spend.BrokerDirectoryDigest(closures, apfs)
 	if err != nil {
 		return errCheckpoint
 	}
@@ -100,9 +117,12 @@ func Initialize(path, guardPath string, limitMicroUSD int64) error {
 		return err
 	}
 	cfg := configuration{SchemaVersion: version, DirectorySHA256: id, GuardDirectorySHA256: guardID, Pool: pool}
+	if apfs {
+		cfg.DirectoryFormat = apfsFormat
+	}
 	configSHA, e1 := contracts.Digest(cfg)
 	approvalsSHA, e2 := contracts.Digest(approved)
-	ledgerSHA, e3 := spend.BrokerLedgerDigest(context.Background(), path, pool, id)
+	ledgerSHA, e3 := spend.BrokerLedgerDigest(context.Background(), path, pool, cfg.stateDirectory())
 	if errors.Join(e1, e2, e3) != nil {
 		return errCheckpoint
 	}
@@ -127,7 +147,7 @@ func createLock(root *os.Root, name string) error {
 
 // Open pins the operator's existing budget and state directory before serving.
 func Open(ctx context.Context, path, guardPath string) (*Policy, error) {
-	return open(ctx, path, guardPath, 0, nil, nil)
+	return open(ctx, path, guardPath, 0, nil, nil, false, nil)
 }
 
 // OpenDedicated restricts the installation to one controller UID distinct
@@ -137,10 +157,10 @@ func OpenDedicated(ctx context.Context, path, guardPath string, controllerUID ui
 	if controllerUID == 0 || controllerUID == uint32(os.Geteuid()) || inspectWorkerACL == nil || inspectClosedLaunchACL == nil {
 		return nil, spend.ErrUnavailable
 	}
-	return open(ctx, path, guardPath, controllerUID, inspectWorkerACL, inspectClosedLaunchACL)
+	return open(ctx, path, guardPath, controllerUID, inspectWorkerACL, inspectClosedLaunchACL, false, nil)
 }
 
-func open(ctx context.Context, path, guardPath string, controllerUID uint32, inspectWorkerACL, inspectClosedLaunchACL func(*os.File) bool) (*Policy, error) {
+func open(ctx context.Context, path, guardPath string, controllerUID uint32, inspectWorkerACL, inspectClosedLaunchACL func(*os.File) bool, stable bool, migration *DirectoryMigration) (*Policy, error) {
 	if !independentDirectories(path, guardPath) {
 		return nil, errCheckpoint
 	}
@@ -153,6 +173,9 @@ func open(ctx context.Context, path, guardPath string, controllerUID uint32, ins
 	if readJSON(root, configName, &cfg) != nil || cfg.SchemaVersion != version || !contracts.IsDigest(cfg.DirectorySHA256) ||
 		!contracts.IsDigest(cfg.GuardDirectorySHA256) {
 		return nil, spend.ErrUnavailable
+	}
+	if err := cfg.selectDirectories(stable, migration, controllerUID, path, guardPath); err != nil {
+		return nil, err
 	}
 	anchor, err := openGuard(ctx, guardPath, cfg, inspectClosedLaunchACL)
 	if err != nil {

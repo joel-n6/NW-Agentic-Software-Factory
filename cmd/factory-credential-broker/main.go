@@ -114,6 +114,9 @@ func run(ctx context.Context, args []string) error {
 		_, err = os.Stdout.Write([]byte{1})
 		return err
 	}
+	if args[0] == "inspect-upgrade" && len(args) == 1 {
+		return inspectUpgrade(ctx)
+	}
 	if err := installedAccount(); err != nil {
 		return err
 	}
@@ -125,21 +128,27 @@ func run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	systemKeychain, err := systemKeychainMode(base)
+	if err != nil {
+		return err
+	}
+	migration, err := installedMigration(base)
+	if err != nil {
+		return err
+	}
+	if migration != nil && !systemKeychain {
+		return errors.New("migration requires System Keychain")
+	}
 	if args[0] == "revoke" && len(args) == 2 {
 		ref, err := readRevocation(os.Stdin, args[1])
 		if err != nil {
 			return err
 		}
-		policy, err := brokerpolicy.OpenDedicated(ctx, filepath.Join(base, "state"), guardPath,
-			controllerUID, brokervault.CheckWorkerJournalACL, brokervault.CheckPrivateBrokerFileACL)
+		policy, err := installedPolicy(ctx, controllerUID, migration)
 		if err != nil {
 			return err
 		}
 		return policy.Revoke(ctx, ref)
-	}
-	systemKeychain, err := systemKeychainMode(base)
-	if err != nil {
-		return err
 	}
 	if err := requireSystemModeForBootService(
 		filepath.Join(base, launchAgentName), systemKeychain); err != nil {
@@ -155,7 +164,7 @@ func run(ctx context.Context, args []string) error {
 	readiness := newBoundedReadinessHandler(ctx, systemKeychain)
 	state := filepath.Join(base, "state")
 	openPolicy := func() (*brokerpolicy.Policy, error) {
-		return brokerpolicy.OpenDedicated(ctx, state, guardPath, controllerUID, brokervault.CheckWorkerJournalACL, brokervault.CheckPrivateBrokerFileACL)
+		return installedPolicy(ctx, controllerUID, migration)
 	}
 	switch {
 	case args[0] == "init" && len(args) == 2:
@@ -163,7 +172,10 @@ func run(ctx context.Context, args []string) error {
 		if err != nil || cap <= 0 {
 			return errors.New("a positive budget in integer micro-USD is required")
 		}
-		return brokerpolicy.Initialize(state, guardPath, cap)
+		if migration != nil {
+			return errors.New("cannot initialize migrated funding")
+		}
+		return brokerpolicy.InitializeAPFS(state, guardPath, cap)
 	case args[0] == "enroll" && len(args) == 1:
 		if systemKeychain {
 			return errors.New("System Keychain enrollment requires the administrator-approved native enrollment flow")
@@ -171,7 +183,7 @@ func run(ctx context.Context, args []string) error {
 		return brokervault.Enroll(ctx)
 	case (args[0] == "serve" || args[0] == "serve-system") && len(args) == 1:
 		policy, err := openPolicy()
-		if err != nil && (!systemKeychain || !emptyPolicyDirectories(state, guardPath)) {
+		if err != nil && (migration != nil || !systemKeychain || !emptyPolicyDirectories(state, guardPath)) {
 			return err
 		}
 		dir := filepath.Join(base, "run", strconv.FormatUint(uint64(controllerUID), 10))

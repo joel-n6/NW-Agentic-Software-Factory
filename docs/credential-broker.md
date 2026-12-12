@@ -96,7 +96,7 @@ shortly and `keychain-unavailable` means the selected item could not be
 read. Checking does not change Settings or authorize spending.
 
 The offline procedure below targets the earlier System Keychain service
-with `serve`. It does not convert login Keychain installations. Keep login
+with `serve` and installations that already use `serve-system`. It does not convert login Keychain installations. Keep login
 installations on their own [recovery path](#login-keychain-recovery).
 
 1. Stop submissions, drain workers and reconcile all grants and uncertain
@@ -107,7 +107,7 @@ installations on their own [recovery path](#login-keychain-recovery).
    control of the installation until the checks finish.
 2. Independently verify the incumbent signed broker, installed plist, native
    prompt and LaunchDaemon against retained SHA-256 values. The two plists
-   must both be the reviewed legacy System definition. Prepare the new
+   must be identical and match a reviewed System definition. Prepare the new
    signed pair and `serve-system` plist as for a fresh System install.
 3. Use the same verified installer stream above. Replace only the argument
    list **after** `"$approved_installer_sha"` with the following arguments,
@@ -118,7 +118,20 @@ installations on their own [recovery path](#login-keychain-recovery).
      "$old_binary_sha" "$old_installed_plist_sha" "$old_helper_sha" "$old_daemon_sha" "$controller_login"
    ```
 
-4. The installer pins the transaction in `upgrade.pending`, removes the old
+4. The installer runs the signed staged binary under the broker UID to
+   verify the funding records without accessing Keychain. For a funded
+   device-based installation, it binds the original pool, cap and directory
+   pins to APFS identities, controller, broker, paths and vault. It records
+   the proof in `upgrade.pending` and publishes a root-owned, read-only
+   `broker-directories.json` beside the broker. Keep this file with the
+   installation backup. New APFS pools use stable pins directly.
+
+   **Upgrade before rebooting a funded legacy Mac.** If its device number
+   has already changed, stop and reconcile the original records. Never
+   substitute an inode, guess a device number or initialize a second pool.
+   Missing or inconsistent pins and unsupported volumes block spending.
+
+   With the upgrade marker in place the installer removes the old
    executable, installs the helper and both launch definitions, then puts
    the new broker in place and clears the marker. After interruption leave
    launchd disabled. Recheck the original plan and rerun that exact stream.
@@ -261,7 +274,7 @@ The comparison additionally requires the following:
 - the same pinned artifacts, accounts, connection and Settings revision
 - a broker on its first launch since boot
 
-Keep both receipts with the reviewed digests. Record that the trial used no manual start. A failure prints only its reason and exits with status 1. This procedure only records the trial. The reboot qualification stays open until a trial on a fresh installation passes.
+Keep both receipts with the reviewed digests. Record that the trial used no manual start. A failure prints only its reason and exits with status 1. This procedure only records the trial. See the [funded System trials](alpha-2.md#funded-system-broker-reboot) for the tested build and limits.
 
 ## Install the broker with login Keychain
 
@@ -288,7 +301,9 @@ This earlier mode keeps the key in the broker account's login Keychain. The cons
 
 Signing out after a reboot, a locked Keychain and a new binary identity all need operator attention. Repeated runs under the enrolled identity use the stored key without prompting.
 
-On upgrades, leave the original guard and ledger in place, because the initial installer never replaces them. Before replacing an earlier development installation:
+Do not replace a funded login-mode binary that uses device-based pins with
+the APFS-only broker. No login-mode migration is qualified. Preserve the
+original binary, guard and ledger until the installation is reconciled. Before replacing an earlier development installation:
 1. Stop the old broker.
 2. Have an administrator retire its shared sockets and writable runtime directory. Startup refuses legacy endpoints.
 3. Retain and reconcile the original ledger and guard before bringing up the isolated installation.

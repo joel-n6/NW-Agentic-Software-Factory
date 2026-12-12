@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/spend/apfs"
 )
 
 // BrokerProjection is the single tool-free request that an approved broker
@@ -72,27 +73,34 @@ func (p BrokerProjection) Match(raw []byte) []byte {
 	return bytes.Clone(p.body)
 }
 
-// BrokerLedgerIdentity binds a broker configuration to a real private
-// directory. Copying that configuration to a new state directory fails closed.
-func BrokerLedgerIdentity(path string) (string, error) {
-	root, err := privateRoot(path)
-	if err != nil {
-		return "", err
+// BrokerDirectory selects exactly one identity format. A stable pin must
+// never be retried as a device/inode pin if volume inspection fails.
+type BrokerDirectory struct {
+	SHA256 string
+	APFS   bool
+}
+
+func BrokerDirectoryDigest(root *os.Root, stable bool) (string, error) {
+	if stable {
+		pin, err := apfs.Digest(root)
+		if err != nil {
+			return "", ErrUnavailable
+		}
+		return pin, nil
 	}
-	defer root.Close()
 	return fundingDirectory(root)
 }
 
 // BrokerLedgerDigest verifies an existing pool and fingerprints its exact
 // reservations. The external broker guard compares this pin before provisioning
 // or starting an installation.
-func BrokerLedgerDigest(ctx context.Context, path string, pool Pool, identity string) (string, error) {
+func BrokerLedgerDigest(ctx context.Context, path string, pool Pool, identity BrokerDirectory) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, reservationTimeout)
 	defer cancel()
 	var digest string
 	err := withLedger(ctx, path, pool, func(root *os.Root, current ledger, _ int64) error {
-		actual, err := fundingDirectory(root)
-		if err != nil || actual != identity {
+		actual, err := BrokerDirectoryDigest(root, identity.APFS)
+		if err != nil || actual != identity.SHA256 {
 			return ErrUnavailable
 		}
 		digest, err = contracts.Digest(current)
@@ -106,7 +114,7 @@ func BrokerLedgerDigest(ctx context.Context, path string, pool Pool, identity st
 // against the external checkpoint and durably advances it to the next digest
 // while this function still holds the ledger lock. No failed checkpoint can
 // authorize a dispatch or publish the new local ledger.
-func ReserveBrokerDispatch(ctx context.Context, path, identity string, grant Grant, checkpoint func(current, next string) error) (string, error) {
+func ReserveBrokerDispatch(ctx context.Context, path string, identity BrokerDirectory, grant Grant, checkpoint func(current, next string) error) (string, error) {
 	if err := grant.validate(); err != nil {
 		return "", err
 	}
@@ -122,9 +130,9 @@ func ReserveBrokerDispatch(ctx context.Context, path, identity string, grant Gra
 	ctx, cancel := context.WithTimeout(ctx, reservationTimeout)
 	defer cancel()
 	err = withLedger(ctx, path, grant.Pool, func(root *os.Root, current ledger, left int64) error {
-		actual, err := fundingDirectory(root)
+		actual, err := BrokerDirectoryDigest(root, identity.APFS)
 		now := time.Now().UTC()
-		if err != nil || actual != identity || now.Before(grant.NotBefore) || !now.Before(grant.ExpiresAt) {
+		if err != nil || actual != identity.SHA256 || now.Before(grant.NotBefore) || !now.Before(grant.ExpiresAt) {
 			return ErrUnavailable
 		}
 		before, err := contracts.Digest(current)
@@ -178,13 +186,13 @@ type BrokerCharge struct {
 
 // BrokerCharges reads the same ledger as dispatch, under the independent
 // checkpoint held by the caller. Never infer an empty ledger from an error.
-func BrokerCharges(ctx context.Context, path string, pool Pool, identity, pin string) ([]BrokerCharge, error) {
+func BrokerCharges(ctx context.Context, path string, pool Pool, identity BrokerDirectory, pin string) ([]BrokerCharge, error) {
 	ctx, cancel := context.WithTimeout(ctx, reservationTimeout)
 	defer cancel()
 	var out []BrokerCharge
 	err := withLedger(ctx, path, pool, func(root *os.Root, current ledger, _ int64) error {
-		actual, err := fundingDirectory(root)
-		if err != nil || actual != identity || len(current.Pending) != 0 {
+		actual, err := BrokerDirectoryDigest(root, identity.APFS)
+		if err != nil || actual != identity.SHA256 || len(current.Pending) != 0 {
 			return ErrUnavailable
 		}
 		digest, err := contracts.Digest(current)
