@@ -40,6 +40,7 @@ type AppScopeObservation struct {
 	MintStatus       string                `json:"mint_status"`
 	RevocationStatus string                `json:"revocation_status"`
 	ExpiresAt        *time.Time            `json:"expires_at,omitempty"`
+	RetryAt          time.Time             `json:"retry_at,omitzero"`
 }
 
 type appAccount struct {
@@ -145,11 +146,14 @@ func withVerifiedRepositoryApp(ctx context.Context, t Target, p AppInstallationT
 	dispatchContext := ctx
 	ctx, cancel := context.WithTimeout(ctx, min(timeout, remaining))
 	defer cancel()
-	requests := appScopeHTTP{client: client, origin: origin, version: version}
+	requests := appScopeHTTP{client: client, origin: origin, version: version, now: now}
 	out = AppScopeObservation{SchemaVersion: contracts.Version, Target: t, Installation: p, Effect: effect,
 		Permission: permission + ":write", MintStatus: "not_attempted", RevocationStatus: "not_required"}
 	defer func() {
 		out.ObservedAt, out.APIRequests = now().UTC(), requests.count
+		if requests.rateLimitAt.After(out.ObservedAt) {
+			out.RetryAt = requests.rateLimitAt
+		}
 	}()
 	result := func(state, reason string) (AppScopeObservation, error) {
 		out.State, out.Reason = state, reason
