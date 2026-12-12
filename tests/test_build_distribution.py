@@ -136,6 +136,14 @@ class DistributionTest(unittest.TestCase):
                 "-c", "commit.gpgsign=false", "commit", "-qm", "Seed distribution fixture")
             revision = git("rev-parse", "HEAD").decode().strip()
             BUILD["check_source"](git_tool, root, env, revision)
+            git("tag", "v0.1.0-alpha.1")
+            with TemporaryDirectory() as scratch:
+                clean = Path(scratch).resolve() / "source"
+                BUILD["checkout_revision"](git_tool, root, env, clean, revision)
+                self.assertEqual(BUILD["git"](git_tool, clean, env, "tag"), b"")
+                self.assertEqual(BUILD["git"](git_tool, clean, env, "remote"), b"")
+                self.assertEqual((clean / "source.txt").read_text(), "tracked\n")
+                self.assertEqual(git("tag"), b"v0.1.0-alpha.1\n")
             for name in ("untracked-artifact", "ignored-artifact"):
                 file = root / name
                 file.touch()

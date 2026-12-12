@@ -26,8 +26,10 @@ python3 -I scripts/build-distribution.py --revision "$revision" \
 ```
 
 Pass a new directory outside Git checkouts. The build rejects modified, ignored,
-untracked and hidden index inputs. It checks out the exact commit into its own
-scratch directory, verifies cached modules, normalizes archive metadata and
+untracked and hidden index inputs. It fetches the exact commit into an
+empty local repository without copying tags or setting an upstream. This
+keeps release tags out of Go module version selection. The build verifies
+cached modules, normalizes archive metadata and
 checks that every packaged executable carries the requested commit and target.
 Compare two independent builds with the same Go distribution and zlib version.
 The [release candidate workflow](release-candidate-attestations.md) checks
