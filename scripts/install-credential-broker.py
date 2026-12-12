@@ -1,5 +1,6 @@
 """Provision the approved broker on macOS from an unprivileged artifact stream."""
 import ctypes
+import fcntl
 import hashlib
 import os
 from pathlib import Path
@@ -63,7 +64,7 @@ def stage_artifact(stream, path, pin, limit):
     return data
 
 
-def check_launch_agent(raw, system_keychain=False):
+def check_launch_agent(raw, system_keychain=False, *, legacy=False):
     if not raw.startswith(b'<?xml version="1.0" encoding="UTF-8"?>'):
         raise ValueError("launch service must use UTF-8 XML")
     try:
@@ -74,7 +75,8 @@ def check_launch_agent(raw, system_keychain=False):
                 "RunAtLoad": True, "KeepAlive": {"SuccessfulExit": False}, "ThrottleInterval": 30}
     if system_keychain:
         expected["UserName"] = "nwfactorybroker"
-        expected["ProgramArguments"][1] = "serve-system"
+        if not legacy:
+            expected["ProgramArguments"][1] = "serve-system"
     value = plistlib.loads(raw, fmt=plistlib.FMT_XML, dict_type=UniqueKeys)
     if plistlib.dumps(value) != plistlib.dumps(expected):
         raise ValueError("launch service differs from the approved service definition")
@@ -155,7 +157,96 @@ def publish_boot_service(manifest):
         publish(staged, DAEMONS / AGENT)
 
 
+def stopped_service():
+    disabled = subprocess.check_output(["/bin/launchctl", "print-disabled", "system"], timeout=5)
+    if not re.search(rb'(?m)^\s*"' + re.escape(LABEL.encode()) + rb'"\s*=>\s*disabled\s*$', disabled):
+        raise ValueError("disable the broker before upgrading")
+    status = subprocess.run(["/bin/launchctl", "print", "system/" + LABEL], capture_output=True, timeout=5)
+    if status.returncode == 0 or b"Could not find service" not in status.stderr:
+        raise ValueError("confirm the broker is unloaded before upgrading")
+    if subprocess.run(["/usr/bin/pgrep", "-u", "nwfactorybroker", "-f", str(BASE / BINARY)],
+                      stdout=subprocess.DEVNULL, timeout=5).returncode != 1:
+        raise ValueError("stop all broker processes before upgrading")
+
+
+def checked_install_file(path):
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid or info.st_nlink != 1 or info.st_mode & 0o022:
+        raise ValueError("unexpected installation file ownership or permissions")
+    return path.read_bytes()
+
+
+def replace_offline(stage, uid, broker_uid, old_pins):
+    if checked_install_file(BASE / "controller.uid") != f"{uid}\n".encode() or (
+            checked_install_file(BASE / "keychain.mode") != b"system\n"):
+        raise ValueError("controller or vault differs from the approved installation")
+    for directory in (BASE / "state", GUARD, BASE / "run" / str(uid)):
+        info = directory.lstat()
+        if info.st_uid != broker_uid or info.st_mode != stat.S_IFDIR | 0o700:
+            raise ValueError("missing or unexpected private broker directory")
+    binary = BASE / BINARY
+    marker = BASE / "upgrade.pending"
+    replacements = [hashlib.sha256((stage / name).read_bytes()).hexdigest() for name in (BINARY, AGENT, CONNECT)]
+    plan = (" ".join([str(uid), str(broker_uid), *old_pins, *replacements]) + "\n").encode("ascii")
+    resuming = os.path.lexists(marker)
+    if resuming and checked_install_file(marker) != plan:
+        raise ValueError("pending upgrade requires the original approved inputs")
+    for path, pin in zip((binary, BASE / AGENT, BASE / CONNECT, DAEMONS / AGENT), old_pins):
+        if resuming and path == binary and not os.path.lexists(path):
+            continue  # Interrupted while the executable was fenced.
+        data = checked_install_file(path)
+        if resuming and data == (stage / path.name).read_bytes():
+            continue
+        if hashlib.sha256(data).hexdigest() != pin:
+            raise ValueError("installed artifact differs from approved incumbent")
+        if path.name == AGENT:
+            check_launch_agent(data, True, legacy=True)
+    stopped_service()
+    # Remove the executable first. Only restore it after both launch
+    # definitions and the native prompt match the approved generation.
+    if not resuming:
+        write_install_file(stage / marker.name, plan, 0o400)
+        os.replace(stage / marker.name, marker)
+    binary.unlink(missing_ok=True)
+    os.replace(stage / CONNECT, BASE / CONNECT)
+    with tempfile.TemporaryDirectory(prefix=".factory-upgrade-", dir=DAEMONS) as scratch:
+        subprocess.run(["/bin/chmod", "-N", scratch], check=True)
+        launch = Path(scratch) / AGENT
+        write_install_file(launch, (stage / AGENT).read_bytes(), 0o644)
+        os.replace(launch, DAEMONS / AGENT)
+    os.replace(stage / AGENT, BASE / AGENT)
+    stopped_service()
+    os.replace(stage / BINARY, binary)
+    marker.unlink()
+
+
+def upgrade_system(argv):
+    if len(argv) != 8 or not all(re.fullmatch("[a-f0-9]{64}", pin) for pin in argv[:-1]):
+        raise ValueError("supply three new and four incumbent digests and the controller login")
+    account = pwd.getpwnam("nwfactorybroker")
+    if account.pw_uid <= 0:
+        raise ValueError("invalid broker account")
+    uid = controller_uid(argv[-1], account.pw_uid)
+    for directory in (BASE / "run", DAEMONS, GUARD.parent):
+        check_ancestors(directory)
+    os.umask(0o077)
+    lock = os.open(BASE / "controller.uid", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with tempfile.TemporaryDirectory(prefix=".upgrade-", dir=PARENT) as scratch:
+            subprocess.run(["/bin/chmod", "-N", scratch], check=True)
+            stage = Path(scratch)
+            stage_inputs(sys.stdin.buffer, stage, *argv[:3])
+            for name in (BINARY, CONNECT, AGENT):
+                (stage / name).chmod(0o644 if name == AGENT else 0o755)
+            replace_offline(stage, uid, account.pw_uid, argv[3:7])
+    finally:
+        os.close(lock)
+
+
 def main(argv):
+    if argv[:1] == ["--upgrade-system"] and sys.platform == "darwin" and os.geteuid() == 0:
+        return upgrade_system(argv[1:])
     system_keychain = argv[:1] == ["--system-keychain"]
     if system_keychain:
         argv = argv[1:]

@@ -100,6 +100,7 @@ type pull struct {
 type checkRun struct {
 	ID          uint64     `json:"id"`
 	Name        string     `json:"name"`
+	ExternalID  string     `json:"external_id"`
 	HeadSHA     string     `json:"head_sha"`
 	Status      string     `json:"status"`
 	Conclusion  string     `json:"conclusion"`
@@ -518,6 +519,10 @@ func evaluateCheckAt(t Target, r checkRun, expectedSHA string, now time.Time) (*
 	if associations != 1 {
 		return nil, "unconfirmed", "check_draft_attribution_unconfirmed"
 	}
+	return evaluateCheckRun(r, t.Deadline, now)
+}
+
+func evaluateCheckRun(r checkRun, deadline, now time.Time) (*Check, string, string) {
 	check := &Check{ID: r.ID, Name: r.Name, AppID: r.App.ID, HeadSHA: r.HeadSHA,
 		Status: r.Status, Conclusion: r.Conclusion, CompletedAt: r.CompletedAt}
 	switch r.Status {
@@ -525,7 +530,7 @@ func evaluateCheckAt(t Target, r checkRun, expectedSHA string, now time.Time) (*
 		if r.CompletedAt != nil || r.Conclusion != "" {
 			return nil, "unconfirmed", "inconsistent_check_status"
 		}
-		if !now.Before(t.Deadline) {
+		if !now.Before(deadline) {
 			return check, "timed_out", "deadline_with_unfinished_check"
 		}
 		return check, "pending", "check_not_completed"
@@ -533,7 +538,7 @@ func evaluateCheckAt(t Target, r checkRun, expectedSHA string, now time.Time) (*
 		if r.CompletedAt == nil || r.CompletedAt.IsZero() || r.CompletedAt.After(now) {
 			return nil, "unconfirmed", "check_completion_unconfirmed"
 		}
-		if r.CompletedAt.After(t.Deadline) {
+		if r.CompletedAt.After(deadline) {
 			return check, "timed_out", "check_completed_after_deadline"
 		}
 		switch r.Conclusion {

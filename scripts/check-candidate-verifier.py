@@ -38,14 +38,16 @@ NATIVE_RECIPE = "internal/adapters/lima/native.sh"
 RECIPE_START = '  cat > "$record/native.toml" <<\'TOML\'\n'
 MINIMAL_RETRIES = ("[features]\nunbounded_connection_retries=false\n"
                    "[model_providers.factory_fixture]\nrequest_max_retries=0\nstream_max_retries=0\n")
+RETRY_TASK = ("Strengthen test_unprepared_retry_fields_are_in_supported_sections in "
+              "tests/test_native_recipe.py. Reject any of the three retry keys at the TOML document root, "
+              "even when its expected value is also present in the correct section. Preserve the positive "
+              "checks and the existing checks for keys misplaced in the other sections. "
+              "Keep the change in this test file.\n")
 
 
-def repository_verification(case, revision, run, env):
-    repo = Path(__file__).resolve().parents[1]
-    assert run("git", "-C", repo, "rev-parse", "--verify", "--end-of-options", revision + "^{commit}") == revision
-    source = case / "repository"
-    run("git", "clone", "--quiet", "--no-hardlinks", "--no-tags", "--no-checkout", repo, source)
-    run("git", "-C", source, "-c", "core.hooksPath=/dev/null", "checkout", "--quiet", "--detach", revision)
+def repository_task_inputs(source, revision, run, env):
+    if run("git", "-C", source, "rev-parse", "--verify", "--end-of-options", revision + "^{commit}") != revision:
+        raise ValueError("supply the full Git commit ID for the reviewed factory revision")
 
     def blob(path):
         entry = run("git", "-C", source, "ls-tree", revision, "--", path)
@@ -87,6 +89,20 @@ sys.exit(0 if result.wasSuccessful() else 1)
     definition = {"schema_version": 2, "file": REPOSITORY_TEST, "driver": driver,
                   "cases": [{"args": [], "stdin": stdin, "expected_stdout": "", "expected_exit": code}
                             for stdin, code in cases]}
+    identities = {"base_revision": revision, "tree_object_id": run("git", "-C", source, "rev-parse", revision + "^{tree}"),
+                  "test_file": REPOSITORY_TEST, "test_sha256": hashlib.sha256(base.encode()).hexdigest(),
+                  "recipe_file": NATIVE_RECIPE, "recipe_sha256": hashlib.sha256(recipe.encode()).hexdigest(),
+                  "driver_sha256": hashlib.sha256(driver.encode()).hexdigest()}
+    return base, definition, identities
+
+
+def repository_verification(case, revision, run, env):
+    repo = Path(__file__).resolve().parents[1]
+    assert run("git", "-C", repo, "rev-parse", "--verify", "--end-of-options", revision + "^{commit}") == revision
+    source = case / "repository"
+    run("git", "clone", "--quiet", "--no-hardlinks", "--no-tags", "--no-checkout", repo, source)
+    run("git", "-C", source, "-c", "core.hooksPath=/dev/null", "checkout", "--quiet", "--detach", revision)
+    base, definition, identities = repository_task_inputs(source, revision, run, env)
     anchor = "        config = tomllib.loads(blocks[0])\n"
     method = "    def test_unprepared_retry_fields_are_in_supported_sections(self):\n"
     assert base.count(anchor) == 1 and base.count(method) == 1 and base.endswith("\n")
@@ -100,14 +116,33 @@ sys.exit(0 if result.wasSuccessful() else 1)
         ("wrong-partial", "failed", base.replace(anchor, anchor + reference.splitlines(keepends=True)[0])),
         ("always-pass", "failed", base.replace(method, method + "        return\n")),
     )
-    observed_exits = {"base-behavior": [0, 0, 0, 0, 0, 1],
-                      "corrected": [code for _, code in cases],
-                      "wrong-partial": [0, 0, 1, 0, 0, 1], "always-pass": [0] * len(cases)}
-    identities = {"base_revision": revision, "tree_object_id": run("git", "-C", source, "rev-parse", revision + "^{tree}"),
-                  "test_file": REPOSITORY_TEST, "test_sha256": hashlib.sha256(base.encode()).hexdigest(),
-                  "recipe_file": NATIVE_RECIPE, "recipe_sha256": hashlib.sha256(recipe.encode()).hexdigest(),
-                  "driver_sha256": hashlib.sha256(driver.encode()).hexdigest(), "observed_case_exits": observed_exits}
+    expected_exits = [case["expected_exit"] for case in definition["cases"]]
+    identities["observed_case_exits"] = {"base-behavior": [0, 0, 0, 0, 0, 1],
+                                         "corrected": expected_exits,
+                                         "wrong-partial": [0, 0, 1, 0, 0, 1],
+                                         "always-pass": [0] * len(expected_exits)}
     return source, base, definition, proposals, identities
+
+
+def prepare_repository_task(lab, revision):
+    os.umask(0o077)
+    repo = Path(__file__).resolve().parents[1]
+    env = {"PATH": "/usr/bin:/bin", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
+           "GIT_NO_REPLACE_OBJECTS": "1", "GIT_ALLOW_PROTOCOL": "", "GIT_OPTIONAL_LOCKS": "0"}
+
+    def run(*args):
+        return subprocess.check_output(args, env=env, text=True, timeout=35).strip()
+
+    _, check, identities = repository_task_inputs(repo, revision, run, env)
+    task = lab / "python-repository-task"
+    task.mkdir(mode=0o700)
+    for name, content in (("check.json", json.dumps(check, sort_keys=True) + "\n"),
+                          ("instructions.txt", RETRY_TASK)):
+        raw = content.encode("utf-8")
+        (task / name).write_bytes(raw)
+        identities[name] = hashlib.sha256(raw).hexdigest()
+    (task / "inputs.json").write_text(json.dumps(identities, sort_keys=True) + "\n", encoding="utf-8")
+    print(task)
 
 
 def exercise(lab, python_cli_version, repository_revision=None):
@@ -325,7 +360,19 @@ if __name__ == "__main__":
     profiles.add_argument("--python-cli-v2", dest="python_cli_version", action="store_const", const=2)
     profiles.add_argument("--python-repository-test", metavar="REVISION",
                           help="exercise a full operator-reviewed factory commit without a model")
+    profiles.add_argument("--prepare-python-repository-task", metavar="REVISION",
+                          help="export the task and independent check for an exact factory commit")
     args = cli.parse_args()
     if not args.lab.is_absolute() or not __debug__:
         cli.error("use an absolute disposable lab path with assertions enabled")
-    exercise(args.lab, args.python_cli_version, args.python_repository_test)
+    if args.prepare_python_repository_task:
+        try:
+            prepare_repository_task(args.lab, args.prepare_python_repository_task)
+        except ValueError as error:
+            cli.error(str(error))
+        except FileExistsError:
+            cli.error("the task directory already exists; use a fresh lab")
+        except (AssertionError, OSError, subprocess.SubprocessError):
+            cli.error("could not prepare the task against that factory revision")
+    else:
+        exercise(args.lab, args.python_cli_version, args.python_repository_test)

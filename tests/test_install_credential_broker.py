@@ -1,5 +1,6 @@
 """Verify root-install input handling using only disposable test artifacts."""
 import hashlib
+import os
 from io import BytesIO
 from pathlib import Path
 import platform
@@ -28,6 +29,58 @@ def frame(*values):
 
 
 class BrokerInstallerInputs(unittest.TestCase):
+    def test_offline_upgrade_resumes_without_replacing_budget_or_identity(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base, guard, launch, stage = [root / name for name in ("Broker", "guard", "daemon", "stage")]
+            for path in (base, guard, launch, stage, base / "state", base / "run", base / "run/502"):
+                path.mkdir(mode=0o700)
+            retained = {base / "controller.uid": b"502\n", base / "keychain.mode": b"system\n",
+                        base / "state/ledger": b"reserved", guard / "witness": b"original"}
+            for path, data in retained.items():
+                path.write_bytes(data)
+            identities = {path: path.stat().st_ino for path in retained}
+            agent, helper, binary = (INSTALL[k] for k in ("AGENT", "CONNECT", "BINARY"))
+            old = DAEMON.replace(b"serve-system", b"serve")
+            for path, data in [(base / binary, b"original"), (base / helper, b"prompt"),
+                               (base / agent, old), (launch / agent, old)]:
+                path.write_bytes(data)
+            pins = list(map(pin, [b"original", old, b"prompt", old]))
+            def prepare():
+                for name, data in [(binary, b"new"), (helper, b"new prompt"), (agent, DAEMON)]:
+                    (stage / name).write_bytes(data)
+            prepare()
+            upgrade = INSTALL["replace_offline"]
+            with patch.dict(upgrade.__globals__, BASE=base, GUARD=guard, DAEMONS=launch,
+                            stopped_service=lambda: None, checked_install_file=Path.read_bytes,
+                            check_launch_agent=lambda raw, system, legacy: self.assertEqual(raw, old)), \
+                    patch("subprocess.run"):
+                with self.assertRaisesRegex(ValueError, "controller"):
+                    upgrade(stage, 503, os.getuid(), pins)
+                with self.assertRaisesRegex(ValueError, "incumbent"):
+                    upgrade(stage, 502, os.getuid(), ["0" * 64, *pins[1:]])
+                self.assertEqual((base / binary).read_bytes(), b"original")
+                replace = os.replace
+                def interrupted(src, dest):
+                    if dest == launch / agent:
+                        raise OSError("simulated interruption")
+                    replace(src, dest)
+                with patch("os.replace", interrupted), self.assertRaisesRegex(OSError, "interruption"):
+                    upgrade(stage, 502, os.getuid(), pins)
+                self.assertFalse((base / binary).exists())
+                prepare()
+                with self.assertRaisesRegex(ValueError, "pending upgrade"):
+                    upgrade(stage, 502, os.getuid(), ["a" * 64, *pins[1:]])
+                upgrade(stage, 502, os.getuid(), pins)
+                self.assertFalse((base / "upgrade.pending").exists())
+            self.assertEqual((base / binary).read_bytes(), b"new")
+            self.assertEqual((base / helper).read_bytes(), b"new prompt")
+            for path in (base / agent, launch / agent):
+                self.assertEqual(path.read_bytes(), DAEMON)
+            for path, data in retained.items():
+                self.assertEqual(path.read_bytes(), data)
+                self.assertEqual(path.stat().st_ino, identities[path])
+
     def test_installer_selects_one_distinct_non_root_controller(self):
         for resolved, accepted in ((502, True), (501, False), (0, False)):
             with self.subTest(uid=resolved), patch("pwd.getpwnam", return_value=SimpleNamespace(pw_uid=resolved)):

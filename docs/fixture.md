@@ -2,21 +2,25 @@
 
 The factory accepts a versioned task manifest for a disposable Git repository. Temporal records the submission and runs a deterministic task that waits briefly, then writes a checksummed result. The two sample repositories share the same local task ID, submission ID, and Git commit. Their repository and source identities keep their runs separate.
 
-This is the F01/F02 evaluation path. It runs on loopback under one trusted operator, without provider accounts, repository credentials, or a tracker. Use the separate [isolated worker fixture](worker-fixture.md) to evaluate supervised process execution. The [local owner socket](operator.md) adds scoped task inspection and worker control. F11 covers the persistent PostgreSQL profile, authorization, and backup and restore. F27 covers factory self-development. [F01](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/6) · [F02](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/7) · [Implementation plan](implementation-plan.md)
+This is the F01/F02 evaluation path. It runs on loopback under one trusted operator, without provider accounts, repository credentials, or a tracker. Use the separate [isolated worker fixture](worker-fixture.md) to evaluate supervised process execution. The [local owner socket](operator.md) adds scoped task inspection and worker control. F11 covers the persistent PostgreSQL profile, authorization, and backup and restore. F27 covers factory self-development. [F01](https://github.com/joel-n6/NW-Agentic-Software-Factory-sha256/issues/6) · [F02](https://github.com/joel-n6/NW-Agentic-Software-Factory-sha256/issues/7) · [Implementation plan](implementation-plan.md)
 
 ## Pinned support matrix
 
-These are the configurations exercised so far. The signed build is an
-evaluation candidate. The standalone alpha has its own acceptance checks.
+These are the configurations exercised so far. The first standalone alpha,
+[v0.1.0-alpha.1](https://github.com/joel-n6/NW-Agentic-Software-Factory/releases/tag/v0.1.0-alpha.1),
+is the signed build of protected revision `bbb5363`. Rows that name another
+revision record evidence from that earlier build.
 
 | Area | Tested configuration and scope |
 | --- | --- |
 | Host and worker | macOS 27.2.1 arm64, Lima 2.2.1 with VZ, and the pinned Ubuntu 24.04 arm64 guest. The isolated worker fixture exercised deterministic execution, bounded results, and confirmed stop. [Worker runbook](worker-fixture.md) |
 | Controller and state | Go 1.27.4 and Temporal Go SDK 1.52.0. Temporal CLI 1.10.1 with embedded Server 1.32.2 runs the local SQLite fixture. Two fresh installations of the signed candidate each completed two deterministic runs and verified their evidence after a cold physical restore using PostgreSQL 18.7 and Temporal Server and SQL Tool 1.32.2. [Version pins](../deploy/local/versions.env) · [Persistent host measurements](postgres-recovery.md#what-the-persistent-host-services-cost-in-the-two-repository-fixture) |
-| Packaged installation | The signed macOS arm64 archive for protected revision `9af7270` matched two independent local builds. The downloaded archive completed a two-project install. Its CLI, daemon, worker and spend authorizer also ran a synthetic delivery through same-host restoration of PostgreSQL, evidence and candidate bundles. [Installed recovery drill](postgres-recovery.md#rehearse-an-installed-delivery-waiting-for-owner-review) The verification guide records the full revision, archive digest, and signed inventory. [Candidate verification](release-candidate-attestations.md) · [Hosted build](https://github.com/joel-n6/NW-Agentic-Software-Factory/actions/runs/47027277796/attempts/1) |
-| Coding tasks | Codex CLI 0.173.0 on Linux arm64 has a credential-free synthetic Responses fixture. The earlier protected revision `bb1b4c2` handed off one verified `percent.py` candidate using OpenAI Responses, the observed `gpt-6.2-sol` alias, and Agentgateway 1.8.0 in a dedicated guest. That live result covers the exact reviewed request with tools disabled. [Synthetic delivery](delivery-fixture.md) · [Live result](model-gateway-fixture.md#first-live-gateway-result) |
-| Operator controls | The owner socket uses the OS peer UID and a private socket path. On a hosted macOS 15.8.2 arm64 installation, a second account connected to a public control socket and received `EACCES` at both enrolled project sockets. The owner recovered both original work lists and results. Earlier drills exercised export, restart and cancellation. [Two-account run](https://github.com/joel-n6/NW-Agentic-Software-Factory/actions/runs/47092528061) · [Owner socket and drills](operator.md) |
-| Git and publication | The fixture uses Git with SHA-256 support and hands off a checksummed Git bundle for independent verification and human review. GitHub Issues is the public planning surface. GitHub draft observation and preflight are read-only. Scoped GitHub App publication still needs a disposable target trial. [Bundle handoff](delivery-fixture.md) · [Draft tooling](github-draft-observation.md) |
+| Packaged installation | The signed macOS arm64 archive for protected revision `9af7270` matched two independent local builds. The downloaded archive completed a two-project install. Its CLI, daemon, worker and spend authorizer also ran a synthetic delivery through same-host restoration of PostgreSQL, evidence and candidate bundles. [Installed recovery drill](postgres-recovery.md#rehearse-an-installed-delivery-waiting-for-owner-review) The verification guide records the full revision, archive digest, and signed inventory. The signed archive for `bbb5363` later passed the same PostgreSQL recovery drills. [Restore results](postgres-recovery.md#restore-results-for-the-signed-bbb5363-archive) · [Candidate verification](release-candidate-attestations.md) · [Hosted build](https://github.com/joel-n6/NW-Agentic-Software-Factory-sha256/actions/runs/47027277796/attempts/1) |
+| Linux controller fixture | Source-built Linux arm64 CLI and daemon completed two separate projects, rejected unauthenticated and cross-repository console requests, exported both records, and cold-restored both runs. [Linux install and recovery check](#exercise-the-installed-console-on-linux) |
+| Mac evaluation reinstall | The signed archive for protected revision `e7b3757b` completed two deterministic project runs and owner-socket inspection with the pinned local SQLite profile. A separate fresh installation had its own identity. Restoring the original evaluation recovered both runs and verified the retained generation and Git identities. [Candidate verification](release-candidate-attestations.md) · [Hosted attempt](https://github.com/joel-n6/NW-Agentic-Software-Factory-sha256/actions/runs/47556153513/attempts/1) |
+| Coding tasks | Codex CLI 0.173.0 on Linux arm64 has a credential-free synthetic Responses fixture. The earlier protected revision `bb1b4c2` handed off one verified `percent.py` candidate using OpenAI Responses, the observed `gpt-6.2-sol` alias, and Agentgateway 1.8.0 in a dedicated guest. That live result covers the exact reviewed request with tools disabled. The signed archive for protected revision `bbb5363` handed off one verified `signed_magnitude.py` candidate from `gpt-6-luna` through the macOS credential broker. [Synthetic delivery](delivery-fixture.md) · [Gateway result](model-gateway-fixture.md#first-live-gateway-result) · [Broker result](credential-broker.md#first-live-broker-result) |
+| Operator controls | The owner socket uses the OS peer UID and a private socket path. On a hosted macOS 15.8.2 arm64 installation, a second account connected to a public control socket and received `EACCES` at both enrolled project sockets. The owner recovered both original work lists and results. The signed archive for `bbb5363` listed and inspected work, recorded a clarification, continued after a requested repair, cancelled a waiting task and exported verified evidence. The same signed programs passed the [local control drill](operator.md) for restart, crash recovery, reconciliation and two-project separation. That drill ran them unpacked, outside an installation root. [Two-account run](https://github.com/joel-n6/NW-Agentic-Software-Factory-sha256/actions/runs/47092528061) · [Owner socket and drills](operator.md) |
+| Git and publication | The fixture uses Git with SHA-256 support and hands off a checksummed Git bundle for independent verification and human review. GitHub Issues is the public planning surface. On the two disposable GitHub targets, the scoped App pushed the reviewed commits and created drafts. GitHub shows passing push and PR checks, followed by exact-head human approval and merge. [Bundle handoff](delivery-fixture.md) · [Publication trial](github-draft-observation.md#live-two-repository-publication-trial) |
 | Optional task sources | Native manifest intake works without a tracker. Beads 1.3.4 with Dolt 2.7.3 is qualified for read-only intake on the pinned local SQL setup. Linear is an optional planning projection with its own qualification. [Beads profile](beads-intake.md) · [Linear plan](implementation-plan.md) |
 
 Start with the [credential-free quickstart](#start-the-fixture) for a
@@ -24,19 +28,86 @@ source-based exercise, or [verify and install the archive](distribution.md#verif
 to evaluate the packaged binaries. Follow the [recovery and retention runbook](postgres-recovery.md#keep-a-complete-recovery-set)
 when evaluating persistent state.
 
-F11 still requires a reviewed live coding task from a clean installation of
-the pinned artifact, qualification of the remaining owner controls,
-the scoped GitHub draft trial, and a measured comparison with manual
-single-agent work. Factory self-development follows as its own adoption
-trial. [Alpha acceptance](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/43) ·
+The owner released the signed `bbb5363` build as v0.1.0-alpha.1 on
+December 11, 2026. The owner accepted the
+[broker run](credential-broker.md#first-live-broker-result) as the alpha's
+qualified live route, within the limits recorded there.
+
+Alpha 1 shipped GitHub draft publishing as an optional preview with the
+verified Git bundle as the supported handoff. After release, both disposable
+PRs numbered 4 completed the two workflow receipts, human approval and
+protected merge on the same candidates. The trial used reconstructed
+observation inputs. Keep the Alpha 1 support boundary unchanged.
+[Current trials](github-draft-observation.md#live-two-repository-publication-trial)
+
+The alpha has no measured comparison with manual single-agent work, so it
+makes no claim to be faster, cheaper or better than working by hand. The owner
+moved that comparison to F16. [ADR-0023](adr/0023-defer-manual-comparison.md)
+
+The hosted two-account check last passed on `65e52a3`, also on December 11,
+2026. No file that triggers that check changed between that revision and
+`bbb5363`. It was not repeated on the signed archive.
+
+Factory self-development follows as its own adoption
+trial. [Alpha acceptance](https://github.com/joel-n6/NW-Agentic-Software-Factory-sha256/issues/43) ·
 [Manual comparison](manual-comparison.md) ·
-[Factory adoption](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/74)
+[Factory adoption](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/6)
+
+## Exercise the installed console on Linux
+
+The source-built controller and console can run on Linux with the pinned
+Temporal CLI and a SHA-256-capable `/usr/bin/git`. Use Python 3.12 or later.
+Verify the Temporal download with the amd64 or arm64 checksum in
+[versions.env](../deploy/local/versions.env).
+
+```sh
+work=$(mktemp -d)
+mkdir -m 700 "$work/bin"
+CGO_ENABLED=0 go build -trimpath -mod=readonly -o "$work/bin/" ./cmd/factory ./cmd/factoryd
+python3 -I scripts/check-distribution-install.py --factory-bin "$work/bin" \
+  --temporal "$(command -v temporal)" --check-console --check-reinstall
+```
+
+This exercises two installed repositories, authenticated console readback,
+verified evidence export, uninstall, fresh install, and cold restore using
+disposable SQLite state. On December 7, 2026 UTC the check passed in Ubuntu
+24.04 arm64 with kernel 6.8, Git 2.43.0, Python 3.12.3 and the pinned Go and
+Temporal versions. The source-built pair was drawn from local work based on
+`1a805fb9`. The development Go workflow adds the installed-console check on
+a Linux amd64 runner.
+
+A follow-up on December 7 Pacific tested protected revision `5c0e68a` on
+Ubuntu 24.04 arm64 with kernel 6.8.0-142, Git 2.43.0, Python 3.12.3 and
+Temporal CLI 1.10.1. The protected CLI and controller completed both
+projects' owner-socket checks and recovered both original runs after a
+fresh reinstall. The separate development console on the same guest
+denied unauthenticated and cross-repository requests, verified both redacted
+exports, and also recovered both runs. [Protected revision](https://github.com/joel-n6/NW-Agentic-Software-Factory/commit/5c0e68adadf728beb3c4ca311dad4a8aef415e94e3f204037a1ed7a4a63b0a4d)
+
+The protected `5c0e68a` source also cross-compiled all five distribution
+programs for Linux amd64 with Go 1.27.4 and CGO disabled. The hosted Go job
+for PR #102 passed its Linux Temporal recovery suite. The installed-console
+rehearsal on Linux amd64 remains open.
+[Hosted Go recovery job](https://github.com/joel-n6/NW-Agentic-Software-Factory-sha256/actions/runs/47893855131/job/146891010824)
+
+The Linux installation rehearsal covers the controller and console.
+The [isolated worker runbook](worker-fixture.md) and
+[macOS credential broker](credential-broker.md) have separate host and
+qualification requirements. The signed distribution is macOS arm64.
+
+On Windows, WSL 2 is the first candidate for the Linux controller profile.
+Keep Git checkouts, installation state, SQLite, and owner sockets on the
+Linux filesystem for that trial. The native Windows amd64 build of
+`5c0e68a` stopped at the Unix `O_NOFOLLOW` and `O_NONBLOCK` flags used by
+the private file reader. Native support also requires platform equivalents
+for Unix owner-socket checks. WSL 2 qualification still needs a Windows host.
+[Microsoft’s WSL filesystem guidance](https://learn.microsoft.com/en-us/windows/wsl/filesystems)
 
 ## Start the fixture
 
-Use the Go 1.27.4 toolchain, a Git build with SHA-256 support, and Temporal CLI 1.10.1 with Server 1.32.2. The Go dependencies and Temporal versions are pinned in [go.mod](../go.mod) and [versions.env](../deploy/local/versions.env). Run the commands from a fresh checkout in one shell.
+Use the Go 1.27.5 toolchain, a Git build with SHA-256 support, and Temporal CLI 1.10.1 with Server 1.32.2. The Go dependencies and Temporal versions are pinned in [go.mod](../go.mod) and [versions.env](../deploy/local/versions.env). Run the commands from a fresh checkout in one shell.
 
-Install the matching host builds from [Go's official downloads](https://go.dev/dl/#go1.27.4) and the [Temporal CLI 1.10.1 release](https://github.com/temporalio/cli/releases/tag/v1.10.1), checking the published archive checksums. Verify `go version` and `temporal --version` before starting; the launcher rejects another Temporal CLI or embedded server version. The [Go workflow](../.github/workflows/go.yml) installs the Linux test binary with a committed checksum.
+Install the matching host builds from [Go's official downloads](https://go.dev/dl/#go1.27.5) and the [Temporal CLI 1.10.1 release](https://github.com/temporalio/cli/releases/tag/v1.10.1), checking the published archive checksums. Verify `go version` and `temporal --version` before starting; the launcher rejects another Temporal CLI or embedded server version. The [Go workflow](../.github/workflows/go.yml) installs the Linux test binary with a committed checksum.
 
 ```sh
 port=7233

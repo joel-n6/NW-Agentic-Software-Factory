@@ -26,6 +26,7 @@ internal/
   candidate/              Trusted local checkout preparation, fixture import, and revision readback
   adapters/lima/          Pinned guest transport and systemd lifecycle evidence
   adapters/broker/        Kernel-authenticated local cancellation for approved provider grants
+  adapters/subscription/  Vendor-harness subscription sign-in and classified local status
   adapters/beads/         Qualified read-only task-source inspection
   adapters/github/        Public GitHub observations, create-only Git push and draft creation
   activities/             Typed evidence and supervised process operations
@@ -35,9 +36,12 @@ internal/
   contracts/              Versioned enrollment, task and evidence contracts
   control/                Enrollment validation and scoped Temporal operations
   operator/               Owner-checked Unix protocol for existing admissions
+  dashboard/              Optional local console, owner settings HTTP, and embedded assets
+  providerconfig/         Owner-controlled provider metadata and revisioned settings store
   control/launchpolicy/   Host-side authorization of a prepared synthetic run
   policy/                 Embedded OPA rule, measured inputs and decisions
   evidence/               Scoped artifact writes, checksums and lookup
+  reviewevidence/         Private offline review artifact validation
   fixture/                Disposable Git repositories and sample inputs
   workflows/              Deterministic admission and fixture workflows
 profiles/roles/          Reviewed builder and reviewer definitions
@@ -47,6 +51,7 @@ docs/
   architecture.md         Accepted design and failure semantics
   fixture.md              Local fixture installation and recovery
   operator.md             Local owner socket setup and supported commands
+  operator-console.md     Local browser console setup and operator views
   context.md              Pinned role/context command and its qualification
   worker-fixture.md       Isolated offline process experiment and limits
   candidate-worktree.md   Operator-owned local candidate checkout exercise

@@ -42,7 +42,7 @@ and approves both the hardened binary and the exact system launchd service.
 The service runs as the dedicated account. The selected vault still
 requires the exact broker application ACL. The controller desktop sends the credential through the native enrollment prompt.
 A fresh installation still requires a reboot qualification.
-[System Keychain preview](../credential-broker.md#system-keychain-preview)
+[System Keychain installation](../credential-broker.md#install-the-broker-with-system-keychain)
 
 ## Alternatives
 

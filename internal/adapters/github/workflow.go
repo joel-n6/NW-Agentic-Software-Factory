@@ -172,11 +172,10 @@ func observeWorkflow(ctx context.Context, e contracts.Enrollment, t Target, w Wo
 	if why := matchActionsRun(run, t, w, fullName); why != "" {
 		return result("blocked", why)
 	}
-	mergeHead := run.HeadSHA != t.HeadSHA
 	prPath := repoPath + "/pulls/" + strconv.FormatUint(t.DraftNumber, 10)
-	if mergeHead {
-		if state, why := confirmMergeHead(ctx, &p, prPath, t, run.HeadSHA); why != "" {
-			return result(state, why)
+	if w.Event == "pull_request" {
+		if why := confirmWorkflowPull(ctx, &p, prPath, t, run.HeadSHA); why != "" {
+			return result("unconfirmed", why)
 		}
 	}
 
@@ -219,9 +218,9 @@ func observeWorkflow(ctx context.Context, e contracts.Enrollment, t Target, w Wo
 	if latest.observation() != run.observation() {
 		return result("unconfirmed", "workflow_run_changed_during_read")
 	}
-	if mergeHead {
-		if state, why := confirmMergeHead(ctx, &p, prPath, t, run.HeadSHA); why != "" {
-			return result(state, why)
+	if w.Event == "pull_request" {
+		if why := confirmWorkflowPull(ctx, &p, prPath, t, run.HeadSHA); why != "" {
+			return result("unconfirmed", why)
 		}
 	}
 	return classifyWorkflowObservation(out, run.observation(), job, check, now()), nil
@@ -252,19 +251,23 @@ func matchesWorkflowPull(associations []pull, t Target) bool {
 	return len(associations) == 1 && t.matchPull(associations[0], false) == ""
 }
 
-func confirmMergeHead(ctx context.Context, p *probe, repoPath string, t Target, sha string) (string, string) {
+// The run and check associations alone are not a current view of the PR.
+// A generated merge head needs the additional match to GitHub's merge SHA.
+func confirmWorkflowPull(ctx context.Context, p *probe, path string, t Target, runHead string) string {
 	var pr struct {
 		pull
 		MergeCommitSHA string `json:"merge_commit_sha"`
 	}
-	if _, why := p.get(ctx, repoPath, &pr); why != "" {
-		return "unconfirmed", why
+	if _, why := p.get(ctx, path, &pr); why != "" {
+		return why
 	}
-	if pr.State != "open" || pr.Merged == nil || *pr.Merged ||
-		t.matchPull(pr.pull, false) != "" || pr.MergeCommitSHA != sha {
-		return "unconfirmed", "pull_request_merge_head_not_exact"
+	if pr.State != "open" || pr.Merged == nil || *pr.Merged || t.matchPull(pr.pull, false) != "" {
+		return "workflow_pull_request_not_current"
 	}
-	return "", ""
+	if runHead != t.HeadSHA && pr.MergeCommitSHA != runHead {
+		return "pull_request_merge_head_not_exact"
+	}
+	return ""
 }
 
 func actionsCheckID(link, repoPath string) (uint64, bool) {

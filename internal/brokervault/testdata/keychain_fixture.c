@@ -76,6 +76,10 @@ int main(int argc, char **argv) {
         memset(oversized, 'x', sizeof(oversized));
         if (!replace_fixture_content(keychain, oversized, sizeof(oversized))) exitCode = 19;
         memset_s(oversized, sizeof(oversized), 0, sizeof(oversized));
+    } else if (!strcmp(action, "remove")) {
+        if (broker_vault_remove(keychain) != BROKER_VAULT_OK) exitCode = 21;
+    } else if (!strcmp(action, "remove-missing")) {
+        if (broker_vault_remove(keychain) != BROKER_VAULT_MISSING) exitCode = 22;
     } else if (!strcmp(action, "lock")) {
         if (SecKeychainLock(keychain)) exitCode = 9;
     } else if (!strcmp(action, "unlock")) {
@@ -95,8 +99,18 @@ int main(int argc, char **argv) {
         } else if (!strcmp(action, "use-rotated")) {
             if (status != BROKER_VAULT_OK || length != sizeof(rotatedFixtureKey) - 1 ||
                 memcmp(key, rotatedFixtureKey, length)) exitCode = 17;
+#ifdef EXPORT_SYNTHETIC_KEY
+        } else if (!strcmp(action, "read-synthetic")) {
+            // Only pass the known public fixture values to the integration test.
+            bool original = length == sizeof(fixtureKey) - 1 && !memcmp(key, fixtureKey, length);
+            bool rotated = length == sizeof(rotatedFixtureKey) - 1 && !memcmp(key, rotatedFixtureKey, length);
+            if (status != BROKER_VAULT_OK || (!original && !rotated) ||
+                fwrite(key, 1, length, stdout) != length) exitCode = 18;
+#endif
         } else if (!strcmp(action, "blocked")) {
             if (status != BROKER_VAULT_POLICY || length != 0) exitCode = 12;
+        } else if (!strcmp(action, "removed")) {
+            if (status != BROKER_VAULT_UNAVAILABLE || length != 0) exitCode = 23;
         } else if (!strcmp(action, "locked")) {
             if (status != BROKER_VAULT_UNAVAILABLE || length != 0) exitCode = 13;
         } else if (!strcmp(action, "invalid-content")) {

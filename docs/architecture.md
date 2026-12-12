@@ -62,6 +62,11 @@ Separate writable workspaces and Git metadata, homes, context, caches and creden
 The first real target is the factory's own repository. A pinned reviewed release evaluates an isolated candidate; candidate edits cannot redefine its active controller, policy, skills, required checks or publisher. Merge and release activation are separate effects. F27 records meaningful self-development plus compatible upgrade/rollback before the second application's first run. See [the full contract and proving order](repository-isolation.md). No runtime capability is claimed by these requirements.
 
 The [proposed installed release protocol](adr/0014-installed-release-generations.md) binds the selected CLI and daemon to one generation. A single-host switch requires drained pollers and an exact expected generation. Rollback selects retained code while preserving the installation's data.
+The manual candidate-archive verifier trusts an independently reviewed native
+GitHub CLI executable under [ADR-0021](adr/0021-trusted-release-verifier.md).
+Its bounded process-group cleanup does not prove termination of a helper that
+deliberately leaves that group; a receipt relies on the reviewed executable's
+behavior as well as the exact attempt and archive checks.
 
 
 ## Portable capability profiles
@@ -128,7 +133,7 @@ From the first fixture, record run, task, step and attempt IDs, transitions, dea
 
 The reviewed repository execution profile records remote and base identity, pinned environment/toolchain, setup commands, network and credential references, required checks, evidence outputs and allowed effects. `install`, `enroll` and `doctor` are planned CLI capabilities, not commands available today. Readiness must show effective configuration and missing prerequisites before inference spend. Distinguish environment/authentication failures from candidate failures. Do not copy arbitrary host homes, SSH agents or shared writable Git metadata into a worker.
 
-Start with an owner-only local control socket, checking operating-system identity and configured authorization. All mutating commands go through durable controller intent. Scope clarification and continuation bind to actor, request ID, run, candidate and policy, with idempotency and stale-response rejection. HTTP, chat bots and richer merge-decision withdrawal handling are not alpha dependencies. Cancellation and unknown effects still require reconciliation; a local reply cannot bypass them.
+Start with an owner-only local control socket, checking operating-system identity and configured authorization. All mutating commands go through durable controller intent. Scope clarification and continuation bind to actor, request ID, run, candidate and policy, with idempotency and stale-response rejection. The optional [local operator console](operator-console.md) uses loopback HTTP for authenticated readbacks of that socket. Chat bots, remote HTTP ingress and richer merge-decision withdrawal handling are not alpha dependencies. Cancellation and unknown effects still require reconciliation; a local reply cannot bypass them.
 
 Expose queued, running, waiting-for-input, waiting-for-checks, failed, quarantined, candidate-ready and draft-published work with reason, age/deadline, scope, candidate identity, evidence and allowed next action. Preserve merged and source-closed as separate observed outcomes for supported later profiles. A Git bundle preserves the reviewed candidate commit and base; a patch export includes a digest but applying it does not prove the new commit was reviewed. Redact evidence summaries and logs before export. Keep exact-commit Git bundles under the enrolled access scope and inspect all included objects/history for disclosure before any authorized external sharing. Redacting commit objects would change their identity and invalidate the reviewed-candidate claim. Define retention/deletion and verify restore and upgrade with representative histories.
 

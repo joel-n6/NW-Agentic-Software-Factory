@@ -81,7 +81,7 @@ func prepareGrant(t *testing.T, n byte, run string, task *contracts.PublicTaskIn
 		Scope: contracts.Scope{ProjectID: "project", RepositoryID: "repo", SourceID: "local"},
 		Run:   contracts.RunRef{WorkflowID: "test-workflow", RunID: run}, StepID: "builder", AttemptID: "one", LaunchID: launchID,
 	}
-	worker := testfixture.Prepare(t, ref, task, now, expiry)
+	worker := testfixture.Prepare(t, ref, task, now, expiry, nil)
 	grant := Grant{
 		SchemaVersion: 1, Launch: ref, Worker: worker.Binding, WorkerUID: uint32(os.Geteuid()), WorkerProfileSHA256: worker.Request.ProfileSHA256,
 		WorkerLivenessAuthority: WorkerAuthorityControllerJournal,

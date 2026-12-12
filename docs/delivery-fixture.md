@@ -267,6 +267,17 @@ format, and records it as `delivery.git_object_format` in the receipt.
 The format option also works with `--verified-distribution`. The independent
 restore tests use the v3 Git bundle format emitted by delivery.
 
+A December 7, 2026 local rehearsal used the reproducible, unsigned macOS
+arm64 archive from protected revision
+`5c0e68adadf728beb3c4ca311dad4a8aef415e94e3f204037a1ed7a4a63b0a4d`
+with archive SHA-256
+`00925d11b1794f1fd2deefa7b33f49bcee70da81bcbe4e9fe04c5ac9e68bc095`.
+The installed programs completed the synthetic repair and owner handoff,
+independently restored the SHA-1 bundle, and cold-restored the admitted run.
+The enrolled source and its peer remained unchanged. This exercised local
+delivery in the object format used by the two GitHub publication fixtures.
+GitHub publication and hosted signing remain separate checks.
+
 To exercise a hosted candidate, choose an archive whose signed source includes
 `--verified-distribution` and obtain its SHA-256 through the [signature verification procedure](release-candidate-attestations.md).
 The [initial signed candidate at `9af7270`](https://github.com/joel-n6/NW-Agentic-Software-Factory/commit/9af7270a4a8e572fc69817ef01ff67458be010b6fcc6947bc4b47829c5f468bd)
@@ -335,6 +346,19 @@ To exercise the reviewer's source inspection, run the same command with
 versions with an independently restored Git bundle before the simulated
 owner approves the repair. It also checks the readback after a daemon
 restart and after restoring a deliberately withheld bundle.
+
+To exercise saved Provider Settings with the installed sandboxed builder, run:
+
+```sh
+python3 -I scripts/check-supervised-gateway.py "$lima_home" "$agentgateway" \
+  --public-task-delivery --provider-settings
+```
+
+This uses two separate repository selections and a synthetic upstream. It
+checks that the disabled selection stops preparation before a plan exists.
+After enabling it through the revision-checked Settings CLI, the prepared
+request must carry the saved connection, route, and revision through the
+reviewed launch and repair. The receipt records the settings revision.
 
 For an already admitted public-file task, use the owner's socket to prepare the
 current builder attempt. Supply the reviewed delivery configuration, the

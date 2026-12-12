@@ -113,8 +113,7 @@ func withAppScope(ctx context.Context, e contracts.Enrollment, t Target, p AppIn
 	if t.Deadline.After(e.ExpiresAt) || !started.Before(t.Deadline) {
 		return out, contracts.Reject(contracts.CodeExpired, "App scope verification requires a current deadline inside the enrollment epoch")
 	}
-	if p.SchemaVersion != contracts.Version || p.AppID == 0 || p.InstallationID == 0 || p.AccountID == 0 ||
-		t.RepositoryID != t.HeadRepositoryID {
+	if t.RepositoryID != t.HeadRepositoryID {
 		return out, contracts.Reject(contracts.CodeInvalid, "App scope verification requires exact App, installation, account and same-repository identities")
 	}
 	var permission string
@@ -125,6 +124,15 @@ func withAppScope(ctx context.Context, e contracts.Enrollment, t Target, p AppIn
 		permission = "pull_requests"
 	default:
 		return out, contracts.Reject(contracts.CodeInvalid, "App scope verification requires a push or draft effect")
+	}
+	return withVerifiedRepositoryApp(ctx, t, p, effect, permission, jwt, client, origin, version, now, botID, execute)
+}
+
+func withVerifiedRepositoryApp(ctx context.Context, t Target, p AppInstallationTarget, effect, permission string,
+	jwt io.Reader, client *http.Client, origin, version string, now func() time.Time, botID uint64,
+	execute func(context.Context, *appScopeHTTP, string, time.Time) error) (out AppScopeObservation, err error) {
+	if p.SchemaVersion != contracts.Version || p.AppID == 0 || p.InstallationID == 0 || p.AccountID == 0 {
+		return out, contracts.Reject(contracts.CodeInvalid, "App scope verification requires exact App, installation and account identities")
 	}
 	appJWT, err := readAppJWT(jwt)
 	if err != nil {
@@ -171,6 +179,13 @@ func withAppScope(ctx context.Context, e contracts.Enrollment, t Target, p AppIn
 		installed.RepositorySelection != "selected" || string(installed.SuspendedAt) != "null" ||
 		installed.Permissions[permission] != "write" {
 		return result("blocked", "installation_not_exact_selected_active")
+	}
+	if (permission == "checks" || permission == "actions" || effect == "release-draft" || effect == "release-asset" || effect == "release-promote") &&
+		!exactAppPermissions(installed.Permissions, permission) {
+		if permission == "checks" {
+			return result("blocked", "review_installation_permissions_changed")
+		}
+		return result("blocked", "dedicated_installation_permissions_changed")
 	}
 	if botID != 0 {
 		// The staged publisher is approved for a dedicated App. Downscoping
@@ -276,11 +291,13 @@ func withAppScope(ctx context.Context, e contracts.Enrollment, t Target, p AppIn
 	out.State, out.Reason = "verified", "app_scope_verified_and_revoked"
 	if execute != nil {
 		effectContext := ctx
-		if effect == "push" {
-			// Scope verification has its own deadline. The branch dispatcher
-			// still needs a fresh ref check and a bounded Git command.
+		switch effect {
+		case "push", "candidate-build", "review-check", "release-draft", "release-asset", "release-promote":
+			// Scope verification has its own deadline. These effects use
+			// the remaining effect window, bounded by the token's expiry.
+			checkedAt := now()
 			var stop context.CancelFunc
-			effectContext, stop = context.WithTimeout(dispatchContext, t.Deadline.Sub(now()))
+			effectContext, stop = context.WithTimeout(dispatchContext, min(t.Deadline.Sub(checkedAt), expiry.Sub(checkedAt)))
 			defer stop()
 		}
 		if err := execute(effectContext, &requests, minted.Token, expiry); err != nil {

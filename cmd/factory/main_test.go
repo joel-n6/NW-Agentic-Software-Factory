@@ -9,7 +9,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -48,6 +50,23 @@ func TestFailedBranchCreationKeepsStructuredRetryReceiptAndNonzeroExit(t *testin
 		var coded contracts.Error
 		if err := json.Unmarshal(stderr.Bytes(), &coded); err != nil || coded.Code != contracts.CodeUnknown {
 			t.Fatalf("branch failure lost its structured error: %+v, %v", coded, err)
+		}
+	}
+}
+
+func TestHangupHandlerIsScopedToArchiveVerificationAndTheConsole(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want bool
+	}{
+		{[]string{"release", "verify-archive"}, true},
+		{[]string{"gui"}, true},
+		{[]string{"release", "status"}, false},
+		{[]string{"branch-create"}, false},
+		{nil, false},
+	} {
+		if got := slices.Contains(commandSignals(tc.args), os.Signal(syscall.SIGHUP)); got != tc.want {
+			t.Fatalf("SIGHUP handler for %v = %t, want %t", tc.args, got, tc.want)
 		}
 	}
 }

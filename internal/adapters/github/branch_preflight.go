@@ -233,3 +233,38 @@ func readBranchPushRef(ctx context.Context, requests *probe, root, branch, expec
 	}
 	return DraftBranchRef{State: "not_observed", Reason: "exact_ref_not_listed"}
 }
+
+type BranchPreflightReport struct {
+	SchemaVersion int                   `json:"schema_version"`
+	Target        Target                `json:"target"`
+	Installation  AppInstallationTarget `json:"installation"`
+	State         string                `json:"state"`
+	ObjectFormat  string                `json:"object_format"`
+	ObservedAt    time.Time             `json:"observed_at"`
+}
+
+// ObserveBranchPreflight runs the same public target checks used by a fresh
+// branch dispatch. It has no App credential or reservation callback.
+func ObserveBranchPreflight(ctx context.Context, e contracts.Enrollment, intent DraftIntent, app AppInstallationTarget,
+	objectFormat string,
+) (BranchPreflightReport, error) {
+	client := anonymousClient()
+	defer client.CloseIdleConnections()
+	return observeBranchPreflight(ctx, e, intent, app, objectFormat, client, apiOrigin, time.Now)
+}
+
+func observeBranchPreflight(ctx context.Context, e contracts.Enrollment, intent DraftIntent, app AppInstallationTarget,
+	objectFormat string, client *http.Client, origin string, now func() time.Time,
+) (BranchPreflightReport, error) {
+	if _, err := stagedDraftWindow(e, intent, now()); err != nil {
+		return BranchPreflightReport{}, err
+	}
+	if app.SchemaVersion != contracts.Version || app.AppID == 0 || app.InstallationID == 0 || app.AccountID == 0 {
+		return BranchPreflightReport{}, contracts.Reject(contracts.CodeInvalid, "branch preflight requires the reviewed App, installation and account pins")
+	}
+	if err := verifyBranchPush(ctx, e, intent.Target, app, objectFormat, client, origin, now); err != nil {
+		return BranchPreflightReport{}, err
+	}
+	return BranchPreflightReport{SchemaVersion: contracts.Version, Target: intent.Target, Installation: app,
+		State: "branch_preflight_observed", ObjectFormat: objectFormat, ObservedAt: now().UTC()}, nil
+}

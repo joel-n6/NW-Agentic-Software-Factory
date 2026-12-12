@@ -224,3 +224,32 @@ func readTerminalKey(ctx context.Context, tty *os.File) (key []byte, result erro
 		}
 	}
 }
+
+// RemoveSystem deletes only the broker's item from System Keychain. Callers
+// run it after administrator approval; it reports ErrNoStoredKey when the
+// item is already absent.
+func RemoveSystem() error {
+	if os.Geteuid() != 0 {
+		return errors.New("System Keychain removal requires administrator approval")
+	}
+	switch status := C.broker_vault_remove_system(); status {
+	case C.BROKER_VAULT_OK:
+		return nil
+	case C.BROKER_VAULT_MISSING:
+		return ErrNoStoredKey
+	default:
+		return errors.New("System Keychain removal is unconfirmed")
+	}
+}
+
+// ReplaceSystem removes any saved item and enrolls key in its place. If the
+// enrollment then fails, the vault holds no key and the caller reports that.
+func ReplaceSystem(key []byte) error {
+	if os.Geteuid() != 0 || !validKey(key) {
+		return errors.New("System Keychain replacement requires administrator approval and a valid OpenAI key")
+	}
+	if err := RemoveSystem(); err != nil && !errors.Is(err, ErrNoStoredKey) {
+		return err
+	}
+	return EnrollSystem(key)
+}

@@ -24,7 +24,17 @@ func (p *appScopeHTTP) request(ctx context.Context, method, path, bearer, body s
 	if body != "" {
 		input = strings.NewReader(body)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, p.origin+path, input)
+	contentType := ""
+	if input != nil {
+		contentType = "application/json"
+	}
+	return p.requestBody(ctx, method, p.origin, path, bearer, contentType, input, int64(len(body)), expected, out)
+}
+
+func (p *appScopeHTTP) requestBody(ctx context.Context, method, origin, path, bearer, contentType string,
+	body io.Reader, length int64, expected int, out any,
+) (http.Header, int, string) {
+	req, err := http.NewRequestWithContext(ctx, method, origin+path, body)
 	if err != nil {
 		return nil, 0, "request_unavailable"
 	}
@@ -37,8 +47,9 @@ func (p *appScopeHTTP) request(ctx context.Context, method, path, bearer, body s
 	if bearer != "" {
 		req.Header.Set("Authorization", "Bearer "+bearer)
 	}
-	if body != "" {
-		req.Header.Set("Content-Type", "application/json")
+	if body != nil {
+		req.ContentLength = length
+		req.Header.Set("Content-Type", contentType)
 	}
 	p.count++
 	res, err := p.client.Do(req)

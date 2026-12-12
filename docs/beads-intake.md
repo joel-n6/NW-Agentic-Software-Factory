@@ -63,3 +63,21 @@ python3 scripts/check-beads-intake.py --bd /absolute/tools/bd --dolt /absolute/t
 The two stores used the same database name and bead IDs with distinct content. The reader returned the intended store's issue and rejected mismatched routes. Ready listings excluded dependency-blocked, deferred and foreign-owned beads. Version probes confirmed Dolt 2.7.3, and the working database hash stayed unchanged across reads.
 
 The separate primitive lab recorded six simultaneous claim pairs, each with one winner. Same-actor retries preserved the observed revision, a competing actor was refused against a human claim, and an incorrect assignee guard returned 13. Those results apply to the tested operations. The decisive negative test added an active dependency after observing a bead in the ready list. A fresh ready check excluded it, but exact-ID `update --claim` still moved it to `in_progress`. `ready --claim` chooses the first filtered bead without an exact-ID selector. The assignee and status guards compare field values without pinning a generation. F07 needs an authoritative exact readiness and ownership condition before it can dispatch claimed work. F10 covers conditional closure. [Claim implementation](https://github.com/gastownhall/beads/blob/v1.3.4/internal/storage/issueops/claim.go) · [Ready command](https://github.com/gastownhall/beads/blob/v1.3.4/cmd/bd/ready.go) · [Update guards](https://github.com/gastownhall/beads/blob/v1.3.4/cmd/bd/update.go#L945-L961)
+
+The pinned smoke also covers two tempting shortcuts. When a blocked bead and
+a different ready bead shared a label, `ready --claim --label` claimed the
+different bead. When an intervening transfer returned a bead to its original
+owner and status, the old field guards accepted a write against the new
+revision. Exact acceptance needs a claim on the named bead that checks
+dependency readiness and the ownership generation as part of the write.
+
+### Prerelease comparison
+
+On December 7, 2026 UTC, a separate lab repeated the claim test with Beads
+1.4.0-rc.4 and Dolt 2.7.3. The HTTP exact-ID claim rejected an incorrect
+`expected_version` with 409. Reopening a blocker took the dependent out of
+the ready list while its own revision stayed the same. The HTTP claim using
+that matching revision still assigned the blocked bead. The claim-next
+endpoint rejected an exact-ID query and selected a different ready bead
+when called without it. The prerelease result leaves exact-ID automatic
+intake unqualified. [Beads 1.4.0-rc.4](https://github.com/gastownhall/beads/releases/tag/v1.4.0-rc.4)
