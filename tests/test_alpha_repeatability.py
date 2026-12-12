@@ -1,0 +1,67 @@
+import contextlib
+import io
+import json
+from pathlib import Path
+import runpy
+import subprocess
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+CHECK = runpy.run_path(str(SCRIPTS / "check-alpha-repeatability.py"))
+PROGRESS = runpy.run_path(str(SCRIPTS / "check-supervised-gateway.py"))["synthetic_progress"]
+
+
+class RepeatabilityTest(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+        self.args = SimpleNamespace(results=self.root / "trials", gateway=Path(__file__), revision="a"*64,
+                                    sha256="b"*64, case="cold-b", lima_home=self.root,
+                                    archive=self.root / "archive", retry=False)
+        self.receipt = {"synthetic_only": True,
+                        "distribution": {"source_revision": self.args.revision, "archive_sha256": self.args.sha256},
+                        "delivery": {"git_object_format": "sha256", "independent_restore": True,
+                                     "cold_restore_check": True, "installed_ownership": True,
+                                     "enrolled_source_unchanged": True, "unenrolled_peer_unchanged": True,
+                                     "redacted_owner_export": {"state": "SUCCEEDED", "kind": "delivery",
+                                     "delivery": {"candidate_revision": "c"*64,
+                                                  "recorded_verification_sha256": "d"*64,
+                                                  "recorded_bundle_sha256": "e"*64}}}}
+
+    def test_timeout_retry_and_safe_projection(self):
+        message = b"other private output\nSYNTHETIC_PROGRESS files_verified\n"
+        timeout = subprocess.TimeoutExpired("synthetic", 900, stderr=message)
+        success = subprocess.CompletedProcess([], 0, json.dumps(self.receipt), message)
+        with patch("subprocess.run", side_effect=[timeout, success]) as call, contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(CHECK["run"](self.args), 1)
+            with self.assertRaises(FileExistsError):
+                CHECK["run"](self.args)
+            self.args.retry = True
+            self.assertEqual(CHECK["run"](self.args), 0)
+            self.assertEqual(call.call_count, 2)
+            self.assertIn("--public-task-delivery", call.call_args.args[0])
+        first = (self.args.results / "cold-b-1.json").read_text()
+        self.assertNotIn("private", first)
+        self.assertEqual(json.loads(first)["stages"], ["files_verified"])
+        self.assertEqual(json.loads(first)["outcome"], "timeout")
+        self.assertEqual(json.loads((self.args.results / "cold-b-2.json").read_bytes())["outcome"], "passed")
+
+    def test_require_exact_restored_delivery(self):
+        for key in ("cold_restore_check", "independent_restore", "installed_ownership"):
+            with patch.dict(self.receipt["delivery"], {key: False}), self.assertRaises(ValueError):
+                CHECK["projection"](self.receipt, self.args.sha256, self.args.revision, "sha256")
+        with self.assertRaises(ValueError):
+            CHECK["projection"](self.receipt, self.args.sha256, "f"*64, "sha256")
+
+    def test_progress_marks_last_observed_boundary(self):
+        self.assertEqual(PROGRESS({}, {}), "launch_unconfirmed")
+        receipt = {"observation": {"native": {"files_verified": True}}}
+        self.assertEqual(PROGRESS(receipt, {}), "files_verified")
+        receipt["observation"]["native"]["effective_profile"] = {"verified": True}
+        self.assertEqual(PROGRESS(receipt, {}), "profile_verified")
+        self.assertEqual(PROGRESS(receipt, {"review_request": True}), "review")
+        self.assertEqual(PROGRESS(receipt, {"received": 1}), "upstream")

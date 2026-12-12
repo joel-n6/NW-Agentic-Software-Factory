@@ -68,8 +68,8 @@ func releaseDisposition(ctx context.Context, operation string, args []string, he
 	case "verify-disposition", "retain-disposition":
 		result, err = reviewevidence.VerifyDisposition(target, input, time.Now())
 	case "merge-review-gate", "plan-review-checks", "publish-review-check":
-		if operation != "merge-review-gate" && policy.Reviews == nil {
-			return nil, contracts.Reject(contracts.CodeInvalid, "check preview requires configured code and security check producer pins")
+		if policy.Reviews == nil {
+			return nil, contracts.Reject(contracts.CodeInvalid, "review gate and check preview require configured code and security check producer pins")
 		}
 		var preview github.ReviewCheckPlan
 		var approval *github.Review
@@ -103,6 +103,17 @@ func releaseDisposition(ctx context.Context, operation string, args []string, he
 					digest, decision.Code.Disposition.Outcome, decision.Security.Disposition.Outcome)
 				return verified, err
 			}, confirmApproval)
+		if err == nil && operation == "merge-review-gate" {
+			report, readErr := github.ObserveOpenReviews(ctx, target.Pull.Scope, target.Repository,
+				policy.Branch, target.Pull.PullNumber, *policy.Reviews)
+			if readErr != nil {
+				return nil, readErr
+			}
+			digest, digestErr := contracts.Digest(result.(reviewevidence.VerifiedLocalReview).Statement)
+			if digestErr != nil || !report.MatchesDisposition(target.Pull, digest) {
+				return nil, contracts.Reject(contracts.CodeConflict, "hold merge: both current reviews and GitHub requirements must match the signed PR")
+			}
+		}
 		if err == nil && approval != nil {
 			result = struct {
 				reviewevidence.VerifiedLocalReview

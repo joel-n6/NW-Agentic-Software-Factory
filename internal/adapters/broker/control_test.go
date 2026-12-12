@@ -125,6 +125,12 @@ func TestCredentialStatusUsesAuthenticatedUnixControlSocket(t *testing.T) {
 	if status := credentialStatus(t.Context(), path, uint32(os.Geteuid())); status != "probe-busy" {
 		t.Fatalf("rate-limited status = %q", status)
 	}
+	if status := legacyStatus(t.Context(), path, uint32(os.Geteuid())); status != "broker-upgrade-required" {
+		t.Fatalf("legacy response = %q", status)
+	}
+	if status := legacyStatus(t.Context(), path+".missing", uint32(os.Geteuid())); status != "broker-unreachable" {
+		t.Fatalf("stopped broker = %q", status)
+	}
 	if status := credentialStatus(t.Context(), path, uint32(os.Geteuid())+1); status != "broker-unreachable" {
 		t.Fatalf("foreign broker status = %q", status)
 	}

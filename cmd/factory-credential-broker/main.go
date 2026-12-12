@@ -269,6 +269,13 @@ func readPlan(r io.Reader, pin string) ([]brokerpolicy.Grant, error) {
 	return grants, nil
 }
 
+func requireCompleteUpgrade(root string) error {
+	if _, err := os.Lstat(filepath.Join(root, "upgrade.pending")); !os.IsNotExist(err) {
+		return errors.New("broker upgrade incomplete or unconfirmed")
+	}
+	return nil
+}
+
 func installedAccount() error {
 	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
 		return errors.New("the credential broker requires macOS arm64")
@@ -282,6 +289,9 @@ func installedAccount() error {
 	exe, err := os.Executable()
 	if err != nil || exe != binary {
 		return errors.New("use the administrator-installed credential broker")
+	}
+	if err := requireCompleteUpgrade(base); err != nil {
+		return err
 	}
 	if err := checkProtectedBrokerPaths(base, uid); err != nil {
 		return err

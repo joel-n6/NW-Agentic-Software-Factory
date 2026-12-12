@@ -67,6 +67,36 @@ func serveReleaseReviews(w http.ResponseWriter, r *http.Request, directory strin
 		http.Error(w, "The release review request needs a saved repository scope and settings revision.", http.StatusBadRequest)
 		return
 	}
+	if query.Has("pull") {
+		number, err := strconv.ParseUint(query.Get("pull"), 10, 64)
+		if err != nil || number == 0 || len(query["pull"]) != 1 {
+			http.Error(w, "Supply a single PR number.", http.StatusBadRequest)
+			return
+		}
+		saved, err := providerconfig.Load(directory)
+		if err != nil || saved.Revision != revision {
+			http.Error(w, "Reload the saved settings.", http.StatusConflict)
+			return
+		}
+		policy, err := saved.ReleasePolicy(scope)
+		if err != nil || policy.GitHub == nil || policy.Reviews == nil {
+			http.Error(w, "Save the repository and both review producers.", http.StatusNotFound)
+			return
+		}
+		report, err := github.ObserveOpenReviews(r.Context(), scope, *policy.GitHub, policy.Branch, number, *policy.Reviews)
+		if err != nil {
+			http.Error(w, "Cannot verify a ready PR in this repository. Hold merge.", http.StatusServiceUnavailable)
+			return
+		}
+		current, err := providerconfig.Load(directory)
+		if err != nil || current.Revision != revision {
+			http.Error(w, "Settings changed. Reload and retry.", http.StatusConflict)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(report)
+		return
+	}
 	target, err := providerconfig.ReviewTarget(directory, scope, revision, time.Now())
 	switch {
 	case errors.Is(err, providerconfig.ErrDenied):

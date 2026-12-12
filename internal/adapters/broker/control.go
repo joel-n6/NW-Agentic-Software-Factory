@@ -134,13 +134,22 @@ func sendControlRequest(ctx context.Context, path string, expectedUID uint32, op
 // CredentialStatus returns a local observation from a kernel-authenticated
 // broker. It is neither provider reachability nor a funding decision.
 func CredentialStatus(ctx context.Context) string {
-	path, uid := readinessEndpoint()
-	if path == "" {
-		return "broker-unreachable"
-	}
 	ctx, cancel := context.WithTimeout(ctx, brokerRevokeWindow)
 	defer cancel()
-	return credentialStatus(ctx, path, uid)
+	if path, uid := readinessEndpoint(); path != "" {
+		return credentialStatus(ctx, path, uid)
+	}
+	path, uid := controlEndpoint()
+	return legacyStatus(ctx, path, uid)
+}
+
+// Recognize only an authenticated response on the old endpoint. A legacy
+// response never authorizes a connection or confirms the key to the caller.
+func legacyStatus(ctx context.Context, path string, uid uint32) string {
+	if path != "" && credentialStatus(ctx, path, uid) != "broker-unreachable" {
+		return "broker-upgrade-required"
+	}
+	return "broker-unreachable"
 }
 
 func readinessEndpoint() (string, uint32) {

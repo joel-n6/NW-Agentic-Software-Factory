@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 )
 
 func TestReviewGateReadbackRequiresTwoExactAttributedPasses(t *testing.T) {
@@ -14,6 +16,7 @@ func TestReviewGateReadbackRequiresTwoExactAttributedPasses(t *testing.T) {
 		name, security, report, code, expectedSecurity string
 		staleHead                                      bool
 	}{
+		{"security rule missing", "unpinned", "hold", "check_succeeded", "check_succeeded", false},
 		{"both pass", "success", "reviews_passed", "check_succeeded", "check_succeeded", false},
 		{"security failed", "failure", "hold", "check_succeeded", "check_failed", false},
 		{"security skipped", "skipped", "hold", "check_succeeded", "inconclusive", false},
@@ -32,6 +35,18 @@ func TestReviewGateReadbackRequiresTwoExactAttributedPasses(t *testing.T) {
 				switch r.URL.Path {
 				case testRepo:
 					fmt.Fprint(w, `{"id":9007199254740993,"full_name":"fixture/example"}`)
+				case testRepo + "/rules/branches/main":
+					app := 21
+					if c.security == "unpinned" {
+						app = 99
+					}
+					fmt.Fprintf(w, `[{"type":"pull_request","ruleset_id":1,"parameters":{
+						"required_approving_review_count":0,"dismiss_stale_reviews_on_push":false,
+						"require_last_push_approval":false,"required_review_thread_resolution":true,
+						"allowed_merge_methods":["squash"]}},
+						{"type":"required_status_checks","ruleset_id":1,"parameters":{
+						"strict_required_status_checks_policy":true,"required_status_checks":[
+						{"context":"Review code","integration_id":20},{"context":"Review security","integration_id":%d}]}}]`, app)
 				case testRepo + "/pulls/3":
 					reads++
 					body := strings.Replace(wirePR(), `"draft":true`, `"draft":false`, 1)
@@ -49,7 +64,7 @@ func TestReviewGateReadbackRequiresTwoExactAttributedPasses(t *testing.T) {
 						switch c.security {
 						case "foreign":
 							app, conclusion = 22, "success"
-						case "old", "rerun":
+						case "old", "rerun", "unpinned":
 							conclusion = "success"
 						}
 					} else {
@@ -59,7 +74,11 @@ func TestReviewGateReadbackRequiresTwoExactAttributedPasses(t *testing.T) {
 						}
 					}
 					run := wireCheck(id, app, "completed", conclusion, `"2026-12-02T11:59:00Z"`, wirePR())
-					run = strings.Replace(run, "review / build", name, 1)
+					role := "code"
+					if name == target.Security.Name {
+						role = "security"
+					}
+					run = strings.Replace(run, `"name":"review / build"`, `"name":"`+name+`","external_id":"nwaf-review-`+role+"-"+strings.Repeat("d", 64)+`"`, 1)
 					if name == target.Security.Name && c.security == "old" {
 						run = strings.Replace(run, headSHA, newSHA, 1)
 					}
@@ -74,6 +93,21 @@ func TestReviewGateReadbackRequiresTwoExactAttributedPasses(t *testing.T) {
 			out, err := observeReviewGates(t.Context(), e, target, p, func() time.Time { return observedTime })
 			if err != nil || out.State != c.report || out.Code.State != c.code || out.Security.State != c.expectedSecurity {
 				t.Fatalf("unexpected review report: %+v, %v", out, err)
+			}
+			if c.report == "reviews_passed" {
+				id := contracts.ReviewPullIdentity{Scope: pr.Scope, PullID: pr.DraftID, PullNumber: pr.DraftNumber, Head: pr.HeadSHA, Base: pr.BaseSHA}
+				if !out.MatchesDisposition(id, strings.Repeat("d", 64)) || out.MatchesDisposition(id, strings.Repeat("c", 64)) {
+					t.Fatal("review results were not bound to the signed dispositions")
+				}
+				repo := contracts.PublicGitHubRepository{Owner: pr.Owner, Name: pr.Repository, ID: pr.RepositoryID}
+				settings, err := observeOpenReviews(t.Context(), p, pr.Scope, repo, pr.BaseBranch, pr.DraftNumber,
+					contracts.ReviewProfiles{Code: target.Code, Security: target.Security})
+				if err != nil || !settings.MatchesDisposition(id, strings.Repeat("d", 64)) {
+					t.Fatalf("saved policy readback: %+v, %v", settings, err)
+				}
+			}
+			if c.security == "unpinned" && (!out.CodeRequired || out.SecurityRequired || out.Reason != "pinned_security_review_check_missing_or_conflicting") {
+				t.Fatalf("unexpected effective policy: %+v", out)
 			}
 			if out.State == "reviews_passed" && (out.Code.Evidence == "" || out.Security.Evidence == "" ||
 				out.Code.Evidence == out.Security.Evidence) {

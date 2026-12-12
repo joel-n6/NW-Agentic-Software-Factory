@@ -1,0 +1,103 @@
+"""Record one predeclared synthetic delivery at a time, without provider access."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+
+FIXTURE = Path(__file__).with_name("check-supervised-gateway.py")
+CASES = ("cold-a", "warm-a", "cold-b", "warm-b")
+DIGEST = re.compile("[a-f0-9]{64}")
+
+
+def projection(receipt, archive_sha, revision, fmt):
+    delivery = receipt["delivery"]
+    exported = delivery["redacted_owner_export"]
+    result = exported["delivery"]
+    distribution = receipt["distribution"]
+    if not (receipt["synthetic_only"] is True and distribution["archive_sha256"] == archive_sha
+            and distribution["source_revision"] == revision and delivery["git_object_format"] == fmt
+            and all(delivery[field] is True for field in ("independent_restore", "cold_restore_check",
+                    "enrolled_source_unchanged", "unenrolled_peer_unchanged", "installed_ownership"))
+            and exported["state"] == "SUCCEEDED" and exported["kind"] == "delivery"
+            and re.fullmatch("[0-9a-f]+", result["candidate_revision"])
+            and len(result["candidate_revision"]) == hashlib.new(fmt).digest_size * 2
+            and DIGEST.fullmatch(result["recorded_verification_sha256"])
+            and DIGEST.fullmatch(result["recorded_bundle_sha256"])):
+        raise ValueError("incomplete handoff proof")
+    return {key: result[key] for key in ("candidate_revision", "recorded_verification_sha256",
+                                         "recorded_bundle_sha256")}
+
+
+def stages(stderr):
+    return [value.decode() for value in re.findall(
+        rb"(?m)^SYNTHETIC_PROGRESS (launch_unconfirmed|worker_observed|files_verified|profile_verified|review|upstream)$",
+        stderr)]
+
+
+def record(path, row):
+    with path.open("x", encoding="utf-8") as stream:
+        json.dump(row, stream, sort_keys=True)
+        stream.write("\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
+def run(args):
+    root = args.results
+    root.mkdir(mode=0o700, exist_ok=True)
+    if root.is_symlink() or root.stat().st_uid != os.getuid() or root.stat().st_mode & 0o077:
+        raise ValueError("use a private results directory")
+    if not DIGEST.fullmatch(args.sha256) or not re.fullmatch("[a-f0-9]+", args.revision):
+        raise ValueError("supply verified revision and digest")
+    plan = dict(archive_sha256=args.sha256, revision=args.revision, cases=list(CASES),
+                fixture_sha256=hashlib.sha256(FIXTURE.read_bytes()).hexdigest(),
+                gateway_sha256=hashlib.sha256(args.gateway.read_bytes()).hexdigest())
+    if not (root / "plan.json").exists():
+        record(root / "plan.json", plan)
+    if json.loads((root / "plan.json").read_bytes()) != plan:
+        raise ValueError("trial inputs changed")
+    fmt = "sha1" if args.case.endswith("-a") else "sha256"
+    attempt = 2 if args.retry else 1
+    if args.retry:
+        prior = json.loads((root / (args.case + "-1.json")).read_bytes())
+        if prior["outcome"] not in ("failed", "timeout", "invalid_receipt"):
+            raise ValueError("retry requires a recorded failure")
+    prefix = args.case + "-" + str(attempt)
+    row = dict(case=args.case, attempt=attempt, object_format=fmt, started_utc=int(time.time()))
+    record(root / (prefix + ".start.json"), row)
+    try:
+        result = subprocess.run([sys.executable, "-I", str(FIXTURE), str(args.lima_home), str(args.gateway),
+                                 "--public-task-delivery", "--object-format", fmt, "--verified-distribution",
+                                 str(args.archive), args.sha256], capture_output=True, timeout=900)
+        row["stages"] = stages(result.stderr)
+        if result.returncode:
+            row.update(outcome="failed", exit_code=result.returncode)
+        else:
+            proof = projection(json.loads(result.stdout), args.sha256, args.revision, fmt)
+            row.update(outcome="passed", **proof)
+    except subprocess.TimeoutExpired as error:
+        row.update(outcome="timeout", stages=stages(error.stderr or b""))
+    except OSError:
+        row.update(outcome="failed")
+    except (KeyError, TypeError, ValueError):
+        row.update(outcome="invalid_receipt")
+    row["finished_utc"] = int(time.time())
+    record(root / (prefix + ".json"), row)
+    print(json.dumps(row, sort_keys=True))
+    return int(row["outcome"] != "passed")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("results", "lima_home", "gateway", "archive"):
+        parser.add_argument(name, type=Path)
+    parser.add_argument("sha256")
+    parser.add_argument("revision")
+    parser.add_argument("case", choices=CASES)
+    parser.add_argument("--retry", action="store_true")
+    raise SystemExit(run(parser.parse_args()))

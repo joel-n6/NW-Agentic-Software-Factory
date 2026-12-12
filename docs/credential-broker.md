@@ -85,6 +85,55 @@ Give only trusted operators access to the broker login.
 
    The service runs under the dedicated broker account. Before you fund it, it can report local credential readiness, but gateway requests and spending controls stay closed.
 
+## Upgrade an older System broker
+
+Run `factory credential-status` from the enrolled controller. A response
+on the authenticated legacy control socket when the readiness socket is
+absent gives `broker-upgrade-required`. A stopped service gives
+`broker-unreachable`. With a current service, `probe-busy` means retry
+shortly and `keychain-unavailable` means the selected item could not be
+read. Checking does not change Settings or authorize spending.
+
+The offline procedure below targets the earlier System Keychain service
+with `serve`. It does not convert login Keychain installations. Keep login
+installations on their own [recovery path](#login-keychain-recovery).
+
+1. Stop submissions, drain workers and reconcile all grants and uncertain
+   reservations. Preserve the original ledger, guard, controller UID and
+   vault marker together. Never initialize another budget. Follow
+   [System recovery](#system-keychain-recovery) to disable and unload launchd
+   and confirm all broker processes stopped. Keep exclusive administrator
+   control of the installation until the checks finish.
+2. Independently verify the incumbent signed broker, installed plist, native
+   prompt and LaunchDaemon against retained SHA-256 values. The two plists
+   must both be the reviewed legacy System definition. Prepare the new
+   signed pair and `serve-system` plist as for a fresh System install.
+3. Use the same verified installer stream above. Replace only the argument
+   list **after** `"$approved_installer_sha"` with the following arguments,
+   preserving this order. The final login must resolve to the original UID.
+
+   ```sh
+   --upgrade-system "$approved_binary_sha" "$approved_plist_sha" "$approved_helper_sha" \
+     "$old_binary_sha" "$old_installed_plist_sha" "$old_helper_sha" "$old_daemon_sha" "$controller_login"
+   ```
+
+4. The installer pins the transaction in `upgrade.pending`, removes the old
+   executable, installs the helper and both launch definitions, then puts
+   the new broker in place and clears the marker. After interruption leave
+   launchd disabled. Recheck the original plan and rerun that exact stream.
+   An unexpected artifact, controller change or different plan requires
+   reconciliation. Never remove the marker to force startup.
+5. Verify the four installed files, absent marker, unchanged UID, ledger,
+   guard and reservations before enabling and bootstrapping the service.
+   Check readiness from the controller. A changed designated signing
+   requirement can prevent the new broker from reading the old Keychain
+   item. Re-enroll through the native prompt only after confirming the
+   correct service and vault. Reconcile old grants before any new approval.
+6. On a disposable Mac use a synthetic credential and run the
+   [reboot comparison](#record-the-boot-trial) with only the controller
+   signed in. Repeat for a fresh install. Check login mode separately
+   with the broker account signed in. Keep receipts for each path.
+
 ## Store the key from the console
 
 Sign in to the Mac as the controller login and start the console with a settings directory:

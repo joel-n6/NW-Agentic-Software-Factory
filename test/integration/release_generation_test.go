@@ -48,7 +48,16 @@ func TestInstalledReleaseGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 	repo := strings.TrimSpace(string(command(t, ".", "git", "rev-parse", "--show-toplevel")))
-	first, second := buildFixtureReleases(t, ctx, repo, work)
+	var first, second releaseBuild
+	if _, supplied := os.LookupEnv("FACTORY_PREVIOUS_RELEASE"); supplied || os.Getenv("FACTORY_CANDIDATE_RELEASE") != "" {
+		first = verifiedReleaseInput(t, "FACTORY_PREVIOUS_RELEASE")
+		second = verifiedReleaseInput(t, "FACTORY_CANDIDATE_RELEASE")
+		if first.revision == second.revision {
+			t.Fatal("upgrade requires distinct releases")
+		}
+	} else {
+		first, second = buildFixtureReleases(t, ctx, repo, work)
+	}
 	installation := filepath.Join(work, "installation")
 	if err := os.Mkdir(installation, 0o700); err != nil {
 		t.Fatal(err)
@@ -179,6 +188,14 @@ func TestInstalledReleaseGeneration(t *testing.T) {
 	if active() != initial {
 		t.Fatal("an activation while polling changed the active generation")
 	}
+	pendingTask := newTask(targets[1], "pending-during-upgrade")
+	delayed := read[contracts.Manifest](t, pendingTask.Manifest)
+	delayed.DelaySeconds = 8
+	write(t, pendingTask.Manifest, delayed)
+	pending := decode[contracts.Admission](t, command(t, work, cli, task("submit", pendingTask)...))
+	if pending.State == "SUCCEEDED" {
+		t.Fatal("expected pending work before stopping the poller")
+	}
 	pollers[1].stop(t, syscall.SIGTERM)
 	// A stale CAS can never be mistaken for the successful operator's
 	// transition, even when two operators choose the same trusted build.
@@ -222,7 +239,12 @@ func TestInstalledReleaseGeneration(t *testing.T) {
 
 	nextPoller := poll(nextTask)
 	peerPoller := poll(targets[1])
+	resumed := complete(pendingTask)
+	if resumed.Run != pending.Run || resumed.RequestDigest != pending.RequestDigest {
+		t.Fatal("upgrade repeated or changed pending work")
+	}
 	next := complete(nextTask)
+	closedPending := history(t, ctx, c, resumed.Run)
 	closedBeforeRollback := history(t, ctx, c, next.Run)
 	for index, target := range targets {
 		if !reflect.DeepEqual(evidence(target), original[index]) ||
@@ -245,6 +267,9 @@ func TestInstalledReleaseGeneration(t *testing.T) {
 	for index, target := range targets {
 		pollers[index] = poll(target)
 	}
+	if !reflect.DeepEqual(evidence(pendingTask), resumed) || !proto.Equal(history(t, ctx, c, resumed.Run), closedPending) {
+		t.Fatal("rollback changed resumed work")
+	}
 	if !reflect.DeepEqual(evidence(nextTask), next) || !proto.Equal(history(t, ctx, c, next.Run), closedBeforeRollback) {
 		t.Fatal("rollback changed the completed run or history from the newer release")
 	}
@@ -260,6 +285,39 @@ func TestInstalledReleaseGeneration(t *testing.T) {
 	server.stop(t, syscall.SIGTERM)
 	t.Logf("verified initial %s, upgrade %s and rollback %s across two projects",
 		initial.Generation, upgraded.Generation, reverted.Generation)
+}
+
+// Use only private extractions of independently attested archives. Check the
+// approved binaries and their embedded revision before executing either pair.
+func verifiedReleaseInput(t *testing.T, key string) releaseBuild {
+	t.Helper()
+	root, revision := os.Getenv(key), os.Getenv(key+"_REVISION")
+	if !filepath.IsAbs(root) || revision == "" {
+		t.Fatalf("missing %s directory or revision", key)
+	}
+	check := func(name string) (string, string) {
+		path := filepath.Join(root, "bin", name)
+		digest := fixtureFileSHA(t, path)
+		if digest != os.Getenv(key+"_"+strings.ToUpper(name)+"_SHA256") {
+			t.Fatalf("%s %s differs from verified archive", key, name)
+		}
+		info, err := buildinfo.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stamp := map[string]string{}
+		for _, setting := range info.Settings {
+			stamp[setting.Key] = setting.Value
+		}
+		if stamp["vcs"] != "git" || stamp["vcs.modified"] != "false" || stamp["vcs.revision"] != revision {
+			t.Fatalf("unexpected %s %s source", key, name)
+		}
+		return path, digest
+	}
+	factory, cliHash := check("factory")
+	daemon, daemonHash := check("factoryd")
+	t.Logf("%s revision %s factory %s factoryd %s", key, revision, cliHash, daemonHash)
+	return releaseBuild{revision, factory, daemon, cliHash, daemonHash}
 }
 
 func buildFixtureReleases(t *testing.T, ctx context.Context, repo, work string) (releaseBuild, releaseBuild) {

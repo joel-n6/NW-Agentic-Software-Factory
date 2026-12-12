@@ -254,3 +254,27 @@ The report checks the two receipt digests for each claimed acceptance. The indep
 Each task’s pairing status shows whether both arms reached a recorded endpoint. The report flags incomplete pairs, uncertain acceptances and deviations from the planned order. Read elapsed seconds and person-minutes per accepted handoff alongside the per-arm counts.
 
 A timer records the interval between operator declarations. The researcher is responsible for the accuracy of the human intervals and for matching conditions between arms. Use the frozen decision rule to interpret the per-arm results.
+
+### Read an archived comparison
+
+Run from the project root. Use a digest retained independently at freeze time.
+Never regenerate it from the archive to claim independent verification.
+
+```sh
+# Version 1 with a retained digest, or current version 2
+python3 scripts/comparison_report.py "$study" --study-sha256 "$study_sha256"
+# Version 1 without a retained digest
+python3 scripts/comparison_report.py "$study" --allow-unpinned-legacy
+# Earlier version 2 with a missing bundle pin
+python3 scripts/comparison_report.py "$study" --historical-v2 --study-sha256 "$study_sha256"
+# Earlier version 2 only when no independent digest survives
+python3 scripts/comparison_report.py "$study" --historical-v2
+```
+
+Historical v2 reports mark `historical_v2` true. Each manifest must match its
+assigned SHA-256, full base revision and any planned order. Each task shows
+whether a bundle pin is present or unavailable. Reporting does not verify the
+bundle bytes. With `study_pin` set to `not_supplied`, the files demonstrate only
+internal consistency. Exclude these historical runs from fully pinned results.
+The reporting option never rewrites records or changes freeze, staging or
+recording requirements.

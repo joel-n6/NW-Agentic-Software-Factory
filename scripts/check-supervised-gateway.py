@@ -805,6 +805,24 @@ def check_partition(work, guest, port, state, receipt, request, ref, base, marke
     return ended
 
 
+def synthetic_progress(receipt, state):
+    # Only emit fixed observations. Never print a model response, error text,
+    # identity, launch plan, credential, or raw worker output.
+    observed = receipt.get("observation") or {}
+    native = observed.get("native") or {}
+    if state.get("received"):
+        return "upstream"
+    if "review_request" in state:
+        return "review"
+    if native.get("effective_profile"):
+        return "profile_verified"
+    if native.get("files_verified") is True:
+        return "files_verified"
+    if observed:
+        return "worker_observed"
+    return "launch_unconfirmed"
+
+
 def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, state, mode, recovery=None,
              text_only=False, projected_sha=None, compartment=None, delivery=None, progress=None, paired=False,
              foreign_review=None, public_task=None, wait_for_plan=False, public_task_quote_preview=False,
@@ -1038,6 +1056,8 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
                 reviewer = Thread(target=review_pending,
                                   args=(owner_socket, launch, route_hash, state, finished))
                 reviewer.start()
+            diagnostic = bool(delivery and public_task and not funded)
+            receipt = {}
             try:
                 if delivery:
                     receipt = delivery.launch(profile, progress, public_prompt, launch, grant, base, ref)
@@ -1087,6 +1107,8 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
                     time.sleep(0.25)
                     receipt = json.loads(run(worker, "status", "--config", base, "--ref", ref))
             finally:
+                if diagnostic:
+                    print("SYNTHETIC_PROGRESS " + synthetic_progress(receipt, state), file=sys.stderr, flush=True)
                 finished.set()
                 if reviewer is not None:
                     reviewer.join(timeout=3)
