@@ -2,6 +2,7 @@ package github
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -18,11 +19,12 @@ const (
 )
 
 type workflowAPIFixture struct {
-	repository, pull, run, nextRun, job, check map[string]any
-	jobs, nextJobs                             []map[string]any
-	jobCount                                   int
-	jobLink                                    string
-	redirect                                   string
+	rateLimitedPath                                      string
+	repository, pull, nextPull, run, nextRun, job, check map[string]any
+	jobs, nextJobs                                       []map[string]any
+	jobCount                                             int
+	jobLink                                              string
+	redirect                                             string
 }
 
 func newWorkflowAPIFixture(t *testing.T, target Target, event string) workflowAPIFixture {
@@ -82,7 +84,7 @@ func simulateWorkflow(t *testing.T, event string, change func(*workflowAPIFixtur
 	if change != nil {
 		change(&fixture)
 	}
-	var requests, runReads atomic.Int32
+	var requests, runReads, pullReads atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
 		if r.Method != http.MethodGet || r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" ||
@@ -92,6 +94,11 @@ func simulateWorkflow(t *testing.T, event string, change func(*workflowAPIFixtur
 		if r.URL.Path == fixture.redirect {
 			w.Header().Set("Location", "/must-not-follow")
 			w.WriteHeader(http.StatusTemporaryRedirect)
+			return
+		}
+		if r.URL.Path == fixture.rateLimitedPath {
+			w.Header().Set("Retry-After", "60")
+			w.WriteHeader(http.StatusTooManyRequests)
 			return
 		}
 		var body any
@@ -105,6 +112,9 @@ func simulateWorkflow(t *testing.T, event string, change func(*workflowAPIFixtur
 			}
 		case fixtureActionsPR:
 			body = fixture.pull
+			if pullReads.Add(1) > 1 && fixture.nextPull != nil {
+				body = fixture.nextPull
+			}
 		case fixtureActionsJobs:
 			query := r.URL.Query()
 			page := query.Get("page")
@@ -188,6 +198,40 @@ func TestObserveWorkflowRequiresCorroboratedGeneratedMergeCommit(t *testing.T) {
 			}
 			if tc.want == "success" && (got.Check == nil || got.Check.HeadSHA != newSHA || got.Target.HeadSHA != headSHA) {
 				t.Fatalf("receipt lost generated merge or enrolled head identity: %+v", got)
+			}
+		})
+	}
+}
+
+func TestObserveWorkflowRefusesCurrentPullChangesDespiteExactRunAndCheck(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		field   string
+		recheck bool
+	}{
+		{name: "moved head before observation", field: "head"},
+		{name: "moved base while checking job", field: "base", recheck: true},
+		{name: "closed while checking job", field: "state", recheck: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := simulateWorkflow(t, "pull_request", func(f *workflowAPIFixture) {
+				current := maps.Clone(f.pull)
+				// Leave the run and check associations on the original PR.
+				if test.field == "state" {
+					current["state"] = "closed"
+				} else {
+					side := maps.Clone(f.pull[test.field].(map[string]any))
+					side["sha"] = newSHA
+					current[test.field] = side
+				}
+				if test.recheck {
+					f.nextPull = current
+				} else {
+					f.pull = current
+				}
+			})
+			if err != nil || got.State != "unconfirmed" || got.Reason != "workflow_pull_request_not_current" || got.Check != nil {
+				t.Fatalf("stale workflow was accepted: %+v, %v", got, err)
 			}
 		})
 	}
@@ -294,6 +338,16 @@ func TestObserveWorkflowDistinguishesPendingAndTerminalConclusions(t *testing.T)
 				t.Fatalf("unexpected workflow classification: %+v, %v", got, err)
 			}
 		})
+	}
+}
+
+func TestObserveWorkflowReportsRateLimitWithoutRetrying(t *testing.T) {
+	got, err := simulateWorkflow(t, "pull_request", func(f *workflowAPIFixture) {
+		f.rateLimitedPath = fixtureActionsJobs
+	})
+	if err != nil || got.State != "unconfirmed" || got.Reason != "access_or_rate_limit" ||
+		!got.RetryAt.Equal(observedTime.Add(time.Minute)) || got.APIRequests != 4 || got.Check != nil {
+		t.Fatalf("workflow readback did not hold at the rate limit: %+v, %v", got, err)
 	}
 }
 

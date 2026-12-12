@@ -2,6 +2,8 @@
 
 Open source research into an AI software factory that can pick up a task, build a change, and show the evidence needed to review or ship it. The design lets projects choose from multiple model providers while keeping task ownership, permissions, and publication under separate controls.
 
+The optional [factory operator console](docs/operator-console.md) shows run history and pending reviews across local repository enrollments. Run `factory gui --demo` from a current build to try it with sample data.
+
 The optional [macOS credential broker](docs/credential-broker.md) connects an OpenAI provider once and serves preapproved worker requests under an aggregate spending cap.
 
 Open the reviewer report for the exact delivery attempt to see which checks need attention and inspect the verified Git diff. [Reviewer report](docs/operator.md#read-the-reviewer-report)
@@ -12,9 +14,9 @@ We follow recommendations from DORA (DevOps Research and Assessment) in developi
 
 *DORA’s example shows how release fixes reach trunk. In the factory, changes reach protected `main` through pull requests.* Graphic by DORA / Google LLC, reproduced unchanged. [Trunk-based development](https://dora.dev/capabilities/trunk-based-development/) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
 
-**Standalone alpha in development.** The signed macOS arm64 candidate ran the deterministic fixture in two separate projects and exercised PostgreSQL backup and restore. An earlier protected revision ran one reviewed public coding task through a spend-limited OpenAI gateway and handed off the verified Git bundle. The support matrix lists both tested configurations and the remaining release checks. [Support matrix](docs/fixture.md#pinned-support-matrix)
+**The first standalone alpha is available.** [Download v0.1.0-alpha.1](https://github.com/joel-n6/NW-Agentic-Software-Factory/releases/tag/v0.1.0-alpha.1) for Apple silicon Macs. This signed build completed one reviewed public coding task through the spend-limited OpenAI broker, handed off the verified Git bundle, and passed PostgreSQL backup and restore drills. The broker is built separately from source. This is an early research release for disposable or public repositories. The support matrix lists the tested configurations and known limits. [Support matrix](docs/fixture.md#pinned-support-matrix)
 
-The factory uses Temporal for run history, Lima for isolated workers, and reviewed Git sources for roles, skills, and context. Native task manifests work on their own. Beads with Dolt is optional and has a qualified read-only profile. GitHub Issues is the public planning surface, GitHub draft publication is under qualification, and Linear is optional. The alpha needs one qualified live route. The fixed OpenAI gateway task satisfies that route prerequisite within its tested scope. Direct access, MCP, shared gateways, and other provider families follow their own qualification paths. [Live route decision](docs/adr/0011-gateway-first-live-qualification.md)
+The factory uses Temporal for run history, Lima for isolated workers, and reviewed Git sources for roles, skills, and context. Native task manifests work on their own. Beads with Dolt is optional and has a qualified read-only profile. GitHub Issues is the public planning surface, GitHub draft publication is an optional preview, and Linear is optional. The alpha needs one qualified live route. The owner accepted the OpenAI route through the macOS credential broker for small, single-file tasks with tools disabled. [Evidence and limits](docs/credential-broker.md#first-live-broker-result) Direct access, MCP, shared gateways, and other provider families follow their own qualification paths. [Live route decision](docs/adr/0011-gateway-first-live-qualification.md)
 
 On the tested macOS arm64 host, one installed factory ran two disposable repositories in the same project and in separate projects. Linked worktrees shared one ownership claim. Each repository handed off its own verified bundle and exported its own redacted evidence. The factory itself is the first real development target. Its protected self-development and release trial comes before a second application. [Repository isolation results](docs/repository-isolation.md#installation-wide-ownership)
 
@@ -29,6 +31,7 @@ Start here:
 - [Prepare a native Codex profile](docs/native-profiles.md) for a scoped launch using reviewed Git inputs.
 - [Assemble pinned roles and context](docs/context.md) without a model or external service.
 - [Inspect ready beads and exact issues](docs/beads-intake.md) on the qualified local Dolt profile.
+- [Check optional profile support](docs/optional-profiles.md) before enabling an integration.
 - [Architecture](docs/architecture.md) explains task ownership, recovery, permissions, and publishing.
 - [Repository isolation and proving order](docs/repository-isolation.md) defines separate work across codebases and factory-first qualification.
 - [Component decisions](docs/component-decisions.md) show what to reuse, what to build, and what stays optional.

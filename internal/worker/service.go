@@ -12,6 +12,15 @@ import (
 
 const operationTimeout = 30 * time.Second
 
+// A broker launch can request its provider dispatch before the first
+// observation sees verified files. BrokerStartLimit bounds how long Start keeps
+// observing under the step lock. It must leave the broker, which waits for that
+// lock and reserves funds within one deadline, enough time to reserve.
+const (
+	BrokerStartLimit    = 2 * time.Second
+	brokerStartInterval = 100 * time.Millisecond
+)
+
 // Runner implements the trusted backend transport. It must validate its live
 // boot and invocation independently, enforce the launch deadline and capture
 // limit, and return uncertainty when a side effect cannot be reconciled.
@@ -34,6 +43,9 @@ type Service struct {
 	// CapacitySHA256 requires the exact enrolled policy for every fresh launch.
 	// Recovery of an existing launch uses its verified, immutable identity.
 	CapacitySHA256 string
+	// GuardReservation can serialize a fresh journal reservation with an
+	// external gate. It does not run for a previously reserved launch.
+	GuardReservation func(context.Context, contracts.LaunchRequest, func() error) error
 	// Authorize decides a fresh managed launch after Prepare. Reconciliation
 	// uses the durable authorization for the original request.
 	Authorize func(context.Context, contracts.LaunchRequest) (*contracts.LaunchAuthorization, error)
@@ -116,7 +128,33 @@ func (s Service) Start(ctx context.Context, request contracts.LaunchRequest) (co
 		return s.record(j, in, r, contracts.RunnerObservation{}, true)
 	}
 	observation, err := s.Runner.Start(start, in)
-	return s.record(j, in, r, observation, err != nil)
+	r, err = s.record(j, in, r, observation, err != nil)
+	if err != nil || !request.CredentialBroker {
+		return r, err
+	}
+	return s.confirmBrokerStart(start, j, in, r)
+}
+
+// confirmBrokerStart observes an unconfirmed launch again while Start still
+// holds the step lock. The broker waits for that lock before it reads the
+// receipt, so it decides on the confirmed state and not on the gap between
+// unit start and file verification. It never starts the launch again, and an
+// outcome that stays unconfirmed is still recorded as unknown.
+func (s Service) confirmBrokerStart(ctx context.Context, j *journal, in contracts.LaunchInvocation, r contracts.LaunchReceipt) (contracts.LaunchReceipt, error) {
+	ctx, stop := context.WithTimeout(ctx, BrokerStartLimit)
+	defer stop()
+	for r.State == contracts.LaunchUnknown {
+		select {
+		case <-ctx.Done():
+			return r, nil
+		case <-time.After(brokerStartInterval):
+		}
+		observation, err := s.Runner.Observe(ctx, in)
+		if r, err = s.record(j, in, r, observation, err != nil); err != nil {
+			return contracts.LaunchReceipt{}, err
+		}
+	}
+	return r, nil
 }
 
 func (s Service) prepareFresh(ctx context.Context, in *contracts.LaunchInvocation) error {

@@ -55,6 +55,20 @@ func (a PublicationApproval) Validate(installationID string, e contracts.Enrollm
 	if intent.Target.Deadline.After(a.ExpiresAt) || !intent.Target.Deadline.After(a.ApprovedAt) {
 		return contracts.Reject(contracts.CodeConflict, "draft target deadline differs from the approved dispatch window")
 	}
+	if err := ValidatePublicationHandoff(e, handoff, intent); err != nil {
+		return err
+	}
+	if a.InstallationID != installationID || a.InstallationID != receipt.InstallationID || a.NamespaceID != receipt.NamespaceID ||
+		a.EnrollmentRun != (contracts.RunRef{WorkflowID: receipt.WorkflowID, RunID: receipt.RunID}) ||
+		a.Run != handoff.Run || a.HandoffEvidenceSHA256 != handoff.Artifact.SHA256 {
+		return contracts.Reject(contracts.CodeConflict, "draft approval differs from the installed enrollment or verified handoff")
+	}
+	return nil
+}
+
+// ValidatePublicationHandoff binds a disposable intent to the downloaded
+// handoff. The installed controller independently verifies retained history.
+func ValidatePublicationHandoff(e contracts.Enrollment, handoff contracts.Admission, intent github.DraftIntent) error {
 	if err := github.ValidateHandoffTarget(e, handoff, intent.Target); err != nil {
 		return err
 	}
@@ -64,11 +78,6 @@ func (a PublicationApproval) Validate(installationID string, e contracts.Enrollm
 	}
 	if intent.RepairParentSHA != parent {
 		return contracts.Reject(contracts.CodeConflict, "publication intent differs from the verified draft repair parent")
-	}
-	if a.InstallationID != installationID || a.InstallationID != receipt.InstallationID || a.NamespaceID != receipt.NamespaceID ||
-		a.EnrollmentRun != (contracts.RunRef{WorkflowID: receipt.WorkflowID, RunID: receipt.RunID}) ||
-		a.Run != handoff.Run || a.HandoffEvidenceSHA256 != handoff.Artifact.SHA256 {
-		return contracts.Reject(contracts.CodeConflict, "draft approval differs from the installed enrollment or verified handoff")
 	}
 	return nil
 }

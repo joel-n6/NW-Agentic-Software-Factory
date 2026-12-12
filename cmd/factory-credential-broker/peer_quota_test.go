@@ -343,7 +343,7 @@ func TestBrokerTransportReceivesUnixPeerUID(t *testing.T) {
 	}, brokerPeerUID, func() ([]byte, error) {
 		keyReads.Add(1)
 		return nil, brokerpolicy.ErrDenied
-	})
+	}, nil)
 	dir := unixRuntime(t)
 	cancel, done := startBrokerListener(t, dir, handler)
 	client := unixClient(filepath.Join(dir, socketName))

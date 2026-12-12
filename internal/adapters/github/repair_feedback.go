@@ -80,7 +80,7 @@ func observeRepairFeedback(ctx context.Context, e contracts.Enrollment, intent D
 	requests := probe{client: client, origin: origin}
 	defer func() {
 		if failure != nil && requests.rateLimit != nil {
-			limit := &contracts.DraftRepairReadLimitError{RetryAt: repairReadRetryTime(requests.rateLimit, now())}
+			limit := &contracts.DraftRepairReadLimitError{RetryAt: requests.retryAt(now())}
 			failure = contracts.WithCause(contracts.CodeUnknown, limit.Error(), limit)
 		}
 	}()
@@ -183,29 +183,6 @@ func observeRepairFeedback(ctx context.Context, e contracts.Enrollment, intent D
 		Kind: kind, HeadRevision: t.HeadSHA, BaseRevision: t.BaseSHA, EvidenceSHA256: confirmed.digest, PublicationSHA256: publicationSHA256,
 		ReviewBodySHA256: confirmed.reviewBodySHA256,
 	}, nil
-}
-
-func repairReadRetryTime(header http.Header, now time.Time) time.Time {
-	var retry time.Time
-	if header.Get("X-RateLimit-Remaining") == "0" {
-		if seconds, err := strconv.ParseInt(header.Get("X-RateLimit-Reset"), 10, 64); err == nil && seconds > 0 && seconds <= now.Add(24*time.Hour).Unix() {
-			retry = time.Unix(seconds, 0).UTC()
-		}
-	}
-	var after time.Time
-	value := header.Get("Retry-After")
-	if seconds, err := strconv.ParseUint(value, 10, 32); err == nil && seconds <= 86_400 {
-		after = now.Add(time.Duration(seconds) * time.Second)
-	} else if instant, err := http.ParseTime(value); err == nil && instant.Before(now.Add(24*time.Hour)) {
-		after = instant
-	}
-	if after.After(retry) {
-		retry = after
-	}
-	if !retry.After(now) {
-		return time.Time{}
-	}
-	return retry.UTC()
 }
 
 type repairPull struct {

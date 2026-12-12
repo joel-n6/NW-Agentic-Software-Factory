@@ -300,3 +300,26 @@ int broker_vault_enroll_system(const unsigned char *key, UInt32 length) {
     CFRelease(system);
     return result;
 }
+
+// Remove only the broker's own item from the selected Keychain. A missing
+// item is reported separately so a repeated removal is not a failure.
+int broker_vault_remove(SecKeychainRef keychain) {
+    SecKeychainItemRef item = NULL;
+    if (!keychain || SecKeychainSetUserInteractionAllowed(false)) return BROKER_VAULT_UNAVAILABLE;
+    OSStatus status = SecKeychainFindGenericPassword(keychain,
+        sizeof(BROKER_KEYCHAIN_SERVICE) - 1, BROKER_KEYCHAIN_SERVICE,
+        sizeof(BROKER_KEYCHAIN_ACCOUNT) - 1, BROKER_KEYCHAIN_ACCOUNT, NULL, NULL, &item);
+    if (status == errSecItemNotFound) return BROKER_VAULT_MISSING;
+    int result = BROKER_VAULT_UNAVAILABLE;
+    if (status == errSecSuccess && item && SecKeychainItemDelete(item) == errSecSuccess) result = BROKER_VAULT_OK;
+    if (item) CFRelease(item);
+    return result;
+}
+
+int broker_vault_remove_system(void) {
+    SecKeychainRef system = open_system_keychain();
+    if (!system) return BROKER_VAULT_UNAVAILABLE;
+    int result = broker_vault_remove(system);
+    CFRelease(system);
+    return result;
+}

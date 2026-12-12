@@ -38,6 +38,15 @@ F01/F02 seed and admit the pair. F04/F05/F21 establish scoped context, configura
 
 Before enrollment, configure and verify required branch checks and review, safe push/PR automation and a publisher identity without merge bypass. An unprotected branch cannot satisfy F27. Enroll the public factory repository as the first real target. Run a pinned, previously reviewed controller/worker release with trusted policy and required checks. Its candidate checkout is an ordinary isolated target. Record the active release/configuration and the target base/candidate identities separately.
 
+On December 7, 2026, GitHub reported an active ruleset on `main` with an
+empty bypass list, strict CI, stale approval dismissal and required
+conversation resolution. It required zero approving reviews and listed
+four CI checks. Codex code review and Codex Security remained separate
+Factory operator requirements. Before the self-development trial, recheck
+the active rules, confirm an eligible independent reviewer and verify the
+two review gates through the [merge protection preflight](operator-console.md#check-merge-protection-before-self-development).
+[Observed ruleset](https://github.com/joel-n6/NW-Agentic-Software-Factory/rules/28531889)
+
 Candidate edits to controller code, policies, skills, checks, CI, deployment or enrollment cannot govern their own run. Do not load candidate code into the active controller or publisher. Candidate component tests use disposable state and targets with no live control, model-provider or publication credentials. Stage approved dependency access separately; test credentials, when needed, are scoped to disposable resources.
 
 Changes to trusted rules may be proposed and independently reviewed under the current rules. They affect later authorized release/configuration activations, never their own acceptance. The same boundary applies to PR-triggered CI. Qualification requires the running factory to use a qualified live harness to produce a meaningful code/test change. A documentation-only task, pre-seeded patch or fixture-double result cannot satisfy this real-task gate. Independently verify and review the candidate, then observe its protected merge; a human merge under the protected review process is sufficient.

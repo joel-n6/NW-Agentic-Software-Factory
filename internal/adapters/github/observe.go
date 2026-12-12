@@ -100,6 +100,7 @@ type pull struct {
 type checkRun struct {
 	ID          uint64     `json:"id"`
 	Name        string     `json:"name"`
+	ExternalID  string     `json:"external_id"`
 	HeadSHA     string     `json:"head_sha"`
 	Status      string     `json:"status"`
 	Conclusion  string     `json:"conclusion"`
@@ -218,6 +219,29 @@ func (p *probe) get(ctx context.Context, path string, out any) (http.Header, str
 		return nil, "response_unconfirmed"
 	}
 	return response.Header, ""
+}
+
+func (p *probe) retryAt(now time.Time) time.Time {
+	var retry time.Time
+	if p.rateLimit.Get("X-RateLimit-Remaining") == "0" {
+		if seconds, err := strconv.ParseInt(p.rateLimit.Get("X-RateLimit-Reset"), 10, 64); err == nil && seconds > 0 && seconds <= now.Add(24*time.Hour).Unix() {
+			retry = time.Unix(seconds, 0).UTC()
+		}
+	}
+	var after time.Time
+	value := p.rateLimit.Get("Retry-After")
+	if seconds, err := strconv.ParseUint(value, 10, 32); err == nil && seconds <= 86_400 {
+		after = now.Add(time.Duration(seconds) * time.Second)
+	} else if instant, err := http.ParseTime(value); err == nil && instant.Before(now.Add(24*time.Hour)) {
+		after = instant
+	}
+	if after.After(retry) {
+		retry = after
+	}
+	if !retry.After(now) {
+		return time.Time{}
+	}
+	return retry.UTC()
 }
 
 func (t Target) matchPull(p pull, draftDisposition bool) string {
@@ -444,6 +468,10 @@ func evaluateCheckAt(t Target, r checkRun, expectedSHA string, now time.Time) (*
 	if associations != 1 {
 		return nil, "unconfirmed", "check_draft_attribution_unconfirmed"
 	}
+	return evaluateCheckRun(r, t.Deadline, now)
+}
+
+func evaluateCheckRun(r checkRun, deadline, now time.Time) (*Check, string, string) {
 	check := &Check{ID: r.ID, Name: r.Name, AppID: r.App.ID, HeadSHA: r.HeadSHA,
 		Status: r.Status, Conclusion: r.Conclusion, CompletedAt: r.CompletedAt}
 	switch r.Status {
@@ -451,7 +479,7 @@ func evaluateCheckAt(t Target, r checkRun, expectedSHA string, now time.Time) (*
 		if r.CompletedAt != nil || r.Conclusion != "" {
 			return nil, "unconfirmed", "inconsistent_check_status"
 		}
-		if !now.Before(t.Deadline) {
+		if !now.Before(deadline) {
 			return check, "timed_out", "deadline_with_unfinished_check"
 		}
 		return check, "pending", "check_not_completed"
@@ -459,7 +487,7 @@ func evaluateCheckAt(t Target, r checkRun, expectedSHA string, now time.Time) (*
 		if r.CompletedAt == nil || r.CompletedAt.IsZero() || r.CompletedAt.After(now) {
 			return nil, "unconfirmed", "check_completion_unconfirmed"
 		}
-		if r.CompletedAt.After(t.Deadline) {
+		if r.CompletedAt.After(deadline) {
 			return check, "timed_out", "check_completed_after_deadline"
 		}
 		switch r.Conclusion {

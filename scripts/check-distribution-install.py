@@ -1,14 +1,17 @@
-"""Exercise a macOS arm64 installation with two disposable repositories."""
+"""Exercise a factory installation with two disposable repositories."""
 import argparse
 import errno
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
 import platform
 import pwd
+import re
 import runpy
+import select
 import socket
 import stat
 import subprocess
@@ -16,6 +19,7 @@ import sys
 import tarfile
 import tempfile
 import time
+from urllib.parse import urlencode
 
 
 verify_installed_pair = runpy.run_path(str(Path(__file__).with_name("check_installed_pair.py")))["verify_installed_pair"]
@@ -32,9 +36,10 @@ def file_hash(path):
 
 
 @contextmanager
-def service(command, work, env, name):
+def service(command, work, env, name, *, pipe_output=False):
     with (work / (name + ".log")).open("xb") as log:
-        process = subprocess.Popen(command, env=env, cwd=work, stdout=log, stderr=log)
+        stdout = subprocess.PIPE if pipe_output else log
+        process = subprocess.Popen(command, env=env, cwd=work, stdout=stdout, stderr=log)
         try:
             yield process
         finally:
@@ -45,6 +50,8 @@ def service(command, work, env, name):
                 except subprocess.TimeoutExpired:
                     process.kill()
                     process.wait()
+            if process.stdout is not None:
+                process.stdout.close()
 
 
 # This code runs as nobody in the system Ruby with gems disabled. Only
@@ -131,7 +138,107 @@ def owner_readback(result, cli, owned):
     return observations
 
 
-def check(archive, expected, temporal, work, *, check_owner_socket=False, check_other_user=False):
+def wait_for_temporal(engine, run, admin):
+    deadline = time.monotonic() + 30
+    while run(*admin, "describe", "--namespace", "default", "--command-timeout", "1s", check=False).returncode:
+        require(engine.poll() is None and time.monotonic() < deadline, "disposable Temporal failed to start")
+        time.sleep(.3)
+
+
+def check_restore(result, cli, checkpoints):
+    for target, args, saved in checkpoints:
+        restored = result(cli, "restore-check", *args)
+        require(restored == saved, f"restore check did not verify the exact completed run for repository {target}")
+
+
+def move_evaluation(source, target):
+    require(source.parent == target.parent and not os.path.lexists(target),
+            "evaluation move requires a vacant path on the same filesystem")
+    source.rename(target)
+    directory = os.open(source.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+def save_review_archive(directory, exports):
+    require(len(exports) == 2, "expected one review export per project")
+    directory.mkdir(mode=0o700)
+    for index, payload in enumerate(exports, start=1):
+        (directory / f"review-{index}.json").write_bytes(payload)
+
+
+def verify_review_archive(directory, exports):
+    for index, expected in enumerate(exports, start=1):
+        path = directory / f"review-{index}.json"
+        recovered = path.read_bytes()
+        require(recovered == expected and json.loads(recovered).get("run"),
+                f"review export {index} changed during recovery")
+
+
+def console_readback(process, result, cli, owned, work, exports):
+    startup = bytearray()
+    deadline = time.monotonic() + 5
+    while startup.count(b"\n") < 2:
+        remaining = deadline - time.monotonic()
+        require(remaining > 0 and select.select([process.stdout], [], [], remaining)[0],
+                "installed console did not print its connection details")
+        data = os.read(process.stdout.fileno(), 512)
+        require(data and len(startup) + len(data) <= 512, "invalid installed console startup")
+        startup.extend(data)
+    url, access, *_ = startup.split(b"\n")
+    loopback = re.fullmatch(rb"Factory console: http://127\.0\.0\.1:([1-9][0-9]{0,4})/", url)
+    code = re.fullmatch(rb"Access code: ([A-Za-z0-9_-]{43})", access)
+    require(loopback and code and int(loopback[1]) <= 65535, "invalid installed console session")
+    port = int(loopback[1])
+    authorization = {"Authorization": "Bearer " + code[1].decode("ascii")}
+
+    def fetch(path, status, media, *, authenticated=True):
+        with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=8)) as client:
+            client.request("GET", path, headers=authorization if authenticated else {})
+            response = client.getresponse()
+            require(response.status == status and response.headers.get_content_type() == media
+                    and response.headers.get("Cache-Control") == "no-store",
+                    "installed console response did not match the smoke check")
+            limit = 256 * 1024
+            body = response.read(limit + 1)
+            require(0 < len(body) <= limit, "installed console response exceeded the smoke check bounds")
+            return body
+
+    shell = fetch("/", 200, "text/html", authenticated=False)
+    for asset, media in (("/console.css", "text/css"), ("/console.js", "text/javascript")):
+        require(f'"{asset}"'.encode() in shell, "installed console is missing an embedded asset reference")
+        fetch(asset, 200, media, authenticated=False)
+    fetch("/api/work", 401, "text/plain", authenticated=False)
+    view = json.loads(fetch("/api/work", 200, "application/json"))
+    require(view["mode"] == "live" and len(view["sources"]) == len(owned),
+            "installed console did not load all enrolled sources")
+    for index, (path, manifest, expected) in enumerate(owned, start=1):
+        observed = view["sources"][index-1]
+        run = expected["run"]
+        request = expected["request_digest"]
+        artifact = expected["artifact"]["sha256"]
+        require(observed["id"] == index and observed["scope"] == expected["scope"] and not observed.get("error")
+                and len(observed["runs"]) == 1 and observed["runs"][0]["run"] == run
+                and observed["runs"][0]["state"] == "succeeded" and observed["runs"][0]["request_sha256"] == request
+                and observed["runs"][0]["artifact_sha256"] == artifact and request in view["evidence_requests"],
+                "installed console did not retain the exact enrolled run")
+        query = {"source": index, "request": request, "run": run["run_id"], "artifact": artifact}
+        endpoint = "/api/work/export?"
+        fetch(endpoint + urlencode(query), 401, "text/plain", authenticated=False)
+        fetch(endpoint + urlencode({**query, "source": 3-index}), 409, "text/plain")
+        raw = fetch(endpoint + urlencode(query), 200, "application/json")
+        exported = result(cli, "operator", "export", "--socket", path, "--manifest", manifest, "--run-id", run["run_id"])
+        require(json.loads(raw) == exported and exported["scope"] == observed["scope"] and exported["run"] == run
+                and exported["evidence_sha256"] == artifact and str(work).encode() not in raw
+                and b"Synthetic fixture result" not in raw, "installed console export differed from redacted owner evidence")
+        exports.append(raw)
+    return {"assets_served": True, "unauthenticated_denied": True, "cross_repository_denied": True,
+            "verified_exports": len(owned)}
+
+
+def check(archive, expected, temporal, work, **options):
     require((platform.system(), platform.machine()) == ("Darwin", "arm64"), "requires macOS arm64")
     package = work / "package"
     package.mkdir()
@@ -141,15 +248,21 @@ def check(archive, expected, temporal, work, *, check_owner_socket=False, check_
         with tarfile.open(fileobj=stream, mode="r:gz") as entries:
             require(all(entry.isdir() or entry.isfile() for entry in entries.getmembers()), "unexpected archive member")
             entries.extractall(package, filter="data")
-    report = check_install(package / "bin", temporal, work, check_owner_socket=check_owner_socket,
-                           check_other_user=check_other_user)
+    report = check_install(package / "bin", temporal, work, **options)
     report.pop("source_binaries")
     return {"archive_sha256": expected, **report}
 
 
-def check_install(raw, temporal, work, *, check_owner_socket=False, check_other_user=False):
-    require((platform.system(), platform.machine()) == ("Darwin", "arm64"), "requires macOS arm64")
-    owner_check = check_owner_socket or check_other_user
+def check_install(raw, temporal, work, *, check_owner_socket=False, check_other_user=False, check_console=False,
+                  check_reinstall=False):
+    host = (platform.system(), platform.machine())
+    require(host in {("Darwin", "arm64"), ("Linux", "x86_64"), ("Linux", "aarch64")},
+            "source-installed fixture requires macOS arm64 or Linux amd64/arm64")
+    require(not check_other_user or host[0] == "Darwin", "the installation's nobody probe requires macOS")
+    if check_reinstall:
+        work = work / "evaluation"
+        work.mkdir(mode=0o700)
+    owner_check = check_owner_socket or check_other_user or check_console
     if owner_check:
         info = work.lstat()
         require(os.geteuid() != 0 and info.st_uid == os.geteuid() and stat.S_ISDIR(info.st_mode)
@@ -166,14 +279,17 @@ def check_install(raw, temporal, work, *, check_owner_socket=False, check_other_
     require(run(temporal, "--version").stdout.startswith("temporal version 1.10.1 (Server 1.32.2,"),
             "requires Temporal CLI 1.10.1 with Server 1.32.2")
     installed = work / "installed"
-    installed.mkdir(mode=0o700)
     identities = {}
     for name in ("factory", "factoryd"):
         source = raw / name
         require(stat.S_ISREG(source.lstat().st_mode) and os.access(source, os.X_OK),
                 f"expected a regular executable: {name}")
         identities[name] = file_hash(source)
-    install = result(raw / "factory", "install", "--root", installed, "--factoryd", raw / "factoryd")
+    def install_pair():
+        installed.mkdir(mode=0o700)
+        return result(raw / "factory", "install", "--root", installed, "--factoryd", raw / "factoryd")
+
+    install = install_pair()
     installed_id = install["installation_id"]
     cli, daemon = (installed / "bin" / name for name in ("factory", "factoryd"))
     _, release = verify_installed_pair(installed, install, identities, result)
@@ -184,26 +300,25 @@ def check_install(raw, temporal, work, *, check_owner_socket=False, check_other_
         port = str(grpc.getsockname()[1])
         http_port = str(http.getsockname()[1])
     fixture = work / "fixture"
-    result(cli, "fixture", "--dir", fixture, "--port", port, "--object-format", "sha256", "--project-mode", "separate")
+    fixture_pair = result(cli, "fixture", "--dir", fixture, "--port", port, "--object-format", "sha256",
+                          "--project-mode", "separate")
     client = [temporal, "--disable-config-env", "--disable-config-file"]
     admin = [*client, "--address", "127.0.0.1:" + port, "operator", "namespace"]
     server = [*client, "server", "start-dev", "--ip", "127.0.0.1", "--port", port, "--http-port", http_port, "--headless",
               "--db-filename", work / "temporal.sqlite"]
-    completed, owned = [], []
+    completed, owned, checkpoints = [], [], []
     report = {"source_binaries": identities, "installed_binaries_verified": True}
     if release is not None:
         report["release_generation"] = release
     with ExitStack() as processes:
         socket_root = None
         if owner_check:
-            socket_root = Path(processes.enter_context(tempfile.TemporaryDirectory(prefix="fa-owner-", dir="/private/tmp")))
+            socket_root = Path(processes.enter_context(tempfile.TemporaryDirectory(prefix="fa-owner-", dir="/tmp"))).resolve()
             socket_root.chmod(0o711)
         engine = processes.enter_context(service(server, work, env, "temporal"))
-        deadline = time.monotonic() + 30
-        while run(*admin, "describe", "--namespace", "default", "--command-timeout", "1s", check=False).returncode:
-            require(engine.poll() is None and time.monotonic() < deadline, "disposable Temporal failed to start")
-            time.sleep(.3)
+        wait_for_temporal(engine, run, admin)
         run(*admin, "update", "--namespace", "default", "--retention", "72h")
+        pollers = processes.enter_context(ExitStack())
         pending = []
         for target in ("a", "b"):
             enrollment = fixture / f"enrollment-{target}.json"
@@ -218,7 +333,7 @@ def check_install(raw, temporal, work, *, check_owner_socket=False, check_other_
                 owner_dir.mkdir(mode=0o700)
                 owner_socket = owner_dir / "owner.sock"
                 command.extend(["--operator-socket", owner_socket, "--operator-receipt", receipt])
-            poller = processes.enter_context(service(command, work, env, "poller-" + target))
+            poller = pollers.enter_context(service(command, work, env, "poller-" + target))
             if owner_socket is not None:
                 deadline = time.monotonic() + 15
                 while True:
@@ -251,6 +366,11 @@ def check_install(raw, temporal, work, *, check_owner_socket=False, check_other_
             completed.append(evidence)
             if owner_socket is not None:
                 owned.append((owner_socket, manifest, status))
+            if check_reinstall:
+                checkpoint = work / f"checkpoint-{target}.json"
+                checkpoint.write_text(json.dumps(status), encoding="utf-8")
+                checkpoint.chmod(0o600)
+                checkpoints.append((target, [*task, "--checkpoint", checkpoint], status))
         if owned:
             before = owner_readback(result, cli, owned)
             sockets = {"uid": os.geteuid(), "private_socket_parent_mode": "0700", "socket_mode": "0600",
@@ -262,9 +382,58 @@ def check_install(raw, temporal, work, *, check_owner_socket=False, check_other_
                         "owner status, work list or socket changed after the unprivileged probe")
                 sockets["owner_readback_unchanged"] = True
             report["owner_socket"] = sockets
+        exports = []
+        if check_console:
+            command = [cli, "gui"]
+            for path, manifest, _ in owned:
+                command.extend(["--socket", path, "--evidence-manifest", manifest])
+            with service(command, work, env, "console", pipe_output=True) as console:
+                report["console"] = console_readback(console, result, cli, owned, work, exports)
+        if check_reinstall:
+            pollers.close()
+            check_restore(result, cli, checkpoints)
     first, second = completed
     require(first["task_id"] == second["task_id"] and first["run"] != second["run"], "repository work was not isolated")
     report["separate_project_runs"] = len(completed)
+    if check_reinstall:
+        require(engine.returncode == 0, "original Temporal process did not shut down cleanly")
+        database = work / "temporal.sqlite"
+        database_digest = file_hash(database)
+        git_directories = [Path(item["repository"]) / ".git" for item in fixture_pair["repositories"]]
+        git_identities = [path.stat() for path in git_directories]
+        saved = work.with_name("saved-evaluation")
+        if check_console:
+            external = work.with_name("reviews")
+            save_review_archive(work / "reviews", exports)
+            save_review_archive(external, exports)
+        move_evaluation(work, saved)
+        require(not os.path.lexists(work) and not cli.exists(), "the parked evaluation still exposes its original launchers")
+        work.mkdir(mode=0o700)
+        home.mkdir(mode=0o700)
+        fresh = install_pair()
+        if check_console:
+            require(not os.path.lexists(work / "reviews"), "fresh installation inherited review records")
+            verify_review_archive(external, exports)
+        verify_installed_pair(installed, fresh, identities, result)
+        require(fresh["installation_id"] != installed_id and not fixture.exists() and not database.exists(),
+                "the clean reinstall inherited state from the parked evaluation")
+        move_evaluation(work, work.with_name("fresh-evaluation"))
+        move_evaluation(saved, work)
+        require(file_hash(database) == database_digest and
+                all(os.path.samestat(expected, path.stat()) for path, expected in zip(git_directories, git_identities, strict=True)),
+                "the recovered SQLite database or original Git directories changed")
+        _, recovered_release = verify_installed_pair(installed, install, identities, result)
+        require(recovered_release == release, "the original release selection changed during recovery")
+        with service(server, work, env, "temporal-recovered") as engine:
+            wait_for_temporal(engine, run, admin)
+            check_restore(result, cli, checkpoints)
+        require(engine.returncode == 0, "restored Temporal process did not shut down cleanly")
+        report["reinstall"] = {"original_launchers_absent": True, "fresh_install_identity_distinct": True,
+                               "original_release_and_git_identity_preserved": True, "cold_restored_runs": len(checkpoints)}
+        if check_console:
+            verify_review_archive(work / "reviews", exports)
+            verify_review_archive(external, exports)
+            report["reinstall"].update(restored_review_exports=len(exports), external_review_exports=len(exports))
     return report
 
 
@@ -278,11 +447,16 @@ def main():
     parser.add_argument("--check-owner-socket", action="store_true", help="exercise the installed owner socket for both scopes")
     parser.add_argument("--check-other-user", action="store_true",
                         help="also probe both owner sockets as nobody using noninteractive sudo")
+    parser.add_argument("--check-console", action="store_true",
+                        help="also exercise the installed browser console and its two scoped exports")
+    parser.add_argument("--check-reinstall", action="store_true",
+                        help="park the disposable evaluation, reinstall, and cold-restore the two original runs")
     args = parser.parse_args()
     if bool(args.archive) != bool(args.sha256):
         parser.error("--sha256 is required with --archive and unused with --factory-bin")
     temporal = args.temporal.resolve(strict=True)
-    options = {"check_owner_socket": args.check_owner_socket, "check_other_user": args.check_other_user}
+    options = {"check_owner_socket": args.check_owner_socket, "check_other_user": args.check_other_user,
+               "check_console": args.check_console, "check_reinstall": args.check_reinstall}
     with tempfile.TemporaryDirectory(prefix="factory-install-") as tmp:
         work = Path(tmp).resolve()
         if args.archive:

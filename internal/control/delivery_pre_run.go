@@ -195,7 +195,7 @@ func InspectDeliveryPreRun(ctx context.Context, e contracts.Enrollment, cfg Clam
 		}
 	}
 	prepared, budget := options.Preparation, options.Spend
-	native := clampNative{config: cfg.Native, target: cfg.NativeTarget, plans: cfg.PlansRoot, task: cfg.Task}
+	native := clampNative{config: cfg.Native, target: cfg.NativeTarget, plans: cfg.PlansRoot, providerSettings: cfg.ProviderSettingsRoot, task: cfg.Task}
 	ref := deliveryLaunch(call, "builder")
 	plan, err := native.readPreRunPlan(call, ref)
 	planExists, planUnreadable := err == nil, unreadablePlan(err)

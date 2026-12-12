@@ -65,11 +65,17 @@ func run(ctx context.Context, args []string) error {
 	if args[0] == "unit" && len(args) == 1 {
 		return printWorkerUnit(os.Stdin, os.Stdout)
 	}
-	if args[0] == "provision-system" && len(args) == 2 {
-		return provisionSystemKeychain(args[1])
+	if (args[0] == "provision-system" || args[0] == "provision-system-replace") && len(args) == 2 {
+		return provisionSystemKeychain(args[1], args[0] == "provision-system-replace")
 	}
-	if args[0] == "provision-system-worker" && len(args) == 2 {
-		return provisionSystemWorker(args[1], os.Stdin, os.Stdout)
+	if (args[0] == "provision-system-worker" || args[0] == "provision-system-replace-worker") && len(args) == 2 {
+		return provisionSystemWorker(args[1], os.Stdin, os.Stdout, args[0] == "provision-system-replace-worker")
+	}
+	if args[0] == "remove-system" && len(args) == 1 {
+		return removeSystemKeychain()
+	}
+	if args[0] == "remove-system-worker" && len(args) == 1 {
+		return removeSystemWorker(os.Stdout)
 	}
 	if args[0] == "route" && len(args) == 2 {
 		ip, err := netip.ParseAddr(args[1])
@@ -175,7 +181,9 @@ func run(ctx context.Context, args []string) error {
 		if policy == nil {
 			return serve(ctx, dir, controllerUID, noSpendingPolicy, noSpendingPolicy, readiness)
 		}
-		return serve(ctx, dir, controllerUID, brokertransport.New(policy.Authorize, brokerPeerUID, readKey),
+		return serve(ctx, dir, controllerUID, brokertransport.New(policy.Authorize, brokerPeerUID, readKey, func(f brokertransport.Failure) {
+			brokervault.LogProviderFailure(f.String())
+		}),
 			revocations(policy.RevokeForController, policy.CloseUndispatchedForController),
 			readiness)
 	case args[0] == "approve" && len(args) == 2:
@@ -261,6 +269,13 @@ func readPlan(r io.Reader, pin string) ([]brokerpolicy.Grant, error) {
 	return grants, nil
 }
 
+func requireCompleteUpgrade(root string) error {
+	if _, err := os.Lstat(filepath.Join(root, "upgrade.pending")); !os.IsNotExist(err) {
+		return errors.New("broker upgrade incomplete or unconfirmed")
+	}
+	return nil
+}
+
 func installedAccount() error {
 	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
 		return errors.New("the credential broker requires macOS arm64")
@@ -274,6 +289,9 @@ func installedAccount() error {
 	exe, err := os.Executable()
 	if err != nil || exe != binary {
 		return errors.New("use the administrator-installed credential broker")
+	}
+	if err := requireCompleteUpgrade(base); err != nil {
+		return err
 	}
 	if err := checkProtectedBrokerPaths(base, uid); err != nil {
 		return err

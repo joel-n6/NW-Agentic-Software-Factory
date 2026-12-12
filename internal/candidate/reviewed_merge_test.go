@@ -221,6 +221,21 @@ func TestVerifyReviewedMerge(t *testing.T) {
 			}
 			driftedBase := commit(baseTree, input.Base)
 			otherHead := commit(tree, input.Base)
+			t.Run("explicit squash preserves the reviewed tree and base", func(t *testing.T) {
+				squash := input
+				squash.Strategy, squash.Merge = "squash", otherHead
+				got, err := VerifyReviewedMerge(t.Context(), squash)
+				if err != nil || got.Tree != tree || got.Base != input.Base || got.Candidate != input.Candidate ||
+					got.Merge != otherHead || got.Strategy != "squash" {
+					t.Fatalf("could not verify squash against the reviewed bundle: %+v %v", got, err)
+				}
+				for _, changed := range []string{input.Merge, commit(baseTree, input.Base), commit(tree, driftedBase)} {
+					squash.Merge = changed
+					_, err := VerifyReviewedMerge(t.Context(), squash)
+					assertCode(t, err, contracts.CodeConflict)
+				}
+			})
+
 			t.Run("source tree is checked against reviewed tree identity", func(t *testing.T) {
 				var blob, branchTree bytes.Buffer
 				if err := runGit(t.Context(), input.Repository, strings.NewReader("score.go"), &blob,

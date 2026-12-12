@@ -59,7 +59,42 @@ static bool writeFrame(int client, const char *key, size_t length) {
 
 typedef enum { HandoffNotSent, HandoffUnconfirmed, HandoffConfirmed, HandoffConflict, HandoffPolicy } HandoffResult;
 
-static HandoffResult handoff(const char *key, size_t length) {
+static NSTask *elevatedBroker(NSString *command, NSString *socketPath) {
+    NSTask *authorization = [[NSTask alloc] init];
+    authorization.executableURL = [NSURL fileURLWithPath:@"/usr/bin/osascript"];
+    NSString *script = socketPath
+        ? @"on run argv\n"
+          "do shell script ((quoted form of item 1 of argv) & \" \" & (quoted form of item 2 of argv) & \" \" "
+          "& (quoted form of item 3 of argv)) with administrator privileges\nend run"
+        : @"on run argv\n"
+          "do shell script ((quoted form of item 1 of argv) & \" \" & (quoted form of item 2 of argv)) "
+          "with administrator privileges\nend run";
+    NSMutableArray *arguments = [NSMutableArray arrayWithObjects:@"-e", script, @"--", brokerPath, command, nil];
+    if (socketPath) [arguments addObject:socketPath];
+    authorization.arguments = arguments;
+    authorization.standardInput = [NSFileHandle fileHandleWithNullDevice];
+    authorization.standardOutput = [NSFileHandle fileHandleWithNullDevice];
+    authorization.standardError = [NSFileHandle fileHandleWithNullDevice];
+    return authorization;
+}
+
+// removeSaved asks for administrator approval and has the installed broker
+// delete its System Keychain item. It sends nothing to the broker.
+static bool removeSaved(void) {
+    NSTask *authorization = elevatedBroker(@"remove-system", nil);
+    if (![authorization launchAndReturnError:nil]) return false;
+    NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + 120;
+    while (authorization.isRunning && NSProcessInfo.processInfo.systemUptime < deadline) {
+        [NSThread sleepForTimeInterval:0.05];
+    }
+    if (authorization.isRunning) {
+        [authorization terminate];
+        return false;
+    }
+    return authorization.terminationStatus == 0;
+}
+
+static HandoffResult handoff(const char *key, size_t length, bool replace) {
     char directory[] = "/private/tmp/nwfactory-connect-XXXXXXXXXXXX";
     if (!mkdtemp(directory)) return HandoffNotSent;
     struct sockaddr_un address = { .sun_family = AF_UNIX };
@@ -72,17 +107,8 @@ static HandoffResult handoff(const char *key, size_t length) {
     bool policy = false;
     if (listener >= 0 && bind(listener, (struct sockaddr *)&address, address.sun_len) == 0 &&
         chmod(address.sun_path, 0600) == 0 && listen(listener, 2) == 0) {
-        NSTask *authorization = [[NSTask alloc] init];
-        authorization.executableURL = [NSURL fileURLWithPath:@"/usr/bin/osascript"];
-        NSString *command = @"on run argv\n"
-                            "do shell script ((quoted form of item 1 of argv) & \" provision-system \" "
-                            "& (quoted form of item 2 of argv)) with administrator privileges\nend run";
-        authorization.arguments = @[
-            @"-e", command, @"--", brokerPath, @(address.sun_path),
-        ];
-        authorization.standardInput = [NSFileHandle fileHandleWithNullDevice];
-        authorization.standardOutput = [NSFileHandle fileHandleWithNullDevice];
-        authorization.standardError = [NSFileHandle fileHandleWithNullDevice];
+        NSTask *authorization = elevatedBroker(replace ? @"provision-system-replace" : @"provision-system",
+                                               @(address.sun_path));
         if ([authorization launchAndReturnError:nil]) {
             NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + 120;
             bool sent = false;
@@ -137,9 +163,14 @@ static void showMessage(NSString *message) {
     [notice runModal];
 }
 
+typedef enum { ModeConnect, ModeReplace, ModeRemove } PromptMode;
+
 int main(int argc, const char *argv[]) {
-    (void)argv;
-    if (argc != 1 || getuid() == 0 || geteuid() != getuid()) return 1;
+    PromptMode mode = ModeConnect;
+    if (argc == 2 && !strcmp(argv[1], "replace")) mode = ModeReplace;
+    else if (argc == 2 && !strcmp(argv[1], "remove")) mode = ModeRemove;
+    else if (argc != 1) return 1;
+    if (getuid() == 0 || geteuid() != getuid()) return 1;
     const struct rlimit limit = {0, 0};
     if (setrlimit(RLIMIT_CORE, &limit) != 0) return 1;
     umask(0077);
@@ -148,9 +179,25 @@ int main(int argc, const char *argv[]) {
         NSApplication *app = [NSApplication sharedApplication];
         [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
         [app activateIgnoringOtherApps:YES];
+
+        if (mode == ModeRemove) {
+            NSAlert *confirm = [[NSAlert alloc] init];
+            confirm.messageText = @"Remove OpenAI key";
+            confirm.informativeText = @"The broker removes its OpenAI key from System Keychain. Approved launches cannot reach OpenAI until you connect a key again.";
+            [confirm addButtonWithTitle:@"Remove from Keychain"];
+            [confirm addButtonWithTitle:@"Cancel"];
+            if ([confirm runModal] != NSAlertFirstButtonReturn) return 2;
+            if (removeSaved()) return 0;
+            showMessage(@"The OpenAI key was not removed.");
+            return 1;
+        }
+
         NSAlert *prompt = [[NSAlert alloc] init];
-        prompt.messageText = @"Connect OpenAI";
-        [prompt addButtonWithTitle:@"Save in Keychain"];
+        prompt.messageText = mode == ModeReplace ? @"Replace OpenAI key" : @"Connect OpenAI";
+        if (mode == ModeReplace) {
+            prompt.informativeText = @"The saved key is removed and this key is saved in its place. Launches approved for the old key cannot use the new one.";
+        }
+        [prompt addButtonWithTitle:mode == ModeReplace ? @"Replace in Keychain" : @"Save in Keychain"];
         [prompt addButtonWithTitle:@"Cancel"];
 
         NSView *accessory = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 288, 65)];
@@ -178,12 +225,19 @@ int main(int argc, const char *argv[]) {
                                                              encoding:NSUTF8StringEncoding];
             field.stringValue = @"";
             if (converted && validKey(key, length)) {
-                HandoffResult saved = handoff(key, length);
+                HandoffResult saved = handoff(key, length, mode == ModeReplace);
                 memset_s(key, sizeof(key), 0, sizeof(key));
-                if (saved == HandoffUnconfirmed) showMessage(@"Save unconfirmed. Retry the same key to verify it.");
-                else if (saved == HandoffConflict) showMessage(@"A different OpenAI key is already saved. Rotate it before retrying.");
-                else if (saved == HandoffPolicy) showMessage(@"The saved key has an incompatible Keychain access policy. Follow the broker rotation procedure before reconnecting.");
-                else if (saved == HandoffNotSent) showMessage(@"OpenAI key was not sent");
+                if (saved == HandoffUnconfirmed && mode == ModeReplace) {
+                    showMessage(@"Replacement unconfirmed. The old key may already be removed. Replace again with the new key.");
+                } else if (saved == HandoffUnconfirmed) {
+                    showMessage(@"Save unconfirmed. Retry the same key to verify it.");
+                } else if (saved == HandoffConflict) {
+                    showMessage(@"A different OpenAI key is already saved. Use Replace OpenAI key in Settings.");
+                } else if (saved == HandoffPolicy) {
+                    showMessage(@"The saved key has an incompatible Keychain access policy. Use Replace OpenAI key in Settings.");
+                } else if (saved == HandoffNotSent) {
+                    showMessage(@"OpenAI key was not sent");
+                }
                 return saved == HandoffConfirmed ? 0 : 1;
             }
             memset_s(key, sizeof(key), 0, sizeof(key));
