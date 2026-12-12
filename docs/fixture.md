@@ -31,8 +31,9 @@ These F11 checks are still pending for the signed `bbb5363` candidate:
 - PostgreSQL restore and the two-account check. Both passed on earlier revisions only.
 - One draft-publication trial that ties both workflow receipts, human approval
   and protected merge to the same candidates. [Current trials](github-draft-observation.md#live-two-repository-publication-trial)
-- The owner's decision that the [broker run](credential-broker.md#first-live-broker-result)
-  qualifies this live route, followed by the release decision.
+- The owner's release decision. The owner has accepted the
+  [broker run](credential-broker.md#first-live-broker-result) as the alpha's
+  qualified live route, within the limits recorded there.
 
 The alpha has no measured comparison with manual single-agent work, so it
 makes no claim to be faster, cheaper or better than working by hand. The owner

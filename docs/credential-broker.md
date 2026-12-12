@@ -484,6 +484,13 @@ error, so the cause is unknown.
 This result covers one file, one request and one model with tools disabled. It
 does not cover tool traffic, other models or concurrent funded launches.
 
+On December 11, 2026, the project owner, Joel Nelson, accepted this run as the
+qualified live route for the F11 alpha. The acceptance covers small,
+single-file public tasks with tools disabled, using `gpt-6-luna` through OpenAI
+Responses with one request per task, on a macOS arm64 host with a Lima Linux
+guest. It rests on one successful task. The fresh reboot trial, other models
+and other providers keep their own qualifications.
+
 ## Verify without provider spend
 
 On macOS run `bash internal/brokervault/testdata/check_keychain.sh` to verify two unattended uses, oversized stored-item detection, refusal of a different signed executable and locked-store handling with a disposable Keychain. Run `go test -race ./cmd/factory-credential-broker ./internal/broker... ./internal/spend` for the spending, transport, native response and listener tests. Synthetic tests use a local TLS peer. No credentials from the user's login Keychain are required.
