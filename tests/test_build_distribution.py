@@ -14,6 +14,20 @@ BUILD = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/build-
 
 
 class DistributionTest(unittest.TestCase):
+    def test_doctor_must_match_the_requested_repository_and_installed_pair(self):
+        validate = runpy.run_path(str(BUILD["REPO"] / "scripts/check-distribution-install.py"))["check_readiness"]
+        enrollment = dict(scope={"repository_id": "alpha"}, base_revision="base", namespace="default")
+        pair = dict(factory="cli", factoryd="daemon")
+        ready = dict(installation_id="installed", factory_sha256="cli", factoryd_sha256="daemon",
+                     registry_integrity="verified", ownership="unclaimed", scope=enrollment["scope"],
+                     base_revision="base", temporal_namespace="default", namespace_id="ns", retention_seconds=259200)
+        validate(ready, enrollment, "installed", pair, "unclaimed")
+        for field in ready:
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                validate({**ready, field: ""}, enrollment, "installed", pair, "unclaimed")
+        with self.assertRaises(ValueError):
+            validate(ready, enrollment, "installed", pair, "matching-claim")
+
     def test_review_archive_requires_both_original_project_exports(self):
         install = runpy.run_path(str(BUILD["REPO"] / "scripts/check-distribution-install.py"))
         verify = install["verify_review_archive"]

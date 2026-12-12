@@ -379,6 +379,11 @@ also reports the verified generation and its executable hashes in
 signed flat installations. Live model use, persistent recovery and factory
 self-development have separate qualification gates.
 
+For builds with installed readiness support, add `--check-doctor` to check
+the installed pair, registry, repository identity, base revision and 72-hour
+namespace retention before and after each enrollment. Each project must
+move from `unclaimed` to `matching-claim` in the same namespace.
+
 For a candidate that includes the operator console, add `--check-console`.
 The check starts the installed `factory gui`, reads its embedded assets and
 compares both redacted exports with the CLI. The receipt includes a `console`

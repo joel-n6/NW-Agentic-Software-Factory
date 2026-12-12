@@ -217,3 +217,67 @@ jobs:
           subject-path: candidate/${{ env.ARCHIVE }}
           sbom-path: candidate/${{ env.ARCHIVE }}.spdx.json
           create-storage-record: false
+
+  verify-install:
+    name: Verify signed installation on clean macOS
+    needs: [build, attest]
+    runs-on: macos-15
+    timeout-minutes: 12
+    permissions:
+      contents: read
+      attestations: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact-id }}
+          path: ${{ runner.temp }}/signed-candidate
+          digest-mismatch: error
+      - name: Verify the signed bytes and this workflow attempt
+        shell: bash
+        working-directory: ${{ runner.temp }}/signed-candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARCHIVE_SHA256: ${{ needs.build.outputs.archive-sha256 }}
+          SBOM_SHA256: ${{ needs.build.outputs.sbom-sha256 }}
+        run: |
+          test "$(uname -s)/$(uname -m)" = Darwin/arm64
+          test "$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)" = "$GITHUB_SHA"
+          [[ "$ARCHIVE_SHA256" =~ ^[0-9a-f]{64}$ && "$SBOM_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s  %s\n' "$ARCHIVE_SHA256" "$ARCHIVE" | cmp - "$ARCHIVE.sha256"
+          printf '%s  %s\n' "$ARCHIVE_SHA256" "$ARCHIVE" "$SBOM_SHA256" "$ARCHIVE.spdx.json" | shasum -a 256 --check --strict
+          invocation="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
+          verify() {
+            gh attestation verify "$ARCHIVE" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release-candidate.yml" \
+              --source-ref refs/heads/main --source-digest "$GITHUB_SHA" --signer-digest "$GITHUB_SHA" \
+              --deny-self-hosted-runners --predicate-type "$1" --format json |
+              jq -e --arg run "$invocation" --arg id "$GITHUB_REPOSITORY_ID" --arg predicate "$1" \
+                --slurpfile sbom "$ARCHIVE.spdx.json" 'any(.[].verificationResult;
+                  .signature.certificate.sourceRepositoryIdentifier == $id and
+                  .signature.certificate.runInvocationURI == $run and
+                  .statement.predicateType == $predicate and
+                  (if $predicate == "https://slsa.dev/provenance/v1"
+                   then .statement.predicate.runDetails.metadata.invocationId == $run
+                   else .statement.predicate == $sbom[0] end))'
+          }
+          verify https://slsa.dev/provenance/v1
+          verify https://spdx.dev/Document/v2.3
+          test "$(tar -xOf "$ARCHIVE" REVISION)" = "$GITHUB_SHA"
+      - name: Check installed readiness, two projects and review recovery
+        shell: bash
+        env:
+          ARCHIVE_SHA256: ${{ needs.build.outputs.archive-sha256 }}
+        run: |
+          source deploy/local/versions.env
+          asset="temporal_cli_${TEMPORAL_CLI_VERSION}_darwin_arm64.tar.gz"
+          curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location --retry 3 \
+            --output "$RUNNER_TEMP/$asset" "https://github.com/temporalio/cli/releases/download/v${TEMPORAL_CLI_VERSION}/$asset"
+          printf '%s  %s\n' "$TEMPORAL_CLI_DARWIN_ARM64_SHA256" "$RUNNER_TEMP/$asset" | shasum -a 256 --check --strict
+          tar -xzf "$RUNNER_TEMP/$asset" -C "$RUNNER_TEMP" temporal
+          env -i PATH="$PATH" LC_ALL=C python3 -I scripts/check-distribution-install.py \
+            --archive "$RUNNER_TEMP/signed-candidate/$ARCHIVE" --sha256 "$ARCHIVE_SHA256" \
+            --temporal "$RUNNER_TEMP/temporal" --check-doctor --check-other-user --check-console --check-reinstall

@@ -17,6 +17,15 @@ the two original runs from the recovered SQLite evaluation. The signer verifies 
 rechecks the protected branch before signing and binds both the SLSA build
 provenance and the SPDX SBOM to the exact archive bytes.
 
+A third job uses a fresh macOS arm64 runner with read-only permissions. It
+downloads the artifact by ID, verifies both signatures against the source,
+repository ID and workflow attempt, compares the signed inventory and checks
+the embedded revision before installation. The installation step receives
+no GitHub token. It runs the [two-project readiness and recovery test](alpha-2.md#installation-and-recovery-12).
+A signed artifact alone cannot pass a failed installation job. For a new
+attempt rerun the entire workflow so the build and both signatures belong
+to that attempt. Earlier two-job runs have no post-signing host result.
+
 Choose the reviewed full commit ID independently before dispatching. In the
 repository's **Release candidate** workflow, use **Run workflow**, select
 `main`, and supply that ID as `revision`. The repository must be public and its

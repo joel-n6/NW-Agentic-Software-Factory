@@ -253,8 +253,21 @@ def check(archive, expected, temporal, work, **options):
     return {"archive_sha256": expected, **report}
 
 
+def check_readiness(readiness, enrollment, installation_id, identities, ownership):
+    require(readiness["installation_id"] == installation_id
+            and readiness["factory_sha256"] == identities["factory"]
+            and readiness["factoryd_sha256"] == identities["factoryd"]
+            and readiness["registry_integrity"] == "verified"
+            and readiness["ownership"] == ownership
+            and readiness["scope"] == enrollment["scope"]
+            and readiness["base_revision"] == enrollment["base_revision"]
+            and readiness["temporal_namespace"] == enrollment["namespace"]
+            and readiness["namespace_id"] and readiness["retention_seconds"] == 72 * 3600,
+            "installed doctor disagrees with the installation or enrollment")
+
+
 def check_install(raw, temporal, work, *, check_owner_socket=False, check_other_user=False, check_console=False,
-                  check_reinstall=False):
+                  check_reinstall=False, check_doctor=False):
     host = (platform.system(), platform.machine())
     require(host in {("Darwin", "arm64"), ("Linux", "x86_64"), ("Linux", "aarch64")},
             "source-installed fixture requires macOS arm64 or Linux amd64/arm64")
@@ -324,8 +337,17 @@ def check_install(raw, temporal, work, *, check_owner_socket=False, check_other_
             enrollment = fixture / f"enrollment-{target}.json"
             receipt = fixture / f"receipt-{target}.json"
             scope = ["--enrollment", enrollment, "--receipt", receipt]
+            if check_doctor:
+                expected = json.loads(enrollment.read_bytes())
+                before = result(cli, "doctor", "--enrollment", enrollment)
+                check_readiness(before, expected, installed_id, identities, "unclaimed")
             info = result(cli, "enroll", *scope)
             require(info["installation_id"] == installed_id, "enrollment belongs to a different installation")
+            if check_doctor:
+                after = result(cli, "doctor", "--enrollment", enrollment)
+                check_readiness(after, expected, installed_id, identities, "matching-claim")
+                require(before["namespace_id"] == after["namespace_id"], "Temporal namespace changed during enrollment")
+                report.setdefault("doctor", {})[target] = [before["ownership"], after["ownership"]]
             command = [daemon, "--enrollment", enrollment]
             owner_socket = None
             if socket_root is not None:
@@ -451,12 +473,15 @@ def main():
                         help="also exercise the installed browser console and its two scoped exports")
     parser.add_argument("--check-reinstall", action="store_true",
                         help="park the disposable evaluation, reinstall, and cold-restore the two original runs")
+    parser.add_argument("--check-doctor", action="store_true",
+                        help="verify installed readiness before and after each enrollment")
     args = parser.parse_args()
     if bool(args.archive) != bool(args.sha256):
         parser.error("--sha256 is required with --archive and unused with --factory-bin")
     temporal = args.temporal.resolve(strict=True)
     options = {"check_owner_socket": args.check_owner_socket, "check_other_user": args.check_other_user,
-               "check_console": args.check_console, "check_reinstall": args.check_reinstall}
+               "check_console": args.check_console, "check_reinstall": args.check_reinstall,
+               "check_doctor": args.check_doctor}
     with tempfile.TemporaryDirectory(prefix="factory-install-") as tmp:
         work = Path(tmp).resolve()
         if args.archive:

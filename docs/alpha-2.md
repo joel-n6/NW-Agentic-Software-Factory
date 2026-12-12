@@ -15,9 +15,11 @@ Use the [distribution guide](distribution.md) for installation and the
 
 ```sh
 python3 -I scripts/check-distribution-install.py --archive "$archive" \
-  --sha256 "$verified_sha256" --temporal "$temporal" --check-console --check-reinstall
+  --sha256 "$verified_sha256" --temporal "$temporal" --check-doctor --check-console --check-reinstall
 ```
 
+Require the installed doctor to report `unclaimed` before each enrollment and
+`matching-claim` afterwards, with the same Temporal namespace identity.
 Require two separate runs, two matching console exports, absent parked
 launchers, a distinct new installation and two cold-restored runs. Require
 both `restored_review_exports` and `external_review_exports` to equal two.
