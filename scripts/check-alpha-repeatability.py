@@ -8,6 +8,7 @@ import re
 import signal
 import subprocess
 import sys
+import tarfile
 import time
 
 FIXTURE = Path(__file__).with_name("check-supervised-gateway.py")
@@ -94,6 +95,15 @@ def run(args):
     with args.archive.open("rb") as stream:
         if hashlib.file_digest(stream, "sha256").hexdigest() != args.sha256:
             raise ValueError("archive digest mismatch before trial")
+        stream.seek(0)
+        with tarfile.open(fileobj=stream, mode="r:gz") as archive:
+            revisions = [entry for entry in archive if entry.name == "REVISION"]
+            expected = (args.revision + "\n").encode()
+            if len(revisions) != 1 or not revisions[0].isfile() or revisions[0].size != len(expected):
+                raise ValueError("missing or ambiguous distribution revision")
+            with archive.extractfile(revisions[0]) as source:
+                if source.read() != expected:
+                    raise ValueError("archive revision differs from checkout")
     plan = dict(archive_sha256=args.sha256, revision=args.revision, cases=list(CASES),
                 fixture_sha256=hashlib.sha256(FIXTURE.read_bytes()).hexdigest(),
                 gateway_sha256=hashlib.sha256(args.gateway.read_bytes()).hexdigest())

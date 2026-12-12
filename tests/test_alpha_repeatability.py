@@ -6,6 +6,7 @@ from pathlib import Path
 import runpy
 import subprocess
 import sys
+import tarfile
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -25,8 +26,7 @@ class RepeatabilityTest(unittest.TestCase):
         self.args = SimpleNamespace(results=self.root / "trials", gateway=Path(__file__), revision="a"*64,
                                     sha256="b"*64, case="cold-a", lima_home=self.root,
                                     archive=self.root / "archive", retry=False)
-        self.args.archive.write_bytes(b"fixture")
-        self.args.sha256 = hashlib.sha256(b"fixture").hexdigest()
+        self.archive_for(self.args.revision)
         self.enterContext(patch.dict(CHECK["run"].__globals__, checkout_revision=Mock(return_value=self.args.revision)))
         self.receipt = {"synthetic_only": True,
                         "distribution": {"source_revision": self.args.revision, "archive_sha256": self.args.sha256},
@@ -38,12 +38,23 @@ class RepeatabilityTest(unittest.TestCase):
                                                   "recorded_verification_sha256": "d"*64,
                                                   "recorded_bundle_sha256": "e"*64}}}}
 
+    def archive_for(self, revision):
+        with tarfile.open(self.args.archive, "w:gz") as archive:
+            member = tarfile.TarInfo("REVISION")
+            payload = (revision + "\n").encode()
+            member.size = len(payload)
+            archive.addfile(member, io.BytesIO(payload))
+        self.args.sha256 = hashlib.sha256(self.args.archive.read_bytes()).hexdigest()
+
     def test_wrong_revision_or_archive_does_not_consume_an_attempt(self):
         revision = self.args.revision
         self.args.revision = revision[:7]
         with self.assertRaisesRegex(ValueError, "checkout revision"):
             CHECK["run"](self.args)
         self.args.revision = revision
+        self.archive_for("b" * len(revision))
+        with self.assertRaisesRegex(ValueError, "archive revision differs"):
+            CHECK["run"](self.args)
         self.args.archive.write_bytes(b"changed")
         with self.assertRaisesRegex(ValueError, "archive digest"):
             CHECK["run"](self.args)
@@ -52,9 +63,10 @@ class RepeatabilityTest(unittest.TestCase):
     def test_setup_failure_resets_prior_builder_progress(self):
         stderr = io.StringIO("SYNTHETIC_PROGRESS upstream\n")
         stderr.seek(0, 2)
-        with contextlib.redirect_stderr(stderr), self.assertRaises(FileNotFoundError):
-            GATEWAY["exercise"](self.root / "absent", {}, None, 0, 0, "", None, None, {}, "success",
-                                delivery=True, public_task={"name": "fixture"}, progress={"call": {"attempt": 2}})
+        flow = Mock()
+        flow.task_for_attempt.side_effect = ValueError("missing prior artifact")
+        with contextlib.redirect_stderr(stderr), self.assertRaisesRegex(ValueError, "missing prior artifact"):
+            GATEWAY["builder_input"](flow, {"call": {"attempt": 2}}, diagnostic=True)
         self.assertEqual(CHECK["stages"](stderr.getvalue().encode()), ["upstream", "launch_unconfirmed"])
 
     def test_timeout_checks_group_even_after_driver_exits(self):

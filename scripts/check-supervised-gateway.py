@@ -805,6 +805,12 @@ def check_partition(work, guest, port, state, receipt, request, ref, base, marke
     return ended
 
 
+def builder_input(flow, progress, *, diagnostic):
+    if diagnostic:
+        print("SYNTHETIC_PROGRESS launch_unconfirmed", file=sys.stderr, flush=True)
+    return flow.task_for_attempt(progress)
+
+
 def synthetic_progress(receipt, state):
     # Only emit fixed observations. Never print a model response, error text,
     # identity, launch plan, credential, or raw worker output.
@@ -829,8 +835,6 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
              reviewed_preview=None, funded_proposal=None, funded_gateway_sha256=None):
     funded = bool((public_task or {}).get("funded_public_task"))
     diagnostic = bool(delivery and public_task and not funded)
-    if diagnostic:
-        print("SYNTHETIC_PROGRESS launch_unconfirmed", file=sys.stderr, flush=True)
     require(not funded or (mode == "success" and compartment and compartment.routed and delivery and
                            funded_proposal and re.fullmatch(r"[a-f0-9]{64}", funded_gateway_sha256 or "")))
     require(not reviewed_preview or (mode == "preview" and public_task_quote_preview and public_task == reviewed_preview["task"]))
@@ -1584,7 +1588,7 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
                     modes = ("preview",)
                 if delivery_check:
                     def builder(flow, progress, foreign_review=None):
-                        attempt = flow.task_for_attempt(progress)
+                        attempt = builder_input(flow, progress, diagnostic=public_task and not funded_public_task)
                         if attempt and public_task_model:
                             attempt = {**attempt, "model": public_task_model}
                         if public_task_output_limit and progress["call"]["attempt"] == 2:
