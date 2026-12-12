@@ -53,6 +53,7 @@ class BrokerInstallerInputs(unittest.TestCase):
             upgrade = INSTALL["replace_offline"]
             with patch.dict(upgrade.__globals__, BASE=base, GUARD=guard, DAEMONS=launch,
                             stopped_service=lambda: None, checked_install_file=Path.read_bytes,
+                            inspect_funding=lambda stage, uid: b'{"synthetic":true}\n', publish=os.rename,
                             check_launch_agent=lambda raw, system, legacy: self.assertEqual(raw, old)), \
                     patch("subprocess.run"):
                 with self.assertRaisesRegex(ValueError, "controller"):
@@ -68,10 +69,18 @@ class BrokerInstallerInputs(unittest.TestCase):
                 with patch("os.replace", interrupted), self.assertRaisesRegex(OSError, "interruption"):
                     upgrade(stage, 502, os.getuid(), pins)
                 self.assertFalse((base / binary).exists())
+                mapping = base / "broker-directories.json"
+                self.assertEqual(mapping.read_bytes(), b'{"synthetic":true}\n')
+                self.assertEqual(mapping.stat().st_mode & 0o777, 0o444)
+                original_inode = mapping.stat().st_ino
                 prepare()
                 with self.assertRaisesRegex(ValueError, "pending upgrade"):
                     upgrade(stage, 502, os.getuid(), ["a" * 64, *pins[1:]])
+                with patch.dict(upgrade.__globals__, inspect_funding=lambda stage, uid: b"changed"):
+                    with self.assertRaisesRegex(ValueError, "original funding proof"):
+                        upgrade(stage, 502, os.getuid(), pins)
                 upgrade(stage, 502, os.getuid(), pins)
+                self.assertEqual(mapping.stat().st_ino, original_inode)
                 self.assertFalse((base / "upgrade.pending").exists())
             self.assertEqual((base / binary).read_bytes(), b"new")
             self.assertEqual((base / helper).read_bytes(), b"new prompt")
@@ -112,6 +121,15 @@ class BrokerInstallerInputs(unittest.TestCase):
             INSTALL["check_launch_agent"](AGENT.replace(b"<key>Label</key>", b"<key>Label</key><string>fixture</string><key>Label</key>"))
         with self.assertRaisesRegex(ValueError, "approved service definition"):
             INSTALL["check_launch_agent"](AGENT.replace(b"<true/>", b"<integer>1</integer>"))
+
+    def test_upgrade_accepts_only_the_two_reviewed_system_incumbents(self):
+        check = INSTALL["check_launch_agent"]
+        for service in (DAEMON, DAEMON.replace(b"serve-system", b"serve")):
+            check(service, True, legacy=True)
+            with self.assertRaisesRegex(ValueError, "approved service definition"):
+                check(service.replace(b"nwfactorybroker", b"root"), True, legacy=True)
+        with self.assertRaisesRegex(ValueError, "approved service definition"):
+            check(AGENT, True, legacy=True)
 
     def test_boot_service_requires_its_exact_unprivileged_account(self):
         INSTALL["check_launch_agent"](DAEMON, system_keychain=True)

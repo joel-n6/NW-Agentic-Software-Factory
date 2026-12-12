@@ -136,7 +136,11 @@ def allowed_imports(package):
         return CANDIDATE_IMPORTS
     if package == LIMA or package.startswith(f"{LIMA}/"):
         return LIMA_IMPORTS
-    if package == SPEND or package.startswith(f"{SPEND}/"):
+    if package == f"{SPEND}/apfs":
+        return {"C", "fmt", "os", "runtime", CONTRACTS}
+    if package == SPEND:
+        return SPEND_IMPORTS | {f"{SPEND}/apfs"}
+    if package.startswith(f"{SPEND}/"):
         return SPEND_IMPORTS
     return None
 

@@ -22,7 +22,7 @@ Device numbers vary between boots. Accepting a path or inode alone loses volume 
 
 ## Consequences
 
-Implementation and qualification remain open. Follow the [broker runbook](../credential-broker.md) and retain both records while the migration is unavailable.
+The System installer implements this mapping. Follow the [broker runbook](../credential-broker.md#upgrade-an-older-system-broker) before moving a legacy pool. The [funded trials](../alpha-2.md#funded-system-broker-reboot) cover a fresh installation and an upgrade on APFS.
 
 The mapping joins the protected installation backup. Disk replacement, volume cloning and whole-host rollback require explicit reconciliation. Keep the launch service disabled through incomplete migration. Do not infer authority from a guessed previous device number.
 

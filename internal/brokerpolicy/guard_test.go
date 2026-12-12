@@ -144,7 +144,7 @@ func TestUnacknowledgedMirrorWriteLeavesSpendFenced(t *testing.T) {
 		WorstCaseMicroUSD: 2, NotBefore: approved.NotBefore, ExpiresAt: approved.Quote.ExpiresAt,
 	}
 	interrupted := errors.New("synthetic interruption after the external checkpoint is durable")
-	dispatch, err := spend.ReserveBrokerDispatch(t.Context(), state, p.config.DirectorySHA256, grant, func(current, next string) error {
+	dispatch, err := spend.ReserveBrokerDispatch(t.Context(), state, p.config.stateDirectory(), grant, func(current, next string) error {
 		if err := anchor.advanceLedger(current, next); err != nil {
 			return err
 		}
