@@ -162,7 +162,22 @@ def move_evaluation(source, target):
         os.close(directory)
 
 
-def console_readback(process, result, cli, owned, work):
+def save_review_archive(directory, exports):
+    require(len(exports) == 2, "expected one review export per project")
+    directory.mkdir(mode=0o700)
+    for index, payload in enumerate(exports, start=1):
+        (directory / f"review-{index}.json").write_bytes(payload)
+
+
+def verify_review_archive(directory, exports):
+    for index, expected in enumerate(exports, start=1):
+        path = directory / f"review-{index}.json"
+        recovered = path.read_bytes()
+        require(recovered == expected and json.loads(recovered).get("run"),
+                f"review export {index} changed during recovery")
+
+
+def console_readback(process, result, cli, owned, work, exports):
     startup = bytearray()
     deadline = time.monotonic() + 5
     while startup.count(b"\n") < 2:
@@ -218,6 +233,7 @@ def console_readback(process, result, cli, owned, work):
         require(json.loads(raw) == exported and exported["scope"] == observed["scope"] and exported["run"] == run
                 and exported["evidence_sha256"] == artifact and str(work).encode() not in raw
                 and b"Synthetic fixture result" not in raw, "installed console export differed from redacted owner evidence")
+        exports.append(raw)
     return {"assets_served": True, "unauthenticated_denied": True, "cross_repository_denied": True,
             "verified_exports": len(owned)}
 
@@ -366,12 +382,13 @@ def check_install(raw, temporal, work, *, check_owner_socket=False, check_other_
                         "owner status, work list or socket changed after the unprivileged probe")
                 sockets["owner_readback_unchanged"] = True
             report["owner_socket"] = sockets
+        exports = []
         if check_console:
             command = [cli, "gui"]
             for path, manifest, _ in owned:
                 command.extend(["--socket", path, "--evidence-manifest", manifest])
             with service(command, work, env, "console", pipe_output=True) as console:
-                report["console"] = console_readback(console, result, cli, owned, work)
+                report["console"] = console_readback(console, result, cli, owned, work, exports)
         if check_reinstall:
             pollers.close()
             check_restore(result, cli, checkpoints)
@@ -385,11 +402,18 @@ def check_install(raw, temporal, work, *, check_owner_socket=False, check_other_
         git_directories = [Path(item["repository"]) / ".git" for item in fixture_pair["repositories"]]
         git_identities = [path.stat() for path in git_directories]
         saved = work.with_name("saved-evaluation")
+        if check_console:
+            external = work.with_name("reviews")
+            save_review_archive(work / "reviews", exports)
+            save_review_archive(external, exports)
         move_evaluation(work, saved)
         require(not os.path.lexists(work) and not cli.exists(), "the parked evaluation still exposes its original launchers")
         work.mkdir(mode=0o700)
         home.mkdir(mode=0o700)
         fresh = install_pair()
+        if check_console:
+            require(not os.path.lexists(work / "reviews"), "fresh installation inherited review records")
+            verify_review_archive(external, exports)
         verify_installed_pair(installed, fresh, identities, result)
         require(fresh["installation_id"] != installed_id and not fixture.exists() and not database.exists(),
                 "the clean reinstall inherited state from the parked evaluation")
@@ -406,6 +430,10 @@ def check_install(raw, temporal, work, *, check_owner_socket=False, check_other_
         require(engine.returncode == 0, "restored Temporal process did not shut down cleanly")
         report["reinstall"] = {"original_launchers_absent": True, "fresh_install_identity_distinct": True,
                                "original_release_and_git_identity_preserved": True, "cold_restored_runs": len(checkpoints)}
+        if check_console:
+            verify_review_archive(work / "reviews", exports)
+            verify_review_archive(external, exports)
+            report["reinstall"].update(restored_review_exports=len(exports), external_review_exports=len(exports))
     return report
 
 

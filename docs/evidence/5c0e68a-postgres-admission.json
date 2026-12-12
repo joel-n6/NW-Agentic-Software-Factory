@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "scope": "synthetic PostgreSQL admission recovery; two repositories in one project",
+  "attested_candidate": {
+    "schema_version": 1,
+    "repository": {
+      "owner": "joel-n6",
+      "name": "NW-Agentic-Software-Factory",
+      "id": "1480001858"
+    },
+    "revision": "5c0e68adadf728beb3c4ca311dad4a8aef415e94e3f204037a1ed7a4a63b0a4d",
+    "run_id": "47969935272",
+    "attempt": "1",
+    "archive_sha256": "00925d11b1794f1fd2deefa7b33f49bcee70da81bcbe4e9fe04c5ac9e68bc095",
+    "sbom_sha256": "b28954c04dc9cbf1d1d1869ef892cbc0a7dfda907160166a84f3c9244e234652",
+    "github_cli_sha256": "1daa8006cb83e55cc1a6e3bccbdeca1c7dd30481dcf1c96fc5c28a1114ddad35"
+  },
+  "materialization": "The operator copied the attested programs to a fresh private directory, compared each copy to its SPDX pin, passed that exact directory as --factory-bin, and rechecked both files after the drill.",
+  "before_execution_sha256": {
+    "factory": "492510a03790a154c49c180fd0f608a6a38d3c4338624d857bf60bd80b51af98",
+    "factoryd": "7e830880baefd9b736fad6b8ff9c0017f42e5e21dd2c4702745806df8d3405a9"
+  },
+  "after_execution_sha256": {
+    "factory": "492510a03790a154c49c180fd0f608a6a38d3c4338624d857bf60bd80b51af98",
+    "factoryd": "7e830880baefd9b736fad6b8ff9c0017f42e5e21dd2c4702745806df8d3405a9"
+  },
+  "recovery_script_sha256": "5a2e77439704d79212428f56701f624f6f123414c8eab8176670c14518717896",
+  "drill_stdout_sha256": "e6cd450f137b6e5dd2a4e35f507c29a4ccfa64e5294ae70d6f23a7845a221892",
+  "drill": {
+    "versions": {
+      "server": "1.32.2",
+      "cli": "1.10.1",
+      "postgres": "18.7"
+    },
+    "restored_without_poller": {
+      "a": {
+        "parent_run": {
+          "workflow_id": "fixture-enrollment-00d14a88ce159d3bc4cf846629a254a27b15025a342b79b50c51a2e605cf4ab8",
+          "run_id": "01a25792-818f-7a9a-ac33-6ebffe8db1cf"
+        },
+        "child_run": {
+          "workflow_id": "fixture-run-7585b191c9cb35bd3fdda5324f9c8c8597f7658265617948bdfaa5d193eb5771",
+          "run_id": "01a25792-8bc3-772f-acfc-9ec56a11bfe0"
+        },
+        "artifact_sha256": "b6a91941d8533169d00809e2d472e5b0fa5644081a1d52972d356330c00c3a00"
+      },
+      "b": {
+        "parent_run": {
+          "workflow_id": "fixture-enrollment-931f0e8ddab235f89e98c28d93091c0937ab912422782b0917bcd064ff6a104e",
+          "run_id": "01a25792-81e4-7e6f-8772-530cb500b867"
+        },
+        "child_run": {
+          "workflow_id": "fixture-run-f1fe40b6b3773cf6b4d38204adc0f7489e01f8320af00a4e10b9d9ff67f5b0c8",
+          "run_id": "01a25792-8c05-74c6-833d-ff1a4f275e96"
+        },
+        "artifact_sha256": "bc7ff506a9124aaeec2379672386050adc20ea9d05bc7bf75d06d3bb3bab5da1"
+      }
+    },
+    "older_snapshot": {
+      "a": "missing_lineage",
+      "b": "missing_lineage"
+    },
+    "swapped_checkpoints_and_receipts": "conflict"
+  }
+}

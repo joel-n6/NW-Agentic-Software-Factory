@@ -365,9 +365,11 @@ function readinessControl(connection, revision, checkOnLoad) {
         "fixture-no-credential": "No credential needed for this fixture",
         "keychain-readable": "Keychain credential readable",
         "keychain-unavailable": "Keychain credential unavailable",
+        "broker-upgrade-required": "Older broker detected. Upgrade the broker before reconnecting.",
+        "probe-busy": "Another check is running. Try again shortly.",
         "broker-unreachable": "Local broker unavailable",
       };
-      result.textContent = (messages[report.local_status] || "Unknown state") + " · " + formattedDate(report.checked_at);
+      result.textContent = (Object.hasOwn(messages, report.local_status) ? messages[report.local_status] : "Unknown state") + " · " + formattedDate(report.checked_at);
     } catch (error) {
       result.textContent = error.message;
     } finally {
@@ -380,26 +382,39 @@ function readinessControl(connection, revision, checkOnLoad) {
   return control;
 }
 
-function releaseReviewControl(proposal) {
+function releaseReviewControl(proposal, open = false) {
   const group = element("div", "provider-repositories");
   const button = element("button", "button secondary", "Check pull request reviews");
   button.type = "button";
+  const pull = element("input", "");
+  if (open) {
+    pull.placeholder = "Ready PR number";
+    pull.setAttribute("aria-label", "Ready PR number");
+    pull.inputMode = "numeric";
+    group.append(pull);
+  }
   const output = element("div", "provider-repositories");
   output.setAttribute("aria-live", "polite");
   button.addEventListener("click", async () => {
-    button.disabled = true;
+    if (open && !/^[1-9][0-9]*$/.test(pull.value)) {
+      output.textContent = "Enter a PR number.";
+      return;
+    }
+    button.disabled = pull.disabled = true;
     output.textContent = "Reading code review and security review…";
     const query = new URLSearchParams({
       project: proposal.scope.project_id, repository: proposal.scope.repository_id,
       source: proposal.scope.source_id, revision: proposal.settings_revision,
     });
+    if (open) query.set("pull", pull.value);
     try {
       const response = await fetch("/api/releases/reviews?" + query, {
         headers: {Authorization: "Bearer " + token}, cache: "no-store",
       });
       if (!response.ok) throw new Error((await response.text()).trim() || "Reviews could not be read.");
       const report = await response.json();
-      if (report.integration_sha !== proposal.revision || report.head_sha !== proposal.pull_head ||
+      if (open ? report.pull_number !== pull.value :
+          report.integration_sha !== proposal.revision || report.head_sha !== proposal.pull_head ||
           report.pull_id !== proposal.pull_id) throw new Error("The review report describes a different proposal. Reload Settings.");
       const states = {check_succeeded: "Passed", check_failed: "Failed", pending: "Pending",
         missing: "Missing", inconclusive: "Skipped or neutral", unconfirmed: "Unconfirmed",
@@ -408,10 +423,14 @@ function releaseReviewControl(proposal) {
         element("strong", "", report.state === "reviews_passed" ? "Both review checks passed" : "Review evidence incomplete"),
         element("p", "", "Reviewed PR head " + report.head_sha),
       );
+      if (open) output.append(element("p", "", report.policy === "required" ? "GitHub requires both reviews on an up-to-date branch and resolved conversations."
+          : "Hold merge · " + (report.policy || "review rules unconfirmed").replaceAll("_", " ")));
       for (const [label, result] of [["Code review", report.code], ["Security review", report.security]]) {
         const row = element("div", "release-preview");
         row.append(element("strong", "", label + " · " + (states[result.state] || "Unconfirmed")),
           element("p", "", result.expected.name + " · GitHub App " + result.expected.app_id));
+        const required = result === report.code ? report.code_required : report.security_required;
+        if (open) row.append(element("p", "", required ? "Required by GitHub" : "GitHub requirement not confirmed"));
         if (result.check?.completed_at) row.append(element("p", "", "Completed " + formattedDate(result.check.completed_at)));
         if (result.evidence) {
           const link = element("a", "", "View check on GitHub");
@@ -425,9 +444,10 @@ function releaseReviewControl(proposal) {
     } catch (error) {
       output.textContent = error.message;
     } finally {
-      button.disabled = false;
+      button.disabled = pull.disabled = false;
     }
   });
+  pull.addEventListener("input", () => { output.textContent = ""; });
   group.append(button, output);
   return group;
 }
@@ -594,6 +614,7 @@ function releaseEditor(repository, calendar, readback, revision) {
   fields.append(githubSource.control, policyEditor.control, localReviewer.control, candidateSelector.control, releasePublisher.control);
   outer.append(enabledLabel, fields);
   if (policy.github) outer.append(mergeProtectionControl(scope, revision));
+  if (policy.github && policy.reviews) outer.append(releaseReviewControl({scope, settings_revision: revision}, true));
   if (calendar?.mode === "scheduled") {
     const saved = element("div", "release-preview");
     const formatWindow = (window) => {

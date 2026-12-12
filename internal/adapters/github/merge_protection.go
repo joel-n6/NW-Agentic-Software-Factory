@@ -192,7 +192,9 @@ func summarizeMergeProtection(out *MergeProtectionObservation, rules []mergeProt
 				out.Reasons = append(out.Reasons, "pull_request_rule_incomplete")
 				return
 			}
-			if !slices.Contains(fields.Methods, strategy) {
+			// Review-only observations have no configured merge strategy.
+			// Still evaluate every rule, including strictness and thread resolution.
+			if strategy != "" && !slices.Contains(fields.Methods, strategy) {
 				out.Reasons = append(out.Reasons, "configured_merge_method_disallowed")
 				return
 			}

@@ -1,0 +1,102 @@
+{
+  "schema_version": 1,
+  "scope": "synthetic packaged pending-review PostgreSQL recovery on two separate projects",
+  "attested_candidate": {
+    "schema_version": 1,
+    "repository": {
+      "owner": "joel-n6",
+      "name": "NW-Agentic-Software-Factory",
+      "id": "1480001858"
+    },
+    "revision": "5c0e68adadf728beb3c4ca311dad4a8aef415e94e3f204037a1ed7a4a63b0a4d",
+    "run_id": "47969935272",
+    "attempt": "1",
+    "archive_sha256": "00925d11b1794f1fd2deefa7b33f49bcee70da81bcbe4e9fe04c5ac9e68bc095",
+    "sbom_sha256": "b28954c04dc9cbf1d1d1869ef892cbc0a7dfda907160166a84f3c9244e234652",
+    "github_cli_sha256": "1daa8006cb83e55cc1a6e3bccbdeca1c7dd30481dcf1c96fc5c28a1114ddad35"
+  },
+  "drill_sha256": "10c9425c3ec3be365436a9974a7471111de691a65a1c3544f971536639193ac5",
+  "drill_sources": {
+    "scripts/check-postgres-restore.py": "5a2e77439704d79212428f56701f624f6f123414c8eab8176670c14518717896",
+    "scripts/check-supervised-gateway.py": "c82e2bd85c539cddf562e15adb75856cf4d3da30243bef8c09be96d53e39de7c",
+    "scripts/check-delivery-fixture.py": "b9f37f6d18848df43c8e4b427ef8b2a5b6246db3c65a4aeb6a0fc94d973bfbde",
+    "scripts/worker-lab.sh": "69cf305809822337aec71da59cc3e99f95acc17f0ffc3494da5b8309669441ad",
+    "scripts/install-lab-codex.sh": "0069539416677776f1d857caba3a4ea9c7fb77de9b61d97187285d1b468ad79d",
+    "deploy/local/worker-lima.yaml": "8e31517e66c88d8674fc47ae0f7ec2fa0da06d1ac22418cf3559f0765849cb12"
+  },
+  "gateway_sha256": "06e7baa793d07482e97e17baa225595b2f2880374ad28275d0955b2f84ece17b",
+  "drill": {
+    "versions": {
+      "server": "1.32.2",
+      "cli": "1.10.1",
+      "postgres": "18.7"
+    },
+    "installed_pending_review": {
+      "parent_runs": [
+        {
+          "workflow_id": "fixture-enrollment-6dbae5a614e6ef6deda361ee4901649b223f6112426ca27a9370c15d792ac7c0",
+          "run_id": "01a2578a-d993-779d-8015-0960ab9893c2"
+        },
+        {
+          "workflow_id": "fixture-enrollment-4c11d25de5989016f62ef4450b7ae8d74a7b3be23d5cd41d31aa47b1ddbce024",
+          "run_id": "01a2578a-dcc9-75eb-9a82-5607914cd142"
+        }
+      ],
+      "child_runs": [
+        {
+          "workflow_id": "fixture-run-9c6e8934a153954b774c79992e44aef87e634ccd7973a148efd8e74718295960",
+          "run_id": "01a2578a-e7cb-7bf6-984d-07d1506be3e4"
+        },
+        {
+          "workflow_id": "fixture-run-94b0c2b6bc9e2a4b8cb1d27254691d849b2e57b50e3dc19944c3dcadf667b37e",
+          "run_id": "01a2578a-ebb9-790c-8c66-401372f50e2e"
+        }
+      ],
+      "pending_before_stop": "WAITING_DECISION",
+      "pending_child_resumed": {
+        "workflow_id": "fixture-run-9c6e8934a153954b774c79992e44aef87e634ccd7973a148efd8e74718295960",
+        "run_id": "01a2578a-e7cb-7bf6-984d-07d1506be3e4"
+      },
+      "completed_peer_unchanged": true,
+      "pollers_during_cold_readback": 0,
+      "older_copy_temporal_children_not_found": true,
+      "older_copy_pollers_not_started": true,
+      "retained_reservations": 2,
+      "retained_worker_receipts": 4,
+      "additional_activity_calls": [
+        "handoff",
+        "write-evidence"
+      ],
+      "cold_stores": {
+        "inventory_sha256": {
+          "a_evidence": "c540f1c4449645e0ed6e613e2e5c9f746b9aa441c532957412222a058fb354ac",
+          "a_candidates": "ba1a915cb06c3dcc2fc018b35cd2c4023d50a8c977f280a6904b050943f8b238",
+          "b_evidence": "3aecf0f691946db8665ab88010fbbb3e2cac3217dd3400d91d14fac348e7d4f5",
+          "b_candidates": "2d67a3e998f4137bdbf9947c530f3027a37aef99c9578544f0ab3e34a6e99b86"
+        },
+        "peer_missing_evidence": "evidence_lost",
+        "peer_missing_candidate_snapshot": "unknown"
+      },
+      "resumed_bundle_sha256": "bf792361d8c0ca718c964c8b93ab5644ddceecb66191dec83156061cabd4f829"
+    },
+    "spdx_sha256": "b28954c04dc9cbf1d1d1869ef892cbc0a7dfda907160166a84f3c9244e234652",
+    "packaged_program_sha256": {
+      "factory": "492510a03790a154c49c180fd0f608a6a38d3c4338624d857bf60bd80b51af98",
+      "factoryd": "7e830880baefd9b736fad6b8ff9c0017f42e5e21dd2c4702745806df8d3405a9",
+      "factory-worker": "16c99a4231a519f7480edb0fe5532cfc9985151357a9067ca8bcb80cef57ee0e",
+      "factory-spend-authz": "118287cbabe8ff4d134f626136b2880e8e5e2e155b998f284244ab815714bc3d"
+    },
+    "installed_program_sha256": {
+      "factory": "492510a03790a154c49c180fd0f608a6a38d3c4338624d857bf60bd80b51af98",
+      "factoryd": "7e830880baefd9b736fad6b8ff9c0017f42e5e21dd2c4702745806df8d3405a9"
+    },
+    "release_generation": {
+      "generation_sha256": "1a79238635a3f0bdba88de88cde0f07b828c574c6c200e9ffb52f2f1cbd34489",
+      "installation_id": "6a54dcef342fcc725da43e9ffe7c1fcc7736130664f24eb749b20055696037b3",
+      "factory_sha256": "492510a03790a154c49c180fd0f608a6a38d3c4338624d857bf60bd80b51af98",
+      "factoryd_sha256": "7e830880baefd9b736fad6b8ff9c0017f42e5e21dd2c4702745806df8d3405a9",
+      "revision": "5c0e68adadf728beb3c4ca311dad4a8aef415e94e3f204037a1ed7a4a63b0a4d",
+      "selection_target": "releases/1a79238635a3f0bdba88de88cde0f07b828c574c6c200e9ffb52f2f1cbd34489"
+    }
+  }
+}

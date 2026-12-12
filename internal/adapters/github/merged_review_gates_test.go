@@ -1,6 +1,7 @@
 package github
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -54,6 +55,11 @@ func TestMergedReviewGatesUseExactHeadAndPreMergeEvidence(t *testing.T) {
 			defer server.Close()
 			p := &probe{client: server.Client(), origin: server.URL}
 			out, err := observeMergedReviewGates(t.Context(), p, target, func() time.Time { return observedTime })
+			raw, marshalErr := json.Marshal(out)
+			if marshalErr != nil || strings.Contains(string(raw), `"code_required"`) || strings.Contains(string(raw), `"security_required"`) {
+				t.Fatal("historical status invented rule evidence")
+			}
+
 			if err != nil || out.State != tc.state || out.IntegrationSHA != newSHA || out.HeadSHA != headSHA ||
 				out.Code.State != "check_succeeded" || tc.reason != "" && out.Security.Reason != tc.reason {
 				t.Fatalf("unexpected retained review status: %+v, %v", out, err)

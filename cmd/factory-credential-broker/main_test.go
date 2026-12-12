@@ -363,3 +363,17 @@ func unixClient(path string) *http.Client {
 		}},
 	}
 }
+
+func TestBrokerFencedDuringUpgrade(t *testing.T) {
+	root := t.TempDir()
+	if err := requireCompleteUpgrade(root); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(root, "upgrade.pending")
+	if err := os.WriteFile(marker, []byte("pending"), 0400); err != nil {
+		t.Fatal(err)
+	}
+	if requireCompleteUpgrade(root) == nil || requireCompleteUpgrade(marker) == nil {
+		t.Fatal("pending or unreadable upgrade allowed")
+	}
+}
