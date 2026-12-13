@@ -108,7 +108,7 @@ has source support for selecting an administrator-configured vault and using
 it consistently for readiness, grant approval and dispatch. The fresh
 installer verifies the native enrollment prompt and publishes a digest-pinned
 launchd service for the dedicated account. Settings can start native enrollment
-from the controller's desktop. [Two funded System trials](alpha-2.md#funded-system-broker-reboot) verified reboot on a fresh install and after an offline legacy upgrade. Both used synthetic enrollment through the broker interface. The native prompt and a signed-in login Keychain test remain separate.
+from the controller's desktop. [Two funded System trials](alpha-2.md#funded-system-broker-reboot) verified reboot on a fresh install and after an offline legacy upgrade. Both used synthetic enrollment through the broker interface. A [separate login Keychain trial](alpha-2.md#upgrade-recovery-and-login-keychain) confirmed controller reads across a LaunchAgent restart while the broker account remained signed in. The enrollment process exit was unconfirmed. The native Connect OpenAI prompt still needs separate validation.
 
 Start with the OpenAI/Codex gateway route proven for the fixed F22 task. Show the limits of that evidence. Track Claude Code/Anthropic under F12 and Gemini and xAI under F14. API keys and native subscription sign-ins qualify separately. Exercise the settings workflow with synthetic credentials and two repositories before enabling any live probe. [Gateway qualification](model-gateway-fixture.md#first-live-gateway-result) · [Native profile preparation](native-profiles.md)
 
