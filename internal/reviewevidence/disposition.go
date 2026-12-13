@@ -25,9 +25,10 @@ type DispositionInput struct {
 		Disposition      ReviewDisposition `json:"disposition"`
 	} `json:"code"`
 	Security struct {
-		Version        string            `json:"version"`
-		ManifestSHA256 string            `json:"manifest_sha256"`
-		Disposition    ReviewDisposition `json:"disposition"`
+		Version        string                    `json:"version"`
+		ManifestSHA256 string                    `json:"manifest_sha256"`
+		Hosted         *contracts.HostedSecurity `json:"hosted,omitempty"`
+		Disposition    ReviewDisposition         `json:"disposition"`
 	} `json:"security"`
 }
 
@@ -38,6 +39,7 @@ type LocalReviewTarget struct {
 	Authority         contracts.LocalReviewAuthority
 	CodeDirectory     string
 	SecurityDirectory string
+	Hosted            *contracts.HostedSecurity
 }
 
 type LocalReviewStatement struct {
@@ -53,12 +55,13 @@ type LocalReviewStatement struct {
 }
 
 type VerifiedLocalReview struct {
-	Statement LocalReviewStatement `json:"statement"`
-	State     string               `json:"state"`
-	Code      CodeEvidence         `json:"code"`
-	Security  SecurityEvidence     `json:"security"`
-	Raw       []byte               `json:"-"`
-	Signature []byte               `json:"-"`
+	Statement LocalReviewStatement      `json:"statement"`
+	State     string                    `json:"state"`
+	Code      CodeEvidence              `json:"code"`
+	Security  *SecurityEvidence         `json:"security,omitempty"`
+	Hosted    *contracts.HostedSecurity `json:"hosted,omitempty"`
+	Raw       []byte                    `json:"-"`
+	Signature []byte                    `json:"-"`
 }
 
 const dispositionPurpose = "nwaf-local-review-disposition"
@@ -81,7 +84,7 @@ func PrepareDisposition(target LocalReviewTarget, input DispositionInput, now ti
 	if err != nil {
 		return out, err
 	}
-	if evidence.Security.CompletedAt.After(now) {
+	if evidence.completedAt().After(now) {
 		return out, contracts.Reject(contracts.CodeConflict, "security review completed after the operator disposition")
 	}
 	code, security, err := dispositionEvidenceDigests(evidence)
@@ -126,7 +129,7 @@ func VerifyDisposition(target LocalReviewTarget, directory string, now time.Time
 	}
 	code, security, err := dispositionEvidenceDigests(out)
 	if err != nil || code != statement.CodeSHA256 || security != statement.SecuritySHA256 ||
-		out.Security.CompletedAt.After(statement.ReviewedAt) {
+		out.completedAt().After(statement.ReviewedAt) {
 		return VerifiedLocalReview{}, contracts.Reject(contracts.CodeConflict, "review evidence differs from signed disposition")
 	}
 	out.Statement, out.State, out.Raw, out.Signature = statement, "hold", raw, signature
@@ -164,12 +167,31 @@ func inspectDisposition(target LocalReviewTarget, input DispositionInput) (Verif
 	if err != nil {
 		return VerifiedLocalReview{}, err
 	}
+	if h := target.Hosted; h != nil {
+		if target.SecurityDirectory != "" || input.Security.Hosted == nil || *input.Security.Hosted != *h ||
+			input.Security.ManifestSHA256 != "" || input.Security.Version != "codex-connector-v1" ||
+			h.Pull != target.Pull || h.Repository != target.Repository || h.Outcome != "no_issues_reported" ||
+			h.CompletedAt.IsZero() || !contracts.IsDigest(h.ReceiptDigest) || !contracts.IsDigest(h.SummaryDigest) {
+			return VerifiedLocalReview{}, contracts.Reject(contracts.CodeConflict, "hosted evidence differs from live readback")
+		}
+		return VerifiedLocalReview{Code: code, Hosted: h}, nil
+	}
+	if input.Security.Hosted != nil || input.Security.Version == "codex-connector-v1" {
+		return VerifiedLocalReview{}, contracts.Reject(contracts.CodeConflict, "hosted disposition requires fresh GitHub readback")
+	}
 	security, err := InspectSecurity(SecurityTarget{Directory: target.SecurityDirectory, Base: target.Pull.Base, Head: target.Pull.Head,
 		Producer: input.Security.Version, ManifestSHA256: input.Security.ManifestSHA256})
 	if err != nil {
 		return VerifiedLocalReview{}, err
 	}
-	return VerifiedLocalReview{Code: code, Security: security}, nil
+	return VerifiedLocalReview{Code: code, Security: &security}, nil
+}
+
+func (out VerifiedLocalReview) completedAt() time.Time {
+	if out.Hosted != nil {
+		return out.Hosted.CompletedAt
+	}
+	return out.Security.CompletedAt
 }
 
 func dispositionEvidenceDigests(out VerifiedLocalReview) (string, string, error) {
@@ -177,6 +199,10 @@ func dispositionEvidenceDigests(out VerifiedLocalReview) (string, string, error)
 	if err != nil {
 		return "", "", err
 	}
-	security, err := contracts.Digest(out.Security)
+	if out.Hosted != nil {
+		security, err := contracts.Digest(out.Hosted)
+		return code, security, err
+	}
+	security, err := contracts.Digest(*out.Security)
 	return code, security, err
 }

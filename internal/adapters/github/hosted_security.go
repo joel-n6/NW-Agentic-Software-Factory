@@ -1,0 +1,184 @@
+package github
+
+import (
+	"context"
+	"encoding/json/v2"
+	"fmt"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+)
+
+const connectorApp = 1144995
+const connectorBot = 199175422
+
+type hostedEvent struct {
+	Event   string `json:"event"`
+	SHA     string `json:"sha"`
+	Parents []struct {
+		SHA string `json:"sha"`
+	} `json:"parents"`
+	ID      uint64    `json:"id"`
+	Body    string    `json:"body"`
+	Created time.Time `json:"created_at"`
+	Updated time.Time `json:"updated_at"`
+	URL     string    `json:"html_url"`
+	User    struct {
+		ID    uint64 `json:"id"`
+		Login string `json:"login"`
+		Type  string `json:"type"`
+	} `json:"user"`
+	App struct {
+		ID   uint64 `json:"id"`
+		Slug string `json:"slug"`
+	} `json:"performed_via_github_app"`
+}
+
+func hostedHold(why string) error {
+	return contracts.Reject(contracts.CodeConflict, "hosted review unconfirmed: "+why)
+}
+
+// ReadHostedSecurity authenticates GitHub via HTTPS and the publisher via
+// GitHub-assigned identities. No operator-supplied comment or URL is read.
+func ReadHostedSecurity(ctx context.Context, repo contracts.PublicGitHubRepository, branch string, id contracts.ReviewPullIdentity) (contracts.HostedSecurity, error) {
+	client := anonymousClient()
+	defer client.CloseIdleConnections()
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	return readHostedSecurity(ctx, &probe{client: client, origin: apiOrigin}, repo, branch, id)
+}
+
+func readHostedSecurity(ctx context.Context, p *probe, repo contracts.PublicGitHubRepository, branch string, id contracts.ReviewPullIdentity) (contracts.HostedSecurity, error) {
+	var empty contracts.HostedSecurity
+	if repo.Validate() != nil || !validRef(branch) || id.Validate() != nil {
+		return empty, hostedHold("invalid target")
+	}
+	root := "/repos/" + repo.Owner + "/" + repo.Name
+	confirm := func() error {
+		var pr pull
+		if _, why := p.get(ctx, fmt.Sprintf("%s/pulls/%d", root, id.PullNumber), &pr); why != "" {
+			return hostedHold(why)
+		}
+		if !matchesOpenReviewPull(pr, repo, branch, id) {
+			return hostedHold("PR or refs changed")
+		}
+		return nil
+	}
+	if err := confirm(); err != nil {
+		return empty, err
+	}
+	var events []hostedEvent
+	headers, why := p.get(ctx, fmt.Sprintf("%s/issues/%d/timeline?per_page=100", root, id.PullNumber), &events)
+	if why != "" {
+		return empty, hostedHold(why)
+	}
+	if len(headers.Values("Link")) > 0 || len(events) >= 100 {
+		return empty, hostedHold("timeline exceeds supported scope")
+	}
+	evidence, short, err := pairHosted(events, repo, id)
+	if err != nil {
+		return empty, err
+	}
+	var commit struct {
+		SHA string `json:"sha"`
+	}
+	if _, why := p.get(ctx, root+"/commits/"+short, &commit); why != "" || commit.SHA != id.Head {
+		return empty, hostedHold("receipt abbreviation unresolved")
+	}
+	if err := confirm(); err != nil {
+		return empty, err
+	}
+	return evidence, nil
+}
+
+const summaryMarker = "<!-- codex-pull-request-review-summary -->"
+const receiptMarker = "<!-- codex-review-receipt:v1 -->\n\n### 🛡️ Codex Security Review\n\n"
+
+var cleanReceipt = regexp.MustCompile("^Security review completed\\. No security issues were found in this pull request\\.\n\n\\*\\*Reviewed commit:\\*\\* `([0-9a-f]{10,128})`\n\n\\[View security finding report\\]\\(https://chatgpt\\.com/codex/cloud/tasks/task_[A-Za-z0-9_]+\\)\n")
+
+// Pin the experimental v1 explanatory footer so additional text or
+// changed producer semantics require review instead of prefix matching.
+const footerSHA256 = "2ec96f4e5c52fd30c88cf8b07606846b9c7b358e198529b48d85e7278c7f4457"
+
+func pairHosted(events []hostedEvent, repo contracts.PublicGitHubRepository, id contracts.ReviewPullIdentity) (contracts.HostedSecurity, string, error) {
+	var empty contracts.HostedSecurity
+	var summary, receipt hostedEvent
+	full := repo.Owner + "/" + repo.Name
+	parent := id.Base
+	short := ""
+	for _, ev := range events {
+		switch ev.Event {
+		case "base_ref_changed", "base_ref_deleted", "head_ref_changed", "head_ref_force_pushed", "base_ref_force_pushed", "head_ref_deleted", "head_ref_restored":
+			return empty, "", hostedHold("history changed")
+		case "committed":
+			if len(ev.Parents) != 1 || ev.Parents[0].SHA != parent || !revision.MatchString(ev.SHA) {
+				return empty, "", hostedHold("expected linear change from exact base")
+			}
+			parent = ev.SHA
+		case "commented":
+			if ev.User.ID != connectorBot {
+				continue
+			}
+			if ev.App.ID != connectorApp || ev.App.Slug != "chatgpt-codex-connector" || ev.User.Login != "chatgpt-codex-connector[bot]" || ev.User.Type != "Bot" || ev.ID == 0 || ev.URL != fmt.Sprintf("https://github.com/%s/pull/%d#issuecomment-%d", full, id.PullNumber, ev.ID) || ev.Created.IsZero() || ev.Updated.Before(ev.Created) {
+				return empty, "", hostedHold("publisher or comment mismatch")
+			}
+			switch {
+			case strings.HasPrefix(ev.Body, summaryMarker):
+				if summary.ID != 0 || !completedSummary(ev.Body, full, id) {
+					return empty, "", hostedHold("missing or contradictory completion")
+				}
+				summary = ev
+			case strings.HasPrefix(ev.Body, receiptMarker):
+				match := cleanReceipt.FindStringSubmatch(strings.TrimPrefix(ev.Body, receiptMarker))
+				if match == nil || contracts.SHA256([]byte(ev.Body[len(receiptMarker)+len(match[0]):])) != footerSHA256 || !ev.Created.Equal(ev.Updated) || strings.Count(ev.Body, "**Reviewed commit:**") != 1 {
+					return empty, "", hostedHold("expected unedited explicit clean receipt")
+				}
+				if !strings.HasPrefix(id.Head, match[1]) {
+					continue
+				}
+				if parent != id.Head || receipt.ID != 0 {
+					return empty, "", hostedHold("ambiguous receipt")
+				}
+				short, receipt = match[1], ev
+			default:
+				return empty, "", hostedHold("unrecognized connector comment")
+			}
+		}
+	}
+	if parent != id.Head || summary.ID == 0 || receipt.ID == 0 || receipt.ID == summary.ID || receipt.Created.Before(summary.Created) || receipt.Created.After(summary.Updated) || summary.Updated.Sub(receipt.Created) > time.Minute {
+		return empty, "", hostedHold("no matching completion and receipt")
+	}
+	return contracts.HostedSecurity{Repository: repo, Pull: id, AppID: connectorApp, BotID: connectorBot, Summary: summary.URL, Receipt: receipt.URL, SummaryDigest: contracts.SHA256([]byte(summary.Body)), ReceiptDigest: contracts.SHA256([]byte(receipt.Body)), CompletedAt: summary.Updated, ReceiptAt: receipt.Created, Outcome: "no_issues_reported"}, short, nil
+}
+
+func completedSummary(body, full string, id contracts.ReviewPullIdentity) bool {
+	lines := strings.SplitN(body, "\n", 4)
+	if len(lines) < 3 || lines[0] != summaryMarker || strings.Count(body, "<!-- codex-security-review:") != 1 || strings.Count(body, "<!-- codex-review-state:") != 1 {
+		return false
+	}
+	parse := func(line, name string, v any) bool {
+		s, ok := strings.CutPrefix(line, "<!-- "+name+":v1 ")
+		s, end := strings.CutSuffix(s, " -->")
+		return ok && end && json.Unmarshal([]byte(s), v) == nil
+	}
+	var state struct {
+		Security struct {
+			Head       string `json:"commit_sha"`
+			Status     string `json:"status"`
+			Any        *bool  `json:"has_any_findings"`
+			Unresolved *bool  `json:"has_unresolved_findings"`
+		} `json:"security_review"`
+	}
+	var review struct {
+		Head       string `json:"headSha"`
+		Repository string `json:"repository"`
+		Number     uint64 `json:"pullRequestNumber"`
+		Status     string `json:"status"`
+	}
+	s := &state.Security
+	return parse(lines[1], "codex-review-state", &state) && parse(lines[2], "codex-security-review", &review) &&
+		s.Head == id.Head && s.Status == "completed" && (s.Any == nil || !*s.Any) && (s.Unresolved == nil || !*s.Unresolved) &&
+		review.Head == id.Head && review.Repository == full && review.Number == id.PullNumber && review.Status == "completed"
+}

@@ -1,0 +1,98 @@
+package github
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+)
+
+func TestHostedSecurityRequiresTwoAuthenticatedRecords(t *testing.T) {
+	e, pr := inputs(t)
+	repo := contracts.PublicGitHubRepository{Owner: "fixture", Name: "example", ID: pr.RepositoryID}
+	id := contracts.ReviewPullIdentity{Scope: e.Scope, PullID: 48, PullNumber: 3, Base: baseSHA, Head: headSHA}
+	event := func(n uint64, body string) hostedEvent {
+		ev := hostedEvent{ID: n, Event: "commented", Body: body, Created: observedTime, Updated: observedTime, URL: fmt.Sprintf("https://github.com/fixture/example/pull/3#issuecomment-%d", n)}
+		ev.App.ID, ev.App.Slug = connectorApp, "chatgpt-codex-connector"
+		ev.User.ID, ev.User.Type, ev.User.Login = connectorBot, "Bot", "chatgpt-codex-connector[bot]"
+		return ev
+	}
+	summary := event(1, fmt.Sprintf(summaryMarker+"\n"+`<!-- codex-review-state:v1 {"security_review":{"commit_sha":%q,"status":"completed","has_any_findings":null}} -->
+<!-- codex-security-review:v1 {"headSha":%q,"repository":"fixture/example","pullRequestNumber":3,"status":"completed"} -->`, headSHA, headSHA))
+	receipt := event(2, receiptMarker+"Security review completed. No security issues were found in this pull request.\n\n**Reviewed commit:** `"+headSHA[:10]+"`\n\n[View security finding report](https://chatgpt.com/codex/cloud/tasks/task_example)\n"+testFooter)
+	commit := hostedEvent{Event: "committed", SHA: headSHA}
+	if err := json.Unmarshal([]byte(fmt.Sprintf(`{"parents":[{"sha":%q}]}`, baseSHA)), &commit); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"valid", "forged bot", "wrong app", "edited", "stale", "contradiction", "missing receipt", "duplicate", "wrong base", "changed PR", "ambiguous short id", "paginated", "unknown footer", "retargeted", "summary only"} {
+		t.Run(name, func(t *testing.T) {
+			s, r := summary, receipt
+			events := []hostedEvent{commit, s, r}
+			switch name {
+			case "forged bot":
+				events[2].User.ID++
+			case "wrong app":
+				events[1].App.ID++
+			case "edited":
+				events[2].Updated = observedTime.Add(1)
+			case "stale":
+				events[1].Body = strings.ReplaceAll(s.Body, headSHA, newSHA)
+			case "contradiction":
+				events[1].Body = strings.Replace(s.Body, "null", "true", 1)
+			case "missing receipt":
+				events[2].Body = receiptMarker + "Completed."
+			case "duplicate":
+				events = append(events, r)
+			case "wrong base":
+				events = events[1:]
+			case "unknown footer":
+				events[2].Body += " extra"
+			case "retargeted":
+				events = append(events, hostedEvent{Event: "base_ref_changed"})
+			case "summary only":
+				events = events[:2]
+			}
+			reads := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				switch req.URL.RequestURI() {
+				case testRepo + "/pulls/3":
+					reads++
+					body := strings.Replace(wirePR(), `"draft":true`, `"draft":false`, 1)
+					if name == "changed PR" && reads == 2 {
+						body = strings.Replace(body, headSHA, newSHA, 1)
+					}
+					fmt.Fprint(w, body)
+				case testRepo + "/issues/3/timeline?per_page=100":
+					if name == "paginated" {
+						w.Header().Set("Link", "more")
+					}
+					json.NewEncoder(w).Encode(events)
+				case testRepo + "/commits/" + headSHA[:10]:
+					sha := headSHA
+					if name == "ambiguous short id" {
+						sha = newSHA
+					}
+					fmt.Fprintf(w, `{"sha":%q}`, sha)
+				default:
+					http.NotFound(w, req)
+				}
+			}))
+			defer server.Close()
+			out, err := readHostedSecurity(t.Context(), &probe{client: server.Client(), origin: server.URL}, repo, "main", id)
+			if name == "valid" {
+				if err != nil || out.Pull != id || out.Receipt != receipt.URL || out.Outcome != "no_issues_reported" {
+					t.Fatalf("readback: %+v %v", out, err)
+				}
+			} else if err == nil {
+				t.Fatal("accepted ambiguous evidence")
+			}
+		})
+	}
+}
+
+// Static Connector boilerplate from factory-publish-test-a PR 7, comment 7664636269.
+const testFooter = "\n_Only the user who started this review can view the report in Codex._\n\n<details> <summary>ℹ️ About Codex security reviews in GitHub</summary>\n<br/>\n\nThis is an experimental Codex feature. Security reviews are triggered when:\n- You comment \"@codex security review\"\n- A regular code review gets triggered (for example, \"@codex review\" or when a PR is opened), and you’re opted in so security review runs alongside code review\n\nOnce complete, Codex will leave suggestions, or a comment if no findings are found.\n\n\n</details>"

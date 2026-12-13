@@ -96,6 +96,31 @@ func TestDispositionBindsBothReviewsToOneConfiguredPull(t *testing.T) {
 			t.Fatal("disposition replayed under a different identity")
 		}
 	}
+	t.Run("live hosted receipt", func(t *testing.T) {
+		old := target
+		defer func() { target = old }()
+		target.SecurityDirectory = ""
+		h := contracts.HostedSecurity{Repository: target.Repository, Pull: target.Pull, CompletedAt: now, Outcome: "no_issues_reported", SummaryDigest: contracts.SHA256([]byte("summary")), ReceiptDigest: contracts.SHA256([]byte("receipt"))}
+		target.Hosted = &h
+		alt := input
+		alt.Security.Hosted = &h
+		alt.Security.Version = "codex-connector-v1"
+		if _, err := PrepareDisposition(target, alt, now); err == nil {
+			t.Fatal("accepted mixed sources")
+		}
+		alt.Security.ManifestSHA256 = ""
+		signed(alt)
+		if got, err := VerifyDisposition(target, dir, now); err != nil || got.Hosted == nil || got.State != "both_reviews_accepted" {
+			t.Fatalf("hosted verification: %v", err)
+		}
+		if _, err := VerifyDisposition(old, dir, now); err == nil {
+			t.Fatal("accepted without fresh readback")
+		}
+		h.ReceiptDigest = contracts.SHA256([]byte("changed"))
+		if _, err := VerifyDisposition(target, dir, now); err == nil {
+			t.Fatal("accepted changed live receipt")
+		}
+	})
 	input.Security.Disposition.Outcome = "changes_required"
 	signed(input)
 	out, err = VerifyDisposition(target, dir, now)

@@ -2,6 +2,8 @@
 
 The first deliverable is a runnable fixture, followed by a local alpha that can take one approved task through a reviewed code change. Use the [architecture](architecture.md) for system contracts and the [backlog](backlog.json) for issue scope, dependencies and acceptance criteria. F01/F02 now have a credential-free implementation and an automated recovery fixture; [the runbook](fixture.md) defines its tested scope and limits. F04 adds [pinned roles and local context assembly](context.md). F03 qualifies the [supervised credential-free Codex worker](worker-fixture.md). F22 is the first planned live route and F30 tracks direct access separately. F21 can [prepare and verify a native Codex profile](native-profiles.md) for one launch and exercise it in a disposable guest. F06 provides [read-only Beads/Dolt intake](beads-intake.md). This fixture does not qualify the standalone alpha or factory self-development. F08 connects native admission to the deterministic worker journal and preserves unknown launches for reconciliation. [Live route decision](adr/0011-gateway-first-live-qualification.md)
 
+For [#14](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/14), verify [hosted evidence](adr/0026-hosted-review-evidence.md) on a disposable PR. Prove a missing review holds the merge, then prove a fresh commit invalidates both previous checks before rollout.
+
 ## Release and adoption gates
 
 | Gate | Required evidence | Scope |

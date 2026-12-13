@@ -4,6 +4,8 @@
 
 Design rationale and status are recorded in the [ADRs](adr/README.md). The [repository layout](repository-structure.md) and [engineering practices](engineering.md) guide implementation.
 
+The optional [hosted review source](adr/0026-hosted-review-evidence.md) feeds verified Connector receipts into the same signed review and dedicated check publication path. Protected two-revision qualification remains open.
+
 ## First release and installation
 
 [ADR-0024](adr/0024-stable-broker-identity.md) selects persistent directory identity for macOS. The [funded upgrade and fresh-install trials](alpha-2.md#funded-system-broker-reboot) passed in isolated APFS guests with synthetic reservations. Login Keychain remains separate.
