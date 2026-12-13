@@ -10,7 +10,7 @@ The optional [hosted review source](adr/0026-hosted-review-evidence.md) feeds ve
 
 ## First release and installation
 
-[ADR-0024](adr/0024-stable-broker-identity.md) selects persistent directory identity for macOS. The [funded upgrade and fresh-install trials](alpha-2.md#funded-system-broker-reboot) passed in isolated APFS guests with synthetic reservations. Login Keychain remains separate.
+[ADR-0024](adr/0024-stable-broker-identity.md) selects persistent directory identity for macOS. The [funded upgrade and fresh-install trials](alpha-2.md#funded-system-broker-reboot) passed in isolated APFS guests with synthetic reservations. Login Keychain remains separate. [ADR-0029](adr/0029-legacy-broker-remount.md) proposes a separate administrator-reviewed reconciliation for funded legacy brokers after a verified remount.
 
 [Funding limits](operator-console.md#funding--budget) restrict metered work at the installation, provider and repository. The dedicated broker retains its independent lifetime cap and grant decisions. The enrolled controller can apply secondary limits and read aggregate reservations. [ADR-0025](adr/0025-scoped-funding.md) records the accounting boundary.
 

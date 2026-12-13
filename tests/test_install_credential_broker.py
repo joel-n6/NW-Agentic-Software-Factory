@@ -29,6 +29,17 @@ def frame(*values):
 
 
 class BrokerInstallerInputs(unittest.TestCase):
+    def test_remount_requires_exact_device_and_checkpoint(self):
+        check = INSTALL["checked_remount"]
+        data = (b'{"previous_device":15,"checkpoint_sha256":"' + b"a"*64 +
+                b'","mapping":{"format":"apfs-v1"}}\n')
+        with patch("builtins.print"):
+            self.assertIsNone(check(data, "15", None))
+        self.assertEqual(check(data, "15", pin(data)), b'{"format":"apfs-v1"}\n')
+        for raw, device in [(b"", "15"), (data, "16"), (data.replace(b"a"*64, b"b"*64), "15")]:
+            with self.assertRaises(ValueError):
+                check(raw, device, pin(data))
+
     def test_offline_upgrade_resumes_without_replacing_budget_or_identity(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -61,6 +72,15 @@ class BrokerInstallerInputs(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "incumbent"):
                     upgrade(stage, 502, os.getuid(), ["0" * 64, *pins[1:]])
                 self.assertEqual((base / binary).read_bytes(), b"original")
+                plan = (b'{"previous_device":15,"checkpoint_sha256":"' + b"a"*64 +
+                        b'","mapping":{"synthetic":true}}\n')
+                with patch.dict(upgrade.__globals__, inspect_funding=lambda *args: plan), patch("builtins.print"):
+                    upgrade(stage, 502, os.getuid(), pins, ("15", None))
+                    with self.assertRaisesRegex(ValueError, "approved remount plan"):
+                        upgrade(stage, 502, os.getuid(), pins, ("15", "0"*64))
+                    self.assertFalse((base / "upgrade.pending").exists())
+                    self.assertFalse((base / "broker-directories.json").exists())
+                    self.assertEqual((base / binary).read_bytes(), b"original")
                 replace = os.replace
                 def interrupted(src, dest):
                     if dest == launch / agent:

@@ -24,4 +24,4 @@ Older readers reject the new field. Before a downgrade preserve the current stat
 
 ## Evidence and revisit conditions
 
-A disposable APFS image was remounted at the same path after a second image occupied the original device number. A cgo-disabled probe accepted the same directory across two processes and rejected a replacement. This covers remounts on one Mac. A full host reboot, cloned volumes, intentional relocation and legacy migration need separate evidence. See [F26](../repository-isolation.md#installation-wide-ownership).
+A disposable APFS image was remounted at the same path after a second image occupied the original device number. A cgo-disabled probe accepted the same directory across two processes and rejected a replacement. This covers remounts on one Mac. After the host reboot the same probe matched the pre-boot claim on a disposable image copy with a changed device number and refused a replacement. This did not exercise an installed release across reboot. Cloned-volume continuity, intentional relocation and legacy migration need separate evidence. See [F26](../repository-isolation.md#installation-wide-ownership).

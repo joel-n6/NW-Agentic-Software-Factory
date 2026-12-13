@@ -148,6 +148,31 @@ installations on their own [recovery path](#login-keychain-recovery).
    signed in. Repeat for a fresh install. Check login mode separately
    with the broker account signed in. Keep receipts for each path.
 
+## Reconcile a confirmed legacy remount
+
+Use this exceptional path only for a funded System installation on the
+original Mac when the normal upgrade refuses a changed device number.
+Complete steps 1 and 2 above. Preserve both directories and verify continuity
+of the original volume, pool, controller, spend and independent checkpoint.
+Require independent records from before the reboot identifying the original
+device. Stop if a restore, clone, relocation, outstanding effect or volume
+identity is uncertain. Never search for a working number.
+
+Use the verified installer stream from step 3 twice. Replace only the
+`--upgrade-system` flag, keeping the same seven file hashes and login.
+
+1. Use `--plan-remount "$previous_device"`. The stopped-service inspector
+   checks the three legacy directory pins, current APFS identities, policy,
+   approvals and ledger. It returns a digest without publishing a mapping.
+2. Review the records and retain that digest. Use
+   `--apply-remount "$previous_device" "$approved_plan_sha256"`. A different
+   checkpoint or mapping refuses the operation. An interrupted application
+   requires the identical apply command with its original inputs.
+
+Complete step 5 above. Neither command initializes funding or renews a grant.
+Keep the protected mapping with the installation. A normal start never tries
+to reconstruct it. [Recovery decision](adr/0029-legacy-broker-remount.md)
+
 ## Store the key from the console
 
 Sign in to the Mac as the controller login and start the console with a settings directory:
