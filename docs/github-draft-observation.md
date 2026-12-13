@@ -251,6 +251,20 @@ To opt in, replace `--security-artifacts "$private_scan_dir"` with `--hosted-sec
 
 Keep the signed record privately. Each verification fetches the current records again. If they no longer match, stop and reconcile before signing another decision. Previous check reservations still apply. This source reports the provider's stated outcome without local coverage or exclusion data. Use the local path when those details are necessary. See [ADR-0026](adr/0026-hosted-review-evidence.md).
 
+### Signed-in review reads
+
+For an enrolled public repository, add both flags below to `inspect-hosted-security`, the disposition commands, `plan-review-checks`, `publish-review-check` or `merge-review-gate` to use the signed-in GitHub CLI for public reads.
+
+```sh
+factory release inspect-hosted-security --settings "$settings_dir" \
+  --revision "$settings_revision" --pull "$reviewed_pull" \
+  --read-gh "$reviewed_native_gh" --read-gh-sha256 "$reviewed_gh_digest"
+```
+
+Use the absolute path to the reviewed executable and an independently verified SHA-256. The factory stages the binary privately for this invocation. The CLI must already be signed in to github.com under the operator's default home configuration. Use a trusted account and OS credential store. The read path excludes shell credentials, custom configuration overrides and interactive login. A failed read stops the command. Omit both flags for anonymous public reads.
+
+The CLI only receives GET requests. The dedicated App still publishes checks. Recheck the plan digest after switching transports and stop if it differs. If a write response was lost, preserve the reservation and follow the [publication recovery instructions](#publish-one-approved-review-check). See [ADR-0027](adr/0027-signed-in-review-reads.md).
+
 ### Sign both local review dispositions
 
 The installation owner can opt in by pinning the public repository identity in `release.github` and a review principal and Ed25519 public key in `release.local_reviews`. Set `principal` to the authorized operator ID and `public_key` to the standard Base64 encoding of the raw public key bytes. Keep the private signing key separate from the factory and its workers.
