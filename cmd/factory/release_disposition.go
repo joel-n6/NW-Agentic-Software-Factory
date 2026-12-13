@@ -23,11 +23,13 @@ func releaseDisposition(ctx context.Context, operation string, args []string, he
 	flags.StringVar(&target.Settings, "revision", "", "Expected settings revision")
 	flags.StringVar(&target.CodeDirectory, "code-artifacts", "", "Private Codex CLI capture directory")
 	flags.StringVar(&target.SecurityDirectory, "security-artifacts", "", "Private Codex Security scan directory")
+	hosted := flags.Bool("hosted-security", false, "Read the live GitHub Codex Security receipt for this exact pull")
+	inspect := operation == "inspect-hosted-security"
 	var input string
 	var role, approvedPlan, installation string
 	if operation == "prepare-disposition" {
 		flags.StringVar(&input, "input", "", "Reviewed disposition input JSON")
-	} else {
+	} else if !inspect {
 		flags.StringVar(&input, "decision-dir", "", "Private directory with the signed disposition")
 	}
 	if operation == "publish-review-check" {
@@ -38,7 +40,7 @@ func releaseDisposition(ctx context.Context, operation string, args []string, he
 	if err := flags.Parse(args); err != nil {
 		return nil, err
 	}
-	if flags.NArg() != 0 || *settings == "" || *pull == "" || input == "" || !contracts.IsDigest(target.Settings) {
+	if flags.NArg() != 0 || *settings == "" || *pull == "" || (!inspect && input == "") || !contracts.IsDigest(target.Settings) {
 		return nil, contracts.Reject(contracts.CodeInvalid, "supply the settings revision, PR identity and review evidence paths")
 	}
 	if err := jsoninput.Load(*pull, &target.Pull); err != nil {
@@ -57,12 +59,32 @@ func releaseDisposition(ctx context.Context, operation string, args []string, he
 	}
 	target.Repository, target.Authority = *policy.GitHub, *policy.LocalReviews
 
+	if inspect || *hosted {
+		if target.SecurityDirectory != "" {
+			return nil, contracts.Reject(contracts.CodeInvalid, "choose one security evidence source")
+		}
+		h, err := github.ReadHostedSecurity(ctx, target.Repository, policy.Branch, target.Pull)
+		if err != nil {
+			return nil, err
+		}
+		if inspect {
+			return h, nil
+		}
+		target.Hosted = &h
+	}
 	var result any
 	switch operation {
 	case "prepare-disposition":
 		var disposition reviewevidence.DispositionInput
 		if err := jsoninput.Load(input, &disposition); err != nil {
 			return nil, err
+		}
+		if target.Hosted != nil {
+			if disposition.Security.Version != "" || disposition.Security.Hosted != nil || disposition.Security.ManifestSHA256 != "" {
+				return nil, contracts.Reject(contracts.CodeInvalid, "supply only a decision and notes for live hosted evidence")
+			}
+			disposition.Security.Version = "codex-connector-v1"
+			disposition.Security.Hosted = target.Hosted
 		}
 		result, err = reviewevidence.PrepareDisposition(target, disposition, time.Now())
 	case "verify-disposition", "retain-disposition":

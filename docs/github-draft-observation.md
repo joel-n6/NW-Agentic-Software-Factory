@@ -236,6 +236,21 @@ The command checks the plugin's version 1.0 manifest, the completed scan's exact
 
 The local PR #101 artifact inspection matched plugin version `0.1.95`, base `3512935f`, head `f36abf8e`, manifest SHA-256 `a5094b32a59a947806108f5799d4ddaa3b9af559829e239a6806e32d66a6fba5`, and findings SHA-256 `85d0186a89ff023c8f50bd1e0537703e9943b79a60fbeebd38a4228d9abca694`. It reported zero findings and five scope limitations. This inspection used the existing scan files and made no model request. [Factory PR #101](https://github.com/joel-n6/NW-Agentic-Software-Factory-sha256/pull/101)
 
+### Hosted security evidence
+
+For a ready public PR, inspect the current hosted result using the same settings revision and exact pull identity used by the signing workflow.
+
+```sh
+factory release inspect-hosted-security --settings "$settings_dir" \
+  --revision "$settings_revision" --pull "$reviewed_pull"
+```
+
+The factory reads the public GitHub API over HTTPS without a local API token. It checks the PR before and after reading the timeline. Both the summary and the explicit no-issues receipt must come from GitHub App 1144995 and bot 199175422. It resolves the receipt abbreviation through GitHub and compares the full commit to the summary and current head. The scope is limited to a single page of fewer than 100 events, linear commits from the pinned base, no retargeting or force pushes, and one unedited matching receipt within a minute of summary completion. An unsupported format, changed revision, positive finding flag, ambiguous result or failed read stops verification. A null finding count carries no decision on its own.
+
+To opt in, replace `--security-artifacts "$private_scan_dir"` with `--hosted-security` on preparation, verification, retention, check planning, publication and the merge gate. Supply only `disposition` under `security` in the preparation input. Keep the local code-review pins, notes and operator signature. The CLI fills the hosted component from GitHub. Check the two evidence links and exact revisions before signing. The signed record contains timestamps, identities and body digests. Private report URLs and comment text stay out of the output.
+
+Keep the signed record privately. Each verification fetches the current records again. If they no longer match, stop and reconcile before signing another decision. Previous check reservations still apply. This source reports the provider's stated outcome without local coverage or exclusion data. Use the local path when those details are necessary. See [ADR-0026](adr/0026-hosted-review-evidence.md).
+
 ### Sign both local review dispositions
 
 The installation owner can opt in by pinning the public repository identity in `release.github` and a review principal and Ed25519 public key in `release.local_reviews`. Set `principal` to the authorized operator ID and `public_key` to the standard Base64 encoding of the raw public key bytes. Keep the private signing key separate from the factory and its workers.
