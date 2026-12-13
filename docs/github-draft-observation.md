@@ -803,7 +803,7 @@ readiness transitions in either timeline. Both protected bases stayed at the
 setup merge commits. A later cold restore followed by `draft-feedback --reviews`
 returned `check_succeeded` and `no_exact_review` on both drafts.
 
-This record ends with both PRs in draft. The [subsequent protected reviews and merges](#live-two-repository-publication-trial) used the same heads. Live corrective publication and continuity of the original journal remain unverified.
+This record ends with both PRs in draft. The [subsequent protected reviews and merges](#live-two-repository-publication-trial) used the same heads. The [later correction trial](#live-corrective-publication) used a separate enrollment. Continuity of the original journal remains unverified.
 
 ## Live two-repository publication trial
 
@@ -868,6 +868,34 @@ post-merge base. The runs entered `WAITING_PLAN` on separate queues.
 The owner socket for each run refused the other repository's manifest and
 run ID. Both runs were cancelled at that gate with zero upstream requests
 and no candidate bundle or publication effect.
+
+## Live corrective publication
+
+On December 12, 2026 (Pacific), the installed macOS arm64 factory from
+[build b143dcf](https://github.com/joel-n6/NW-Agentic-Software-Factory/actions/runs/49007938686)
+observed a [request for changes](https://github.com/joel-n6/factory-publish-test-a/pull/5#pullrequestreview-6316212527)
+on test-a #5 at `7c3e216abc0bc07752b25f97b2415f8acf350108`.
+The second and final build used a synthetic model response. An isolated
+verifier passed the change to use a named minutes-per-hour constant.
+The owner separately approved the local bundle, branch and draft.
+An independent restore verified the commit chain and the one-file diff.
+
+The draft publisher opened [test-a #6](https://github.com/joel-n6/factory-publish-test-a/pull/6) on a fresh branch at
+`ddaf65fcb46166f75915c93aa8ce5dc065256dba`. The original branch was unchanged.
+The factory recorded both successful GitHub Actions events on that commit
+before the PR was marked ready.
+
+| Evidence | Result |
+| --- | --- |
+| [Push](https://github.com/joel-n6/factory-publish-test-a/actions/runs/49046136129) | Attempt 1 passed |
+| [Pull request](https://github.com/joel-n6/factory-publish-test-a/actions/runs/49046596471) | Attempt 1 passed |
+| [Human review](https://github.com/joel-n6/factory-publish-test-a/pull/6#pullrequestreview-6316802898) | Approved the corrected commit |
+| [Protected merge](https://github.com/joel-n6/factory-publish-test-a/commit/8a0ff929e3ea79293f0f9c0c422532d93963afa9) | Both parents and the reviewed tree matched |
+
+GitHub also marked #5 merged because its commit was an ancestor of #6.
+Only #6 received approval for the corrected change. This trial exercised
+live GitHub publication and human review with a synthetic builder. The
+lost-response case remains a local TLS test.
 
 ## Read back a previously requested draft
 
