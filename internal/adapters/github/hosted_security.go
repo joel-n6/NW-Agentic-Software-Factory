@@ -93,6 +93,7 @@ func readHostedSecurity(ctx context.Context, p *probe, repo contracts.PublicGitH
 	return evidence, nil
 }
 
+const setupNotice = "To use Codex here, [create an environment for this repo](https://chatgpt.com/codex/cloud/settings/environments)."
 const summaryMarker = "<!-- codex-pull-request-review-summary -->"
 const receiptMarker = "<!-- codex-review-receipt:v1 -->\n\n### 🛡️ Codex Security Review\n\n"
 
@@ -104,7 +105,7 @@ const footerSHA256 = "2ec96f4e5c52fd30c88cf8b07606846b9c7b358e198529b48d85e7278c
 
 func pairHosted(events []hostedEvent, repo contracts.PublicGitHubRepository, id contracts.ReviewPullIdentity) (contracts.HostedSecurity, string, error) {
 	var empty contracts.HostedSecurity
-	var summary, receipt hostedEvent
+	var summary, receipt, setup hostedEvent
 	full := repo.Owner + "/" + repo.Name
 	parent := id.Base
 	short := ""
@@ -125,6 +126,13 @@ func pairHosted(events []hostedEvent, repo contracts.PublicGitHubRepository, id 
 				return empty, "", hostedHold("publisher or comment mismatch")
 			}
 			switch {
+			case ev.Body == setupNotice:
+				// This authenticated setup reply can precede a successful retry.
+				// It can never stand in for either part of the review.
+				if setup.ID != 0 || receipt.ID != 0 || !ev.Created.Equal(ev.Updated) {
+					return empty, "", hostedHold("ambiguous connector setup notice")
+				}
+				setup = ev
 			case strings.HasPrefix(ev.Body, summaryMarker):
 				if summary.ID != 0 || !completedSummary(ev.Body, full, id) {
 					return empty, "", hostedHold("missing or contradictory completion")
@@ -146,6 +154,9 @@ func pairHosted(events []hostedEvent, repo contracts.PublicGitHubRepository, id 
 				return empty, "", hostedHold("unrecognized connector comment")
 			}
 		}
+	}
+	if setup.ID != 0 && (setup.ID == summary.ID || setup.ID == receipt.ID || !setup.Created.Before(receipt.Created)) {
+		return empty, "", hostedHold("setup notice requires a later receipt")
 	}
 	if parent != id.Head || summary.ID == 0 || receipt.ID == 0 || receipt.ID == summary.ID || receipt.Created.Before(summary.Created) || receipt.Created.After(summary.Updated) || summary.Updated.Sub(receipt.Created) > time.Minute {
 		return empty, "", hostedHold("no matching completion and receipt")

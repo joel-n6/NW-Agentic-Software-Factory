@@ -28,11 +28,34 @@ func TestHostedSecurityRequiresTwoAuthenticatedRecords(t *testing.T) {
 	if err := json.Unmarshal([]byte(fmt.Sprintf(`{"parents":[{"sha":%q}]}`, baseSHA)), &commit); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"valid", "forged bot", "wrong app", "edited", "stale", "contradiction", "missing receipt", "duplicate", "wrong base", "changed PR", "ambiguous short id", "paginated", "unknown footer", "retargeted", "summary only"} {
+	for _, name := range []string{"valid", "earlier setup", "edited setup", "setup alone", "later setup", "appended text", "duplicate setup", "wrong setup app", "forged bot", "wrong app", "edited", "stale", "contradiction", "missing receipt", "duplicate", "wrong base", "changed PR", "ambiguous short id", "paginated", "unknown footer", "retargeted", "summary only"} {
 		t.Run(name, func(t *testing.T) {
 			s, r := summary, receipt
 			events := []hostedEvent{commit, s, r}
+			notice := event(8, setupNotice)
+			notice.Created = observedTime.Add(-1)
+			notice.Updated = notice.Created
 			switch name {
+			case "earlier setup", "edited setup", "setup alone", "later setup", "appended text", "duplicate setup", "wrong setup app":
+				switch name {
+				case "edited setup":
+					notice.Updated = observedTime
+				case "later setup":
+					notice.Created = observedTime.Add(1)
+					notice.Updated = notice.Created
+				case "appended text":
+					notice.Body += " extra"
+				case "wrong setup app":
+					notice.App.ID++
+				}
+				events = []hostedEvent{commit, s, notice, r}
+				if name == "setup alone" {
+					events = events[:3]
+				}
+				if name == "duplicate setup" {
+					events = append(events[:3], notice, r)
+				}
+
 			case "forged bot":
 				events[2].User.ID++
 			case "wrong app":
@@ -83,7 +106,7 @@ func TestHostedSecurityRequiresTwoAuthenticatedRecords(t *testing.T) {
 			}))
 			defer server.Close()
 			out, err := readHostedSecurity(t.Context(), &probe{client: server.Client(), origin: server.URL}, repo, "main", id)
-			if name == "valid" {
+			if name == "valid" || name == "earlier setup" {
 				if err != nil || out.Pull != id || out.Receipt != receipt.URL || out.Outcome != "no_issues_reported" {
 					t.Fatalf("readback: %+v %v", out, err)
 				}
