@@ -34,6 +34,19 @@ func (p *appScopeHTTP) request(ctx context.Context, method, path, bearer, body s
 func (p *appScopeHTTP) requestBody(ctx context.Context, method, origin, path, bearer, contentType string,
 	body io.Reader, length int64, expected int, out any,
 ) (http.Header, int, string) {
+	// Use the chosen public reader for the independent repository lookup.
+	// Never forward App authentication, payloads or writes to the CLI.
+	if reader, ok := ctx.Value(reviewReadKey{}).(reviewReader); ok && bearer == "" {
+		if method != http.MethodGet || origin != apiOrigin || path != reader.root || body != nil || length != 0 || expected != http.StatusOK {
+			return nil, 0, "review_path_out_of_scope"
+		}
+		p.count++
+		headers, why := reader.get(ctx, path, out)
+		if why != "" {
+			return nil, 0, why
+		}
+		return headers, http.StatusOK, ""
+	}
 	req, err := http.NewRequestWithContext(ctx, method, origin+path, body)
 	if err != nil {
 		return nil, 0, "request_unavailable"

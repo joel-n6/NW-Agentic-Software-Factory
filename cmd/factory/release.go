@@ -208,6 +208,7 @@ func releaseScopeFlags(flags *flag.FlagSet) *contracts.Scope {
 func releaseSavedReviews(ctx context.Context, args []string, help io.Writer) (github.ReviewGateReport, error) {
 	var out github.ReviewGateReport
 	flags := flag.NewFlagSet("release saved-reviews", flag.ContinueOnError)
+	reads := reviewReadFlags(flags)
 	flags.SetOutput(help)
 	path := flags.String("settings", "", "Absolute owner-only factory settings directory")
 	revision := flags.String("revision", "", "Expected settings revision")
@@ -222,6 +223,11 @@ func releaseSavedReviews(ctx context.Context, args []string, help io.Writer) (gi
 	if err != nil {
 		return out, err
 	}
+	ctx, cleanup, err := reads.open(ctx, target.Repository)
+	if err != nil {
+		return out, err
+	}
+	defer cleanup()
 	out, err = github.ObserveMergedReviewGates(ctx, target)
 	if err != nil {
 		return github.ReviewGateReport{}, err
@@ -235,6 +241,7 @@ func releaseSavedReviews(ctx context.Context, args []string, help io.Writer) (gi
 
 func releaseReviewStatus(ctx context.Context, args []string, help io.Writer) (github.ReviewGateReport, error) {
 	flags := flag.NewFlagSet("release review-status", flag.ContinueOnError)
+	reads := reviewReadFlags(flags)
 	flags.SetOutput(help)
 	enrollmentPath := flags.String("enrollment", "", "Local reviewed enrollment")
 	targetPath := flags.String("target", "", "Exact pull request and trusted reviewer checks JSON")
@@ -253,6 +260,14 @@ func releaseReviewStatus(ctx context.Context, args []string, help io.Writer) (gi
 	if err := jsoninput.Load(*targetPath, &target); err != nil {
 		return out, err
 	}
+	if err := target.Validate(enrollment); err != nil {
+		return out, err
+	}
+	ctx, cleanup, err := reads.open(ctx, contracts.PublicGitHubRepository{Owner: target.Pull.Owner, Name: target.Pull.Repository, ID: target.Pull.RepositoryID})
+	if err != nil {
+		return out, err
+	}
+	defer cleanup()
 	return github.ObserveReviewGates(ctx, enrollment, target)
 }
 

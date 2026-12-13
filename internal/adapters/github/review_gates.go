@@ -58,7 +58,8 @@ func (out ReviewGateReport) MatchesDisposition(id contracts.ReviewPullIdentity, 
 		out.Code.externalID == "nwaf-review-code-"+digest && out.Security.externalID == "nwaf-review-security-"+digest
 }
 
-func (t ReviewGateTarget) validate(e contracts.Enrollment) error {
+// Validate checks enrollment and review identities before opening a signed-in reader.
+func (t ReviewGateTarget) Validate(e contracts.Enrollment) error {
 	pins := contracts.ReviewProfiles{Code: t.Code, Security: t.Security}
 	if t.SchemaVersion != contracts.Version || pins.Validate() != nil ||
 		t.Pull.CheckName != "" || t.Pull.CheckAppID != 0 {
@@ -79,7 +80,7 @@ func ObserveReviewGates(ctx context.Context, e contracts.Enrollment, t ReviewGat
 }
 
 func observeReviewGates(ctx context.Context, e contracts.Enrollment, t ReviewGateTarget, p *probe, now func() time.Time) (out ReviewGateReport, err error) {
-	if err := t.validate(e); err != nil {
+	if err := t.Validate(e); err != nil {
 		return out, err
 	}
 	return readOpenReviews(ctx, t, p, now, false, "")

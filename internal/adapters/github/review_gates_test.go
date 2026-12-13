@@ -137,7 +137,7 @@ func TestReviewGateRejectsGeneralCIAndDuplicateReviewerIdentity(t *testing.T) {
 	} {
 		target := ReviewGateTarget{SchemaVersion: e.SchemaVersion, Pull: pr,
 			Code: ReviewCheck{AppID: 20, Name: "Review code"}, Security: security}
-		if err := target.validate(e); err == nil {
+		if err := target.Validate(e); err == nil {
 			t.Fatalf("wrong review source accepted: %+v", security)
 		}
 	}
