@@ -4,6 +4,8 @@ The first deliverable is a runnable fixture, followed by a local alpha that can 
 
 For [#14](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/14), verify [hosted evidence](adr/0026-hosted-review-evidence.md) on a disposable PR. Prove a missing review holds the merge, then prove a fresh commit invalidates both previous checks before rollout.
 
+Compare [signed-in and anonymous read plans](adr/0027-signed-in-review-reads.md) for the same signed decision before qualifying the disposable publication path.
+
 ## Release and adoption gates
 
 | Gate | Required evidence | Scope |

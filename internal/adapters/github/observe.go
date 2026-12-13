@@ -187,6 +187,13 @@ type probe struct {
 // Response hyperlinks only indicate that another page exists. Each next
 // URL is generated from trusted target fields and the bounded page counter.
 func (p *probe) get(ctx context.Context, path string, out any) (http.Header, string) {
+	if r, ok := ctx.Value(reviewReadKey{}).(reviewReader); ok {
+		if p.origin != apiOrigin {
+			return nil, "review_origin_unconfirmed"
+		}
+		p.count++
+		return r.get(ctx, path, out)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.origin+path, nil)
 	if err != nil {
 		return nil, "request_unavailable"

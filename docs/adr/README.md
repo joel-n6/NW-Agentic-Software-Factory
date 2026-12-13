@@ -34,3 +34,4 @@ Accepted means the project has chosen a direction, not that the implementation e
 | [0024](0024-stable-broker-identity.md) | Accepted | Stable macOS broker directory identity |
 | [0025](0025-scoped-funding.md) | Proposed | Scoped budgets for metered provider work |
 | [0026](0026-hosted-review-evidence.md) | Proposed | Verify hosted Codex Security receipts for signed decisions |
+| [0027](0027-signed-in-review-reads.md) | Proposed | Opt into signed-in GitHub CLI reads for review decisions |

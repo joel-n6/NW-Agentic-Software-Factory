@@ -23,6 +23,8 @@ func releaseDisposition(ctx context.Context, operation string, args []string, he
 	flags.StringVar(&target.Settings, "revision", "", "Expected settings revision")
 	flags.StringVar(&target.CodeDirectory, "code-artifacts", "", "Private Codex CLI capture directory")
 	flags.StringVar(&target.SecurityDirectory, "security-artifacts", "", "Private Codex Security scan directory")
+	readCLI := flags.String("read-gh", "", "Absolute reviewed native gh executable for signed-in public reads")
+	readDigest := flags.String("read-gh-sha256", "", "Independently reviewed gh SHA-256")
 	hosted := flags.Bool("hosted-security", false, "Read the live GitHub Codex Security receipt for this exact pull")
 	inspect := operation == "inspect-hosted-security"
 	var input string
@@ -59,6 +61,14 @@ func releaseDisposition(ctx context.Context, operation string, args []string, he
 	}
 	target.Repository, target.Authority = *policy.GitHub, *policy.LocalReviews
 
+	if *readCLI != "" || *readDigest != "" {
+		var cleanup func()
+		ctx, cleanup, err = github.WithReviewCLI(ctx, target.Repository, *readCLI, *readDigest)
+		if err != nil {
+			return nil, err
+		}
+		defer cleanup()
+	}
 	if inspect || *hosted {
 		if target.SecurityDirectory != "" {
 			return nil, contracts.Reject(contracts.CodeInvalid, "choose one security evidence source")
