@@ -2,6 +2,8 @@ package github
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -54,5 +56,45 @@ func TestReviewCLIRejectsUnpinnedBinary(t *testing.T) {
 	repo := contracts.PublicGitHubRepository{Owner: "fixture", Name: "example", ID: 1}
 	if _, _, err := WithReviewCLI(t.Context(), repo, "gh", ""); err == nil {
 		t.Fatal("accepted unpinned reader")
+	}
+}
+
+func TestSignedReviewPreflightNeverFallsBack(t *testing.T) {
+	// A missing executable must stop before any anonymous HTTP request.
+	// There is deliberately no HTTP client in this test.
+	r := reviewReader{binary: t.TempDir() + "/missing", home: t.TempDir(), root: testRepo}
+	ctx := context.WithValue(t.Context(), reviewReadKey{}, r)
+	api := appScopeHTTP{origin: apiOrigin}
+	for _, tc := range []struct{ method, path, body, want string }{
+		{"GET", testRepo, "", "review_cli_unavailable"},
+		{"GET", testRepo + "/installation", "", "review_path_out_of_scope"},
+		{"GET", "/repos/other/repo", "", "review_path_out_of_scope"},
+		{"POST", testRepo, "{}", "review_path_out_of_scope"},
+		{"GET", testRepo, "{}", "review_path_out_of_scope"},
+	} {
+		if _, status, reason := api.request(ctx, tc.method, tc.path, "", tc.body, 200, &appRepository{}); status != 0 || reason != tc.want {
+			t.Fatalf("%s: %d %s", tc.path, status, reason)
+		}
+	}
+	if api.count != 1 {
+		t.Fatal("unexpected public read count")
+	}
+}
+
+func TestSignedReviewPreflightKeepsAppTrafficSeparate(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Header.Get("Authorization") == "" || req.URL.Path != testRepo+"/installation" {
+			t.Error("expected independent App request")
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	ctx := context.WithValue(t.Context(), reviewReadKey{}, reviewReader{root: testRepo})
+	api := appScopeHTTP{origin: server.URL, client: server.Client()}
+	if _, status, reason := api.request(ctx, "GET", testRepo+"/installation", "fixture", "", 200, nil); status != 200 || reason != "" {
+		t.Fatalf("App read incorrectly routed: %d %s", status, reason)
+	}
+	if _, _, reason := api.request(ctx, "GET", testRepo, "", "", 200, nil); reason != "review_path_out_of_scope" {
+		t.Fatal("accepted alternate public origin")
 	}
 }

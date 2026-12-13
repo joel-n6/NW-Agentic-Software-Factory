@@ -23,8 +23,7 @@ func releaseDisposition(ctx context.Context, operation string, args []string, he
 	flags.StringVar(&target.Settings, "revision", "", "Expected settings revision")
 	flags.StringVar(&target.CodeDirectory, "code-artifacts", "", "Private Codex CLI capture directory")
 	flags.StringVar(&target.SecurityDirectory, "security-artifacts", "", "Private Codex Security scan directory")
-	readCLI := flags.String("read-gh", "", "Absolute reviewed native gh executable for signed-in public reads")
-	readDigest := flags.String("read-gh-sha256", "", "Independently reviewed gh SHA-256")
+	reads := reviewReadFlags(flags)
 	hosted := flags.Bool("hosted-security", false, "Read the live GitHub Codex Security receipt for this exact pull")
 	inspect := operation == "inspect-hosted-security"
 	var input string
@@ -61,14 +60,11 @@ func releaseDisposition(ctx context.Context, operation string, args []string, he
 	}
 	target.Repository, target.Authority = *policy.GitHub, *policy.LocalReviews
 
-	if *readCLI != "" || *readDigest != "" {
-		var cleanup func()
-		ctx, cleanup, err = github.WithReviewCLI(ctx, target.Repository, *readCLI, *readDigest)
-		if err != nil {
-			return nil, err
-		}
-		defer cleanup()
+	ctx, cleanup, err := reads.open(ctx, target.Repository)
+	if err != nil {
+		return nil, err
 	}
+	defer cleanup()
 	if inspect || *hosted {
 		if target.SecurityDirectory != "" {
 			return nil, contracts.Reject(contracts.CodeInvalid, "choose one security evidence source")
@@ -229,4 +225,20 @@ func checkOpenDisposition(ctx context.Context, requireAcceptance bool, confirm f
 		return empty, err
 	}
 	return out, nil
+}
+
+type reviewReads struct{ path, digest string }
+
+func reviewReadFlags(flags *flag.FlagSet) *reviewReads {
+	r := new(reviewReads)
+	flags.StringVar(&r.path, "read-gh", "", "Absolute reviewed native gh executable for signed-in public reads")
+	flags.StringVar(&r.digest, "read-gh-sha256", "", "Independently reviewed gh SHA-256")
+	return r
+}
+
+func (r reviewReads) open(ctx context.Context, repo contracts.PublicGitHubRepository) (context.Context, func(), error) {
+	if r.path == "" && r.digest == "" {
+		return ctx, func() {}, nil
+	}
+	return github.WithReviewCLI(ctx, repo, r.path, r.digest)
 }

@@ -253,7 +253,7 @@ Keep the signed record privately. Each verification fetches the current records 
 
 ### Signed-in review reads
 
-For an enrolled public repository, add both flags below to `inspect-hosted-security`, the disposition commands, `plan-review-checks`, `publish-review-check` or `merge-review-gate` to use the signed-in GitHub CLI for public reads.
+For an enrolled public repository, add both flags below to `review-status`, `saved-reviews`, `inspect-hosted-security`, the disposition commands, `plan-review-checks`, `publish-review-check` or `merge-review-gate` to use the signed-in GitHub CLI for public reads.
 
 ```sh
 factory release inspect-hosted-security --settings "$settings_dir" \
@@ -263,7 +263,7 @@ factory release inspect-hosted-security --settings "$settings_dir" \
 
 Use the absolute path to the reviewed executable and an independently verified SHA-256. The factory stages the binary privately for this invocation. The CLI must already be signed in to github.com under the operator's default home configuration. Use a trusted account and OS credential store. The read path excludes shell credentials, custom configuration overrides and interactive login. A failed read stops the command. Omit both flags for anonymous public reads.
 
-The CLI only receives GET requests. The dedicated App still publishes checks. Recheck the plan digest after switching transports and stop if it differs. If a write response was lost, preserve the reservation and follow the [publication recovery instructions](#publish-one-approved-review-check). See [ADR-0027](adr/0027-signed-in-review-reads.md).
+The CLI receives only GET requests, including the public repository lookup inside the review App preflight. Signed-in mode stops if that lookup fails. It never retries anonymously. App installation verification, token operations and check writes remain on the dedicated App connection. The dedicated App still publishes checks. Recheck the plan digest after switching transports and stop if it differs. If a write response was lost, preserve the reservation and follow the [publication recovery instructions](#publish-one-approved-review-check). See [ADR-0027](adr/0027-signed-in-review-reads.md).
 
 ### Sign both local review dispositions
 
