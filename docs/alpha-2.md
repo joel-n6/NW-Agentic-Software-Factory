@@ -95,21 +95,37 @@ passes out of four separately. Require four first-attempt passes for a clean
 series. Any reproduction requires diagnosis and a regression test before a
 new candidate series. Four passes still leave uncertainty about rare failures.
 
-## Remaining observations
+## Current review enforcement (#14)
 
-- #9 requires [offline upgrade and boot proof](credential-broker.md#upgrade-an-older-system-broker).
-  Keep the synthetic credential isolated from any real operator installation.
-- #10 exercises busy, retry, readable, unavailable, disabled and unknown
-  states with `node --test tests/readiness.test.mjs`.
-- #11 covers [historical read-only studies](manual-comparison.md#read-an-archived-comparison).
-- #2 records [managed Go coverage](github-features.md). Keep the issue open
-  until the inventory change merges.
-- #4 requires [both event receipts](github-draft-observation.md#live-two-repository-publication-trial)
-  plus protected human review and merge for the same PR. Preserve the
-  existing publication records. Reconcile an uncertain write before retry.
-- #14 requires [current review enforcement](github-draft-observation.md#compare-saved-reviews-with-github-enforcement).
-  Record live blocked and eligible states separately. F27 still requires
-  independent human approval.
+On December 12, seven milestone issues were closed. [#14](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/14)
+remained open. [Test-a #7](https://github.com/joel-n6/factory-publish-test-a/pull/7)
+changed only a Markdown file. The existing rules required one human approval,
+dismissal of stale approvals, approval of the last push, resolved discussions
+and the current fixture check. A separate rule required both review names
+from GitHub App 6188555 on the current branch. Neither ruleset allowed bypasses.
+
+| Revision | Evidence at observation | Ordinary GitHub merge |
+| --- | --- | --- |
+| `5f04fc660870` | [Fixture CI](https://github.com/joel-n6/factory-publish-test-a/actions/runs/49052441628/job/150884428207) and [human approval](https://github.com/joel-n6/factory-publish-test-a/pull/7#pullrequestreview-6316848334), both review checks missing | Blocked |
+| Same | [Codex code review](https://github.com/joel-n6/factory-publish-test-a/runs/150923021130) passed, Codex Security missing | Blocked |
+| Same | [Codex Security](https://github.com/joel-n6/factory-publish-test-a/runs/150923753766) also passed | Eligible, intentionally left open |
+| `1064912b18cf` | [New CI](https://github.com/joel-n6/factory-publish-test-a/actions/runs/49064649091/job/150924002535) passed, prior approval dismissed, neither old review counted | Blocked |
+| Same | [Human approval renewed](https://github.com/joel-n6/factory-publish-test-a/pull/7#pullrequestreview-6317549965), both current checks still missing | Blocked |
+
+On macOS arm64, [factory 802ebd7](https://github.com/joel-n6/NW-Agentic-Software-Factory/actions/runs/49062428022)
+verified the signed first decision, confirmed both published check identities
+and rejected reuse after the push. [Factory 3b657d0](https://github.com/joel-n6/NW-Agentic-Software-Factory/actions/runs/49064867115)
+confirmed the second hold using signed-in reads. It later refused the
+[new receipt](https://github.com/joel-n6/factory-publish-test-a/pull/7#issuecomment-7665793889)
+because the Connector had also posted a setup notice. A receipt alone cannot
+complete the second decision. Verify both current checks and final eligibility
+before closing the trial. No rollout to other repositories follows automatically.
+
+The adapter test `TestReviewGateRejectsGeneralCIAndDuplicateReviewerIdentity`
+rejects CI and CodeQL as substitutes for either reviewer. That result is a
+fixture test. Only the fixture CI check ran on the disposable PR. See the
+[operator guide](github-draft-observation.md#signed-in-review-reads) for
+issuer checks and recovery. Independent human review for F27 remains separate.
 
 For each gate publish revision, platform, relevant fixture versions, outcome
 (pass, fail, interrupted or skipped), evidence links and remaining uncertainty.

@@ -140,6 +140,10 @@ func TestReviewGateRejectsGeneralCIAndDuplicateReviewerIdentity(t *testing.T) {
 		if err := target.Validate(e); err == nil {
 			t.Fatalf("wrong review source accepted: %+v", security)
 		}
+		target.Code, target.Security = target.Security, target.Code
+		if err := target.Validate(e); err == nil {
+			t.Fatalf("wrong code review source accepted: %+v", target.Code)
+		}
 	}
 }
 
