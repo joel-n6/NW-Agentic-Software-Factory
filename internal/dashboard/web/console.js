@@ -424,7 +424,7 @@ function releaseReviewControl(proposal, open = false) {
         element("p", "", "Reviewed PR head " + report.head_sha),
       );
       if (open) output.append(element("p", "", report.policy === "required" ? "GitHub requires both reviews on an up-to-date branch and resolved conversations."
-          : "Hold merge · " + (report.policy || "review rules unconfirmed").replaceAll("_", " ")));
+          : "Hold merge · " + protectionGuidance(report.policy || "unconfirmed")));
       for (const [label, result] of [["Code review", report.code], ["Security review", report.security]]) {
         const row = element("div", "release-preview");
         row.append(element("strong", "", label + " · " + (states[result.state] || "Unconfirmed")),
@@ -452,13 +452,13 @@ function releaseReviewControl(proposal, open = false) {
   return group;
 }
 
-function mergeProtectionControl(scope, revision) {
-  const group = element("div", "release-preview");
-  const button = element("button", "button secondary", "Check saved merge protection");
-  button.type = "button";
-  const output = element("div", "evidence-feedback");
-  output.setAttribute("role", "status");
+function protectionGuidance(reason) {
   const reasons = {
+    unconfirmed: "Recheck the pull request and its branch rules.",
+    review_rules_unconfirmed: "Recheck the active GitHub rules for the base branch.",
+    rule_provenance_unconfirmed: "Verify which GitHub rulesets apply to the base branch.",
+    pull_request_rule_incomplete: "Verify the pull request requirements on the base branch.",
+    required_check_rule_incomplete: "Verify the required check names and Apps on the base branch.",
     required_approval_missing: "GitHub must require at least one approving review.",
     last_push_approval_missing: "Require someone other than the last pusher to approve.",
     stale_review_dismissal_missing: "Dismiss stale approvals after a new push.",
@@ -473,6 +473,15 @@ function mergeProtectionControl(scope, revision) {
     configured_merge_method_disallowed: "GitHub must allow the saved merge method.",
     protected_branch_changed_during_readback: "The branch or its rules changed during readback. Check again.",
   };
+  return Object.hasOwn(reasons, reason) ? reasons[reason] : "GitHub protection could not be confirmed (" + reason + ").";
+}
+
+function mergeProtectionControl(scope, revision) {
+  const group = element("div", "release-preview");
+  const button = element("button", "button secondary", "Check saved merge protection");
+  button.type = "button";
+  const output = element("div", "evidence-feedback");
+  output.setAttribute("role", "status");
   button.addEventListener("click", async () => {
     button.disabled = true;
     output.textContent = "Reading active GitHub branch rules…";
@@ -490,7 +499,7 @@ function mergeProtectionControl(scope, revision) {
       if (report.reasons.length) {
         const list = element("ul", "protection-findings");
         for (const reason of report.reasons) {
-          list.append(element("li", "", Object.hasOwn(reasons, reason) ? reasons[reason] : "GitHub protection could not be confirmed (" + reason + ")."));
+          list.append(element("li", "", protectionGuidance(reason)));
         }
         output.append(list);
       }
