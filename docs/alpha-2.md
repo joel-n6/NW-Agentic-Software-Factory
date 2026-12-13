@@ -182,4 +182,32 @@ testing the native prompt or login Keychain mode.
 
 The installer unit test interrupted replacement and required the same
 funding proof to resume. The macOS policy tests rejected copied directories,
-a changed mapping and stale state. The VM upgrades ran without interruption.
+a changed mapping and stale state. The two funded reboot trials ran without interruption.
+
+## Upgrade recovery and login Keychain
+
+On December 12, 2026, we tested two additional cases in isolated macOS
+26.6.2 arm64 guests with Tart 2.43.0 and synthetic credentials. The controller
+CLI came from [the b143dcf build](https://github.com/joel-n6/NW-Agentic-Software-Factory/actions/runs/49007938686).
+Neither trial used a paid provider.
+
+**Interrupted replacement.** In an earlier legacy upgrade, we prevented
+replacement of the old helper. Installation stopped with the upgrade marker
+present and the broker executable absent. After clearing the simulated fault,
+we reran the same installer inputs. Both installed binaries and both service
+definitions matched. A comparison of nine retained files, including controller
+and guard state, found no change through recovery. That guest had no outstanding
+reservations. Its subsequent reboot exposed the directory identity failure
+that prompted [ADR-0024](adr/0024-stable-broker-identity.md). The two later funded reboot trials above used the
+correction and completed without interruption.
+
+**Login Keychain.** In a separate signed-in session using the tested broker
+above, the controller initially reported an unavailable credential. The
+enrollment prompt's parent process timed out, so the enrollment exit status
+is unknown. The controller independently reported a readable credential
+before a LaunchAgent restart and twice after the process ID changed. The broker account
+remained signed in throughout this test. Unattended startup
+after reboot uses the System broker.
+
+The SHA-256 of the retained login readiness log is
+`bcba8be2dd7acdea66cb6b0ba70af7a3c449253fe930119605302cbdc2fc545c`.
