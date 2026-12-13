@@ -42,6 +42,8 @@ flowchart LR
 
 ## Planning and execution ownership
 
+[ADR-0028](adr/0028-apfs-repository-identity.md) proposes a stable APFS identity for new Git common directory claims. Legacy ownership conflicts still require reconciliation.
+
 Use GitHub Issues for this public project's proposals, bugs and implementation discussion. Keep stable F-keys in the versioned backlog as the portable plan. An operator approves an issue into a native manifest or a Bead and retains its public source URL; no automatic issue sync is required for v0.1. Issue text and labels are inputs, never execution permission. Community contributors need no Linear account.
 
 Each admitted work item has exactly one task owner: native admission or the enrolled Beads store. Temporal owns run history; Dolt backs Beads rather than becoming another scheduler. A GitHub issue's open/closed status does not override a running task claim. Linear, when selected, receives a scoped progress projection and does not claim or close a Bead through bidirectional synchronization. Private installation mappings and existing private planning records remain outside this repository; public planning does not require copying private tracker content.
