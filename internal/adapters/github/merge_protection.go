@@ -19,6 +19,7 @@ type MergeProtectionObservation struct {
 	RulesetIDs         []uint64                         `json:"ruleset_ids"`
 	RequiredApprovals  int                              `json:"required_approvals"`
 	PinnedCodeReview   bool                             `json:"pinned_code_review"`
+	PinnedPolicy       bool                             `json:"pinned_review_policy,omitempty"`
 	PinnedSecurity     bool                             `json:"pinned_security_review"`
 	BypassVerification string                           `json:"bypass_verification"`
 	Reviewer           *MergeReviewerObservation        `json:"reviewer,omitempty"`
@@ -171,7 +172,7 @@ func readProtectedMergeTip(ctx context.Context, p *probe, root, branch string) (
 
 func summarizeMergeProtection(out *MergeProtectionObservation, rules []mergeProtectionRule, strategy string, reviews contracts.ReviewProfiles) {
 	approvals, dismiss, lastPush, resolve, method, strict, deleteRule, fastForward := false, false, false, false, false, false, false, false
-	var codeConflict, securityConflict bool
+	var codeConflict, securityConflict, policyConflict bool
 	for _, rule := range rules {
 		if rule.Type == "" || rule.RulesetID == 0 {
 			out.Reasons = append(out.Reasons, "rule_provenance_unconfirmed")
@@ -215,6 +216,13 @@ func summarizeMergeProtection(out *MergeProtectionObservation, rules []mergeProt
 				}
 				// Profiles with the same name but different Apps require both
 				// pins. Only treat an unexpected producer as ambiguous.
+				if reviews.Solo && check.Name == contracts.SoloCheckName {
+					if check.AppID == nil || *check.AppID <= 0 || uint64(*check.AppID) != reviews.Code.AppID {
+						policyConflict = true
+					} else if *fields.Strict {
+						out.PinnedPolicy = true
+					}
+				}
 				matchCode := check.Name == reviews.Code.Name && check.AppID != nil && *check.AppID > 0 && uint64(*check.AppID) == reviews.Code.AppID
 				matchSecurity := check.Name == reviews.Security.Name && check.AppID != nil && *check.AppID > 0 && uint64(*check.AppID) == reviews.Security.AppID
 				codeConflict = codeConflict || check.Name == reviews.Code.Name && !matchCode && !matchSecurity
@@ -225,14 +233,25 @@ func summarizeMergeProtection(out *MergeProtectionObservation, rules []mergeProt
 		}
 	}
 	slices.Sort(out.RulesetIDs)
+	out.PinnedPolicy = out.PinnedPolicy && !policyConflict
+	if reviews.Solo {
+		if !out.PinnedPolicy {
+			out.Reasons = append(out.Reasons, "pinned_review_policy_missing_or_conflicting")
+		}
+		// In Solo the App enforces approval on the reviewed head. A universal
+		// human requirement would prevent the maintainer from landing changes.
+		if out.RequiredApprovals != 0 || lastPush {
+			out.Reasons = append(out.Reasons, "solo_universal_approval_conflict")
+		}
+	}
 	out.PinnedCodeReview = out.PinnedCodeReview && !codeConflict
 	out.PinnedSecurity = out.PinnedSecurity && !securityConflict
 	for _, check := range []struct {
 		ok     bool
 		reason string
 	}{
-		{method, "pull_request_rule_missing"}, {approvals, "required_approval_missing"},
-		{dismiss, "stale_review_dismissal_missing"}, {lastPush, "last_push_approval_missing"},
+		{method, "pull_request_rule_missing"}, {approvals || reviews.Solo, "required_approval_missing"},
+		{dismiss, "stale_review_dismissal_missing"}, {lastPush || reviews.Solo, "last_push_approval_missing"},
 		{resolve, "review_thread_resolution_missing"}, {strict, "up_to_date_checks_missing"},
 		{deleteRule, "branch_deletion_rule_missing"}, {fastForward, "force_push_rule_missing"},
 	} {

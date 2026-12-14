@@ -35,14 +35,17 @@ func publishReviewCheck(ctx context.Context, plan ReviewCheckPlan, role, strateg
 	if role == "security" {
 		check = plan.Security
 	}
-	profiles := contracts.ReviewProfiles{Code: plan.Code.Producer, Security: plan.Security.Producer}
+	if role == "policy" && plan.Policy != nil {
+		check = *plan.Policy
+	}
+	profiles := contracts.ReviewProfiles{Solo: plan.Policy != nil, Code: plan.Code.Producer, Security: plan.Security.Producer}
 	statement, found := strings.CutPrefix(check.Payload.ExternalID, "nwaf-review-"+role+"-")
 	outcome := "changes_required"
 	if check.Payload.Conclusion == "success" {
 		outcome = "accepted"
 	}
 	if plan.SchemaVersion != contracts.Version || plan.State != "preview" ||
-		(role != "code" && role != "security") || check.Role != role || reserve == nil ||
+		(role != "code" && role != "security" && !(role == "policy" && plan.Policy != nil && check.Producer.Name == contracts.SoloCheckName && check.Producer.AppID == pin.AppID && check.Rule == "required_with_current_branch")) || check.Role != role || reserve == nil ||
 		profiles.Validate() != nil || profiles.Code.Name == profiles.Security.Name ||
 		profiles.Code.AppID != pin.AppID || profiles.Security.AppID != pin.AppID ||
 		check.Rule == "unconfirmed_producer" || !found || !contracts.IsDigest(statement) ||

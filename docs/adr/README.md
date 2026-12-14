@@ -37,3 +37,4 @@ Accepted means the project has chosen a direction, not that the implementation e
 | [0027](0027-signed-in-review-reads.md) | Proposed | Opt into signed-in GitHub CLI reads for review decisions |
 | [0028](0028-apfs-repository-identity.md) | Proposed | Preserve Git directory identity across APFS remounts |
 | [0029](0029-legacy-broker-remount.md) | Proposed | Reconcile an independently documented legacy broker remount |
+| [0030](0030-solo-maintainer.md) | Accepted | Solo maintainer review for a repository with one eligible human |

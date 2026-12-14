@@ -65,6 +65,9 @@ func observeMergedReviewGates(ctx context.Context, p *probe, t contracts.MergedR
 	if why := readPull(&exact); why != "" {
 		return hold(why)
 	}
+	if t.Profiles.Solo {
+		out.enableSolo()
+	}
 	out.readChecks(func(pin ReviewCheck) ReviewGateResult {
 		target := Target{Owner: t.Repository.Owner, Repository: t.Repository.Name, HeadSHA: t.HeadSHA}
 		return checkReviewGate(ctx, p, root, target, pin, func(run checkRun) (*Check, string, string) {
@@ -77,6 +80,10 @@ func observeMergedReviewGates(ctx context.Context, p *probe, t contracts.MergedR
 	}
 	if repeated.Head.Ref != exact.Head.Ref {
 		return hold("retained_pull_identity_changed")
+	}
+	if !out.soloPassed() {
+		out.Reason = "solo_policy_unconfirmed"
+		return out, nil
 	}
 	if out.Code.State == "check_succeeded" && out.Security.State == "check_succeeded" {
 		out.State = "reviews_passed"

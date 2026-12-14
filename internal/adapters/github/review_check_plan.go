@@ -33,6 +33,7 @@ type ReviewCheckPlan struct {
 	Repository    contracts.PublicGitHubRepository `json:"repository"`
 	Pull          contracts.ReviewPullIdentity     `json:"pull"`
 	Branch        string                           `json:"branch"`
+	Policy        *PlannedReviewCheck              `json:"policy,omitempty"`
 	Code          PlannedReviewCheck               `json:"code"`
 	Security      PlannedReviewCheck               `json:"security"`
 }
@@ -73,14 +74,24 @@ func previewReviewChecks(ctx context.Context, p *probe, repo contracts.PublicGit
 		return out, err
 	}
 	out = ReviewCheckPlan{SchemaVersion: contracts.Version, State: "preview", Repository: repo, Pull: pull, Branch: branch}
-	for _, check := range []struct {
+	type entry struct {
 		item          *PlannedReviewCheck
 		profile       contracts.ReviewCheck
 		role, outcome string
-	}{
+	}
+	entries := []entry{
 		{&out.Code, profiles.Code, "code", code},
 		{&out.Security, profiles.Security, "security", security},
-	} {
+	}
+	if profiles.Solo {
+		out.Policy = &PlannedReviewCheck{}
+		outcome := "changes_required"
+		if code == "accepted" && security == "accepted" {
+			outcome = "accepted"
+		}
+		entries = append(entries, entry{out.Policy, contracts.ReviewCheck{Name: contracts.SoloCheckName, AppID: profiles.Code.AppID}, "policy", outcome})
+	}
+	for _, check := range entries {
 		binding := "not_required"
 		conflict := false
 		for _, rule := range rules {
@@ -107,6 +118,9 @@ func previewReviewChecks(ctx context.Context, p *probe, repo contracts.PublicGit
 			binding = "unconfirmed_producer"
 		}
 		payload := reviewCheckPayload(check.profile.Name, pull.Head, check.role, statementSHA, check.outcome)
+		if profiles.Solo && binding != "required_with_current_branch" {
+			return ReviewCheckPlan{}, contracts.Reject(contracts.CodeConflict, "Solo requires strict App pins for all three checks")
+		}
 		*check.item = PlannedReviewCheck{Role: check.role, Producer: check.profile, Rule: binding, Payload: payload}
 	}
 	return out, nil

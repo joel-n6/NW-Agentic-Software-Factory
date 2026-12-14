@@ -135,3 +135,30 @@ func confirmOpenReviewApproval(ctx context.Context, p *probe, repo contracts.Pub
 	}
 	return *approval, nil
 }
+
+// SoloMaintainerPull resolves the route from the exact GitHub PR. No
+// client-provided classification can opt a bot into the maintainer path.
+func SoloMaintainerPull(ctx context.Context, repo contracts.PublicGitHubRepository, branch string, expected contracts.ReviewPullIdentity, owner contracts.GitHubReviewer) (bool, error) {
+	if repo.Validate() != nil || expected.Validate() != nil || owner.Validate() != nil || !validRef(branch) {
+		return false, contracts.Reject(contracts.CodeInvalid, "invalid Solo review target")
+	}
+	client := anonymousClient()
+	defer client.CloseIdleConnections()
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	p := &probe{client: client, origin: apiOrigin}
+	var info humanMergePull
+	path := "/repos/" + repo.Owner + "/" + repo.Name + "/pulls/" + strconv.FormatUint(expected.PullNumber, 10)
+	if _, why := p.get(ctx, path, &info); why != "" || !matchesOpenReviewPull(info.pull, repo, branch, expected) {
+		return false, contracts.Reject(contracts.CodeConflict, "Solo requires an exact ready pull request")
+	}
+	return soloAuthor(info.Author, owner)
+}
+
+func soloAuthor(author appAccount, owner contracts.GitHubReviewer) (bool, error) {
+	sameID := author.ID == owner.ID
+	if author.ID == 0 || author.Login == "" || sameID != strings.EqualFold(author.Login, owner.Login) || (author.Type != "User" && author.Type != "Bot") || sameID && author.Type != "User" {
+		return false, contracts.Reject(contracts.CodeConflict, "unconfirmed Solo author identity")
+	}
+	return sameID, nil
+}

@@ -70,6 +70,27 @@ func TestInspectCodeChecksReadOnlyCaptureAndExactRevision(t *testing.T) {
 				evidence.Head != head || evidence.LogSHA256 != contracts.SHA256([]byte(log)) {
 				t.Fatalf("expected exact review capture: %+v, %v", evidence, err)
 			}
+			criteria := []byte("Review the change.")
+			if err := os.WriteFile(filepath.Join(dir, "criteria.txt"), criteria, 0600); err != nil {
+				t.Fatal(err)
+			}
+			scope := LocalReviewTarget{Pull: PullIdentity{Base: base, Head: head}, RequireAcceptance: true, AcceptanceDirectory: dir}
+			a := &AcceptanceReview{Version: target.Version, ProvenanceSHA256: target.ProvenanceSHA256, CompletionSHA256: target.CompletionSHA256, CriteriaSHA256: contracts.SHA256(criteria), Disposition: ReviewDisposition{Outcome: "accepted", NotesSHA256: contracts.SHA256([]byte("notes"))}}
+			if verifyAcceptance(scope, a, evidence) == nil {
+				t.Fatal("reused reviewer")
+			}
+			other := CodeEvidence{SessionID: "another-session", LogSHA256: contracts.SHA256([]byte("other"))}
+			if err := verifyAcceptance(scope, a, other); err != nil {
+				t.Fatal(err)
+			}
+			if verifyAcceptance(scope, nil, other) == nil {
+				t.Fatal("missing acceptance")
+			}
+			a.CriteriaSHA256 = contracts.SHA256([]byte("changed"))
+			if verifyAcceptance(scope, a, other) == nil {
+				t.Fatal("substituted criteria")
+			}
+
 		})
 	}
 }

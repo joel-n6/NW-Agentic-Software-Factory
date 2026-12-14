@@ -21,6 +21,7 @@ func releaseDisposition(ctx context.Context, operation string, args []string, he
 	pull := flags.String("pull", "", "Independently reviewed exact PR identity JSON")
 	var target reviewevidence.LocalReviewTarget
 	flags.StringVar(&target.Settings, "revision", "", "Expected settings revision")
+	flags.StringVar(&target.AcceptanceDirectory, "acceptance-artifacts", "", "Private independent acceptance capture for maintainer PRs")
 	flags.StringVar(&target.CodeDirectory, "code-artifacts", "", "Private Codex CLI capture directory")
 	flags.StringVar(&target.SecurityDirectory, "security-artifacts", "", "Private Codex Security scan directory")
 	reads := reviewReadFlags(flags)
@@ -34,7 +35,7 @@ func releaseDisposition(ctx context.Context, operation string, args []string, he
 		flags.StringVar(&input, "decision-dir", "", "Private directory with the signed disposition")
 	}
 	if operation == "publish-review-check" {
-		flags.StringVar(&role, "role", "", "One authorized public check: code or security")
+		flags.StringVar(&role, "role", "", "One authorized public check: code, security or policy")
 		flags.StringVar(&approvedPlan, "plan-sha256", "", "Digest of the reviewed check plan")
 		flags.StringVar(&installation, "installation", "", "Reviewed dedicated GitHub App installation pins; read its JWT from stdin")
 	}
@@ -65,6 +66,13 @@ func releaseDisposition(ctx context.Context, operation string, args []string, he
 		return nil, err
 	}
 	defer cleanup()
+	solo := policy.Reviews != nil && policy.Reviews.Solo
+	if solo {
+		target.RequireAcceptance, err = github.SoloMaintainerPull(ctx, target.Repository, policy.Branch, target.Pull, *policy.IndependentReviewer)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if inspect || *hosted {
 		if target.SecurityDirectory != "" {
 			return nil, contracts.Reject(contracts.CodeInvalid, "choose one security evidence source")
@@ -102,14 +110,27 @@ func releaseDisposition(ctx context.Context, operation string, args []string, he
 		var preview github.ReviewCheckPlan
 		var approval *github.Review
 		var confirmApproval func(context.Context) error
-		if operation == "merge-review-gate" && policy.IndependentReviewer != nil {
-			confirmApproval = func(ctx context.Context) error {
-				observed, err := github.ConfirmOpenReviewApproval(ctx, target.Repository, policy.Branch, target.Pull, *policy.IndependentReviewer)
-				if err != nil {
-					return err
+		if (operation == "merge-review-gate" || solo) && policy.IndependentReviewer != nil {
+			if solo && target.RequireAcceptance {
+				confirmApproval = func(ctx context.Context) error {
+					same, err := github.SoloMaintainerPull(ctx, target.Repository, policy.Branch, target.Pull, *policy.IndependentReviewer)
+					if err != nil {
+						return err
+					}
+					if !same {
+						return contracts.Reject(contracts.CodeConflict, "Solo review route changed")
+					}
+					return nil
 				}
-				approval = &observed
-				return nil
+			} else {
+				confirmApproval = func(ctx context.Context) error {
+					observed, err := github.ConfirmOpenReviewApproval(ctx, target.Repository, policy.Branch, target.Pull, *policy.IndependentReviewer)
+					if err != nil {
+						return err
+					}
+					approval = &observed
+					return nil
+				}
 			}
 		}
 		result, err = checkOpenDisposition(ctx,
@@ -181,7 +202,7 @@ func releaseDisposition(ctx context.Context, operation string, args []string, he
 				SHA256 string                 `json:"plan_sha256"`
 			}{Plan: plan, SHA256: measured}, nil
 		}
-		if measured != approvedPlan || (role != "code" && role != "security") {
+		if measured != approvedPlan || (role != "code" && role != "security" && !(role == "policy" && solo && plan.Policy != nil)) {
 			return nil, contracts.Reject(contracts.CodeConflict, "publication requires the exact approved plan and one check role")
 		}
 		var pin github.AppInstallationTarget
@@ -191,6 +212,9 @@ func releaseDisposition(ctx context.Context, operation string, args []string, he
 		check := plan.Code
 		if role == "security" {
 			check = plan.Security
+		}
+		if role == "policy" {
+			check = *plan.Policy
 		}
 		intent := providerconfig.ReviewCheckReservation{Scope: target.Pull.Scope, Repository: plan.Repository.ID,
 			Head: target.Pull.Head, AppID: check.Producer.AppID, Context: check.Producer.Name,

@@ -65,6 +65,8 @@ Each admitted work item has exactly one task owner: native admission or the enro
 
 ## Repository boundaries and self-development
 
+[ADR-0030](adr/0030-solo-maintainer.md) places conditional review in a separate Review App check for repositories with one maintainer. The owner signs both Codex decisions and, for personal PRs, the independent acceptance decision. The factory publisher cannot write checks. The live merge gate rechecks the route and revision.
+
 [ADR-0009](adr/0009-isolated-repositories-and-factory-first.md) accepts multi-repository isolation and factory-first adoption. A project may contain several enrolled repositories; each run targets one under its own scope. Resolve stable project/repository/source identities at admission and carry them through attempts, claims, evidence, callbacks, publication and closure. Paths, local IDs, PR numbers and matching hashes cannot substitute for those bindings. Cross-repository plans use explicit child tasks without implied shared write authority or atomic merges.
 
 Separate writable workspaces and Git metadata, homes, context, caches and credential scopes. Authorize evidence retrieval and every brokered tool/effect. Shared controller/Temporal infrastructure and approved immutable factory skills are permitted; workers cannot use administrative interfaces to cross scope. F26 proves concurrent work and denied access on synthetic targets across and within projects.
