@@ -95,6 +95,14 @@ func readHostedSecurity(ctx context.Context, p *probe, repo contracts.PublicGitH
 
 const setupNotice = "To use Codex here, [create an environment for this repo](https://chatgpt.com/codex/cloud/settings/environments)."
 const summaryMarker = "<!-- codex-pull-request-review-summary -->"
+
+// PR #45 also has a plain code-review receipt from the same App. It
+// contributes no security evidence. Reject edits and unrecognized formats.
+const codeOnlyMarker = "<!-- codex-review-receipt:v1 -->\n\nCodex Review: Didn't find any major issues. More of your lovely PRs please.\n\n**Reviewed commit:** `"
+const codeOnlyFooterSHA256 = "fe9b47a70617eecb2b96a3d4b7d9a7446312ba5acbb1c89f7c7fa6269c06bbdf"
+
+var codeOnlyRevision = regexp.MustCompile("^[0-9a-f]{10,128}$")
+
 const receiptMarker = "<!-- codex-review-receipt:v1 -->\n\n### 🛡️ Codex Security Review\n\n"
 
 var cleanReceipt = regexp.MustCompile("^Security review completed\\. No security issues were found in this pull request\\.\n\n\\*\\*Reviewed commit:\\*\\* `([0-9a-f]{10,128})`\n\n\\[View security finding report\\]\\(https://chatgpt\\.com/codex/cloud/tasks/task_[A-Za-z0-9_]+\\)\n")
@@ -138,6 +146,12 @@ func pairHosted(events []hostedEvent, repo contracts.PublicGitHubRepository, id 
 					return empty, "", hostedHold("missing or contradictory completion")
 				}
 				summary = ev
+			case strings.HasPrefix(ev.Body, codeOnlyMarker):
+				shortCode, footer, ok := strings.Cut(strings.TrimPrefix(ev.Body, codeOnlyMarker), "`\n\n")
+				if !ok || !codeOnlyRevision.MatchString(shortCode) || contracts.SHA256([]byte(footer)) != codeOnlyFooterSHA256 || !ev.Created.Equal(ev.Updated) {
+					return empty, "", hostedHold("unrecognized code receipt")
+				}
+				continue
 			case strings.HasPrefix(ev.Body, receiptMarker):
 				match := cleanReceipt.FindStringSubmatch(strings.TrimPrefix(ev.Body, receiptMarker))
 				if match == nil || contracts.SHA256([]byte(ev.Body[len(receiptMarker)+len(match[0]):])) != footerSHA256 || !ev.Created.Equal(ev.Updated) || strings.Count(ev.Body, "**Reviewed commit:**") != 1 {
