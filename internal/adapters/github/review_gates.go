@@ -13,6 +13,7 @@ import (
 // ReviewGateTarget pins the exact change and the two independently interpreted
 // check producers. It is supplied by the operator, never inferred from a comment.
 type ReviewGateTarget struct {
+	Solo          bool        `json:"solo_maintainer,omitzero"`
 	SchemaVersion int         `json:"schema_version"`
 	Pull          Target      `json:"pull"`
 	Code          ReviewCheck `json:"code"`
@@ -31,22 +32,23 @@ type ReviewGateResult struct {
 }
 
 type ReviewGateReport struct {
-	CodeRequired     *bool            `json:"code_required,omitempty"`
-	SecurityRequired *bool            `json:"security_required,omitempty"`
-	Policy           string           `json:"policy,omitempty"`
-	SchemaVersion    int              `json:"schema_version"`
-	Scope            contracts.Scope  `json:"scope"`
-	RepositoryID     uint64           `json:"repository_id,string"`
-	PullID           uint64           `json:"pull_id,string"`
-	PullNumber       uint64           `json:"pull_number,string"`
-	BaseSHA          string           `json:"base_sha,omitempty"`
-	IntegrationSHA   string           `json:"integration_sha,omitempty"`
-	HeadSHA          string           `json:"head_sha"`
-	ObservedAt       time.Time        `json:"observed_at"`
-	State            string           `json:"state"`
-	Reason           string           `json:"reason,omitempty"`
-	Code             ReviewGateResult `json:"code"`
-	Security         ReviewGateResult `json:"security"`
+	SoloPolicy       *ReviewGateResult `json:"solo_policy,omitempty"`
+	CodeRequired     *bool             `json:"code_required,omitempty"`
+	SecurityRequired *bool             `json:"security_required,omitempty"`
+	Policy           string            `json:"policy,omitempty"`
+	SchemaVersion    int               `json:"schema_version"`
+	Scope            contracts.Scope   `json:"scope"`
+	RepositoryID     uint64            `json:"repository_id,string"`
+	PullID           uint64            `json:"pull_id,string"`
+	PullNumber       uint64            `json:"pull_number,string"`
+	BaseSHA          string            `json:"base_sha,omitempty"`
+	IntegrationSHA   string            `json:"integration_sha,omitempty"`
+	HeadSHA          string            `json:"head_sha"`
+	ObservedAt       time.Time         `json:"observed_at"`
+	State            string            `json:"state"`
+	Reason           string            `json:"reason,omitempty"`
+	Code             ReviewGateResult  `json:"code"`
+	Security         ReviewGateResult  `json:"security"`
 }
 
 // MatchesDisposition binds both published results to one locally verified
@@ -55,12 +57,12 @@ func (out ReviewGateReport) MatchesDisposition(id contracts.ReviewPullIdentity, 
 	return id.Validate() == nil && contracts.IsDigest(digest) && out.State == "reviews_passed" &&
 		out.Policy == "required" && out.CodeRequired != nil && *out.CodeRequired && out.SecurityRequired != nil && *out.SecurityRequired && out.Scope == id.Scope &&
 		out.PullID == id.PullID && out.PullNumber == id.PullNumber && out.HeadSHA == id.Head && out.BaseSHA == id.Base &&
-		out.Code.externalID == "nwaf-review-code-"+digest && out.Security.externalID == "nwaf-review-security-"+digest
+		(out.SoloPolicy == nil || out.SoloPolicy.externalID == "nwaf-review-policy-"+digest) && out.Code.externalID == "nwaf-review-code-"+digest && out.Security.externalID == "nwaf-review-security-"+digest
 }
 
 // Validate checks enrollment and review identities before opening a signed-in reader.
 func (t ReviewGateTarget) Validate(e contracts.Enrollment) error {
-	pins := contracts.ReviewProfiles{Code: t.Code, Security: t.Security}
+	pins := contracts.ReviewProfiles{Solo: t.Solo, Code: t.Code, Security: t.Security}
 	if t.SchemaVersion != contracts.Version || pins.Validate() != nil ||
 		t.Pull.CheckName != "" || t.Pull.CheckAppID != 0 {
 		return contracts.Reject(contracts.CodeInvalid, "supply two distinct, trusted review check identities")
@@ -115,7 +117,7 @@ func observeOpenReviews(ctx context.Context, p *probe, scope contracts.Scope, re
 	target := Target{SchemaVersion: contracts.Version, Scope: scope, Owner: repo.Owner, Repository: repo.Name,
 		RepositoryID: repo.ID, DraftNumber: number, DraftID: pr.ID, BaseBranch: branch, BaseSHA: id.Base,
 		HeadRepositoryID: repo.ID, HeadBranch: pr.Head.Ref, HeadSHA: id.Head, Deadline: time.Now().UTC().Add(timeout)}
-	return readOpenReviews(ctx, ReviewGateTarget{Pull: target, Code: pins.Code, Security: pins.Security}, p, time.Now, true, strategy)
+	return readOpenReviews(ctx, ReviewGateTarget{Solo: pins.Solo, Pull: target, Code: pins.Code, Security: pins.Security}, p, time.Now, true, strategy)
 }
 
 func readOpenReviews(ctx context.Context, t ReviewGateTarget, p *probe, now func() time.Time, readyOnly bool, strategy string) (out ReviewGateReport, err error) {
@@ -162,6 +164,9 @@ func readOpenReviews(ctx context.Context, t ReviewGateTarget, p *probe, now func
 		hold(why)
 		return out, nil
 	}
+	if t.Solo {
+		out.enableSolo()
+	}
 	out.readChecks(func(expected ReviewCheck) ReviewGateResult {
 		return checkReviewGate(ctx, p, repoPath, pr, expected, func(run checkRun) (*Check, string, string) {
 			return evaluateCheck(pr, run, now())
@@ -178,6 +183,10 @@ func readOpenReviews(ctx context.Context, t ReviewGateTarget, p *probe, now func
 	}
 	if out.Policy != "required" {
 		out.Reason = out.Policy
+		return out, nil
+	}
+	if !out.soloPassed() {
+		out.Reason = "solo_policy_unconfirmed"
 		return out, nil
 	}
 	if out.Code.State == "check_succeeded" && out.Security.State == "check_succeeded" {
@@ -198,8 +207,12 @@ func (out *ReviewGateReport) observeReviewRules(ctx context.Context, p *probe, r
 	}
 	var protection MergeProtectionObservation
 	summarizeMergeProtection(&protection, rules, strategy, contracts.ReviewProfiles{
-		Code: out.Code.Expected, Security: out.Security.Expected,
+		Solo: out.SoloPolicy != nil, Code: out.Code.Expected, Security: out.Security.Expected,
 	})
+	if out.SoloPolicy != nil && protection.State != "rules_observed" {
+		out.Policy = "solo_rules_unconfirmed"
+		return
+	}
 	for _, reason := range protection.Reasons {
 		switch reason {
 		case "configured_merge_method_disallowed", "rule_provenance_unconfirmed", "pull_request_rule_incomplete", "required_check_rule_incomplete":
@@ -220,13 +233,23 @@ func (out *ReviewGateReport) observeReviewRules(ctx context.Context, p *probe, r
 }
 
 func (out *ReviewGateReport) readChecks(read func(ReviewCheck) ReviewGateResult) {
+	if out.SoloPolicy != nil {
+		*out.SoloPolicy = read(out.SoloPolicy.Expected)
+	}
 	out.Code, out.Security = read(out.Code.Expected), read(out.Security.Expected)
 	if out.Code.State != "check_succeeded" || out.Security.State != "check_succeeded" {
 		return
 	}
 	// Check again before reporting a pass in case a reviewer reran on
 	// the same commit while the other result was being read.
-	for _, result := range []*ReviewGateResult{&out.Code, &out.Security} {
+	results := []*ReviewGateResult{&out.Code, &out.Security}
+	if out.SoloPolicy != nil {
+		if out.SoloPolicy.State != "check_succeeded" {
+			return
+		}
+		results = append(results, out.SoloPolicy)
+	}
+	for _, result := range results {
 		current := read(result.Expected)
 		if current.State != "check_succeeded" || current.Check.ID != result.Check.ID ||
 			current.externalID != result.externalID || !current.Check.CompletedAt.Equal(*result.Check.CompletedAt) {
@@ -255,4 +278,15 @@ func checkReviewGate(ctx context.Context, p *probe, repoPath string, target Targ
 		}
 	}
 	return out
+}
+
+func (out *ReviewGateReport) enableSolo() {
+	out.SoloPolicy = &ReviewGateResult{Expected: ReviewCheck{Name: contracts.SoloCheckName, AppID: out.Code.Expected.AppID}}
+}
+func (out ReviewGateReport) soloPassed() bool {
+	if out.SoloPolicy == nil {
+		return true
+	}
+	digest, ok := strings.CutPrefix(out.Code.externalID, "nwaf-review-code-")
+	return ok && contracts.IsDigest(digest) && out.SoloPolicy.State == "check_succeeded" && out.Security.externalID == "nwaf-review-security-"+digest && out.SoloPolicy.externalID == "nwaf-review-policy-"+digest
 }

@@ -1,6 +1,7 @@
 package reviewevidence
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"encoding/base64"
 	"time"
@@ -16,9 +17,20 @@ type ReviewDisposition struct {
 	NotesSHA256 string `json:"notes_sha256"`
 }
 
+// AcceptanceReview binds a separate read-only reviewer session to the
+// owner's decision. The signed notes identify the evaluated criteria.
+type AcceptanceReview struct {
+	Version          string            `json:"version"`
+	ProvenanceSHA256 string            `json:"provenance_sha256"`
+	CompletionSHA256 string            `json:"completion_sha256"`
+	CriteriaSHA256   string            `json:"criteria_sha256"`
+	Disposition      ReviewDisposition `json:"disposition"`
+}
+
 type DispositionInput struct {
-	Pull PullIdentity `json:"pull"`
-	Code struct {
+	Acceptance *AcceptanceReview `json:"acceptance,omitempty"`
+	Pull       PullIdentity      `json:"pull"`
+	Code       struct {
 		Version          string            `json:"version"`
 		ProvenanceSHA256 string            `json:"provenance_sha256"`
 		CompletionSHA256 string            `json:"completion_sha256"`
@@ -33,13 +45,15 @@ type DispositionInput struct {
 }
 
 type LocalReviewTarget struct {
-	Pull              PullIdentity
-	Repository        contracts.PublicGitHubRepository
-	Settings          string
-	Authority         contracts.LocalReviewAuthority
-	CodeDirectory     string
-	SecurityDirectory string
-	Hosted            *contracts.HostedSecurity
+	AcceptanceDirectory string
+	RequireAcceptance   bool
+	Pull                PullIdentity
+	Repository          contracts.PublicGitHubRepository
+	Settings            string
+	Authority           contracts.LocalReviewAuthority
+	CodeDirectory       string
+	SecurityDirectory   string
+	Hosted              *contracts.HostedSecurity
 }
 
 type LocalReviewStatement struct {
@@ -167,6 +181,9 @@ func inspectDisposition(target LocalReviewTarget, input DispositionInput) (Verif
 	if err != nil {
 		return VerifiedLocalReview{}, err
 	}
+	if err := verifyAcceptance(target, input.Acceptance, code); err != nil {
+		return VerifiedLocalReview{}, err
+	}
 	if h := target.Hosted; h != nil {
 		if target.SecurityDirectory != "" || input.Security.Hosted == nil || *input.Security.Hosted != *h ||
 			input.Security.ManifestSHA256 != "" || input.Security.Version != "codex-connector-v1" ||
@@ -205,4 +222,38 @@ func dispositionEvidenceDigests(out VerifiedLocalReview) (string, string, error)
 	}
 	security, err := contracts.Digest(*out.Security)
 	return code, security, err
+}
+
+func verifyAcceptance(target LocalReviewTarget, a *AcceptanceReview, code CodeEvidence) error {
+	if !target.RequireAcceptance {
+		if a != nil || target.AcceptanceDirectory != "" {
+			return contracts.Reject(contracts.CodeInvalid, "unexpected acceptance review for this route")
+		}
+		return nil
+	}
+	if a == nil || target.AcceptanceDirectory == "" || !contracts.IsDigest(a.CriteriaSHA256) || !a.Disposition.valid() || a.Disposition.Outcome != "accepted" {
+		return contracts.Reject(contracts.CodeConflict, "maintainer PR requires an accepted independent review of the criteria")
+	}
+	extra, err := InspectCode(CodeTarget{Directory: target.AcceptanceDirectory, Base: target.Pull.Base, Head: target.Pull.Head, Version: a.Version, ProvenanceSHA256: a.ProvenanceSHA256, CompletionSHA256: a.CompletionSHA256})
+	if err != nil {
+		return err
+	}
+	if extra.SessionID == code.SessionID || extra.LogSHA256 == code.LogSHA256 {
+		return contracts.Reject(contracts.CodeConflict, "acceptance requires a separate reviewer session")
+	}
+	root, err := openArtifactRoot(target.AcceptanceDirectory)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	criteria, err := readArtifact(root, "criteria.txt")
+	if err != nil || len(bytes.TrimSpace(criteria)) == 0 || contracts.SHA256(criteria) != a.CriteriaSHA256 {
+		return contracts.Reject(contracts.CodeConflict, "acceptance criteria differ from the signed decision")
+	}
+	log, err := readArtifact(root, "review.log")
+	_, prompt, ok := bytes.Cut(log, []byte("\nuser\n"))
+	if err != nil || !ok || contracts.SHA256(log) != extra.LogSHA256 || !bytes.HasPrefix(prompt, append(bytes.Clone(criteria), '\n')) {
+		return contracts.Reject(contracts.CodeConflict, "acceptance prompt must begin with the reviewed criteria")
+	}
+	return nil
 }

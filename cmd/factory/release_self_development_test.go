@@ -16,6 +16,9 @@ func TestSelfDevelopmentEvidenceRequiresConsistentProtectedMerge(t *testing.T) {
 		name, reason string
 	}{
 		{"observed", ""},
+		{"solo", ""},
+		{"solo-missing-check", "exact_premerge_ai_reviews_unconfirmed"},
+		{"solo-no-human", "independent_human_approval_unconfirmed"},
 		{"wrong-tip", "protected_merge_tip_or_review_policy_unconfirmed"},
 		{"wrong-pinned-reviewer", "protected_merge_tip_or_review_policy_unconfirmed"},
 		{"bypass-unchecked", "protected_merge_tip_or_review_policy_unconfirmed"},
@@ -37,6 +40,10 @@ func TestSelfDevelopmentEvidenceRequiresConsistentProtectedMerge(t *testing.T) {
 			profiles := contracts.ReviewProfiles{
 				Code: contracts.ReviewCheck{AppID: 403, Name: "code"}, Security: contracts.ReviewCheck{AppID: 404, Name: "security"},
 			}
+			if strings.HasPrefix(tc.name, "solo") {
+				profiles.Solo = true
+				profiles.Security.AppID = profiles.Code.AppID
+			}
 			var calls []string
 			readers := selfDevelopmentReaders{
 				protection: func(_ context.Context, repo contracts.PublicGitHubRepository, branch, strategy string,
@@ -51,6 +58,10 @@ func TestSelfDevelopmentEvidenceRequiresConsistentProtectedMerge(t *testing.T) {
 						BypassVerification: "no_bypass_actors_observed",
 						Reviewer: &github.MergeReviewerObservation{State: "eligible_account_observed", Reviewer: owner.Reviewer,
 							Contributor: owner.Contributor, ReviewerID: 41, ContributorID: 42, Permission: "write"}}
+					if profiles.Solo {
+						out.PinnedPolicy = true
+						out.RequiredApprovals = 0
+					}
 					switch tc.name {
 					case "wrong-tip":
 						out.Revision = target.Head
@@ -76,6 +87,9 @@ func TestSelfDevelopmentEvidenceRequiresConsistentProtectedMerge(t *testing.T) {
 					out := github.HumanMergeObservation{Target: got, State: "approval_observed", AuthorID: 42, MergedByID: 44,
 						MergedAt: &mergedAt, Approval: &github.Review{ID: 72, ReviewerID: 41, CommitSHA: got.Head,
 							State: "APPROVED", SubmittedAt: mergedAt.Add(-time.Second)}}
+					if tc.name == "solo-no-human" {
+						out.Approval = nil
+					}
 					if tc.name == "other-author" {
 						out.AuthorID = 43
 					}
@@ -98,6 +112,10 @@ func TestSelfDevelopmentEvidenceRequiresConsistentProtectedMerge(t *testing.T) {
 					out := github.ReviewGateReport{State: "reviews_passed", Scope: target.Scope, RepositoryID: target.Repository.ID,
 						PullID: target.PullID, PullNumber: target.PullNumber, HeadSHA: target.Head, IntegrationSHA: target.Merge,
 						Code: check(34, profiles.Code), Security: check(35, profiles.Security)}
+					if profiles.Solo && tc.name != "solo-missing-check" {
+						policyCheck := check(36, contracts.ReviewCheck{AppID: profiles.Code.AppID, Name: contracts.SoloCheckName})
+						out.SoloPolicy = &policyCheck
+					}
 					if tc.name == "wrong-check-head" {
 						out.Security.Check.HeadSHA = bundle.Base
 					}

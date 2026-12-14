@@ -420,16 +420,18 @@ function releaseReviewControl(proposal, open = false) {
         missing: "Missing", inconclusive: "Skipped or neutral", unconfirmed: "Unconfirmed",
         ambiguous: "Multiple runs", timed_out: "Timed out", action_required: "Action required"};
       output.replaceChildren(
-        element("strong", "", report.state === "reviews_passed" ? "Both review checks passed" : "Review evidence incomplete"),
+        element("strong", "", report.state === "reviews_passed" ? (report.solo_policy ? "All three review checks passed" : "Both review checks passed") : "Review evidence incomplete"),
         element("p", "", "Reviewed PR head " + report.head_sha),
       );
       if (open) output.append(element("p", "", report.policy === "required" ? "GitHub requires both reviews on an up-to-date branch and resolved conversations."
           : "Hold merge · " + protectionGuidance(report.policy || "unconfirmed")));
-      for (const [label, result] of [["Code review", report.code], ["Security review", report.security]]) {
+      const reviewRows = [["Code review", report.code], ["Security review", report.security]];
+      if (report.solo_policy) reviewRows.push(["Factory Review Policy", report.solo_policy]);
+      for (const [label, result] of reviewRows) {
         const row = element("div", "release-preview");
         row.append(element("strong", "", label + " · " + (states[result.state] || "Unconfirmed")),
           element("p", "", result.expected.name + " · GitHub App " + result.expected.app_id));
-        const required = result === report.code ? report.code_required : report.security_required;
+        const required = result === report.solo_policy ? report.policy === "required" : result === report.code ? report.code_required : report.security_required;
         if (open) row.append(element("p", "", required ? "Required by GitHub" : "GitHub requirement not confirmed"));
         if (result.check?.completed_at) row.append(element("p", "", "Completed " + formattedDate(result.check.completed_at)));
         if (result.evidence) {
@@ -455,6 +457,9 @@ function releaseReviewControl(proposal, open = false) {
 function protectionGuidance(reason) {
   const reasons = {
     unconfirmed: "Recheck the pull request and its branch rules.",
+    solo_rules_unconfirmed: "Check the three strict review pins and the Solo branch rules.",
+    pinned_review_policy_missing_or_conflicting: "Require Factory Review Policy from the configured Review App.",
+    solo_universal_approval_conflict: "The branch requires a second human for maintainer PRs. Check the review profile.",
     review_rules_unconfirmed: "Recheck the active GitHub rules for the base branch.",
     rule_provenance_unconfirmed: "Verify which GitHub rulesets apply to the base branch.",
     pull_request_rule_incomplete: "Verify the pull request requirements on the base branch.",
@@ -557,7 +562,11 @@ function releaseGitHubEditor(policy) {
     settingsField("Independent reviewer account ID", reviewerID));
   const humanReview = element("fieldset", "provider-connection");
   humanReview.append(element("legend", "", "Independent human review"), pinReviewer.control, identity);
-  repository.append(review, humanReview);
+  const solo = toggle("Solo maintainer", Boolean(policy.reviews?.solo_maintainer));
+  const profile = element("fieldset", "provider-connection");
+  profile.append(element("legend", "", "Review profile"), solo.control,
+    element("p", "", "Requires both Codex checks and Factory Review Policy. Pin the maintainer as reviewer and configure a local signer. Your own PRs require a separate AI acceptance review. Other PRs require your GitHub approval."));
+  repository.append(review, humanReview, profile);
   control.append(element("legend", "", "GitHub source"), enabled.control, repository);
   return {
     control,
@@ -570,6 +579,7 @@ function releaseGitHubEditor(policy) {
       if (attachReviews.input.checked) {
         source.reviews = {code: {name: codeName.value, app_id: codeApp.value},
           security: {name: securityName.value, app_id: securityApp.value}};
+        if (solo.input.checked) source.reviews.solo_maintainer = true;
       }
       if (pinReviewer.input.checked) {
         source.independent_reviewer = {login: reviewerLogin.value, id: reviewerID.value};

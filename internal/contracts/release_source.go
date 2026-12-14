@@ -48,7 +48,10 @@ type ReviewCheck struct {
 	Name  string `json:"name"`
 }
 
+const SoloCheckName = "Factory Review Policy"
+
 type ReviewProfiles struct {
+	Solo     bool        `json:"solo_maintainer,omitzero"`
 	Code     ReviewCheck `json:"code"`
 	Security ReviewCheck `json:"security"`
 }
@@ -61,6 +64,9 @@ func (p ReviewProfiles) Validate() error {
 			strings.ContainsFunc(check.Name, unicode.IsControl) {
 			return Reject(CodeInvalid, "review check requires a dedicated producer and an exact name")
 		}
+	}
+	if p.Solo && (p.Code.AppID != p.Security.AppID || p.Code.Name == SoloCheckName || p.Security.Name == SoloCheckName) {
+		return Reject(CodeInvalid, "Solo requires two distinct reviews and a separate policy context from the same Review App")
 	}
 	if p.Code == p.Security {
 		return Reject(CodeInvalid, "supply distinct code and security review check identities")

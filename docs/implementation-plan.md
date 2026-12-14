@@ -116,7 +116,13 @@ from the controller's desktop. [Two funded System trials](alpha-2.md#funded-syst
 
 Start with the OpenAI/Codex gateway route proven for the fixed F22 task. Show the limits of that evidence. Track Claude Code/Anthropic under F12 and Gemini and xAI under F14. API keys and native subscription sign-ins qualify separately. Exercise the settings workflow with synthetic credentials and two repositories before enabling any live probe. [Gateway qualification](model-gateway-fixture.md#first-live-gateway-result) · [Native profile preparation](native-profiles.md)
 
+#### Review profiles
+
+Alpha 3 includes the per-repository [Solo maintainer](operator-console.md#solo-maintainer) setting under F27. Require both Codex reviews, the App policy check and all four factory CI jobs. Record live qualification separately from installation.
+
 ### Phase 6 — Optional team context and research
+
+Future review profiles under F27 remain on the roadmap. **Team** requires independent human approval for every PR. **Strict** adds multiple independent approvals for high-risk changes. Define risk classification and reviewer availability before enabling either profile.
 
 - **F15 — Qualify optional Linear planning projection.** Verify scoped, workflow-bound progress in an opt-in Linear project. Preserve the selected source's claim authority and make setup and recovery independently reproducible.
 - **F16 — Evaluate research tooling against the baseline.** [Compare the factory with manual single-agent work](manual-comparison.md) on a small public task set, using simple artifact records. Add a telemetry, experiment or benchmark tool only after identifying a concrete gap it can address.

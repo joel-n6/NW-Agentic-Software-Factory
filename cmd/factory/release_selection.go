@@ -114,6 +114,12 @@ func assessCandidateSelection(ctx context.Context, settings, revision string, sc
 }
 
 func selectedReviewsMatch(report github.ReviewGateReport, target contracts.MergedReviewTarget) bool {
+	if target.Profiles.Solo {
+		pin := contracts.ReviewCheck{AppID: target.Profiles.Code.AppID, Name: contracts.SoloCheckName}
+		if report.SoloPolicy == nil || !selectedCheck(*report.SoloPolicy, pin, target) {
+			return false
+		}
+	}
 	return report.State == "reviews_passed" && report.Scope == target.Scope && report.RepositoryID == target.Repository.ID &&
 		report.PullID == target.PullID && report.PullNumber == target.PullNumber && report.HeadSHA == target.HeadSHA &&
 		report.IntegrationSHA == target.Revision && selectedCheck(report.Code, target.Profiles.Code, target) &&

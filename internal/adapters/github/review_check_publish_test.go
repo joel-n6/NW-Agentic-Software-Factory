@@ -20,6 +20,7 @@ func TestReviewCheckPublisherReconcilesWithoutAnotherWrite(t *testing.T) {
 		broad, hidden bool
 		expected      string
 	}{
+		{"policy check", false, false, "observed"},
 		{"lost response visible in readback", false, false, "observed"},
 		{"lost response and delayed readback", false, true, "unconfirmed"},
 		{"App with unrelated write permission", true, false, "unconfirmed"},
@@ -39,6 +40,11 @@ func TestReviewCheckPublisherReconcilesWithoutAnotherWrite(t *testing.T) {
 			out.Code = PlannedReviewCheck{Role: "code", Rule: "not_required", Producer: contracts.ReviewCheck{AppID: pin.AppID, Name: "Code review"}}
 			out.Security = PlannedReviewCheck{Role: "security", Rule: "not_required", Producer: contracts.ReviewCheck{AppID: pin.AppID, Name: "Security review"}}
 			out.Code.Payload = reviewCheckPayload(out.Code.Producer.Name, headSHA, "code", contracts.SHA256([]byte("statement")), "accepted")
+			chosen := out.Code
+			if tc.name == "policy check" {
+				chosen = PlannedReviewCheck{Role: "policy", Rule: "required_with_current_branch", Producer: contracts.ReviewCheck{AppID: pin.AppID, Name: contracts.SoloCheckName}, Payload: reviewCheckPayload(contracts.SoloCheckName, headSHA, "policy", contracts.SHA256([]byte("statement")), "accepted")}
+				out.Policy = &chosen
+			}
 			var posts, revocations atomic.Int32
 			s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var data any
@@ -82,13 +88,13 @@ func TestReviewCheckPublisherReconcilesWithoutAnotherWrite(t *testing.T) {
 						return
 					}
 					run := wireCheck(91, pin.AppID, "completed", "success", `"2026-12-02T12:00:00Z"`, wirePR())
-					run = strings.Replace(run, `"name":"review / build"`, `"name":"Code review","external_id":"`+out.Code.Payload.ExternalID+`"`, 1)
+					run = strings.Replace(run, `"name":"review / build"`, `"name":"`+chosen.Producer.Name+`","external_id":"`+chosen.Payload.ExternalID+`"`, 1)
 					fmt.Fprint(w, checks(1, run))
 				case testRepo + "/check-runs":
 					posts.Add(1)
 					var payload ReviewCheckPayload
 					if r.Method != http.MethodPost || r.Header.Get("Authorization") != "Bearer "+testAppToken ||
-						json.NewDecoder(r.Body).Decode(&payload) != nil || payload != out.Code.Payload {
+						json.NewDecoder(r.Body).Decode(&payload) != nil || payload != chosen.Payload {
 						t.Error("unexpected check write")
 					}
 					panic(http.ErrAbortHandler)
@@ -103,7 +109,7 @@ func TestReviewCheckPublisherReconcilesWithoutAnotherWrite(t *testing.T) {
 			defer s.Close()
 			reserved := false
 			try := func() ReviewCheckPublication {
-				result, err := publishReviewCheck(t.Context(), out, "code", "squash", pin,
+				result, err := publishReviewCheck(t.Context(), out, chosen.Role, "squash", pin,
 					strings.NewReader("eyJhbGciOiJSUzI1NiJ9.e30.YQ"), func(_ context.Context) (bool, error) {
 						fresh := !reserved
 						reserved = true

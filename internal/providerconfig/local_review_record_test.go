@@ -43,6 +43,7 @@ func TestRetainedLocalReviewReadbackBindsExactProposal(t *testing.T) {
 	statement.Input.Pull = contracts.ReviewPullIdentity{Scope: scope, PullID: 30, PullNumber: 5, Base: "b00", Head: head}
 	statement.Input.Code.Disposition = reviewevidence.ReviewDisposition{Outcome: "accepted", NotesSHA256: digest}
 	statement.Input.Security.Disposition = reviewevidence.ReviewDisposition{Outcome: "changes_required", NotesSHA256: digest}
+	statement.Input.Acceptance = &reviewevidence.AcceptanceReview{Version: "1", ProvenanceSHA256: digest, CompletionSHA256: digest, CriteriaSHA256: digest, Disposition: statement.Input.Code.Disposition}
 	sign := func(statement reviewevidence.LocalReviewStatement) reviewevidence.VerifiedLocalReview {
 		t.Helper()
 		raw, err := json.Marshal(statement)
