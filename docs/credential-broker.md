@@ -470,6 +470,13 @@ Run the following as the broker operator with the **independently reviewed** dig
 "$broker" approve "$reviewed_plan_sha" < plan.json
 ```
 
+The broker accepts up to 1 MiB of provider event data per successful HTTP
+response. Each token can carry its own event metadata. The broker validates
+the entire response before returning up to 64 KiB of reconstructed events
+to the worker. The generated file remains limited to 8,192 bytes. A
+`response_size` failure means the provider stream exceeded the input limit.
+Reconcile the reservation before authorizing a new request.
+
 Start the prepared workers through their usual isolated launch path. Each authorized bearer can send one matching projection. The broker holds the entire worst-case amount durably before accessing the key. It sends the reconstructed, reviewed body in one TLS request to the pinned IP, with hostname verification for `api.openai.com`. It returns validated response fields to the worker. A replay, conflicting project/launch credential, unsupported task, exhausted budget or expired grant cannot authorize another paid dispatch. A key mismatch or locked Keychain stops before network dispatch. A provider-side revocation may first be observed as an upstream rejection. The reservation stays held on every uncertain outcome. After the worker stops, release the corresponding guest credential with `"${relay[@]}" retire "${request_args[@]}"`.
 
 After reading the verified controller's complete request, the broker sends empty interim HTTP responses while it checks authorization and waits for the provider. The worker receives the final output after validation. The request has a three-minute limit starting before authorization. An earlier grant expiry ends the exchange. A timeout retains any committed reservation.

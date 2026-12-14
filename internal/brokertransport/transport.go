@@ -26,7 +26,11 @@ const (
 	providerPath = "/v1/responses"
 	providerURL  = "https://" + providerAddr + providerPath
 	maxEnvelope  = 64 * 1024
-	maxResponse  = 64 * 1024
+	// Provider SSE repeats metadata per token and can include reasoning
+	// events. Bound the whole exchange independently from the three
+	// sanitized worker frames, even for a small generated file.
+	maxProviderStream = 1 << 20
+	maxWorkerStream   = 64 * 1024
 
 	// The installed worker's HTTP reader allows six idle seconds and
 	// newer Python versions limit interim responses to 100 per request.
@@ -235,9 +239,9 @@ func (h *handler) exchange(parent context.Context, permit brokerpolicy.Permit) (
 		h.failed(permit, Failure{Reason: "response_headers", Status: resp.StatusCode})
 		return "", nil, errProvider
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
-	if err != nil || len(raw) > maxResponse || bytes.Contains(raw, key) || ctx.Err() != nil {
-		h.failed(permit, badBody(ctx, err, len(raw) > maxResponse, resp.StatusCode))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxProviderStream+1))
+	if err != nil || len(raw) > maxProviderStream || bytes.Contains(raw, key) || ctx.Err() != nil {
+		h.failed(permit, badBody(ctx, err, len(raw) > maxProviderStream, resp.StatusCode))
 		return "", nil, errProvider
 	}
 	stream, err := safeStream(raw, key, permit)
