@@ -227,8 +227,8 @@ func summarizeMergeProtection(out *MergeProtectionObservation, rules []mergeProt
 				matchSecurity := check.Name == reviews.Security.Name && check.AppID != nil && *check.AppID > 0 && uint64(*check.AppID) == reviews.Security.AppID
 				codeConflict = codeConflict || check.Name == reviews.Code.Name && !matchCode && !matchSecurity
 				securityConflict = securityConflict || check.Name == reviews.Security.Name && !matchSecurity && !matchCode
-				out.PinnedCodeReview = out.PinnedCodeReview || matchCode
-				out.PinnedSecurity = out.PinnedSecurity || matchSecurity
+				out.PinnedCodeReview = out.PinnedCodeReview || matchCode && (!reviews.Solo || *fields.Strict)
+				out.PinnedSecurity = out.PinnedSecurity || matchSecurity && (!reviews.Solo || *fields.Strict)
 			}
 		}
 	}

@@ -44,8 +44,10 @@ func publishReviewCheck(ctx context.Context, plan ReviewCheckPlan, role, strateg
 	if check.Payload.Conclusion == "success" {
 		outcome = "accepted"
 	}
+	policyRole := role == "policy" && plan.Policy != nil && check.Producer.Name == contracts.SoloCheckName &&
+		check.Producer.AppID == pin.AppID && check.Rule == "required_with_current_branch"
 	if plan.SchemaVersion != contracts.Version || plan.State != "preview" ||
-		(role != "code" && role != "security" && !(role == "policy" && plan.Policy != nil && check.Producer.Name == contracts.SoloCheckName && check.Producer.AppID == pin.AppID && check.Rule == "required_with_current_branch")) || check.Role != role || reserve == nil ||
+		(role != "code" && role != "security" && !policyRole) || check.Role != role || reserve == nil ||
 		profiles.Validate() != nil || profiles.Code.Name == profiles.Security.Name ||
 		profiles.Code.AppID != pin.AppID || profiles.Security.AppID != pin.AppID ||
 		check.Rule == "unconfirmed_producer" || !found || !contracts.IsDigest(statement) ||

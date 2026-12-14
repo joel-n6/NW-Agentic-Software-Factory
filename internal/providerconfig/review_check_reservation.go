@@ -46,7 +46,11 @@ func ReserveReviewCheck(ctx context.Context, path string, intent ReviewCheckRese
 	policy, err := snapshot.ReleasePolicy(intent.Scope)
 	producer := contracts.ReviewCheck{AppID: intent.AppID, Name: intent.Context}
 	if err != nil || policy.GitHub == nil || policy.GitHub.ID != intent.Repository || policy.Reviews == nil ||
-		policy.LocalReviews == nil || (policy.Reviews.Code != producer && policy.Reviews.Security != producer) {
+		policy.LocalReviews == nil {
+		return false, ErrDenied
+	}
+	soloPolicy := policy.Reviews.Solo && producer.Name == contracts.SoloCheckName && producer.AppID == policy.Reviews.Code.AppID
+	if !soloPolicy && policy.Reviews.Code != producer && policy.Reviews.Security != producer {
 		return false, ErrDenied
 	}
 	key, err := contracts.Digest(struct {

@@ -67,7 +67,11 @@ func releaseDisposition(ctx context.Context, operation string, args []string, he
 	}
 	defer cleanup()
 	solo := policy.Reviews != nil && policy.Reviews.Solo
-	if solo {
+	if solo && (operation == "verify-disposition" || operation == "retain-disposition") {
+		// Historical verification checks the signed route and its captures.
+		// Live author and approval checks remain mandatory for every publication.
+		target.RequireAcceptance = target.AcceptanceDirectory != ""
+	} else if solo && !inspect {
 		target.RequireAcceptance, err = github.SoloMaintainerPull(ctx, target.Repository, policy.Branch, target.Pull, *policy.IndependentReviewer)
 		if err != nil {
 			return nil, err

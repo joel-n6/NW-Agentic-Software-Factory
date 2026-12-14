@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"reflect"
 	"strings"
 	"time"
 
@@ -91,7 +92,7 @@ func RetainLocalReview(ctx context.Context, path string, review reviewevidence.V
 		return ErrDenied
 	}
 	verified, err := reviewevidence.ReadSignedStatement(*policy.LocalReviews, review.Raw, review.Signature, now)
-	if err != nil || verified != statement {
+	if err != nil || !reflect.DeepEqual(verified, statement) {
 		return ErrConflict
 	}
 	name, err := localReviewName(pull.Scope, statement.Repository.ID, pull.PullID, pull.Head)

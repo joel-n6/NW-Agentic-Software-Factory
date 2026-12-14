@@ -118,7 +118,7 @@ func observeSelfDevelopment(ctx context.Context, target github.HumanMergeTarget,
 		return out, err
 	}
 	out.Protection = &protection
-	if !matchesSelfDevelopmentProtection(protection, target, owner) {
+	if !matchesSelfDevelopmentProtection(protection, target, owner, pins.Solo) {
 		out.Reason = "protected_merge_tip_or_review_policy_unconfirmed"
 		return out, nil
 	}
@@ -158,7 +158,7 @@ func observeSelfDevelopment(ctx context.Context, target github.HumanMergeTarget,
 	if err != nil {
 		return out, err
 	}
-	if !matchesSelfDevelopmentProtection(current, target, owner) || *current.Reviewer != *protection.Reviewer ||
+	if !matchesSelfDevelopmentProtection(current, target, owner, pins.Solo) || *current.Reviewer != *protection.Reviewer ||
 		!slices.Equal(current.RulesetIDs, protection.RulesetIDs) || current.RequiredApprovals != protection.RequiredApprovals {
 		out.Reason = "merge_policy_changed_during_readback"
 		return out, nil
@@ -167,10 +167,10 @@ func observeSelfDevelopment(ctx context.Context, target github.HumanMergeTarget,
 	return out, nil
 }
 
-func matchesSelfDevelopmentProtection(state github.MergeProtectionObservation, target github.HumanMergeTarget, owner github.MergeOwnerReadback) bool {
+func matchesSelfDevelopmentProtection(state github.MergeProtectionObservation, target github.HumanMergeTarget, owner github.MergeOwnerReadback, solo bool) bool {
 	return state.State == "rules_observed" && state.Repository == target.Repository && state.Branch == target.Branch &&
 		state.Revision == target.Merge && state.BypassVerification == "no_bypass_actors_observed" && len(state.RulesetIDs) > 0 &&
-		state.RequiredApprovals >= 1 && state.PinnedCodeReview && state.PinnedSecurity && state.Reviewer != nil &&
+		((!solo && state.RequiredApprovals >= 1) || (solo && state.PinnedPolicy && state.RequiredApprovals == 0)) && state.PinnedCodeReview && state.PinnedSecurity && state.Reviewer != nil &&
 		state.Reviewer.State == "eligible_account_observed" && state.Reviewer.ReviewerID != 0 &&
 		state.Reviewer.ContributorID != 0 && state.Reviewer.ReviewerID != state.Reviewer.ContributorID &&
 		(owner.ReviewerID == 0 || state.Reviewer.ReviewerID == owner.ReviewerID) &&
