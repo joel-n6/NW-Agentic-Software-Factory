@@ -10,7 +10,7 @@ The optional [hosted review source](adr/0026-hosted-review-evidence.md) feeds ve
 
 ## First release and installation
 
-[ADR-0024](adr/0024-stable-broker-identity.md) selects persistent directory identity for macOS. The [funded upgrade and fresh-install trials](alpha-2.md#funded-system-broker-reboot) passed in isolated APFS guests with synthetic reservations. Login Keychain remains separate.
+[ADR-0024](adr/0024-stable-broker-identity.md) selects persistent directory identity for macOS. The [funded upgrade and fresh-install trials](alpha-2.md#funded-system-broker-reboot) passed in isolated APFS guests with synthetic reservations. Login Keychain remains separate. [ADR-0029](adr/0029-legacy-broker-remount.md) proposes a separate administrator-reviewed reconciliation for funded legacy brokers after a verified remount.
 
 [Funding limits](operator-console.md#funding--budget) restrict metered work at the installation, provider and repository. The dedicated broker retains its independent lifetime cap and grant decisions. The enrolled controller can apply secondary limits and read aggregate reservations. [ADR-0025](adr/0025-scoped-funding.md) records the accounting boundary.
 
@@ -41,6 +41,8 @@ flowchart LR
 ```
 
 ## Planning and execution ownership
+
+[ADR-0028](adr/0028-apfs-repository-identity.md) proposes a stable APFS identity for new Git common directory claims. Legacy ownership conflicts still require reconciliation.
 
 Use GitHub Issues for this public project's proposals, bugs and implementation discussion. Keep stable F-keys in the versioned backlog as the portable plan. An operator approves an issue into a native manifest or a Bead and retains its public source URL; no automatic issue sync is required for v0.1. Issue text and labels are inputs, never execution permission. Community contributors need no Linear account.
 

@@ -35,3 +35,5 @@ Accepted means the project has chosen a direction, not that the implementation e
 | [0025](0025-scoped-funding.md) | Proposed | Scoped budgets for metered provider work |
 | [0026](0026-hosted-review-evidence.md) | Proposed | Verify hosted Codex Security receipts for signed decisions |
 | [0027](0027-signed-in-review-reads.md) | Proposed | Opt into signed-in GitHub CLI reads for review decisions |
+| [0028](0028-apfs-repository-identity.md) | Proposed | Preserve Git directory identity across APFS remounts |
+| [0029](0029-legacy-broker-remount.md) | Proposed | Reconcile an independently documented legacy broker remount |

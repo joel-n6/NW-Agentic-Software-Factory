@@ -45,7 +45,7 @@ func installedPolicy(ctx context.Context, uid uint32, m *brokerpolicy.DirectoryM
 // This operation cannot serve requests, alter funding or access a provider.
 // The installer alone publishes the proof; this process has no write access
 // to the installation directory.
-func inspectUpgrade(ctx context.Context) error {
+func inspectUpgrade(ctx context.Context, previous uint32) error {
 	if os.Geteuid() == 0 || os.Geteuid() != os.Getuid() {
 		return errors.New("expected unprivileged broker")
 	}
@@ -61,6 +61,16 @@ func inspectUpgrade(ctx context.Context) error {
 	m, err := installedMigration(base)
 	if err != nil {
 		return err
+	}
+	if previous != 0 {
+		plan, err := brokerpolicy.InspectRemount(ctx, state, guardPath, uid, previous, brokervault.CheckWorkerJournalACL, brokervault.CheckPrivateBrokerFileACL)
+		if err != nil {
+			return err
+		}
+		if m != nil && *m != plan.Mapping {
+			return errors.New("existing directory proof differs")
+		}
+		return json.NewEncoder(os.Stdout).Encode(plan)
 	}
 	if m == nil && emptyPolicyDirectories(state, guardPath) {
 		return json.NewEncoder(os.Stdout).Encode(nil)

@@ -270,3 +270,34 @@ func TestInstallPairBuildMetadata(t *testing.T) {
 		})
 	}
 }
+
+func TestRepositoryRemount(t *testing.T) {
+	owner := repositoryOwner{Target: repositoryIdentity{CommonDir: "/a/.git", Device: 1, Inode: 10, APFS: contracts.SHA256([]byte("first"))}, NamespaceID: "original"}
+	registry := ownershipRegistry{Owners: []repositoryOwner{owner}}
+	fresh := owner
+	fresh.Target.Device++
+	if ok, err := registry.matchesOwner(fresh); err != nil || !ok {
+		t.Fatal("remount rejected", err)
+	}
+	for _, edit := range []func(*repositoryOwner){
+		func(o *repositoryOwner) { o.Target.APFS = "" },
+		func(o *repositoryOwner) { o.Target.APFS = contracts.SHA256([]byte("replacement")) },
+		func(o *repositoryOwner) { o.Target.Inode++ },
+		func(o *repositoryOwner) { o.NamespaceID = "other" },
+		func(o *repositoryOwner) { o.Scope.ProjectID = "other"; o.Target.CommonDir = "/alias" },
+		func(o *repositoryOwner) { o.EnrollmentDigest = "other" },
+	} {
+		changed := fresh
+		edit(&changed)
+		if ok, err := registry.matchesOwner(changed); ok || err == nil {
+			t.Fatal("accepted conflicting identity")
+		}
+	}
+	registry.Owners[0].Target.APFS = ""
+	if ok, err := registry.matchesOwner(fresh); ok || err == nil {
+		t.Fatal("rebound unmatched legacy claim")
+	}
+	if ok, err := registry.matchesOwner(owner); !ok || err != nil {
+		t.Fatal("unchanged legacy claim rejected")
+	}
+}

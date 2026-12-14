@@ -49,6 +49,7 @@ type repositoryIdentity struct {
 	CommonDir string `json:"common_dir"`
 	Device    uint64 `json:"device"`
 	Inode     uint64 `json:"inode"`
+	APFS      string `json:"apfs_identity,omitempty"`
 }
 
 type repositoryOwner struct {
@@ -596,15 +597,22 @@ func (r ownershipRegistry) valid() bool {
 	if r.Owners == nil || len(r.Owners) > maxClaims {
 		return false
 	}
-	scopes, paths, nodes := map[contracts.Scope]bool{}, map[string]bool{}, map[[2]uint64]bool{}
-	for _, o := range r.Owners {
-		node := [2]uint64{o.Target.Device, o.Target.Inode}
-		if o.Scope.Validate() != nil || !filepath.IsAbs(o.Target.CommonDir) || filepath.Clean(o.Target.CommonDir) != o.Target.CommonDir ||
-			o.Target.Inode == 0 || !contracts.IsDigest(o.EnrollmentDigest) || o.NamespaceID == "" || o.EpochID == "" ||
-			scopes[o.Scope] || paths[o.Target.CommonDir] || nodes[node] {
+	scopes, paths := map[contracts.Scope]bool{}, map[string]bool{}
+	for n, o := range r.Owners {
+		if o.Target.APFS != "" && !contracts.IsDigest(o.Target.APFS) {
 			return false
 		}
-		scopes[o.Scope], paths[o.Target.CommonDir], nodes[node] = true, true, true
+		for _, prior := range r.Owners[:n] {
+			if prior.Target.conflicts(o.Target) {
+				return false
+			}
+		}
+		if o.Scope.Validate() != nil || !filepath.IsAbs(o.Target.CommonDir) || filepath.Clean(o.Target.CommonDir) != o.Target.CommonDir ||
+			o.Target.Inode == 0 || !contracts.IsDigest(o.EnrollmentDigest) || o.NamespaceID == "" || o.EpochID == "" ||
+			scopes[o.Scope] || paths[o.Target.CommonDir] {
+			return false
+		}
+		scopes[o.Scope], paths[o.Target.CommonDir] = true, true
 	}
 	return true
 }
@@ -623,7 +631,12 @@ func (i *Installation) measureOwner(ctx context.Context, e contracts.Enrollment,
 		nested(i.root, e.EvidenceRoot) || nested(e.EvidenceRoot, i.root) {
 		return repositoryOwner{}, contracts.Reject(contracts.CodeInvalid, "installation, Git common directory and evidence roots must be separate")
 	}
-	info, err := os.Stat(common)
+	f, err := os.OpenFile(common, os.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		return repositoryOwner{}, contracts.Reject(contracts.CodeInvalid, "cannot open Git common directory")
+	}
+	defer f.Close()
+	info, err := f.Stat()
 	if err != nil || !info.IsDir() {
 		return repositoryOwner{}, contracts.Reject(contracts.CodeInvalid, "cannot inspect Git common directory")
 	}
@@ -635,16 +648,39 @@ func (i *Installation) measureOwner(ctx context.Context, e contracts.Enrollment,
 	if err != nil {
 		return repositoryOwner{}, err
 	}
-	return repositoryOwner{repositoryIdentity{common, uint64(stat.Dev), uint64(stat.Ino)}, e.Scope, e.EpochID, digest, namespaceID}, nil
+	stable, err := stableDirectory(f, stat)
+	current, statErr := os.Lstat(common)
+	if err != nil || statErr != nil || !os.SameFile(info, current) {
+		return repositoryOwner{}, unavailableOwnership()
+	}
+	return repositoryOwner{repositoryIdentity{common, uint64(stat.Dev), uint64(stat.Ino), stable}, e.Scope, e.EpochID, digest, namespaceID}, nil
+}
+
+// An APFS directory may be mounted with a new device number. Treat the
+// stored device as diagnostic only when both stable identities are present.
+func (a repositoryIdentity) conflicts(b repositoryIdentity) bool {
+	if a.APFS != "" && b.APFS != "" {
+		return a.APFS == b.APFS
+	}
+	// A moved legacy directory could also have been remounted. Do not give
+	// an ambiguous inode to another owner under a different path.
+	return a.Inode == b.Inode && (a.Device == b.Device || a.APFS != b.APFS)
 }
 
 func (r ownershipRegistry) matchesOwner(want repositoryOwner) (bool, error) {
 	for _, prior := range r.Owners {
-		if prior == want {
+		observed := want
+		if prior.Target.APFS == "" {
+			// Legacy claims still require their original device and inode.
+			observed.Target.APFS = ""
+		} else if observed.Target.APFS == prior.Target.APFS {
+			observed.Target.Device = prior.Target.Device
+		}
+		if prior == observed {
 			return true, nil
 		}
 		if prior.Scope == want.Scope || prior.Target.CommonDir == want.Target.CommonDir ||
-			(prior.Target.Device == want.Target.Device && prior.Target.Inode == want.Target.Inode) {
+			prior.Target.conflicts(want.Target) {
 			return false, contracts.Reject(contracts.CodeConflict, "Git target or scope belongs to a different installed enrollment; reconcile the original owner")
 		}
 	}

@@ -225,6 +225,8 @@ continue under their respective issues.
 
 ### Installation-wide ownership
 
+New APFS owners record a volume and directory identity. A device number change alone cannot invalidate that pin. Legacy records still require their original device and inode. Preserve a complete offline snapshot before switching versions. Older binaries cannot open a registry containing new APFS pins. [Recovery limits](adr/0028-apfs-repository-identity.md)
+
 The installed `factory` and `factoryd` share one private registry. Before the
 first workflow starts, the installed CLI claims the Git common directory for
 the enrolled scope and epoch. Two independent commands raced to enroll linked

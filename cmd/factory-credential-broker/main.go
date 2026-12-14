@@ -115,7 +115,14 @@ func run(ctx context.Context, args []string) error {
 		return err
 	}
 	if args[0] == "inspect-upgrade" && len(args) == 1 {
-		return inspectUpgrade(ctx)
+		return inspectUpgrade(ctx, 0)
+	}
+	if args[0] == "inspect-remount" && len(args) == 2 {
+		previous, err := strconv.ParseUint(args[1], 10, 32)
+		if err != nil || previous == 0 {
+			return errors.New("supply the independently recorded previous device")
+		}
+		return inspectUpgrade(ctx, uint32(previous))
 	}
 	if err := installedAccount(); err != nil {
 		return err

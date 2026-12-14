@@ -181,7 +181,7 @@ def checked_install_file(path):
     return path.read_bytes()
 
 
-def inspect_funding(stage, broker_uid):
+def inspect_funding(stage, broker_uid, previous=None):
     # Only the approved, signed staging binary runs here. Give the dedicated
     # account search access to the temporary directory, never write access.
     account = pwd.getpwnam("nwfactorybroker")
@@ -190,7 +190,7 @@ def inspect_funding(stage, broker_uid):
     stage.chmod(0o711)
     try:
         data = subprocess.check_output(
-            [str(stage / BINARY), "inspect-upgrade"], stdin=subprocess.DEVNULL,
+            [str(stage / BINARY), *(["inspect-remount", previous] if previous else ["inspect-upgrade"])], stdin=subprocess.DEVNULL,
             user=broker_uid, group=account.pw_gid, extra_groups=[], cwd="/",
             env={"PATH": "/usr/bin:/bin"}, timeout=30)
     finally:
@@ -210,7 +210,24 @@ def sync_installation():
         os.close(fd)
 
 
-def replace_offline(stage, uid, broker_uid, old_pins):
+def checked_remount(data, previous, approved):
+    if not data or len(data) > 4096:
+        raise ValueError("missing remount proof")
+    proof = json.loads(data)
+    if (proof.get("previous_device") != int(previous) or
+            not re.fullmatch("[a-f0-9]{64}", proof.get("checkpoint_sha256", "")) or
+            not isinstance(proof.get("mapping"), dict) or not proof["mapping"]):
+        raise ValueError("invalid remount proof")
+    digest = hashlib.sha256(data).hexdigest()
+    if approved is None:
+        print("Verified offline remount plan SHA-256", digest)
+        return None
+    if digest != approved:
+        raise ValueError("funding or directory identity differs from the approved remount plan")
+    return (json.dumps(proof["mapping"], separators=(",", ":")) + "\n").encode("ascii")
+
+
+def replace_offline(stage, uid, broker_uid, old_pins, remount=None):
     if checked_install_file(BASE / "controller.uid") != f"{uid}\n".encode() or (
             checked_install_file(BASE / "keychain.mode") != b"system\n"):
         raise ValueError("controller or vault differs from the approved installation")
@@ -222,6 +239,9 @@ def replace_offline(stage, uid, broker_uid, old_pins):
     marker = BASE / "upgrade.pending"
     replacements = [hashlib.sha256((stage / name).read_bytes()).hexdigest() for name in (BINARY, AGENT, CONNECT)]
     plan = (" ".join([str(uid), str(broker_uid), *old_pins, *replacements]) + "\n").encode("ascii")
+    if remount:
+        previous, approved = remount
+        plan += f"remount {previous} {approved}\n".encode("ascii")
     resuming = os.path.lexists(marker)
     if resuming and not checked_install_file(marker).startswith(plan):
         raise ValueError("pending upgrade requires the original approved inputs")
@@ -239,7 +259,14 @@ def replace_offline(stage, uid, broker_uid, old_pins):
         raise ValueError("installed launch definitions disagree")
     stopped_service()
     mapping = BASE / "broker-directories.json"
-    proof = inspect_funding(stage, broker_uid)
+    if remount:
+        if os.path.lexists(mapping) and not resuming:
+            raise ValueError("existing mapping requires the normal upgrade")
+        proof = checked_remount(inspect_funding(stage, broker_uid, previous), previous, approved)
+        if proof is None:
+            return  # Planning never stages a marker or publishes files.
+    else:
+        proof = inspect_funding(stage, broker_uid)
     plan += proof
     if resuming and checked_install_file(marker) != plan:
         raise ValueError("pending upgrade requires the original funding proof")
@@ -256,6 +283,8 @@ def replace_offline(stage, uid, broker_uid, old_pins):
         publish(stage / mapping.name, mapping)
     if inspect_funding(stage, broker_uid) != proof:
         raise ValueError("funding changed while publishing the migration")
+    if remount and checked_remount(inspect_funding(stage, broker_uid, previous), previous, approved) != proof:
+        raise ValueError("remount proof changed")
     binary.unlink(missing_ok=True)
     os.replace(stage / CONNECT, BASE / CONNECT)
     with tempfile.TemporaryDirectory(prefix=".factory-upgrade-", dir=DAEMONS) as scratch:
@@ -271,7 +300,7 @@ def replace_offline(stage, uid, broker_uid, old_pins):
     sync_installation()
 
 
-def upgrade_system(argv):
+def upgrade_system(argv, remount=None):
     if len(argv) != 8 or not all(re.fullmatch("[a-f0-9]{64}", pin) for pin in argv[:-1]):
         raise ValueError("supply three new and four incumbent digests and the controller login")
     account = pwd.getpwnam("nwfactorybroker")
@@ -290,12 +319,18 @@ def upgrade_system(argv):
             stage_inputs(sys.stdin.buffer, stage, *argv[:3])
             for name in (BINARY, CONNECT, AGENT):
                 (stage / name).chmod(0o644 if name == AGENT else 0o755)
-            replace_offline(stage, uid, account.pw_uid, argv[3:7])
+            replace_offline(stage, uid, account.pw_uid, argv[3:7], remount)
     finally:
         os.close(lock)
 
 
 def main(argv):
+    if argv[:1] in (["--plan-remount"], ["--apply-remount"]) and sys.platform == "darwin" and os.geteuid() == 0:
+        apply = argv[0] == "--apply-remount"
+        if (len(argv) != 10 + int(apply) or not re.fullmatch("[1-9][0-9]{0,9}", argv[1]) or
+                int(argv[1]) > 0xffffffff or apply and not re.fullmatch("[a-f0-9]{64}", argv[2])):
+            raise ValueError("supply the documented prior device and, for application, the reviewed plan digest")
+        return upgrade_system(argv[-8:], (argv[1], argv[2] if apply else None))
     if argv[:1] == ["--upgrade-system"] and sys.platform == "darwin" and os.geteuid() == 0:
         return upgrade_system(argv[1:])
     system_keychain = argv[:1] == ["--system-keychain"]
