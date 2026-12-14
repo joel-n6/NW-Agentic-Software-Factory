@@ -118,6 +118,23 @@ def verify_signature(path, identifier):
         raise ValueError("staged executable needs the factory broker identifier and hardened runtime")
 
 
+def broker_requirement(path):
+    verify_signature(path, LABEL)
+    result = subprocess.run(["/usr/bin/codesign", "-d", "-r-", str(path)],
+                            capture_output=True, check=True, timeout=10)
+    # codesign prefixes an implicit designated requirement with "# ".
+    rows = [line.removeprefix(b"# ") for line in result.stdout.splitlines()]
+    rules = [line for line in rows if line.startswith(b"designated => ")]
+    if len(rules) != 1 or not rules[0].removeprefix(b"designated => ").strip():
+        raise ValueError("cannot establish the broker signing requirement")
+    return rules[0]
+
+
+def check_continuity(current, candidate):
+    if broker_requirement(current) != broker_requirement(candidate):
+        raise ValueError("broker signing requirement changed; retain the current broker and Keychain item")
+
+
 def publish(source, target):
     libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
     rename = libc.renamex_np
@@ -257,6 +274,10 @@ def replace_offline(stage, uid, broker_uid, old_pins, remount=None):
             check_launch_agent(data, True, legacy=True)
     if not resuming and checked_install_file(BASE / AGENT) != checked_install_file(DAEMONS / AGENT):
         raise ValueError("installed launch definitions disagree")
+    if not resuming:
+        # The approved marker binds both binaries. On recovery the original
+        # may already be fenced, so only the exact recorded plan can resume.
+        check_continuity(binary, stage / BINARY)
     stopped_service()
     mapping = BASE / "broker-directories.json"
     if remount:
@@ -325,6 +346,12 @@ def upgrade_system(argv, remount=None):
 
 
 def main(argv):
+    if argv[:1] == ["--check-continuity"]:
+        if len(argv) != 2 or sys.platform != "darwin" or os.geteuid() == 0 or not Path(argv[1]).is_absolute():
+            raise ValueError("run the macOS check as the controller with an absolute broker path")
+        check_continuity(BASE / BINARY, Path(argv[1]))
+        print("Broker signing requirements match. Verify Keychain readiness after activation.")
+        return
     if argv[:1] in (["--plan-remount"], ["--apply-remount"]) and sys.platform == "darwin" and os.geteuid() == 0:
         apply = argv[0] == "--apply-remount"
         if (len(argv) != 10 + int(apply) or not re.fullmatch("[1-9][0-9]{0,9}", argv[1]) or

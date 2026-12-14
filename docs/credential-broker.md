@@ -99,6 +99,30 @@ The offline procedure below targets the earlier System Keychain service
 with `serve` and installations that already use `serve-system`. It does not convert login Keychain installations. Keep login
 installations on their own [recovery path](#login-keychain-recovery).
 
+**Check compatibility while the current service is still running.** A CLI
+upgrade can keep an independently pinned, compatible broker. Do not rebuild
+or replace the broker just to update the console. For a broker replacement,
+verify the incoming artifact against the approved digest first. As the
+controller, run this read-only check with the absolute incoming binary path.
+
+```sh
+/usr/bin/python3 -I -S scripts/install-credential-broker.py --check-continuity "$incoming_broker"
+```
+
+A matching identifier alone is insufficient. Ad hoc signatures normally bind
+the designated requirement to one build. A changed requirement stops both
+the normal upgrade and legacy remount procedure. Keep the existing broker
+and Keychain item. Obtain a compatible build or stop for a separately reviewed
+migration. If the service is already down, preserve the ledger and guard and
+leave it stopped until recovery is approved. Do not delete the credential.
+
+The installer repeats this comparison on the pinned staged executable before
+creating a new upgrade marker. Resume existing interrupted operations with
+their original verified installer and artifacts. Matching requirements do
+not prove Keychain readability. Record a readable connection before stopping
+a working service and repeat the check after startup and reboot. Keep the
+previous build available and verify rollback on a disposable Mac.
+
 1. Stop submissions, drain workers and reconcile all grants and uncertain
    reservations. Preserve the original ledger, guard, controller UID and
    vault marker together. Never initialize another budget. Follow

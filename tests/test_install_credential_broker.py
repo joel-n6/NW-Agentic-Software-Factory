@@ -64,6 +64,7 @@ class BrokerInstallerInputs(unittest.TestCase):
             upgrade = INSTALL["replace_offline"]
             with patch.dict(upgrade.__globals__, BASE=base, GUARD=guard, DAEMONS=launch,
                             stopped_service=lambda: None, checked_install_file=Path.read_bytes,
+                            check_continuity=lambda current, candidate: None,
                             inspect_funding=lambda stage, uid: b'{"synthetic":true}\n', publish=os.rename,
                             check_launch_agent=lambda raw, system, legacy: self.assertEqual(raw, old)), \
                     patch("subprocess.run"):
@@ -72,6 +73,17 @@ class BrokerInstallerInputs(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "incumbent"):
                     upgrade(stage, 502, os.getuid(), ["0" * 64, *pins[1:]])
                 self.assertEqual((base / binary).read_bytes(), b"original")
+                def incompatible(current, candidate):
+                    self.assertEqual((current, candidate), (base / binary, stage / binary))
+                    raise ValueError("signing requirement changed")
+                with patch.dict(upgrade.__globals__, check_continuity=incompatible):
+                    for remount in (None, ("15", None), ("15", "0" * 64)):
+                        with self.assertRaisesRegex(ValueError, "signing requirement changed"):
+                            upgrade(stage, 502, os.getuid(), pins, remount)
+                        self.assertFalse((base / "upgrade.pending").exists())
+                        self.assertEqual((base / binary).read_bytes(), b"original")
+                        self.assertEqual((base / agent).read_bytes(), old)
+                        self.assertEqual((base / helper).read_bytes(), b"prompt")
                 plan = (b'{"previous_device":15,"checkpoint_sha256":"' + b"a"*64 +
                         b'","mapping":{"synthetic":true}}\n')
                 with patch.dict(upgrade.__globals__, inspect_funding=lambda *args: plan), patch("builtins.print"):
@@ -201,6 +213,19 @@ class MacBrokerInstaller(unittest.TestCase):
         subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", "--options", "runtime", "--identifier",
                         INSTALL["LABEL"], str(self.binary)], capture_output=True, check=True)
         self.approved = self.binary.read_bytes()
+
+    def test_same_identifier_does_not_preserve_ad_hoc_identity(self):
+        candidate = self.root / "incoming"
+        candidate.write_bytes(self.approved)
+        INSTALL["check_continuity"](self.binary, candidate)
+        source = self.root / "test.c"
+        source.write_text("int main(void) { return 1; }")
+        subprocess.run(["/usr/bin/clang", str(source), "-o", str(candidate)], check=True)
+        subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", "--options", "runtime",
+                        "--identifier", INSTALL["LABEL"], str(candidate)], capture_output=True, check=True)
+        with self.assertRaisesRegex(ValueError, "signing requirement changed"):
+            INSTALL["check_continuity"](self.binary, candidate)
+        self.assertEqual(self.binary.read_bytes(), self.approved)
 
     def test_checks_exact_copied_macos_artifacts_and_refuses_occupied_publish(self):
         stage = self.root / "stage"
