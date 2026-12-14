@@ -85,6 +85,22 @@ def checkout_revision():
                                    cwd=FIXTURE.resolve().parents[1], text=True).strip()
 
 
+def trial_preference(settings):
+    factory, directory = settings
+    if not factory.is_absolute() or not directory.is_absolute():
+        raise ValueError("use absolute paths for the factory CLI and settings directory")
+    # Let the installed CLI validate the owner-only store. Keep its contents out of trial records.
+    result = subprocess.run([str(factory), "settings", "show", "--settings", str(directory)],
+                            capture_output=True, timeout=15)
+    if result.returncode:
+        raise ValueError("cannot read the selected installation settings")
+    config = json.loads(result.stdout)["config"]
+    enabled = config.get("include_git_sha256_trials", False)
+    if not isinstance(enabled, bool):
+        raise ValueError("invalid Git trial preference")
+    return enabled
+
+
 def run(args):
     root = args.results
     root.mkdir(mode=0o700, exist_ok=True)
@@ -104,7 +120,8 @@ def run(args):
             with archive.extractfile(revisions[0]) as source:
                 if source.read() != expected:
                     raise ValueError("archive revision differs from checkout")
-    formats = {case: "sha256" if args.include_sha256 and case.endswith("-b") else "sha1"
+    include_sha256 = trial_preference(args.settings) if args.settings else args.include_sha256
+    formats = {case: "sha256" if include_sha256 and case.endswith("-b") else "sha1"
                for case in CASES}
     plan = dict(object_formats=formats, archive_sha256=args.sha256, revision=args.revision, cases=list(CASES),
                 fixture_sha256=hashlib.sha256(FIXTURE.read_bytes()).hexdigest(),
@@ -162,7 +179,10 @@ if __name__ == "__main__":
     parser.add_argument("sha256")
     parser.add_argument("revision")
     parser.add_argument("case", choices=CASES)
-    parser.add_argument("--include-sha256", action="store_true",
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--settings", nargs=2, type=Path, metavar=("FACTORY", "DIRECTORY"),
+                        help="Read the release trial preference using the installed CLI and its Settings directory")
+    source.add_argument("--include-sha256", action="store_true",
                         help="Use Git SHA-256 for both B cases. Set on every invocation in this series.")
     parser.add_argument("--retry", action="store_true")
     raise SystemExit(run(parser.parse_args()))

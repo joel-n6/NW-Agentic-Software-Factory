@@ -153,6 +153,10 @@ A subscription sign-in is a local observation. It adds no route, grants no dispa
 
 ## Plan releases and reviews
 
+Under **Settings → Releases & reviews → Release testing**, select **Enable Git SHA-256 compatibility trials** and save to opt in for this installation. The [release trial runner](alpha-2.md#delivery-repeatability-13) reads this preference with `--settings`. By default all four trials use Git SHA-1. Enabling it changes only the second pair of disposable repositories. Existing repositories and artifact checksums are unchanged.
+
+Use the same version of the CLI and console. Before downgrading to Alpha 2.1, clear the checkbox and save with the newer console. This removes the optional field so the older settings reader can load the file.
+
 In **Settings → Releases & reviews**, enable release preferences for a repository scope. Select the integration branch and merge strategy. Choose manual preview cuts or enter a first cutoff, time zone, and interval of one to four weeks. Enter the number of release opportunities for the pilot, or enter zero to disable it. Review the cutoff summary and save. The console and CLI record the same `repositories[].release` object in the installation owner's settings file.
 
 In a two-repository console rehearsal, one repository saved its preview

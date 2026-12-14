@@ -74,10 +74,17 @@ of an individual repository across runs. Record guest boot identity separately.
 ```sh
 # Set trial_case to cold-a, warm-a, cold-b and warm-b in turn.
 python3 -I scripts/check-alpha-repeatability.py "$results" "$lima_home" \
-  "$agentgateway" "$archive" "$verified_sha256" "$alpha2_revision" "$trial_case"
+  "$agentgateway" "$archive" "$verified_sha256" "$alpha2_revision" "$trial_case" \
+  --settings "$factory" "$settings_dir"
 ```
 
-For optional Git SHA-256 compatibility testing, add `--include-sha256` to
+For an installation, pass `--settings "$factory" "$settings_dir"` on every
+invocation. Use absolute paths to the trusted factory CLI and the directory
+used by the console. The runner reads **Settings → Releases & reviews →
+Release testing**. Changing the format requires a fresh series. If the
+selected settings cannot be read, the trial stops before launch.
+
+For a standalone trial, omit `--settings` and its two paths. To opt in, add `--include-sha256` to
 every command in a fresh series, including retries. Only the B pair changes
 format. The first invocation records all four formats in `plan.json`.
 Keep earlier results with the revision that produced them. Archive checksums
