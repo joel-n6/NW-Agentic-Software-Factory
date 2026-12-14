@@ -104,28 +104,31 @@ def run(args):
             with archive.extractfile(revisions[0]) as source:
                 if source.read() != expected:
                     raise ValueError("archive revision differs from checkout")
-    plan = dict(archive_sha256=args.sha256, revision=args.revision, cases=list(CASES),
+    formats = {case: "sha256" if args.include_sha256 and case.endswith("-b") else "sha1"
+               for case in CASES}
+    plan = dict(object_formats=formats, archive_sha256=args.sha256, revision=args.revision, cases=list(CASES),
                 fixture_sha256=hashlib.sha256(FIXTURE.read_bytes()).hexdigest(),
                 gateway_sha256=hashlib.sha256(args.gateway.read_bytes()).hexdigest())
     if not (root / "plan.json").exists():
         record(root / "plan.json", plan)
     if json.loads((root / "plan.json").read_bytes()) != plan:
         raise ValueError("trial inputs changed")
-    fmt = "sha1" if args.case.endswith("-a") else "sha256"
+    fmt = formats[args.case]
     attempt = 2 if args.retry else 1
     for earlier in CASES[:CASES.index(args.case)]:
         prior = root / (earlier + "-1.json")
         if not prior.exists():
             raise ValueError("complete earlier delivery cases in plan order")
         result = json.loads(prior.read_bytes())
-        if result.get("case") != earlier or result.get("attempt") != 1 or result.get("outcome") != "passed":
+        if (result.get("case") != earlier or result.get("attempt") != 1
+                or result.get("object_format") != formats[earlier] or result.get("outcome") != "passed"):
             raise ValueError("reconcile the failed series before starting a new one")
     if args.retry and any((root / (later + "-1.start.json")).exists()
                           for later in CASES[CASES.index(args.case)+1:]):
         raise ValueError("a later trial already started")
     if args.retry:
         prior = json.loads((root / (args.case + "-1.json")).read_bytes())
-        if prior["outcome"] not in ("failed", "timeout", "invalid_receipt"):
+        if prior.get("object_format") != fmt or prior["outcome"] not in ("failed", "timeout", "invalid_receipt"):
             raise ValueError("retry requires a recorded failure")
     prefix = args.case + "-" + str(attempt)
     row = dict(case=args.case, attempt=attempt, object_format=fmt, started_utc=int(time.time()))
@@ -153,11 +156,13 @@ def run(args):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     for name in ("results", "lima_home", "gateway", "archive"):
         parser.add_argument(name, type=Path)
     parser.add_argument("sha256")
     parser.add_argument("revision")
     parser.add_argument("case", choices=CASES)
+    parser.add_argument("--include-sha256", action="store_true",
+                        help="Use Git SHA-256 for both B cases. Set on every invocation in this series.")
     parser.add_argument("--retry", action="store_true")
     raise SystemExit(run(parser.parse_args()))

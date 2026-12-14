@@ -52,7 +52,7 @@ class DeliveryFixture:
     overflow_candidate = 'import sys\n\nsys.stdout.write("x" * 257)\n'
 
     def __init__(self, repo, work, cfg, port, save, run, *, public_task=False, output_limit=False,
-                 review_source=False, object_format="sha256", provider_settings=False):
+                 review_source=False, object_format="sha1", provider_settings=False):
         if object_format not in ("sha1", "sha256"):
             raise ValueError("delivery fixture requires SHA-1 or SHA-256")
         self.repo = repo

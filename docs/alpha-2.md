@@ -67,7 +67,7 @@ Use a clean checkout at the exact attested revision, the credential-free
 synthetic route and a private evidence directory outside the checkout.
 Predeclare four first attempts in order. Use a freshly started disposable
 worker for cold-a and cold-b, then the same running worker for the respective
-warm case. A uses SHA-1 and B uses SHA-256. Each invocation constructs fresh
+warm case. Both pairs use Git SHA-1 by default. Each invocation constructs fresh
 disposable Git inputs. These labels describe the worker state, not persistence
 of an individual repository across runs. Record guest boot identity separately.
 
@@ -76,6 +76,12 @@ of an individual repository across runs. Record guest boot identity separately.
 python3 -I scripts/check-alpha-repeatability.py "$results" "$lima_home" \
   "$agentgateway" "$archive" "$verified_sha256" "$alpha2_revision" "$trial_case"
 ```
+
+For optional Git SHA-256 compatibility testing, add `--include-sha256` to
+every command in a fresh series, including retries. Only the B pair changes
+format. The first invocation records all four formats in `plan.json`.
+Keep earlier results with the revision that produced them. Archive checksums
+and signed attestations still use SHA-256 in either mode.
 
 Require the expected rejected initial proposal, repaired minutes.py, exact
 owner handoff, independent Git restore, unchanged repositories and cold
