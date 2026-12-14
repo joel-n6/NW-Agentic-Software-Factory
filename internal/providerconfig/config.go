@@ -56,10 +56,11 @@ type Repository struct {
 }
 
 type Config struct {
-	Budget        *contracts.BudgetPolicy `json:"budget,omitempty"`
-	SchemaVersion int                     `json:"schema_version"`
-	Connections   []Connection            `json:"connections"`
-	Repositories  []Repository            `json:"repositories"`
+	IncludeGitSHA256Trials bool                    `json:"include_git_sha256_trials,omitempty"`
+	Budget                 *contracts.BudgetPolicy `json:"budget,omitempty"`
+	SchemaVersion          int                     `json:"schema_version"`
+	Connections            []Connection            `json:"connections"`
+	Repositories           []Repository            `json:"repositories"`
 }
 
 type Snapshot struct {

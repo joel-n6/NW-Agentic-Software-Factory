@@ -259,9 +259,9 @@ stock gateway from this runbook.
 python3 -I scripts/check-supervised-gateway.py "$lima_home" "$agentgateway" --public-task-delivery
 ```
 
-The target repository defaults to SHA-256. Add `--object-format sha1` after
-`--public-task-delivery` to exercise the SHA-1 format used by the disposable
-GitHub publication targets. The fixture derives the format for independent
+The target repository defaults to Git SHA-1, matching the GitHub publication
+targets. To opt into a SHA-256 compatibility trial, add `--object-format sha256`
+after `--public-task-delivery`. The fixture derives the format for independent
 bundle restore from the enrolled checkout, verifies the restore uses that
 format, and records it as `delivery.git_object_format` in the receipt.
 The format option also works with `--verified-distribution`. The independent
