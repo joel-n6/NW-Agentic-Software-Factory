@@ -38,14 +38,42 @@ F01/F02 seed and admit the pair. F04/F05/F21 establish scoped context, configura
 
 Before enrollment, configure and verify required branch checks and review, safe push/PR automation and a publisher identity without merge bypass. An unprotected branch cannot satisfy F27. Enroll the public factory repository as the first real target. Run a pinned, previously reviewed controller/worker release with trusted policy and required checks. Its candidate checkout is an ordinary isolated target. Record the active release/configuration and the target base/candidate identities separately.
 
-On December 7, 2026, GitHub reported an active ruleset on `main` with an
-empty bypass list, strict CI, stale approval dismissal and required
-conversation resolution. It required zero approving reviews and listed
-four CI checks. Codex code review and Codex Security remained separate
-Factory operator requirements. Before the self-development trial, recheck
-the active rules, confirm an eligible independent reviewer and verify the
-two review gates through the [merge protection preflight](operator-console.md#check-merge-protection-before-self-development).
-[Observed ruleset](https://github.com/joel-n6/NW-Agentic-Software-Factory/rules/28531889)
+#### Factory enrollment hold
+
+On December 13, 2026, the [active main ruleset](https://github.com/joel-n6/NW-Agentic-Software-Factory/rules/29348622)
+required a PR, stale approval dismissal, resolved conversations and a current
+branch. It blocked deletion and force pushes and had no bypass actors.
+GitHub required four checks from GitHub Actions (App 15368): `check`,
+`Dependency review`, `Go checks` and `Model gateway fixture`.
+It required zero approving reviews and did not list either Codex check.
+Both Codex reviews remain mandatory under project policy. The
+[disposable trial](alpha-2.md) proved the sequence on a different repository.
+**Keep enrollment on hold** until [#37](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/37)
+has fresh evidence for this repository.
+
+1. Establish the identities before changing any rules. The draft publisher
+   opens the PR and pushes the last change. A different, authorized human
+   with write access must independently inspect the candidate. A sole
+   maintainer can review a publisher-authored PR only when independent of
+   the work. They cannot approve their own PR. Before requiring approval
+   on every PR, arrange a second eligible reviewer for maintainer-authored
+   work or move future contributions through an independently reviewable
+   path. Keep the current protections throughout.
+2. Verify a separate review publisher can issue both trusted checks on
+   this repository. Pin each context and App ID. Confirm the publisher that
+   writes code cannot issue those checks. Retain the four CI requirements.
+   Obtain owner authorization before changing App scope or branch rules.
+3. Require at least one approval and approval of the latest push. Run the
+   [merge protection preflight](operator-console.md#check-merge-protection-before-self-development)
+   with `--verify-bypass`, `--reviewer` and `--contributor`. Retain the
+   effective rules, reviewer and contributor IDs, repository ID, settings
+   revision and result. Stop on any missing or unverifiable requirement.
+4. On an authorized protected trial PR, record the head, producer IDs and
+   merge state with either review absent, then both present. Push a new
+   revision and confirm the old approval and both old results no longer
+   qualify. Repeat the [open PR preflight](github-draft-observation.md#check-the-open-pr-before-merge)
+   with fresh approvals. Record each hold reason separately so pending CI
+   cannot be mistaken for evidence of a review gate.
 
 Candidate edits to controller code, policies, skills, checks, CI, deployment or enrollment cannot govern their own run. Do not load candidate code into the active controller or publisher. Candidate component tests use disposable state and targets with no live control, model-provider or publication credentials. Stage approved dependency access separately; test credentials, when needed, are scoped to disposable resources.
 
