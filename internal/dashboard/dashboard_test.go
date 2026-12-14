@@ -493,6 +493,10 @@ func TestProviderSaveRequiresCurrentSameOriginSession(t *testing.T) {
 	const origin = "http://" + host
 	router := handler(newSubscriptionPrompts(t.Context()), host, "fixture-session", nil, false, dir, nil, EvidenceSource{}, PreviewSource{})
 	settings := providerconfig.Snapshot{Config: providerconfig.Empty()}
+	if settings.Config.IncludeGitSHA256Trials {
+		t.Fatal("Git SHA-256 trials must be opt-in")
+	}
+	settings.Config.IncludeGitSHA256Trials = true
 	settings.Config.Connections = []providerconfig.Connection{{ID: "fixture", RouteID: providerconfig.SyntheticRoute, Enabled: true}}
 	settings.Config.Repositories = []providerconfig.Repository{
 		{
@@ -540,6 +544,9 @@ func TestProviderSaveRequiresCurrentSameOriginSession(t *testing.T) {
 	var view providerView
 	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &view) != nil {
 		t.Fatalf("settings readback failed: %d", response.Code)
+	}
+	if !view.Settings.Config.IncludeGitSHA256Trials {
+		t.Fatal("reopened settings lost the installation trial preference")
 	}
 	got, err := json.Marshal(view.Settings.Config.Repositories)
 	want, _ := json.Marshal(settings.Config.Repositories)

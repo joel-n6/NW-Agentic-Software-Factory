@@ -19,10 +19,10 @@ PARSE = GATEWAY["parse_public_delivery_options"]
 
 class DeliveryFixtureObjectFormatTest(unittest.TestCase):
     def test_format_option_preserves_default_and_verified_distribution(self):
-        self.assertEqual(PARSE([]).object_format, "sha256")
+        self.assertEqual(PARSE([]).object_format, "sha1")
         distribution = ["/tmp/distribution.tar.gz", "a" * 64]
-        options = PARSE(["--verified-distribution", *distribution, "--object-format", "sha1"])
-        self.assertEqual(options.object_format, "sha1")
+        options = PARSE(["--verified-distribution", *distribution, "--object-format", "sha256"])
+        self.assertEqual(options.object_format, "sha256")
         self.assertEqual(options.verified_distribution, distribution)
         with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
             PARSE(["--object-format", "sha512"])

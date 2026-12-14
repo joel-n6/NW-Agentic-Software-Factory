@@ -1354,9 +1354,9 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
           linux_gateway=None, custodian_home=None, delivery_check=False, paired_delivery=None, installed=False,
           postgres=None, public_task=False, public_task_model=None, wait_for_plan=False, recovery_programs=None,
           verified_distribution=None, public_task_output_limit=False, review_source=False, funded_public_task=False,
-          delivery_object_format="sha256", provider_settings=False):
+          delivery_object_format="sha1", provider_settings=False):
     require(delivery_object_format in ("sha1", "sha256"))
-    require(delivery_object_format == "sha256" or (installed and public_task and delivery_check and not paired_delivery))
+    require(delivery_object_format == "sha1" or (installed and public_task and delivery_check and not paired_delivery))
     require(not funded_public_task or __debug__, "funded delivery fixture requires Python assertions")
     require(not funded_public_task or (public_task and public_task_model == LUNA and linux_gateway and custodian_home
                                       and delivery_check and installed and not recovery_check and not wait_for_plan))
@@ -1694,7 +1694,7 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
 def parse_public_delivery_options(options):
     parser = argparse.ArgumentParser(prog="check-supervised-gateway.py ABS_LIMA_HOME ABS_AGENTGATEWAY --public-task-delivery",
                                      allow_abbrev=False)
-    parser.add_argument("--object-format", choices=("sha1", "sha256"), default="sha256")
+    parser.add_argument("--object-format", choices=("sha1", "sha256"), default="sha1")
     parser.add_argument("--provider-settings", action="store_true",
                         help="Exercise saved synthetic route selection through the installed delivery")
     parser.add_argument("--verified-distribution", nargs=2, metavar=("ARCHIVE", "VERIFIED_SHA256"))
@@ -1728,7 +1728,7 @@ if __name__ == "__main__":
         print(json.dumps(receipt, sort_keys=True))
         raise SystemExit(0)
     distribution = None
-    delivery_object_format = "sha256"
+    delivery_object_format = "sha1"
     provider_settings = False
     if option[0] == "--public-task-delivery":
         delivery_options = parse_public_delivery_options(option[1:])
