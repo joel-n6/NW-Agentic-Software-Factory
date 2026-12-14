@@ -1751,6 +1751,20 @@ function drawProviderEditor(target, view) {
   const releases = element("section", "provider-repositories");
   releases.append(element("h3", "", "Releases & reviews"),
     element("p", "", "Save the release process you want for each repository. GitHub branch protection and review gates are managed separately. Preview cuts require an operator."));
+  const trials = element("fieldset", "provider-connection");
+  const trialOption = element("label", "switch-row");
+  const trialText = element("span");
+  trialText.append(element("strong", "", "Enable Git SHA-256 compatibility trials"),
+    element("small", "", "Use SHA-256 for the second pair of release tests. Otherwise all four use SHA-1."));
+  const includeSHA256 = Object.assign(element("input"), {
+    type: "checkbox", checked: draft.include_git_sha256_trials === true,
+  });
+  includeSHA256.addEventListener("change", () => {
+    draft.include_git_sha256_trials = includeSHA256.checked;
+  });
+  trialOption.append(trialText, includeSHA256);
+  trials.append(element("legend", "", "Release testing"), trialOption);
+  releases.append(trials);
   if (!draft.repositories.length) releases.append(element("p", "", "Add a repository scope through the CLI to set its release preferences."));
   for (const repository of draft.repositories) {
     const matchesScope = ({scope}) => scope.project_id === repository.scope.project_id &&

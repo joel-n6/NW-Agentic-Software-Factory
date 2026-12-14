@@ -25,7 +25,7 @@ class RepeatabilityTest(unittest.TestCase):
         self.root = Path(scratch.name)
         self.args = SimpleNamespace(results=self.root / "trials", gateway=Path(__file__), revision="a"*64,
                                     sha256="b"*64, case="cold-a", lima_home=self.root,
-                                    archive=self.root / "archive", retry=False)
+                                    archive=self.root / "archive", retry=False, include_sha256=False, settings=None)
         self.archive_for(self.args.revision)
         self.enterContext(patch.dict(CHECK["run"].__globals__, checkout_revision=Mock(return_value=self.args.revision)))
         self.receipt = {"synthetic_only": True,
@@ -45,6 +45,42 @@ class RepeatabilityTest(unittest.TestCase):
             member.size = len(payload)
             archive.addfile(member, io.BytesIO(payload))
         self.args.sha256 = hashlib.sha256(self.args.archive.read_bytes()).hexdigest()
+
+    def test_settings_preference(self):
+        paths = [self.root / "factory", self.root / "settings"]
+        with patch("subprocess.run") as read:
+            read.return_value.returncode = 0
+            for config, expected in (({}, False), ({"include_git_sha256_trials": False}, False),
+                                     ({"include_git_sha256_trials": True}, True)):
+                read.return_value.stdout = json.dumps({"config": config})
+                self.assertIs(CHECK["trial_preference"](paths), expected)
+            read.return_value.stdout = '{"config":{"include_git_sha256_trials":"false"}}'
+            with self.assertRaises(ValueError):
+                CHECK["trial_preference"](paths)
+            read.return_value.returncode = 1
+            with self.assertRaises(ValueError):
+                CHECK["trial_preference"](paths)
+
+    def test_formats_are_opt_in_and_fixed_before_launch(self):
+        for opt_in in (False, True):
+            self.args.results = self.root / str(opt_in)
+            self.args.include_sha256 = opt_in
+            with patch.dict(CHECK["run"].__globals__, run_fixture=Mock()) as scope, contextlib.redirect_stdout(io.StringIO()):
+                launch = scope["run_fixture"]
+                for case in CHECK["CASES"]:
+                    fmt = "sha256" if opt_in and case.endswith("-b") else "sha1"
+                    self.args.case = case
+                    delivery = self.receipt["delivery"]
+                    delivery["git_object_format"] = fmt
+                    delivery["redacted_owner_export"]["delivery"]["candidate_revision"] = hashlib.new(fmt, b"fixture").hexdigest()
+                    launch.return_value = subprocess.CompletedProcess([], 0, json.dumps(self.receipt), b"")
+                    self.assertEqual(CHECK["run"](self.args), 0)
+                    command = launch.call_args.args[0]
+                    self.assertEqual(command[command.index("--object-format") + 1], fmt)
+                self.args.include_sha256 = not opt_in
+                with self.assertRaisesRegex(ValueError, "trial inputs changed"):
+                    CHECK["run"](self.args)
+                self.assertEqual(launch.call_count, 4)
 
     def test_wrong_revision_or_archive_does_not_consume_an_attempt(self):
         revision = self.args.revision
