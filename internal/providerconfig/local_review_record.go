@@ -9,7 +9,6 @@ import (
 	"errors"
 	"io"
 	"os"
-	"reflect"
 	"strings"
 	"time"
 
@@ -92,7 +91,17 @@ func RetainLocalReview(ctx context.Context, path string, review reviewevidence.V
 		return ErrDenied
 	}
 	verified, err := reviewevidence.ReadSignedStatement(*policy.LocalReviews, review.Raw, review.Signature, now)
-	if err != nil || !reflect.DeepEqual(verified, statement) {
+	if err != nil {
+		return err
+	}
+	// The signed claim contains optional nested receipts. Compare their
+	// canonical contents rather than addresses assigned by each decode.
+	signedDigest, err := contracts.Digest(verified)
+	if err != nil {
+		return err
+	}
+	suppliedDigest, err := contracts.Digest(statement)
+	if err != nil || signedDigest != suppliedDigest {
 		return ErrConflict
 	}
 	name, err := localReviewName(pull.Scope, statement.Repository.ID, pull.PullID, pull.Head)
