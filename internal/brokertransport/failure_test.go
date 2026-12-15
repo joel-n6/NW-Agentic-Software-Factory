@@ -156,7 +156,7 @@ func TestRefusedBodyNamesItsCause(t *testing.T) {
 		"response_interrupted": func(context.Context) io.Reader {
 			return readFunc(func([]byte) (int, error) { return 0, errors.New(dummyKey) })
 		},
-		"response_size":   func(context.Context) io.Reader { return strings.NewReader(strings.Repeat("x", maxResponse+1)) },
+		"response_size":   func(context.Context) io.Reader { return strings.NewReader(strings.Repeat("x", maxProviderStream+1)) },
 		"credential_echo": func(context.Context) io.Reader { return strings.NewReader(dummyKey) },
 	} {
 		t.Run(reason, func(t *testing.T) {

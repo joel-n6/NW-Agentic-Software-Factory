@@ -105,7 +105,7 @@ func safeStream(raw, key []byte, permit brokerpolicy.Permit) ([]byte, error) {
 func readEvents(raw []byte, observed string) (*modelResponse, *modelResponse, error) {
 	var created, complete *modelResponse
 	sequence := 0
-	for _, frame := range bytes.Split(bytes.ReplaceAll(raw, []byte("\r\n"), []byte("\n")), []byte("\n\n")) {
+	for frame := range bytes.SplitSeq(bytes.ReplaceAll(raw, []byte("\r\n"), []byte("\n")), []byte("\n\n")) {
 		event, err := decodeFrame(frame)
 		if err != nil {
 			return nil, nil, err
@@ -182,7 +182,7 @@ func providerFailure(event *providerEvent) error {
 
 func decodeFrame(frame []byte) (*providerEvent, error) {
 	var data, name []byte
-	for _, line := range bytes.Split(frame, []byte("\n")) {
+	for line := range bytes.SplitSeq(frame, []byte("\n")) {
 		switch {
 		case len(line) == 0 || line[0] == ':':
 		case data == nil && bytes.HasPrefix(line, []byte("data: ")):
@@ -272,7 +272,7 @@ func makeStream(complete *modelResponse, message modelItem) ([]byte, error) {
 		stream.Write(data)
 		stream.WriteString("\n\n")
 	}
-	if stream.Len() > maxResponse {
+	if stream.Len() > maxWorkerStream {
 		return nil, errProvider
 	}
 	return stream.Bytes(), nil

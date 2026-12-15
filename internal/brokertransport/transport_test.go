@@ -228,7 +228,7 @@ func TestProviderFailuresRetainReservationAndNeverEchoSecrets(t *testing.T) {
 						case "revoked key":
 							return responseForTest(http.StatusUnauthorized, dummyKey), nil
 						case "oversize":
-							return responseForTest(http.StatusOK, strings.Repeat("x", maxResponse+1)), nil
+							return responseForTest(http.StatusOK, strings.Repeat("x", maxProviderStream+1)), nil
 						}
 						body := fixtureSSE
 						switch name {
