@@ -15,6 +15,7 @@ const connectorApp = 1144995
 const connectorBot = 199175422
 
 type hostedEvent struct {
+	NodeID  string `json:"node_id"`
 	Event   string `json:"event"`
 	SHA     string `json:"sha"`
 	Parents []struct {
@@ -77,7 +78,7 @@ func readHostedSecurity(ctx context.Context, p *probe, repo contracts.PublicGitH
 	if len(headers.Values("Link")) > 0 || len(events) >= 100 {
 		return empty, hostedHold("timeline exceeds supported scope")
 	}
-	evidence, short, err := pairHosted(events, repo, id)
+	evidence, short, err := pairHosted(ctx, events, repo, id)
 	if err != nil {
 		return empty, err
 	}
@@ -111,7 +112,7 @@ var cleanReceipt = regexp.MustCompile("^Security review completed\\. No security
 // changed producer semantics require review instead of prefix matching.
 const footerSHA256 = "2ec96f4e5c52fd30c88cf8b07606846b9c7b358e198529b48d85e7278c7f4457"
 
-func pairHosted(events []hostedEvent, repo contracts.PublicGitHubRepository, id contracts.ReviewPullIdentity) (contracts.HostedSecurity, string, error) {
+func pairHosted(ctx context.Context, events []hostedEvent, repo contracts.PublicGitHubRepository, id contracts.ReviewPullIdentity) (contracts.HostedSecurity, string, error) {
 	var empty contracts.HostedSecurity
 	var summary, receipt, setup hostedEvent
 	full := repo.Owner + "/" + repo.Name
@@ -142,7 +143,7 @@ func pairHosted(events []hostedEvent, repo contracts.PublicGitHubRepository, id 
 				}
 				setup = ev
 			case strings.HasPrefix(ev.Body, summaryMarker):
-				if summary.ID != 0 || !completedSummary(ev.Body, full, id) {
+				if summary.ID != 0 || !matchesSummary(ev.Body, full, id, "completed") {
 					return empty, "", hostedHold("missing or contradictory completion")
 				}
 				summary = ev
@@ -172,13 +173,21 @@ func pairHosted(events []hostedEvent, repo contracts.PublicGitHubRepository, id 
 	if setup.ID != 0 && (setup.ID == summary.ID || setup.ID == receipt.ID || !setup.Created.Before(receipt.Created)) {
 		return empty, "", hostedHold("setup notice requires a later receipt")
 	}
-	if parent != id.Head || summary.ID == 0 || receipt.ID == 0 || receipt.ID == summary.ID || receipt.Created.Before(summary.Created) || receipt.Created.After(summary.Updated) || summary.Updated.Sub(receipt.Created) > time.Minute {
+	if parent != id.Head || summary.ID == 0 || receipt.ID == 0 || receipt.ID == summary.ID || receipt.Created.Before(summary.Created) || receipt.Created.After(summary.Updated) {
 		return empty, "", hostedHold("no matching completion and receipt")
 	}
-	return contracts.HostedSecurity{Repository: repo, Pull: id, AppID: connectorApp, BotID: connectorBot, Summary: summary.URL, Receipt: receipt.URL, SummaryDigest: contracts.SHA256([]byte(summary.Body)), ReceiptDigest: contracts.SHA256([]byte(receipt.Body)), CompletedAt: summary.Updated, ReceiptAt: receipt.Created, Outcome: "no_issues_reported"}, short, nil
+	completed := summary.Updated
+	var history string
+	if completed.Sub(receipt.Created) > time.Minute {
+		completed, history = originalCompletion(ctx, summary, receipt.Created, full, id)
+		if completed.IsZero() || completed.Before(receipt.Created) || completed.Sub(receipt.Created) > time.Minute || !contracts.IsDigest(history) {
+			return empty, "", hostedHold("no matching completion in authenticated summary history")
+		}
+	}
+	return contracts.HostedSecurity{HistoryDigest: history, Repository: repo, Pull: id, AppID: connectorApp, BotID: connectorBot, Summary: summary.URL, Receipt: receipt.URL, SummaryDigest: contracts.SHA256([]byte(summary.Body)), ReceiptDigest: contracts.SHA256([]byte(receipt.Body)), CompletedAt: completed, ReceiptAt: receipt.Created, Outcome: "no_issues_reported"}, short, nil
 }
 
-func completedSummary(body, full string, id contracts.ReviewPullIdentity) bool {
+func matchesSummary(body, full string, id contracts.ReviewPullIdentity, status string) bool {
 	lines := strings.SplitN(body, "\n", 4)
 	if len(lines) < 3 || lines[0] != summaryMarker || strings.Count(body, "<!-- codex-security-review:") != 1 || strings.Count(body, "<!-- codex-review-state:") != 1 {
 		return false
@@ -204,6 +213,6 @@ func completedSummary(body, full string, id contracts.ReviewPullIdentity) bool {
 	}
 	s := &state.Security
 	return parse(lines[1], "codex-review-state", &state) && parse(lines[2], "codex-security-review", &review) &&
-		s.Head == id.Head && s.Status == "completed" && (s.Any == nil || !*s.Any) && (s.Unresolved == nil || !*s.Unresolved) &&
-		review.Head == id.Head && review.Repository == full && review.Number == id.PullNumber && review.Status == "completed"
+		s.Head == id.Head && s.Status == status && (s.Any == nil || !*s.Any) && (s.Unresolved == nil || !*s.Unresolved) &&
+		review.Head == id.Head && review.Repository == full && review.Number == id.PullNumber && review.Status == status
 }

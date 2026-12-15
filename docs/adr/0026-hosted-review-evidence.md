@@ -12,6 +12,8 @@ A hosted Connector review can finish without reporting finding counts in its sum
 
 Offer an explicit hosted source for the security half of a decision on an open, same-repository public PR. Require a matching pair of GitHub-attributed Connector records and one linear history from the expected base. Bind the redacted records to the local operator signature alongside the independently captured code review. Re-read GitHub when verifying. Leave check production, human review, protected rules and merge authority unchanged.
 
+When a rerun moves the completion timestamp, verify the original pair through [signed-in comment history](0027-signed-in-review-reads.md). Require the first completion within one minute of the receipt and a clean current summary. Bind the history digest to the decision. This keeps the original freshness limit and prevents a later edit from substituting for missing evidence.
+
 ## Alternatives
 
 Local-only review remains available. A completion badge alone cannot establish an outcome. Converting a hosted comment into a synthetic plugin manifest would misrepresent the source and coverage.

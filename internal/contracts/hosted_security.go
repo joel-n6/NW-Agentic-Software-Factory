@@ -5,6 +5,7 @@ import "time"
 // HostedSecurity is a redacted observation. Only live GitHub readback
 // can substantiate it. A summary alone has no disposition authority.
 type HostedSecurity struct {
+	HistoryDigest string                 `json:"history_sha256,omitempty"`
 	Repository    PublicGitHubRepository `json:"repository"`
 	Pull          ReviewPullIdentity     `json:"pull"`
 	AppID         uint64                 `json:"app_id,string"`

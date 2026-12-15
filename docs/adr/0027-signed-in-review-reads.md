@@ -10,7 +10,7 @@ The first hosted plan verified on a disposable repository. Repeated public API r
 
 ## Decision
 
-Allow the operator to select a reviewed native GitHub CLI by absolute path and digest for a single review command. Stage it using the [existing verifier mechanism](0021-trusted-release-verifier.md). Use its own signed-in account for GET requests under the configured public repository. Retain the existing API parser, identity checks and completeness rules for each operation. Leave all App authority and branch policies unchanged.
+Allow the operator to select a reviewed native GitHub CLI by absolute path and digest for a single review command. Stage it using the [existing verifier mechanism](0021-trusted-release-verifier.md). Use its own signed-in account for REST GET requests under the configured public repository. For a late summary update, also allow a fixed GraphQL query over POST for the Connector comment identified by that public timeline. Verify the returned node, URL, author and complete edit chain against the timeline. No mutations or caller-provided queries are allowed. Retain the existing API parser, identity checks and completeness rules for each operation. Leave all App authority and branch policies unchanged.
 
 ## Alternatives
 
