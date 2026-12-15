@@ -2,7 +2,17 @@
 # Build this optional macOS component separately from the portable Go CLI archive.
 set -euo pipefail
 component=factory-credential-broker
-if [[ ${1:-} == --connect ]]; then
+broker_id=org.nwagentic.software-factory.credential-broker
+build_tags=
+if [[ ${1:-} == --developer-id ]]; then
+    shift
+    if [[ -z ${FACTORY_BROKER_SIGN_IDENTITY:-} || $FACTORY_BROKER_SIGN_IDENTITY == - ]]; then
+        echo "Select a Developer ID Application signing identity." >&2
+        exit 1
+    fi
+    broker_id+=.developer-id
+    build_tags=factory_developer_id
+elif [[ ${1:-} == --connect ]]; then
     component=factory-openai-connect
     shift
 fi
@@ -54,9 +64,9 @@ else
     (
         cd "$repo"
         GOENV=off GOWORK=off GOTOOLCHAIN=local CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 \
-            go build -trimpath -buildvcs=true -mod=readonly -o "$work/$component" ./cmd/factory-credential-broker
+            go build -tags="$build_tags" -trimpath -buildvcs=true -mod=readonly -o "$work/$component" ./cmd/factory-credential-broker
     )
-    identifier=org.nwagentic.software-factory.credential-broker
+    identifier=$broker_id
 fi
 /usr/bin/codesign --force --sign "${FACTORY_BROKER_SIGN_IDENTITY:--}" --options runtime \
     --identifier "$identifier" "$work/$component"

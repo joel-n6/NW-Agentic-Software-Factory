@@ -21,6 +21,46 @@ Both modes need the following:
 
 Give only trusted operators access to the broker login.
 
+## Developer ID transition
+
+[ADR-0031](adr/0031-broker-identity.md) proposes an opt-in transition for
+existing System Keychain installations. The default ad hoc build stays
+available. A team build trusts future Developer ID Application signatures
+from the same Apple team for the dedicated broker identifier. Review who
+can sign with that identity before proceeding.
+
+Build a clean reviewed revision with an explicit signing certificate
+fingerprint. Independently verify the signature, designated requirement,
+team, artifact hashes and separate Keychain service. Retain the original
+broker. Rehearse both directions and reboot with synthetic data first.
+
+```sh
+FACTORY_BROKER_SIGN_IDENTITY="$certificate_fingerprint" \
+  bash scripts/build-credential-broker.sh --developer-id "$incoming_broker"
+/usr/bin/python3 -I -S scripts/install-credential-broker.py \
+  --check-identity adopt "$team_id" "$incoming_broker"
+```
+
+The standard continuity check must reject the initial transition.
+Follow the offline upgrade steps below, substituting the identity check
+above and replacing `--upgrade-system` with `--migrate-identity adopt "$team_id"`.
+Keep the same three incoming and four incumbent digest arguments and the
+controller login. Supply the unchanged prompt and launch definition.
+Do not combine this with a remount. Resume an interruption only with the
+original direction, team and verified inputs.
+
+After adoption, enroll a separate item through **Connect OpenAI**.
+The Developer ID build uses the original service name with a
+`.developer-id` suffix. Never export the old item. Verify readiness,
+the funding records and a reboot before new work. Future upgrades under
+that identity use ordinary continuity checks.
+
+For rollback, repeat the same offline procedure with `rollback` in both
+identity commands. Pin the current installation as incumbent and the
+retained original as incoming. Keep the current ledger and guard. Verify
+the original item after restarting and after reboot. Removing one item
+does not retire the other. Reconcile both when retiring the connection.
+
 ## Install the broker with System Keychain
 
 1. **Build** the reviewed source as the build user, with the pinned Go toolchain and the Apple command-line tools. Build the broker, the native enrollment prompt and the matching controller CLI from the same revision. Use new absolute output paths inside a directory that only you or the administrator can modify. The build refuses directories with extended allow ACLs and directories writable by other accounts.

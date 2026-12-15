@@ -21,6 +21,11 @@ DAEMONS = Path("/Library/LaunchDaemons")
 LABEL = "org.nwagentic.software-factory.credential-broker"
 BINARY = "factory-credential-broker"
 CONNECT = "factory-openai-connect"
+TEAM_LABEL = LABEL + ".developer-id"
+TEAM_RULE = (f'identifier "{TEAM_LABEL}" and anchor apple generic and '
+             'certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and '
+             'certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and '
+             'certificate leaf[subject.OU] = ')
 CONNECT_LABEL = "org.nwagentic.software-factory.openai-connect"
 AGENT = LABEL + ".plist"
 RENAME_EXCL = 0x4
@@ -102,7 +107,7 @@ def stage_inputs(stream, stage, binary_pin, agent_pin, helper_pin=None):
     if stream.read(1):
         raise ValueError("unexpected bytes after staged artifacts")
     check_launch_agent(manifest, helper_pin is not None)
-    verify_signature(stage / BINARY, LABEL)
+    broker_requirement(stage / BINARY)
     if helper_pin is not None:
         verify_signature(stage / CONNECT, CONNECT_LABEL)
     return manifest
@@ -119,7 +124,6 @@ def verify_signature(path, identifier):
 
 
 def broker_requirement(path):
-    verify_signature(path, LABEL)
     result = subprocess.run(["/usr/bin/codesign", "-d", "-r-", str(path)],
                             capture_output=True, check=True, timeout=10)
     # codesign prefixes an implicit designated requirement with "# ".
@@ -127,7 +131,33 @@ def broker_requirement(path):
     rules = [line for line in rows if line.startswith(b"designated => ")]
     if len(rules) != 1 or not rules[0].removeprefix(b"designated => ").strip():
         raise ValueError("cannot establish the broker signing requirement")
-    return rules[0]
+    rule = rules[0]
+    prefix = ("designated => " + TEAM_RULE).encode()
+    if rule.startswith(prefix):
+        # codesign can quote the OU, particularly for digit-leading IDs.
+        team = rule[len(prefix):]
+        if team.startswith(b'"') and team.endswith(b'"'):
+            team = team[1:-1]
+        if not re.fullmatch(rb"[A-Z0-9]{10}", team):
+            raise ValueError("invalid Developer ID team")
+        rule = prefix + team
+        verify_signature(path, TEAM_LABEL)
+        requirement = TEAM_RULE.replace("/* exists */", "exists") + '"' + team.decode() + '"'
+        subprocess.run(["/usr/bin/codesign", "--verify", "--strict", "-R=" + requirement, str(path)],
+                       check=True, timeout=10)
+    else:
+        verify_signature(path, LABEL)
+    return rule
+
+
+def check_transition(current, candidate, direction, team):
+    if direction not in ("adopt", "rollback") or not re.fullmatch("[A-Z0-9]{10}", team):
+        raise ValueError("supply adopt or rollback and the approved Developer ID team")
+    legacy, signed = (current, candidate) if direction == "adopt" else (candidate, current)
+    if not re.fullmatch(rb'designated => cdhash H"[0-9a-fA-F]+"', broker_requirement(legacy)):
+        raise ValueError("expected an exact-build broker")
+    if broker_requirement(signed) != ("designated => " + TEAM_RULE + team).encode():
+        raise ValueError("expected the approved Developer ID broker and team")
 
 
 def check_continuity(current, candidate):
@@ -244,7 +274,7 @@ def checked_remount(data, previous, approved):
     return (json.dumps(proof["mapping"], separators=(",", ":")) + "\n").encode("ascii")
 
 
-def replace_offline(stage, uid, broker_uid, old_pins, remount=None):
+def replace_offline(stage, uid, broker_uid, old_pins, remount=None, transition=None):
     if checked_install_file(BASE / "controller.uid") != f"{uid}\n".encode() or (
             checked_install_file(BASE / "keychain.mode") != b"system\n"):
         raise ValueError("controller or vault differs from the approved installation")
@@ -259,6 +289,11 @@ def replace_offline(stage, uid, broker_uid, old_pins, remount=None):
     if remount:
         previous, approved = remount
         plan += f"remount {previous} {approved}\n".encode("ascii")
+    if transition:
+        direction, team = transition
+        if remount or replacements[1:] != list(old_pins[1:3]) or old_pins[1] != old_pins[3]:
+            raise ValueError("identity migration must preserve both launch definitions and the native prompt")
+        plan += f"identity {direction} {team}\n".encode("ascii")
     resuming = os.path.lexists(marker)
     if resuming and not checked_install_file(marker).startswith(plan):
         raise ValueError("pending upgrade requires the original approved inputs")
@@ -277,7 +312,10 @@ def replace_offline(stage, uid, broker_uid, old_pins, remount=None):
     if not resuming:
         # The approved marker binds both binaries. On recovery the original
         # may already be fenced, so only the exact recorded plan can resume.
-        check_continuity(binary, stage / BINARY)
+        if transition:
+            check_transition(binary, stage / BINARY, *transition)
+        else:
+            check_continuity(binary, stage / BINARY)
     stopped_service()
     mapping = BASE / "broker-directories.json"
     if remount:
@@ -321,7 +359,7 @@ def replace_offline(stage, uid, broker_uid, old_pins, remount=None):
     sync_installation()
 
 
-def upgrade_system(argv, remount=None):
+def upgrade_system(argv, remount=None, transition=None):
     if len(argv) != 8 or not all(re.fullmatch("[a-f0-9]{64}", pin) for pin in argv[:-1]):
         raise ValueError("supply three new and four incumbent digests and the controller login")
     account = pwd.getpwnam("nwfactorybroker")
@@ -340,12 +378,25 @@ def upgrade_system(argv, remount=None):
             stage_inputs(sys.stdin.buffer, stage, *argv[:3])
             for name in (BINARY, CONNECT, AGENT):
                 (stage / name).chmod(0o644 if name == AGENT else 0o755)
-            replace_offline(stage, uid, account.pw_uid, argv[3:7], remount)
+            replace_offline(stage, uid, account.pw_uid, argv[3:7], remount, transition)
     finally:
         os.close(lock)
 
 
 def main(argv):
+    if argv[:1] in (["--check-identity"], ["--migrate-identity"]):
+        if (sys.platform != "darwin" or len(argv) < 3 or argv[1] not in ("adopt", "rollback")
+                or not re.fullmatch("[A-Z0-9]{10}", argv[2])):
+            raise ValueError("supply adopt or rollback and the approved Developer ID team")
+        if argv[0] == "--check-identity":
+            if len(argv) != 4 or os.geteuid() == 0 or not Path(argv[3]).is_absolute():
+                raise ValueError("check the absolute broker path as the controller")
+            check_transition(BASE / BINARY, Path(argv[3]), argv[1], argv[2])
+            print("Broker identity pair verified. Preserve both Keychain items and verify funding offline.")
+            return
+        if os.geteuid() != 0:
+            raise ValueError("identity migration requires administrator approval")
+        return upgrade_system(argv[3:], transition=(argv[1], argv[2]))
     if argv[:1] == ["--check-continuity"]:
         if len(argv) != 2 or sys.platform != "darwin" or os.geteuid() == 0 or not Path(argv[1]).is_absolute():
             raise ValueError("run the macOS check as the controller with an absolute broker path")

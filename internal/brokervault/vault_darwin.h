@@ -1,6 +1,12 @@
 #include <Security/Security.h>
 
+// The signing identifier is also the Keychain service. Never look up the
+// legacy item from a build with a team-wide designated requirement.
+#ifdef FACTORY_DEVELOPER_ID
+#define BROKER_KEYCHAIN_SERVICE "org.nwagentic.software-factory.credential-broker.developer-id"
+#else
 #define BROKER_KEYCHAIN_SERVICE "org.nwagentic.software-factory.credential-broker"
+#endif
 #define BROKER_KEYCHAIN_ACCOUNT "openai-api-key"
 #define BROKER_KEY_MAX_BYTES 500
 
