@@ -29,6 +29,94 @@ def frame(*values):
 
 
 class BrokerInstallerInputs(unittest.TestCase):
+    def test_identity_transition_requires_direction_team_and_separate_service(self):
+        check = INSTALL["check_transition"]
+        team = "TEAM123456"
+        rules = {"legacy": b'designated => cdhash H"abcdef"',
+                 "new": ("designated => " + INSTALL["TEAM_RULE"] + team).encode()}
+        with patch.dict(check.__globals__, broker_requirement=rules.__getitem__):
+            check("legacy", "new", "adopt", team)
+            check("new", "legacy", "rollback", team)
+            for args in [("legacy", "legacy", "adopt", team), ("new", "new", "rollback", team),
+                         ("new", "legacy", "adopt", team), ("legacy", "new", "rollback", team),
+                         ("legacy", "new", "adopt", "TEAM654321"), ("legacy", "new", "other", team)]:
+                with self.subTest(args=args), self.assertRaises(ValueError):
+                    check(*args)
+            rules["new"] = rules["new"].replace(b".developer-id", b"")
+            with self.assertRaises(ValueError):
+                check("legacy", "new", "adopt", team)
+
+    def test_team_quoting_is_normalized_before_comparing_requirements(self):
+        check = INSTALL["check_transition"]
+        prefix = ("designated => " + INSTALL["TEAM_RULE"]).encode()
+        legacy = b'# designated => cdhash H"abcdef"'
+        team = "1TEAM23456"
+        raw = team.encode()
+        quoted = b'"' + raw + b'"'
+
+        def codesign(command, **kwargs):
+            if "-r-" in command:
+                return SimpleNamespace(stdout=legacy if command[-1] == "legacy" else prefix + value)
+            self.assertIn('-R=', command[-2])
+            self.assertTrue(command[-2].endswith(quoted.decode()))
+
+        with patch.dict(check.__globals__, verify_signature=lambda *args: None), patch("subprocess.run", codesign):
+            for value in (quoted, raw):
+                check("legacy", "new", "adopt", team)
+                check("new", "legacy", "rollback", team)
+                with self.assertRaises(ValueError):
+                    check("legacy", "new", "adopt", "1TEAM65432")
+            for value in (quoted[1:], quoted[:-1], b'"' + quoted + b'"', quoted + b" or true", b'""'):
+                with self.subTest(value=value), self.assertRaisesRegex(ValueError, "invalid Developer ID team"):
+                    check("legacy", "new", "adopt", team)
+
+    def test_identity_recovery_binds_team_and_direction(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base, guard, launch, stage = [root / name for name in ("Broker", "guard", "daemon", "stage")]
+            for path in (base, guard, launch, stage, base / "state", base / "run", base / "run/502"):
+                path.mkdir(mode=0o700)
+            agent, helper, binary = (INSTALL[k] for k in ("AGENT", "CONNECT", "BINARY"))
+            (base / "controller.uid").write_bytes(b"502\n")
+            (base / "keychain.mode").write_bytes(b"system\n")
+            (base / binary).write_bytes(b"legacy")
+            (launch / agent).write_bytes(DAEMON)
+            for folder in (stage, base):
+                (folder / agent).write_bytes(DAEMON)
+                (folder / helper).write_bytes(b"prompt")
+            (stage / binary).write_bytes(b"team")
+            pins = [pin(b"legacy"), pin(DAEMON), pin(b"prompt"), pin(DAEMON)]
+            upgrade = INSTALL["replace_offline"]
+            args = (stage, 502, os.getuid(), pins)
+            identity = ("adopt", "TEAM123456")
+            with patch.dict(upgrade.__globals__, BASE=base, GUARD=guard, DAEMONS=launch,
+                            stopped_service=lambda: None, checked_install_file=Path.read_bytes,
+                            inspect_funding=lambda *args: b"", sync_installation=lambda: None,
+                            check_launch_agent=lambda raw, system, legacy: self.assertEqual(raw, DAEMON)), patch("subprocess.run"):
+                (stage / helper).write_bytes(b"changed")
+                with self.assertRaisesRegex(ValueError, "must preserve"):
+                    upgrade(*args, transition=identity)
+                (stage / helper).write_bytes(b"prompt")
+                with patch.dict(upgrade.__globals__, check_transition=lambda *args: self.fail("unexpected migration")):
+                    with self.assertRaisesRegex(ValueError, "must preserve"):
+                        upgrade(*args, remount=("15", None), transition=identity)
+                self.assertFalse((base / "upgrade.pending").exists())
+                replace = os.replace
+                def interrupt(src, dest):
+                    if dest == base / helper:
+                        raise OSError("interrupted")
+                    replace(src, dest)
+                with patch.dict(upgrade.__globals__, check_transition=lambda *args: self.assertEqual(args[2:], identity)):
+                    with patch("os.replace", interrupt), self.assertRaisesRegex(OSError, "interrupted"):
+                        upgrade(*args, transition=identity)
+                self.assertFalse((base / binary).exists())
+                for wrong in (None, ("rollback", identity[1]), ("adopt", "TEAM654321")):
+                    with self.assertRaises(ValueError):
+                        upgrade(*args, transition=wrong)
+                upgrade(*args, transition=identity)
+                self.assertEqual((base / binary).read_bytes(), b"team")
+                self.assertFalse((base / "upgrade.pending").exists())
+
     def test_remount_requires_exact_device_and_checkpoint(self):
         check = INSTALL["checked_remount"]
         data = (b'{"previous_device":15,"checkpoint_sha256":"' + b"a"*64 +

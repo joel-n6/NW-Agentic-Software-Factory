@@ -4,6 +4,7 @@
 package brokervault
 
 /*
+#cgo factory_developer_id CFLAGS: -DFACTORY_DEVELOPER_ID
 #cgo CFLAGS: -Wno-deprecated-declarations
 #cgo LDFLAGS: -framework Security -framework CoreFoundation
 #include "vault_darwin.h"
