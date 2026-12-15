@@ -56,8 +56,12 @@ func (r reviewReader) command(ctx context.Context, path string) *exec.Cmd {
 			return nil
 		}
 	}
-	cmd := exec.CommandContext(ctx, r.binary, "api", "--hostname", "github.com", "--method", "GET", "--include",
+	return r.api(ctx, "--hostname", "github.com", "--method", "GET", "--include",
 		"-H", "Accept: application/vnd.github+json", "-H", "Cache-Control: no-cache", "-H", "X-GitHub-Api-Version: "+apiVersion, path)
+}
+
+func (r reviewReader) api(ctx context.Context, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, r.binary, append([]string{"api"}, args...)...)
 	cmd.Dir = filepath.Dir(r.binary)
 	cmd.Env = []string{"HOME=" + r.home, "PATH=/usr/bin:/bin", "GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1", "GH_NO_EXTENSION_UPDATE_NOTIFIER=1", "GH_PAGER=cat", "NO_COLOR=1"}
 	cmd.WaitDelay = time.Second
