@@ -134,9 +134,13 @@ def broker_requirement(path):
     rule = rules[0]
     prefix = ("designated => " + TEAM_RULE).encode()
     if rule.startswith(prefix):
+        # codesign can quote the OU, particularly for digit-leading IDs.
         team = rule[len(prefix):]
+        if team.startswith(b'"') and team.endswith(b'"'):
+            team = team[1:-1]
         if not re.fullmatch(rb"[A-Z0-9]{10}", team):
             raise ValueError("invalid Developer ID team")
+        rule = prefix + team
         verify_signature(path, TEAM_LABEL)
         requirement = TEAM_RULE.replace("/* exists */", "exists") + '"' + team.decode() + '"'
         subprocess.run(["/usr/bin/codesign", "--verify", "--strict", "-R=" + requirement, str(path)],

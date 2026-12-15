@@ -46,6 +46,30 @@ class BrokerInstallerInputs(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check("legacy", "new", "adopt", team)
 
+    def test_team_quoting_is_normalized_before_comparing_requirements(self):
+        check = INSTALL["check_transition"]
+        prefix = ("designated => " + INSTALL["TEAM_RULE"]).encode()
+        legacy = b'# designated => cdhash H"abcdef"'
+        team = "1TEAM23456"
+        raw = team.encode()
+        quoted = b'"' + raw + b'"'
+
+        def codesign(command, **kwargs):
+            if "-r-" in command:
+                return SimpleNamespace(stdout=legacy if command[-1] == "legacy" else prefix + value)
+            self.assertIn('-R=', command[-2])
+            self.assertTrue(command[-2].endswith(quoted.decode()))
+
+        with patch.dict(check.__globals__, verify_signature=lambda *args: None), patch("subprocess.run", codesign):
+            for value in (quoted, raw):
+                check("legacy", "new", "adopt", team)
+                check("new", "legacy", "rollback", team)
+                with self.assertRaises(ValueError):
+                    check("legacy", "new", "adopt", "1TEAM65432")
+            for value in (quoted[1:], quoted[:-1], b'"' + quoted + b'"', quoted + b" or true", b'""'):
+                with self.subTest(value=value), self.assertRaisesRegex(ValueError, "invalid Developer ID team"):
+                    check("legacy", "new", "adopt", team)
+
     def test_identity_recovery_binds_team_and_direction(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
