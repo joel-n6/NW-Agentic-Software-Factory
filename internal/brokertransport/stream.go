@@ -237,11 +237,29 @@ func oneOutput(items []modelItem) (modelItem, error) {
 	if message.ID == "" {
 		return modelItem{}, refuse("output_item")
 	}
+	// Preserve all source whitespace except transport line endings. Bound
+	// the original bytes before converting CRLF, and never truncate to fit.
 	text := message.Content[0].Text
-	if len(text) > maxArtifact || !strings.HasSuffix(text, "\n") || strings.Contains(text, "```") ||
-		strings.ContainsFunc(text, func(r rune) bool { return unicode.IsControl(r) && r != '\n' && r != '\t' }) {
-		return modelItem{}, refuse("output_text")
+	if len(text) > maxArtifact {
+		return modelItem{}, refuse("output_size")
 	}
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	if strings.Contains(text, "```") {
+		return modelItem{}, refuse("output_fence")
+	}
+	if strings.ContainsFunc(text, func(r rune) bool { return unicode.IsControl(r) && r != '\n' && r != '\t' }) {
+		return modelItem{}, refuse("output_control")
+	}
+	if strings.TrimSpace(text) == "" {
+		return modelItem{}, refuse("output_empty")
+	}
+	if !strings.HasSuffix(text, "\n") {
+		if len(text) == maxArtifact {
+			return modelItem{}, refuse("output_size")
+		}
+		text += "\n"
+	}
+	message.Content[0].Text = text
 	return message, nil
 }
 

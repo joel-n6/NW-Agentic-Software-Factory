@@ -525,6 +525,22 @@ to the worker. The generated file remains limited to 8,192 bytes. A
 `response_size` failure means the provider stream exceeded the input limit.
 Reconcile the reservation before authorizing a new request.
 
+For a completed file, the broker converts CRLF line endings to LF and
+adds a missing final LF before sending the same file in both output events.
+It preserves indentation, trailing spaces and extra blank lines. The worker
+still checks the resulting file. The broker reports the first applicable
+failure without logging generated text.
+
+| Reason | What stopped delivery |
+| --- | --- |
+| `output_size` | The original file or the file with its final LF exceeds 8,192 bytes. |
+| `output_fence` | The file contains a triple-backtick fence. |
+| `output_control` | A bare carriage return or another unsupported control character remains. |
+| `output_empty` | The file is empty or contains only whitespace. |
+
+Older brokers report these cases and missing final LF as `output_text`.
+That historical label alone cannot identify the cause.
+
 Start the prepared workers through their usual isolated launch path. Each authorized bearer can send one matching projection. The broker holds the entire worst-case amount durably before accessing the key. It sends the reconstructed, reviewed body in one TLS request to the pinned IP, with hostname verification for `api.openai.com`. It returns validated response fields to the worker. A replay, conflicting project/launch credential, unsupported task, exhausted budget or expired grant cannot authorize another paid dispatch. A key mismatch or locked Keychain stops before network dispatch. A provider-side revocation may first be observed as an upstream rejection. The reservation stays held on every uncertain outcome. After the worker stops, release the corresponding guest credential with `"${relay[@]}" retire "${request_args[@]}"`.
 
 After reading the verified controller's complete request, the broker sends empty interim HTTP responses while it checks authorization and waits for the provider. The worker receives the final output after validation. The request has a three-minute limit starting before authorization. An earlier grant expiry ends the exchange. A timeout retains any committed reservation.

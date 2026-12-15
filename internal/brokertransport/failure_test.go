@@ -69,7 +69,7 @@ func TestFailureRecordExplainsProviderRefusal(t *testing.T) {
 			stream(created + `data: {"type":"response.incomplete","sequence_number":1,"response":{"id":"resp_fixture","model":"gpt-6.2-sol","incomplete_details":{"reason":"max_output_tokens"}}}` + "\n\n")},
 		{"model", "reason=model_mismatch status=200 model=gpt-6.2-sol-2026-11-01",
 			stream(strings.ReplaceAll(fixtureSSE, `"model":"gpt-6.2-sol"`, `"model":"gpt-6.2-sol-2026-11-01"`))},
-		{"text", "reason=output_text status=200", stream(strings.Replace(fixtureSSE, `return value\n`, "private detail", 1))},
+		{"control", "reason=output_control status=200", stream(strings.Replace(fixtureSSE, `return value\n`, `private detail\u0000`, 1))},
 		{"transport", "reason=no_response", func() (*http.Response, error) { return nil, errors.New(dummyKey) }},
 		{"timeout", "reason=timeout", func() (*http.Response, error) { return nil, context.DeadlineExceeded }},
 	} {
