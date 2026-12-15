@@ -29,6 +29,14 @@ available. A team build trusts future Developer ID Application signatures
 from the same Apple team for the dedicated broker identifier. Review who
 can sign with that identity before proceeding.
 
+**Check the installed launch definition first.** Identity migration
+requires both installed plists to use `serve-system` and remain unchanged.
+If they use `serve`, first complete an ordinary `--upgrade-system` with
+a continuity-compatible broker that supports `serve-system`. Verify the
+connection and funding records after reboot, then use that installation
+as the rollback baseline. If no compatible build exists, leave the service
+running and stop here. Do not edit the installed plists by hand.
+
 Build a clean reviewed revision with an explicit signing certificate
 fingerprint. Independently verify the signature, designated requirement,
 team, artifact hashes and separate Keychain service. Retain the original
@@ -135,7 +143,7 @@ Check the installed service definition before deciding to upgrade. With a curren
 shortly and `keychain-unavailable` means the selected item could not be
 read. Checking does not change Settings or authorize spending.
 
-The offline procedure below targets the earlier System Keychain service
+The ordinary `--upgrade-system` procedure below targets the earlier System Keychain service
 with `serve` and installations that already use `serve-system`. It does not convert login Keychain installations. Keep login
 installations on their own [recovery path](#login-keychain-recovery).
 
