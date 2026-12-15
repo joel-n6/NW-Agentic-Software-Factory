@@ -47,7 +47,7 @@ func TestProviderStreamBoundaries(t *testing.T) {
 		{"over limit", ":" + full, "response_size"},
 		{"late echo", strings.Replace(full, strings.Repeat("a", len(dummyKey))+"\n\n", dummyKey+"\n\n", 1), "credential_echo"},
 		{"missing completion", strings.Split(full, "event: response.completed")[0], "stream_incomplete"},
-		{"large file", strings.Replace(fixtureSSE, "return value", strings.Repeat("x", 8192), 1), "output_text"},
+		{"large file", strings.Replace(fixtureSSE, "return value", strings.Repeat("x", 8192), 1), "output_size"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out, records := dispatchForTest(fixtureKey, stream(tc.body))
