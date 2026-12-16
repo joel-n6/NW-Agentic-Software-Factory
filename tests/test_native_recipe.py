@@ -17,8 +17,10 @@ class NativeRecipeTest(unittest.TestCase):
         features = config["features"]
         provider = config["model_providers"]["factory_fixture"]
         self.assertIs(features["unbounded_connection_retries"], False)
+        self.assertNotIn("unbounded_connection_retries", config)
         self.assertNotIn("unbounded_connection_retries", provider)
         for key in ("request_max_retries", "stream_max_retries"):
+            self.assertNotIn(key, config)
             self.assertNotIn(key, features)
             self.assertIs(type(provider[key]), int)
             self.assertEqual(provider[key], 0)
