@@ -49,13 +49,15 @@ type Connection struct {
 }
 
 type Repository struct {
-	Scope     contracts.Scope `json:"scope"`
-	Allowed   []string        `json:"allowed"`
-	Selection string          `json:"selection,omitempty"`
-	Release   *ReleasePolicy  `json:"release,omitempty"`
+	Involvement Involvement     `json:"involvement_preview,omitempty"`
+	Scope       contracts.Scope `json:"scope"`
+	Allowed     []string        `json:"allowed"`
+	Selection   string          `json:"selection,omitempty"`
+	Release     *ReleasePolicy  `json:"release,omitempty"`
 }
 
 type Config struct {
+	Involvement            Involvement             `json:"involvement_preview,omitempty"`
 	IncludeGitSHA256Trials bool                    `json:"include_git_sha256_trials,omitempty"`
 	Budget                 *contracts.BudgetPolicy `json:"budget,omitempty"`
 	SchemaVersion          int                     `json:"schema_version"`
@@ -73,7 +75,7 @@ func Empty() Config {
 }
 
 func (c Config) Validate() error {
-	if c.SchemaVersion != contracts.Version || c.Connections == nil || c.Repositories == nil ||
+	if !c.Involvement.valid() || c.SchemaVersion != contracts.Version || c.Connections == nil || c.Repositories == nil ||
 		len(c.Connections) > maxEntries || len(c.Repositories) > maxEntries {
 		return ErrInvalid
 	}
@@ -99,7 +101,7 @@ func (c Config) Validate() error {
 	scopes := make(map[contracts.Scope]bool, len(c.Repositories))
 	releaseRepos := make(map[uint64]bool)
 	for _, repo := range c.Repositories {
-		if repo.Scope.Validate() != nil || scopes[repo.Scope] || repo.Allowed == nil || len(repo.Allowed) > maxEntries ||
+		if !repo.Involvement.valid() || repo.Scope.Validate() != nil || scopes[repo.Scope] || repo.Allowed == nil || len(repo.Allowed) > maxEntries ||
 			repo.Release != nil && !repo.Release.valid() {
 			return ErrInvalid
 		}

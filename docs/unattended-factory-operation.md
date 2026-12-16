@@ -40,3 +40,13 @@ Pause or revoke automation from Settings. Stop new side effects, reconcile in-fl
 Record initial setup separately. Start the unattended measurement when an eligible issue enters the queue and end after verifying the protected merge and report. Record the issue revision, policy version, PR and merge identifiers, check sources and results, tests run or skipped, cost reserved and charged, elapsed time, retries and every human action. Lead the report with failures and omissions. Link to the complete diff and CI evidence.
 
 A clean run needs **zero** approval clicks, personal signatures, password prompts, terminal commands, copied artifacts, manual retries or background operator assistance. A human rescue fails the trial even if the PR merges. Separately prove that missing reviews, altered scope, revoked authority and depleted funds stop the run. Restart during publication and confirm one PR, one set of checks and no duplicate spend. Restore supervised mode and verify the next run pauses as configured.
+
+### Intervention baseline and first implementation
+
+[PR #62](https://github.com/joel-n6/NW-Agentic-Software-Factory/pull/62) merged at `508ff85` after all seven required checks passed. The owner reported a GitHub approval, signing the decisions and allowing local prompts. That gives a lower bound of three interventions. The exact number of prompts, elapsed operator time and any other manual steps are unknown. This run fails the unattended criterion.
+
+Count each required operator action once, even if the operator only restarts stalled automation. Record the actor category, stage, time, reason and revision. Exclude initial installation and the original trusted submission. Do not infer zero from missing observations. Count separate prompts individually.
+
+The [Settings preview](operator-console.md#human-involvement-preview) models the installation and repository preference layers only. The offline transition tests also supply synthetic submitter, path, grant, risk, funding, evidence and host facts. Unknown or mismatched authority blocks the modeled action. A changed settings revision invalidates the modeled grant. Human requirements override automatic preferences. These tests do not establish that a live caller can verify those facts.
+
+Live delegation remains proposed under [ADR-0032](adr/0032-unattended-operation.md). Never convert a saved preview into a grant during upgrade. A live implementation needs an independently authorized enrollment, durable history, revocation before effects and separate service qualification. Existing Solo and F27 runs still require their current human decisions.

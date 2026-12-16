@@ -430,3 +430,19 @@ The Go tests exercise browser session authorization, bounds and enrollment chang
 go test -race ./internal/dashboard
 go test -tags integration -run '^TestOperatorWorkView$' -count=1 -v ./test/integration
 ```
+
+## Human involvement preview
+
+Open **Settings → Human involvement** in a console with an owner settings directory. Choose **Installation defaults** first. Apply a preset or adjust each decision. Select a configured repository to narrow those defaults. **Reset** removes overrides for the selected scope. Read the effective value on the right, including the previous choice and source for changed rows.
+
+For example, select **Scoped unattended** at installation level and **Review before merge** for one repository. That repository now previews an owner decision at merge. A second repository inherits the installation preference. Setting installation push to **Block** stops both in the model. **Automatic** is unavailable for release, deployment and rollback.
+
+**Save preferences** saves the entire Settings draft and advances its revision. Review other edits first. Existing revision-bound decisions may need renewal. An older editor must reload. The preview is a hypothetical eligible task. It neither authorizes work nor changes the live Solo requirements. Opening this panel does not send a provider request.
+
+The equivalent read-only command takes the config object used by settings validation and the revision from settings show. Omit the revision for an empty store.
+
+```sh
+factory settings involvement --settings "$settings" --revision "$revision" --input "$draft"
+```
+
+The optional `involvement_preview` object on the installation or an individual repository maps stage IDs to `ask`, `automatic` or `block`. Omitted repository entries inherit. Run previews against the same revision to compare results. Use a disposable settings directory for experiments because older binaries may reject the new optional field.

@@ -1105,3 +1105,40 @@ func TestSignInReadbackNamesTheLatestAttemptForAReloadedPage(t *testing.T) {
 	}
 	t.Fatalf("ended attempt: %s", latest())
 }
+
+func TestInvolvementPreviewIsReadOnly(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	const host = "127.0.0.1:8123"
+	router := handler(newSubscriptionPrompts(t.Context()), host, "fixture-session", nil, false, dir, nil, EvidenceSource{}, PreviewSource{})
+	config := providerconfig.Empty()
+	config.Involvement = providerconfig.Involvement{"push": "automatic"}
+	for _, tc := range []struct {
+		method, rev string
+		code        int
+	}{{"POST", "", 200}, {"POST", "stale", 409}, {"PUT", "", 400}} {
+		body, _ := json.Marshal(map[string]any{"config": config, "revision": tc.rev, "preview_involvement": true})
+		req := httptest.NewRequest(tc.method, "http://"+host+"/api/providers", bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer fixture-session")
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", "http://"+host)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		if w.Code != tc.code {
+			t.Fatal(w.Code, w.Body.String())
+		}
+		if tc.code == 200 {
+			expected, _ := providerconfig.PreviewInvolvement(providerconfig.Snapshot{}, config)
+			raw, _ := json.Marshal(expected)
+			if !bytes.Equal(bytes.TrimSpace(w.Body.Bytes()), raw) {
+				t.Fatal(w.Body.String())
+			}
+		}
+	}
+	saved, err := providerconfig.Load(dir)
+	if err != nil || saved.Revision != "" {
+		t.Fatal(saved, err)
+	}
+}

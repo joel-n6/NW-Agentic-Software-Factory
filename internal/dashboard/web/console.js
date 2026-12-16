@@ -1852,10 +1852,12 @@ function drawProviderEditor(target, view) {
   };
   funding.panel.addEventListener("input", e => { if (e.target.matches("input")) changed(); });
   funding.panel.addEventListener("click", e => { if (e.target.closest("button[type=button]")) changed(); });
+  const involvement = involvementPanel(draft, settings.revision);
   settingsTabs(target, form, [["Connections", connections], ["Subscriptions", subscriptions],
-    ["Funding & budget", funding.panel], ["Releases & reviews", releases]], index => {
+    ["Funding & budget", funding.panel], ["Releases & reviews", releases], ["Human involvement", involvement.panel]], index => {
+      if (index === 4) involvement.draw();
       apply.hidden = index !== 2 || !view.budget_status;
-      save.textContent = index === 2 && view.budget_status ? "Save draft" : "Save settings";
+      save.textContent = index === 4 ? "Save preferences" : index === 2 && view.budget_status ? "Save draft" : "Save settings";
       save.className = apply.hidden ? "button primary" : "button secondary";
     });
   form.append(buttons, update);
@@ -2407,3 +2409,100 @@ refreshSwitch.addEventListener("change", () => {
 window.setInterval(() => { if (refreshSwitch.checked && !document.hidden && !session.historyExpanded) refresh(); }, 30000);
 byID("refresh").addEventListener("click", refresh);
 render();
+
+function involvementPanel(draft, revision) {
+  const panel = element("section", "involvement");
+  const labels = {
+    intake: "Accept task", plan: "Plan work", spend: "Reserve funds", repair: "Retry or repair",
+    handoff: "Hand off candidate", push: "Push branch", draft: "Open draft", ready: "Request reviews",
+    review: "Record review decisions", merge: "Merge", build: "Build", attest: "Attest",
+    release: "Publish release", deploy: "Deploy", rollback: "Roll back"
+  };
+  const choices = {ask: "Ask", automatic: "Automatic", block: "Block"};
+  const targets = [draft, ...draft.repositories];
+  const selector = element("select");
+  selector.append(new Option("Installation defaults", "0"));
+  draft.repositories.forEach(({scope}, i) => selector.append(new Option(
+    [scope.project_id, scope.repository_id, scope.source_id].join(" / "), String(i + 1))));
+  const top = element("div", "funding-heading");
+  top.append(element("h3", "", "Human involvement"), element("strong", "funding-status", "Preview only"));
+  const presets = element("div", "provider-buttons");
+  const rows = element("div");
+  const summary = element("p", "involvement-result");
+  summary.setAttribute("role", "status");
+  const target = () => targets[selector.selectedIndex];
+  const restricted = key => ["release", "deploy", "rollback"].includes(key);
+  let version = 0;
+  async function preview() {
+    const current = ++version;
+    summary.textContent = "Checking preferences…";
+    rows.querySelectorAll("output").forEach(out => out.textContent = "");
+    try {
+      const response = await fetch("/api/providers", {
+        method: "POST", headers: {Authorization: "Bearer " + token, "Content-Type": "application/json"},
+        body: JSON.stringify({revision, config: draft, preview_involvement: true})
+      });
+      if (!response.ok) throw new Error(response.status === 409 ? "Reload Settings to see the latest revision." : "Check the draft settings and try again.");
+      const result = await response.json();
+      if (current !== version) return;
+      const stages = result[selector.selectedIndex].stages;
+      for (const stage of stages) {
+        const output = rows.querySelector('[data-stage="' + stage.stage + '"]');
+        const before = stage.changed ? choices[stage.before] + " · " + stage.before_source + " → " : "";
+        output.textContent = before + choices[stage.choice] + " · " + stage.source;
+        output.dataset.choice = stage.choice;
+      }
+      const count = choice => stages.filter(s => s.choice === choice).length;
+      summary.textContent = count("ask") + " ask  ·  " + count("automatic") + " automatic  ·  " + count("block") + " blocked";
+    } catch (error) {
+      if (current === version) summary.textContent = error.message;
+    }
+  }
+  function draw() {
+    rows.replaceChildren();
+    const repo = target() !== draft;
+    for (const [key, label] of Object.entries(labels)) {
+      const row = element("label", "involvement-row");
+      const input = element("select");
+      input.setAttribute("aria-label", label);
+      input.append(new Option(repo ? "Inherit" : "Default", ""));
+      for (const [value, name] of Object.entries(choices)) {
+        const option = new Option(name, value);
+        option.disabled = restricted(key) && value === "automatic";
+        input.append(option);
+      }
+      input.value = target().involvement_preview?.[key] || "";
+      input.addEventListener("change", () => {
+        const prefs = target().involvement_preview ??= {};
+        if (input.value) prefs[key] = input.value;
+        else delete prefs[key];
+        void preview();
+      });
+      const output = element("output");
+      output.dataset.stage = key;
+      row.append(element("span", "", label), input, output);
+      rows.append(row);
+    }
+    void preview();
+  }
+  for (const name of ["Supervised", "Review before merge", "Scoped unattended", "Reset"]) {
+    const button = element("button", "button secondary", name);
+    button.type = "button";
+    button.addEventListener("click", () => {
+      const prefs = {};
+      for (const key of Object.keys(labels)) {
+        const ask = name === "Supervised" || (name === "Review before merge" && key === "merge");
+        prefs[key] = restricted(key) ? "block" : ask ? "ask" : "automatic";
+      }
+      if (name === "Reset") delete target().involvement_preview;
+      else target().involvement_preview = prefs;
+      draw();
+    });
+    presets.append(button);
+  }
+  selector.addEventListener("change", draw);
+  panel.append(top, element("p", "", "Model a low-risk change. Live approvals and all seven checks stay in place. Saving updates the full settings revision."),
+    settingsField("Scope", selector), presets, summary,
+    element("p", "", "Repository choices cannot relax installation limits. Release, deployment and rollback require separate authority."), rows);
+  return {panel, draw};
+}

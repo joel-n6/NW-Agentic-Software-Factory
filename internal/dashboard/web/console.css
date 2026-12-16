@@ -292,3 +292,16 @@ dialog::backdrop { background: #141e3559; }
 .funding-box .button { margin-top: 10px; }
 .provider-form > .provider-buttons > button:nth-child(2) { margin-left: auto; }
 .provider-form > .provider-buttons > button:nth-child(3) { margin-left: 0; }
+
+.involvement { padding: 16px 0; }
+.involvement p { color: var(--muted); font-size: 14px; line-height: 1.5; }
+.involvement .provider-buttons { margin-top: 16px; flex-wrap: wrap; }
+.involvement .involvement-result { padding: 12px 16px; background: var(--blue-soft); color: var(--blue); border-radius: 8px; font-weight: 600; }
+.involvement-row { display: grid; grid-template-columns: 1fr minmax(120px, .65fr) 1.25fr; gap: 12px; align-items: center; padding: 10px 0; border-top: 1px solid var(--border); font-size: 14px; }
+.involvement-row select { width: 100%; padding: 8px; background: white; border: 1px solid var(--border); border-radius: 6px; color: var(--ink); }
+.involvement-row output { font-size: 13px; color: var(--muted); }
+.involvement-row output[data-choice=block] { color: var(--red); }
+@media(max-width: 680px) {
+  .involvement-row { grid-template-columns: 1fr 1fr; }
+  .involvement-row output { grid-column: 1 / -1; }
+}

@@ -118,3 +118,44 @@ test("funding defaults are suggestions, scopes stay independent and warnings inc
   assert.equal(policy.installation.task_cents, 300);
   assert.equal(policy.repositories[0].limits.task_cents, 300);
 });
+
+test("human involvement presets edit only the selected scope and preview without saving", async () => {
+  const source = readFileSync(new URL("../internal/dashboard/web/console.js", import.meta.url), "utf8");
+  const requests = [];
+  const element = (tag, className, textContent) => ({
+    tag, className, textContent, selectedIndex: 0, dataset: {}, children: [],
+    append(...nodes) { this.children.push(...nodes); },
+    replaceChildren() { this.children = []; },
+    setAttribute() {}, addEventListener(key, fn) { this[key] = fn; },
+    querySelectorAll() { return this.children.map(row => row.children[2]); },
+    querySelector(key) { return this.querySelectorAll().find(out => key.includes('"' + out.dataset.stage + '"')); },
+  });
+  const render = runInNewContext(source.slice(source.indexOf("function involvementPanel(")) + "\ninvolvementPanel", {
+    element, settingsField: (_, input) => input, Option: function() {}, token: "fixture",
+    fetch: async (url, options) => {
+      requests.push({url, method: options.method, ...JSON.parse(options.body)});
+      return {ok: true, json: async () => [0, 1].map(() => ({stages: [
+        {stage: "merge", choice: "ask", source: "Installation"}
+      ]}))};
+    },
+  });
+  const repo = {scope: {project_id: "fixture", repository_id: "repo", source_id: "native"}};
+  const {panel, draw} = render({repositories: [repo]}, "original");
+  draw();
+  const [, , scope, presets, summary, , rows] = panel.children;
+  assert.equal(rows.children.length, 15);
+  presets.children[2].click();
+  scope.selectedIndex = 1;
+  scope.change();
+  presets.children[1].click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(summary.textContent, /1 ask/);
+  assert.equal(requests.at(-1).config.involvement_preview.merge, "automatic");
+  assert.equal(repo.involvement_preview.merge, "ask");
+  assert.equal(repo.involvement_preview.release, "block");
+  assert.equal(repo.involvement_preview.push, "automatic");
+  presets.children[3].click();
+  assert.equal(repo.involvement_preview, undefined);
+  assert.ok(requests.every(r => r.method === "POST" && r.url === "/api/providers" &&
+    r.revision === "original" && r.preview_involvement));
+});
