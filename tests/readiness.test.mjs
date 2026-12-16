@@ -142,8 +142,11 @@ test("human involvement presets edit only the selected scope and preview without
   const repo = {scope: {project_id: "fixture", repository_id: "repo", source_id: "native"}};
   const {panel, draw} = render({repositories: [repo]}, "original");
   draw();
-  const [, , scope, presets, summary, , rows] = panel.children;
+  const [, , scope, live, , presets, summary, , rows] = panel.children;
   assert.equal(rows.children.length, 15);
+  assert.equal(live.hidden, true);
+  const grant = {review: "ask", merge: "block", directory: "docs/guide", submitter: {login: "test"}, review_service: {principal: "reviewer"}};
+  repo.release = {review_delegation: grant};
   presets.children[2].click();
   scope.selectedIndex = 1;
   scope.change();
@@ -154,6 +157,13 @@ test("human involvement presets edit only the selected scope and preview without
   assert.equal(repo.involvement_preview.merge, "ask");
   assert.equal(repo.involvement_preview.release, "block");
   assert.equal(repo.involvement_preview.push, "automatic");
+  assert.equal(live.hidden, false);
+  assert.equal(grant.review, "ask");
+  const reviewChoice = live.children[3];
+  reviewChoice.value = "automatic";
+  reviewChoice.change();
+  assert.equal(grant.review, "automatic");
+  assert.equal(grant.merge, "block");
   presets.children[3].click();
   assert.equal(repo.involvement_preview, undefined);
   assert.ok(requests.every(r => r.method === "POST" && r.url === "/api/providers" &&

@@ -21,6 +21,7 @@ func TestReviewCheckPublisherReconcilesWithoutAnotherWrite(t *testing.T) {
 		expected      string
 	}{
 		{"policy check", false, false, "observed"},
+		{"service policy lost response", false, false, "observed"},
 		{"lost response visible in readback", false, false, "observed"},
 		{"lost response and delayed readback", false, true, "unconfirmed"},
 		{"App with unrelated write permission", true, false, "unconfirmed"},
@@ -41,9 +42,20 @@ func TestReviewCheckPublisherReconcilesWithoutAnotherWrite(t *testing.T) {
 			out.Security = PlannedReviewCheck{Role: "security", Rule: "not_required", Producer: contracts.ReviewCheck{AppID: pin.AppID, Name: "Security review"}}
 			out.Code.Payload = reviewCheckPayload(out.Code.Producer.Name, headSHA, "code", contracts.SHA256([]byte("statement")), "accepted")
 			chosen := out.Code
-			if tc.name == "policy check" {
+			if tc.name == "policy check" || tc.name == "service policy lost response" {
 				chosen = PlannedReviewCheck{Role: "policy", Rule: "required_with_current_branch", Producer: contracts.ReviewCheck{AppID: pin.AppID, Name: contracts.SoloCheckName}, Payload: reviewCheckPayload(contracts.SoloCheckName, headSHA, "policy", contracts.SHA256([]byte("statement")), "accepted")}
 				out.Policy = &chosen
+				if tc.name == "service policy lost response" {
+					out.Code.Rule = chosen.Rule
+					out.Security.Rule = chosen.Rule
+					out.Security.Payload = reviewCheckPayload(out.Security.Producer.Name, headSHA, "security", contracts.SHA256([]byte("statement")), "accepted")
+					var err error
+					out, err = MachinePlan(out)
+					if err != nil || out.Policy.Payload.Output.Summary != serviceSummary {
+						t.Fatal(err)
+					}
+					chosen = *out.Policy
+				}
 			}
 			var posts, revocations atomic.Int32
 			s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

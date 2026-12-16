@@ -15,20 +15,7 @@ func TestHostedSecurityRequiresTwoAuthenticatedRecords(t *testing.T) {
 	e, pr := inputs(t)
 	repo := contracts.PublicGitHubRepository{Owner: "fixture", Name: "example", ID: pr.RepositoryID}
 	id := contracts.ReviewPullIdentity{Scope: e.Scope, PullID: 48, PullNumber: 3, Base: baseSHA, Head: headSHA}
-	event := func(n uint64, body string) hostedEvent {
-		ev := hostedEvent{ID: n, Event: "commented", Body: body, Created: observedTime, Updated: observedTime, URL: fmt.Sprintf("https://github.com/fixture/example/pull/3#issuecomment-%d", n)}
-		ev.App.ID, ev.App.Slug = connectorApp, "chatgpt-codex-connector"
-		ev.User.ID, ev.User.Type, ev.User.Login = connectorBot, "Bot", "chatgpt-codex-connector[bot]"
-		return ev
-	}
-	summary := event(1, fmt.Sprintf(summaryMarker+"\n"+`<!-- codex-review-state:v1 {"security_review":{"commit_sha":%q,"status":"completed","has_any_findings":null}} -->
-<!-- codex-security-review:v1 {"headSha":%q,"repository":"fixture/example","pullRequestNumber":3,"status":"completed"} -->`, headSHA, headSHA))
-	receipt := event(2, receiptMarker+"Security review completed. No security issues were found in this pull request.\n\n**Reviewed commit:** `"+headSHA[:10]+"`\n\n[View security finding report](https://chatgpt.com/codex/cloud/tasks/task_example)\n"+testFooter)
-	commit := hostedEvent{Event: "committed", SHA: headSHA}
-	if err := json.Unmarshal([]byte(fmt.Sprintf(`{"parents":[{"sha":%q}]}`, baseSHA)), &commit); err != nil {
-		t.Fatal(err)
-	}
-	codeReceipt := event(9, codeOnlyMarker+headSHA+"`\n\n"+"<details> <summary>ℹ️ About Codex in GitHub</summary>\n<br/>\n\n[Your team has set up Codex to review pull requests in this repo](https://chatgpt.com/codex/cloud/settings/general). Reviews are triggered when you\n- Open a pull request for review\n- Mark a draft as ready\n- Comment \"@codex review\".\n\nIf Codex has suggestions, it will comment; otherwise it will react with 👍.\n\n\n\n\nCodex can also answer questions or update the PR. Try commenting \"@codex address that feedback\".\n            \n</details>")
+	event, summary, receipt, commit, codeReceipt := hostedTestEvents(t)
 	for _, name := range []string{"valid", "ready pair", "different signoff", "code pending", "code findings", "code unresolved", "code stale", "missing code flags", "missing code summary", "code extra line", "auto edited", "auto duplicate", "auto findings", "auto unknown heading", "separate code receipt", "code only", "edited code receipt", "altered code receipt", "earlier setup", "edited setup", "setup alone", "later setup", "appended text", "duplicate setup", "wrong setup app", "forged bot", "wrong app", "edited", "stale", "contradiction", "missing receipt", "duplicate", "wrong base", "changed PR", "ambiguous short id", "paginated", "unknown footer", "retargeted", "summary only"} {
 		t.Run(name, func(t *testing.T) {
 			s, r := summary, receipt
@@ -172,3 +159,22 @@ func TestHostedSecurityRequiresTwoAuthenticatedRecords(t *testing.T) {
 
 // Static Connector boilerplate from factory-publish-test-a PR 7, comment 7664636269.
 const testFooter = "\n_Only the user who started this review can view the report in Codex._\n\n<details> <summary>ℹ️ About Codex security reviews in GitHub</summary>\n<br/>\n\nThis is an experimental Codex feature. Security reviews are triggered when:\n- You comment \"@codex security review\"\n- A regular code review gets triggered (for example, \"@codex review\" or when a PR is opened), and you’re opted in so security review runs alongside code review\n\nOnce complete, Codex will leave suggestions, or a comment if no findings are found.\n\n\n</details>"
+
+func hostedTestEvents(t *testing.T) (func(uint64, string) hostedEvent, hostedEvent, hostedEvent, hostedEvent, hostedEvent) {
+	event := func(n uint64, body string) hostedEvent {
+		ev := hostedEvent{ID: n, Event: "commented", Body: body, Created: observedTime, Updated: observedTime, URL: fmt.Sprintf("https://github.com/fixture/example/pull/3#issuecomment-%d", n)}
+		ev.App.ID, ev.App.Slug = connectorApp, "chatgpt-codex-connector"
+		ev.User.ID, ev.User.Type, ev.User.Login = connectorBot, "Bot", "chatgpt-codex-connector[bot]"
+		return ev
+	}
+	summary := event(1, fmt.Sprintf(summaryMarker+"\n"+`<!-- codex-review-state:v1 {"security_review":{"commit_sha":%q,"status":"completed","has_any_findings":null}} -->
+<!-- codex-security-review:v1 {"headSha":%q,"repository":"fixture/example","pullRequestNumber":3,"status":"completed"} -->`, headSHA, headSHA))
+	receipt := event(2, receiptMarker+"Security review completed. No security issues were found in this pull request.\n\n**Reviewed commit:** `"+headSHA[:10]+"`\n\n[View security finding report](https://chatgpt.com/codex/cloud/tasks/task_example)\n"+testFooter)
+	commit := hostedEvent{Event: "committed", SHA: headSHA}
+	if err := json.Unmarshal([]byte(fmt.Sprintf(`{"parents":[{"sha":%q}]}`, baseSHA)), &commit); err != nil {
+		t.Fatal(err)
+	}
+	codeReceipt := event(9, codeOnlyMarker+headSHA+"`\n\n"+"<details> <summary>ℹ️ About Codex in GitHub</summary>\n<br/>\n\n[Your team has set up Codex to review pull requests in this repo](https://chatgpt.com/codex/cloud/settings/general). Reviews are triggered when you\n- Open a pull request for review\n- Mark a draft as ready\n- Comment \"@codex review\".\n\nIf Codex has suggestions, it will comment; otherwise it will react with 👍.\n\n\n\n\nCodex can also answer questions or update the PR. Try commenting \"@codex address that feedback\".\n            \n</details>")
+
+	return event, summary, receipt, commit, codeReceipt
+}

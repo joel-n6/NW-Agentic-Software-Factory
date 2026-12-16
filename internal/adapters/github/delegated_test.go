@@ -1,0 +1,176 @@
+package github
+
+import (
+	"encoding/json"
+	"fmt"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+func TestDelegatedSevenRequiredChecks(t *testing.T) {
+	p := contracts.ReviewProfiles{Solo: true, Code: contracts.ReviewCheck{Name: "Codex code review", AppID: 42}, Security: contracts.ReviewCheck{Name: "Codex Security", AppID: 42}}
+	checks := delegatedChecks(p)
+	rules := func(skip int, human int) []mergeProtectionRule {
+		names := []map[string]any{}
+		for i, c := range checks {
+			if i != skip {
+				names = append(names, map[string]any{"context": c.Name, "integration_id": c.AppID})
+			}
+		}
+		raw, _ := json.Marshal([]map[string]any{
+			{"type": "pull_request", "parameters": map[string]any{"required_approving_review_count": human, "require_last_push_approval": false, "required_review_thread_resolution": true}},
+			{"type": "required_status_checks", "parameters": map[string]any{"strict_required_status_checks_policy": true, "required_status_checks": names}},
+		})
+		var result []mergeProtectionRule
+		if err := json.Unmarshal(raw, &result); err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	if !delegatedRules(rules(-1, 0), p) || delegatedRules(rules(-1, 1), p) {
+		t.Fatal("incorrect host approval policy")
+	}
+	for i, c := range checks {
+		if delegatedRules(rules(i, 0), p) {
+			t.Fatal("accepted missing", c.Name)
+		}
+	}
+	wrong := rules(-1, 0)
+	*(*wrong[1].Parameters.Checks)[4].AppID = 15368
+	if delegatedRules(wrong, p) {
+		t.Fatal("wrong review publisher")
+	}
+	target := DelegatedTarget{Profiles: p, Pull: contracts.ReviewPullIdentity{Head: headSHA}}
+	runs := make([]checkRun, 4)
+	for i := range runs {
+		runs[i] = checkRun{ID: uint64(i + 1), Name: checks[i].Name, Status: "completed", Conclusion: "success", HeadSHA: headSHA, CompletedAt: &observedTime}
+		runs[i].App.ID = checks[i].AppID
+	}
+	if _, err := delegatedCI(target, runs); err != nil {
+		t.Fatal(err)
+	}
+	for i := range runs {
+		bad := append([]checkRun(nil), runs...)
+		bad[i].Conclusion = "skipped"
+		if _, err := delegatedCI(target, bad); err == nil {
+			t.Fatal("skipped", i)
+		}
+		bad[i] = runs[i]
+		bad[i].HeadSHA = baseSHA
+		if _, err := delegatedCI(target, bad); err == nil {
+			t.Fatal("stale", i)
+		}
+	}
+	if _, err := delegatedCI(target, append(runs, runs[0])); err == nil {
+		t.Fatal("duplicate")
+	}
+}
+
+func TestDelegateOnlyNarrowFiles(t *testing.T) {
+	f := delegatedFile{Name: "docs/examples/readme.md", Patch: "@@", Status: "modified", Changes: 3}
+	ok := func(file delegatedFile) bool { return delegatedFiles("docs/examples", 1, []delegatedFile{file}) }
+	if !ok(f) {
+		t.Fatal("qualified fixture rejected")
+	}
+	for _, name := range []string{"docs/example/readme.md", "docs/examples/../policy.md", "docs/examples/setup.sh", ".github/workflows/ci.yml"} {
+		bad := f
+		bad.Name = name
+		if ok(bad) {
+			t.Fatal(name)
+		}
+	}
+	f.Previous = "docs/private.md"
+	if ok(f) {
+		t.Fatal("rename")
+	}
+}
+
+func TestDelegatedHostedReadback(t *testing.T) {
+	e, pr := inputs(t)
+	target := DelegatedTarget{Repository: contracts.PublicGitHubRepository{Owner: pr.Owner, Name: pr.Repository, ID: pr.RepositoryID},
+		Pull:  contracts.ReviewPullIdentity{Scope: e.Scope, PullID: pr.DraftID, PullNumber: pr.DraftNumber, Base: baseSHA, Head: headSHA},
+		Issue: 15, Submitter: contracts.GitHubReviewer{ID: 12, Login: "author"}, PublisherBotID: 99, Branch: "main", Strategy: "squash", Directory: "docs/example", Criteria: contracts.SHA256([]byte("requested change")),
+		Profiles: contracts.ReviewProfiles{Solo: true, Code: contracts.ReviewCheck{Name: "Codex code review", AppID: 42}, Security: contracts.ReviewCheck{Name: "Codex Security", AppID: 42}}}
+	_, summary, receipt, commit, code := hostedTestEvents(t)
+	state := fmt.Sprintf(`"code_review":{"commit_sha":%q,"has_any_findings":false,"has_unresolved_findings":false,"status":"completed"},`, headSHA)
+	summary.Body = strings.Replace(summary.Body, `"security_review"`, state+`"security_review"`, 1)
+	expected := delegatedChecks(target.Profiles)
+	var rules []map[string]any
+	var runs []checkRun
+	for i, c := range expected {
+		rules = append(rules, map[string]any{"context": c.Name, "integration_id": c.AppID})
+		if i < 4 {
+			r := checkRun{ID: uint64(i + 1), HeadSHA: headSHA, Name: c.Name, Status: "completed", Conclusion: "success", CompletedAt: &observedTime}
+			r.App.ID = c.AppID
+			runs = append(runs, r)
+		}
+	}
+	for _, test := range []string{"valid", "no code", "no security", "changed criteria", "inline comment", "wrong author", "foreign CI"} {
+		t.Run(test, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != "GET" {
+					t.Error("unexpected mutation")
+				}
+				switch r.URL.Path {
+				case testRepo:
+					fmt.Fprint(w, `{"id":9007199254740993,"full_name":"fixture/example","archived":false,"disabled":false,"private":false,"visibility":"public"}`)
+				case testRepo + "/branches/main":
+					fmt.Fprintf(w, `{"name":"main","protected":true,"commit":{"sha":%q}}`, baseSHA)
+				case testRepo + "/git/ref/heads/fixture/change":
+					fmt.Fprintf(w, `{"ref":"refs/heads/fixture/change","object":{"sha":%q,"type":"commit"}}`, headSHA)
+				case testRepo + "/rules/branches/main":
+					raw, _ := json.Marshal(rules)
+					fmt.Fprintf(w, `[{"type":"pull_request","parameters":{"allowed_merge_methods":["squash"],"required_approving_review_count":0,"require_last_push_approval":false,"required_review_thread_resolution":true}},{"type":"required_status_checks","parameters":{"strict_required_status_checks_policy":true,"required_status_checks":%s}}]`, raw)
+				case testRepo + "/pulls/3":
+					id, comments := 99, 0
+					if test == "wrong author" {
+						id++
+					}
+					if test == "inline comment" {
+						comments++
+					}
+					body := strings.Replace(wirePR(), `"draft":true`, `"draft":false`, 1)
+					fmt.Fprint(w, strings.Replace(body, "{", fmt.Sprintf(`{"changed_files":1,"review_comments":%d,"user":{"id":%d,"type":"Bot"},`, comments, id), 1))
+				case testRepo + "/issues/15":
+					body := "requested change"
+					if test == "changed criteria" {
+						body = "new criteria"
+					}
+					fmt.Fprintf(w, `{"state":"open","number":15,"body":%q,"user":{"id":12,"type":"User","login":"author"}}`, body)
+				case testRepo + "/pulls/3/reviews":
+					fmt.Fprint(w, "[]")
+				case testRepo + "/pulls/3/files":
+					fmt.Fprint(w, `[{"filename":"docs/example/a.md","changes":2,"status":"modified","patch":"@@"}]`)
+				case testRepo + "/commits/" + headSHA + "/check-runs":
+					rows := append([]checkRun(nil), runs...)
+					if test == "foreign CI" {
+						rows[0].App.ID++
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 4, "check_runs": rows})
+				case testRepo + "/issues/3/timeline":
+					events := []hostedEvent{commit, summary}
+					if test != "no security" {
+						events = append(events, receipt)
+					}
+					if test != "no code" {
+						events = append(events, code)
+					}
+					_ = json.NewEncoder(w).Encode(events)
+				case testRepo + "/commits/" + headSHA[:10], testRepo + "/commits/" + headSHA:
+					fmt.Fprintf(w, `{"sha":%q}`, headSHA)
+				default:
+					t.Error("unexpected path", r.URL.Path)
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			digest, err := observeDelegatedReview(t.Context(), &probe{client: server.Client(), origin: server.URL}, target)
+			if (err == nil && contracts.IsDigest(digest)) != (test == "valid") {
+				t.Fatal(digest, err)
+			}
+		})
+	}
+}

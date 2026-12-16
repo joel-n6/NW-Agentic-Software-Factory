@@ -713,6 +713,7 @@ function releaseEditor(repository, calendar, readback, revision) {
       return;
     }
     repository.release = {branch: branch.value, strategy: strategy.value, pilot_windows: pilot.valueAsNumber};
+    if (policy.review_delegation) repository.release.review_delegation = policy.review_delegation;
     const source = githubSource.read();
     Object.assign(repository.release, source);
     const editor = policyEditor.read(true);
@@ -2425,7 +2426,8 @@ function involvementPanel(draft, revision) {
   draft.repositories.forEach(({scope}, i) => selector.append(new Option(
     [scope.project_id, scope.repository_id, scope.source_id].join(" / "), String(i + 1))));
   const top = element("div", "funding-heading");
-  top.append(element("h3", "", "Human involvement"), element("strong", "funding-status", "Preview only"));
+  const mode = element("strong", "funding-status", "Preview only");
+  top.append(element("h3", "", "Human involvement"), mode);
   const presets = element("div", "provider-buttons");
   const rows = element("div");
   const summary = element("p", "involvement-result");
@@ -2458,7 +2460,24 @@ function involvementPanel(draft, revision) {
       if (current === version) summary.textContent = error.message;
     }
   }
+  const live = element("fieldset", "funding-box");
   function draw() {
+    live.replaceChildren();
+    const grant = target().release?.review_delegation;
+    live.hidden = !grant;
+    mode.textContent = grant ? "Service policy configured" : "Preview only";
+    if (grant) {
+      live.append(element("legend", "", "Enrolled review service"),
+        element("p", "", grant.directory + " · " + grant.submitter.login + " · " + grant.review_service.principal),
+        element("p", "", "Changes require a policy signature. These settings control the enrolled service. Presets below only simulate choices."));
+      for (const [key, label] of [["review", "Service review"], ["merge", "Merge eligibility"]]) {
+        const input = element("select");
+        for (const [value, text] of Object.entries(choices)) input.append(new Option(text, value));
+        input.value = grant[key];
+        input.addEventListener("change", () => { grant[key] = input.value; });
+        live.append(settingsField(label, input));
+      }
+    }
     rows.replaceChildren();
     const repo = target() !== draft;
     for (const [key, label] of Object.entries(labels)) {
@@ -2501,8 +2520,8 @@ function involvementPanel(draft, revision) {
     presets.append(button);
   }
   selector.addEventListener("change", draw);
-  panel.append(top, element("p", "", "Model a low-risk change. Live approvals and all seven checks stay in place. Saving updates the full settings revision."),
-    settingsField("Scope", selector), presets, summary,
+  panel.append(top, element("p", "", "All seven checks remain mandatory. Saving updates the full settings revision."),
+    settingsField("Scope", selector), live, element("h4", "", "Simulate a low-risk change"), presets, summary,
     element("p", "", "Repository choices cannot relax installation limits. Release, deployment and rollback require separate authority."), rows);
   return {panel, draw};
 }

@@ -446,3 +446,11 @@ factory settings involvement --settings "$settings" --revision "$revision" --inp
 ```
 
 The optional `involvement_preview` object on the installation or an individual repository maps stage IDs to `ask`, `automatic` or `block`. Omitted repository entries inherit. Run previews against the same revision to compare results. Use a disposable settings directory for experiments because older binaries may reject the new optional field.
+
+### Enrolled service controls
+
+For a repository already enrolled under [ADR-0032](adr/0032-unattended-operation.md), **Settings → Human involvement** also shows the signed service policy separately from the simulation. The console must be editing the service settings store. Selecting a preset never grants service authority.
+
+**Service review** must be Automatic to sign a machine decision. **Merge eligibility** must also be Automatic to publish any of the three checks or report an eligible merge. Ask leaves the decision to a person through the supervised process. Block stops that service operation. No setting lets the service merge or remove required checks.
+
+Review changes under **Releases & reviews → Preview policy approvals**. The previous policy editor authorizes enrollment and policy changes. The review service never uses the editor's key. See the [pilot record and remaining qualification](unattended-factory-operation.md#delegated-review-pilot--2026-12-16).

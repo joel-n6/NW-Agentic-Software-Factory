@@ -136,7 +136,7 @@ Future review profiles under F27 remain on the roadmap. **Team** requires indepe
 
 ### Phase 7 — Unattended Factory Operation
 
-See the [delivery sequence and GUI behavior](unattended-factory-operation.md) and [proposed delegation decision](adr/0032-unattended-operation.md).
+See the [delivery sequence and GUI behavior](unattended-factory-operation.md) and [accepted delegation decision](adr/0032-unattended-operation.md).
 
 - **F39 — Define when a run may proceed without a human.** [#63](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/63) Specify a versioned policy shared by Settings, CLI and controller. Record the intervention baseline from #62. Resolve the independent human requirement in ADR-0030 explicitly before enabling any new mode.
 - **F40 — Configure human involvement in Settings for each repository.** [#64](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/64) Extend #8 with a Human involvement page. Let an owner see which stages will interrupt a run and why, without editing configuration files.

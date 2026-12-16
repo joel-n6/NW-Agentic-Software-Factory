@@ -1,8 +1,8 @@
 # ADR-0032: Delegate narrowly scoped unattended decisions
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-15
-Decision authority: Pending maintainer review
+Decision authority: Maintainer approval on 2026-12-16 for implementation of [#63](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/63). Live enrollment and qualification remain separate.
 
 ## Context
 
@@ -10,7 +10,7 @@ Decision authority: Pending maintainer review
 
 ## Decision
 
-Propose a separate, opt-in mode for eligible low-risk changes. Keep current profiles and their authority unchanged. An owner defines a revocable, versioned grant before a run. Evaluate the intersection of installation, repository, host and run restrictions before each consequential action. Deny unknown authority and require human resolution when mandatory.
+Use a separate, opt-in mode for eligible low-risk changes. Keep current profiles and their authority unchanged. An owner defines a revocable, versioned grant before a run. Evaluate the intersection of installation, repository, host and run restrictions before each consequential action. Deny unknown authority and require human resolution when mandatory.
 
 Use a service identity distinct from the owner to attest the policy decision over the repository, PR, base, head, grant revision and evidence. The independent review service verifies both Codex results and a separate read-only acceptance evaluation against the issue criteria. The code publisher cannot sign or publish review outcomes. Keep all seven checks and the live merge gate. Never represent a service decision as a human approval.
 
