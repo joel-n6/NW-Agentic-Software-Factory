@@ -15,6 +15,7 @@ import (
 // ReviewDelegation is signed under the previous editor through the release
 // policy change protocol. Preview settings never grant authority.
 type ReviewDelegation struct {
+	Trial          *TrialGrant69                  `json:"isolated_trial,omitempty"`
 	Review         string                         `json:"review"`
 	Merge          string                         `json:"merge"`
 	Submitter      contracts.GitHubReviewer       `json:"submitter"`
@@ -28,6 +29,9 @@ func (p ReleasePolicy) validDelegation() bool {
 	d := p.Delegation
 	if d == nil {
 		return true
+	}
+	if d.Trial != nil && !d.Trial.valid(p) {
+		return false
 	}
 	validChoice := func(v string) bool { return v == "automatic" || v == "ask" || v == "block" }
 	if !validChoice(d.Review) || !validChoice(d.Merge) || p.GitHub == nil || p.PolicyEditor == nil || p.LocalReviews == nil || p.Reviews == nil ||
@@ -79,6 +83,9 @@ func signedBy(who contracts.LocalReviewAuthority, v any, signature []byte) bool 
 
 func (s Snapshot) CheckAcceptance(a SignedAcceptance) (ReleasePolicy, error) {
 	o := a.Observation
+	if _, err := s.AcceptanceTarget(AcceptanceRequest{Revision: o.Revision, Pull: o.Pull, Issue: o.Issue, Criteria: o.Criteria}); err != nil {
+		return ReleasePolicy{}, ErrDenied
+	}
 	p, err := s.ReleasePolicy(o.Pull.Scope)
 	if err != nil || !p.valid() || p.Delegation == nil || p.Delegation.Review != "automatic" || !contracts.IsDigest(s.Revision) || o.Revision != s.Revision ||
 		o.Purpose != "nwaf-independent-acceptance-v1" || o.Repository != *p.GitHub || o.Pull.Validate() != nil ||

@@ -20,6 +20,15 @@ import (
 )
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--unattended-trial" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		if err := control.RunUnattendedTrial(ctx, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "Unattended trial held:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) == 2 && os.Args[1] == "--installation-protocol" {
 		fmt.Println(control.DaemonInstallationProtocol)
 		return

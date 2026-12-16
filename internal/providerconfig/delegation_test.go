@@ -8,6 +8,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/github"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 )
 
@@ -78,6 +79,57 @@ func TestDelegationRequiresPriorAuthorityAndRechecksOnRestart(t *testing.T) {
 	a := SignedAcceptance{Observation: AcceptanceObservation{Purpose: "nwaf-independent-acceptance-v1", Revision: active.Revision, Repository: repo,
 		Pull:  contracts.ReviewPullIdentity{Scope: scope, PullID: 12, PullNumber: 5, Base: digest("base"), Head: digest("head")},
 		Issue: 7, Submitter: reviewer, Criteria: digest("criteria"), Report: digest("report"), Session: digest("session"), Outcome: "accepted"}}
+	request := AcceptanceRequest{Revision: active.Revision, Pull: a.Observation.Pull, Issue: 7, Criteria: digest("criteria")}
+	for _, wrong := range []ed25519.PrivateKey{ownerKey, serviceKey, nil} {
+		if _, err := active.AttestAcceptance(request, digest("report"), wrong); err == nil {
+			t.Fatal("accepted another signer")
+		}
+	}
+	signed, err := active.AttestAcceptance(request, digest("report"), observerKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = active.CheckAcceptance(signed); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("trial grant is exact", func(t *testing.T) {
+		trial := *active.Config.Repositories[0].Release
+		delegation := *trial.Delegation
+		delegation.Directory = "docs/trials"
+		delegation.Merge = "automatic"
+		trial.Branch = github.TrialBase
+		trial.Delegation = &delegation
+		delegation.Trial = &TrialGrant69{Issue: request.Issue, Base: request.Pull.Base, Criteria: request.Criteria, Publisher: github.AppInstallationTarget{SchemaVersion: contracts.Version, AppID: 33, InstallationID: 32, AccountID: 10}}
+		snapshot := active
+		snapshot.Config.Repositories = []Repository{{Scope: scope, Release: &trial}}
+		if _, err := snapshot.AcceptanceTarget(request); err != nil {
+			t.Fatal(err)
+		}
+		for _, change := range []func(*AcceptanceRequest){
+			func(r *AcceptanceRequest) { r.Issue++ },
+			func(r *AcceptanceRequest) { r.Criteria = digest("altered") },
+			func(r *AcceptanceRequest) { r.Pull.Base = digest("advanced") },
+		} {
+			wrong := request
+			change(&wrong)
+			if _, err := snapshot.AcceptanceTarget(wrong); err == nil {
+				t.Fatal("wrong trial admitted")
+			}
+		}
+		delegation.Trial.Publisher.AppID = trial.Reviews.Code.AppID
+		if trial.valid() {
+			t.Fatal("shared App")
+		}
+		delegation.Trial.Publisher.AppID = 33
+		trial.Branch = "main"
+		if trial.valid() {
+			t.Fatal("main admitted")
+		}
+	})
+	request.Revision = digest("obsolete")
+	if _, err = active.AttestAcceptance(request, digest("report"), observerKey); err == nil {
+		t.Fatal("stale settings")
+	}
 	raw, _ := json.Marshal(a.Observation)
 	a.Signature = ed25519.Sign(observerKey, raw)
 	proof := digest("live")

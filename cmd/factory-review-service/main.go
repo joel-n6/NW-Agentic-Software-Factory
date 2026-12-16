@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/github"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/appsign"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/jsoninput"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/providerconfig"
@@ -25,6 +26,7 @@ const directory = "/Library/Application Support/NW Agentic Software Factory/Revi
 var errHold = errors.New("review service unavailable or not enrolled")
 
 type installation struct {
+	Signer *appsign.Pin                 `json:"review_signer,omitempty"`
 	CLI    string                       `json:"github_cli"`
 	Digest string                       `json:"github_cli_sha256"`
 	App    github.AppInstallationTarget `json:"review_app"`
@@ -98,6 +100,9 @@ func run(ctx context.Context, args []string, input io.Reader) (any, error) {
 	// A service may produce a private decision under Ask but cannot publish.
 	if op != "decide" && d.Merge != "automatic" {
 		return nil, providerconfig.ErrDenied
+	}
+	if d.Trial != nil && (install.Signer == nil || install.Signer.AppID != install.App.AppID || !contracts.IsDigest(install.Signer.PublicSHA256)) {
+		return nil, errHold
 	}
 	if install.App.AppID != policy.Reviews.Code.AppID || !contracts.IsDigest(install.Digest) || !filepath.IsAbs(install.CLI) {
 		return nil, errHold
@@ -183,6 +188,14 @@ func run(ctx context.Context, args []string, input io.Reader) (any, error) {
 		check = *plan.Policy
 	}
 	intent := providerconfig.ReviewCheckReservation{Scope: o.Pull.Scope, Repository: o.Repository.ID, Head: o.Pull.Head, AppID: check.Producer.AppID, Context: check.Producer.Name, Settings: saved.Revision, Plan: measured}
+	// In unattended mode the service obtains its own short-lived JWT only
+	// after verifying both the live evidence and the signed grant.
+	if install.Signer != nil {
+		input, err = install.Signer.Reader(install.App.AppID)
+		if err != nil {
+			return nil, errHold
+		}
+	}
 	return github.PublishReviewCheck(ctx, plan, op, policy.Strategy, install.App, input, func(ctx context.Context) (bool, error) {
 		if err := recheck(ctx); err != nil {
 			return false, err

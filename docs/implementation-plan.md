@@ -136,6 +136,8 @@ Future review profiles under F27 remain on the roadmap. **Team** requires indepe
 
 ### Phase 7 — Unattended Factory Operation
 
+The isolated controller pilot targets one trusted Markdown request under seven required checks. It remains unqualified until an actual protected merge and intervention report. The pilot does not qualify general issue execution, repair or crash recovery.
+
 See the [delivery sequence and GUI behavior](unattended-factory-operation.md) and [accepted delegation decision](adr/0032-unattended-operation.md).
 
 - **F39 — Define when a run may proceed without a human.** [#63](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/63) Specify a versioned policy shared by Settings, CLI and controller. Record the intervention baseline from #62. Resolve the independent human requirement in ADR-0030 explicitly before enabling any new mode.
