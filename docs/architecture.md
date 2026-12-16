@@ -167,3 +167,7 @@ Upstream documentation supports evaluating these parts. It does not establish th
 - Optional profiles: [Backstage catalog](https://backstage.io/docs/features/software-catalog/), [OpenTelemetry](https://opentelemetry.io/docs/), [MLflow tracking](https://mlflow.org/docs/latest/ml/tracking/), [Promptfoo documentation](https://www.promptfoo.dev/docs/), and [Harbor](https://docs.harborframework.com/).
 
 - Native harness qualification targets: [Codex noninteractive mode](https://learn.chatgpt.com/docs/non-interactive-mode), [Claude Code headless mode](https://code.claude.com/docs/en/headless), [Lima mount configuration](https://lima-vm.io/docs/config/mount/), and [embedded OPA integration](https://www.openpolicyagent.org/docs/integration).
+
+## Proposed unattended operation
+
+[ADR-0032](adr/0032-unattended-operation.md) proposes a separate mode using the existing controller, durable workflows, broker and independent review publisher. Settings and the CLI would share one policy evaluator. [M7](unattended-factory-operation.md) defines the proof required before claiming unattended operation. Current Solo and adoption rules remain in effect.
