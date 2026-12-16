@@ -102,10 +102,14 @@ const summaryMarker = "<!-- codex-pull-request-review-summary -->"
 const codeOnlyMarker = "<!-- codex-review-receipt:v1 -->\n\nCodex Review: Didn't find any major issues. More of your lovely PRs please.\n\n**Reviewed commit:** `"
 const codeOnlyFooterSHA256 = "fe9b47a70617eecb2b96a3d4b7d9a7446312ba5acbb1c89f7c7fa6269c06bbdf"
 
-var codeOnlyRevision = regexp.MustCompile("^[0-9a-f]{10,128}$")
-
+// The code-only comment contributes no security decision. For new sign-offs,
+// require a separate, explicit clean code result in the authenticated summary.
+// Keep the original pinned template compatible with pre-code-state summaries.
+const codeReceiptPrefix = "<!-- codex-review-receipt:v1 -->\n\nCodex Review: Didn't find any major issues."
 const receiptMarker = "<!-- codex-review-receipt:v1 -->\n\n### 🛡️ Codex Security Review\n\n"
+const autoReceiptMarker = "<!-- codex-review-receipt:v1 -->\n\n### 🛡️ Codex Security Review · _Automatically triggered_\n\n"
 
+var codeReceipt = regexp.MustCompile("^" + regexp.QuoteMeta(codeReceiptPrefix) + "(?: [A-Za-z][A-Za-z ,’'!-]{0,119}[.!])?\n\n\\*\\*Reviewed commit:\\*\\* `([0-9a-f]{10,128})`\n\n")
 var cleanReceipt = regexp.MustCompile("^Security review completed\\. No security issues were found in this pull request\\.\n\n\\*\\*Reviewed commit:\\*\\* `([0-9a-f]{10,128})`\n\n\\[View security finding report\\]\\(https://chatgpt\\.com/codex/cloud/tasks/task_[A-Za-z0-9_]+\\)\n")
 
 // Pin the experimental v1 explanatory footer so additional text or
@@ -115,6 +119,7 @@ const footerSHA256 = "2ec96f4e5c52fd30c88cf8b07606846b9c7b358e198529b48d85e7278c
 func pairHosted(ctx context.Context, events []hostedEvent, repo contracts.PublicGitHubRepository, id contracts.ReviewPullIdentity) (contracts.HostedSecurity, string, error) {
 	var empty contracts.HostedSecurity
 	var summary, receipt, setup hostedEvent
+	var requireCodeSummary bool
 	full := repo.Owner + "/" + repo.Name
 	parent := id.Base
 	short := ""
@@ -147,15 +152,25 @@ func pairHosted(ctx context.Context, events []hostedEvent, repo contracts.Public
 					return empty, "", hostedHold("missing or contradictory completion")
 				}
 				summary = ev
-			case strings.HasPrefix(ev.Body, codeOnlyMarker):
-				shortCode, footer, ok := strings.Cut(strings.TrimPrefix(ev.Body, codeOnlyMarker), "`\n\n")
-				if !ok || !codeOnlyRevision.MatchString(shortCode) || contracts.SHA256([]byte(footer)) != codeOnlyFooterSHA256 || !ev.Created.Equal(ev.Updated) {
+			case strings.HasPrefix(ev.Body, codeReceiptPrefix):
+				match := codeReceipt.FindStringSubmatch(ev.Body)
+				if match == nil || contracts.SHA256([]byte(ev.Body[len(match[0]):])) != codeOnlyFooterSHA256 || !ev.Created.Equal(ev.Updated) {
 					return empty, "", hostedHold("unrecognized code receipt")
 				}
+				if !strings.HasPrefix(ev.Body, codeOnlyMarker) {
+					if !strings.HasPrefix(id.Head, match[1]) {
+						return empty, "", hostedHold("code receipt revision mismatch")
+					}
+					requireCodeSummary = true
+				}
 				continue
-			case strings.HasPrefix(ev.Body, receiptMarker):
-				match := cleanReceipt.FindStringSubmatch(strings.TrimPrefix(ev.Body, receiptMarker))
-				if match == nil || contracts.SHA256([]byte(ev.Body[len(receiptMarker)+len(match[0]):])) != footerSHA256 || !ev.Created.Equal(ev.Updated) || strings.Count(ev.Body, "**Reviewed commit:**") != 1 {
+			case strings.HasPrefix(ev.Body, receiptMarker), strings.HasPrefix(ev.Body, autoReceiptMarker):
+				body, ok := strings.CutPrefix(ev.Body, receiptMarker)
+				if !ok {
+					body = strings.TrimPrefix(ev.Body, autoReceiptMarker)
+				}
+				match := cleanReceipt.FindStringSubmatch(body)
+				if match == nil || contracts.SHA256([]byte(body[len(match[0]):])) != footerSHA256 || !ev.Created.Equal(ev.Updated) || strings.Count(ev.Body, "**Reviewed commit:**") != 1 {
 					return empty, "", hostedHold("expected unedited explicit clean receipt")
 				}
 				if !strings.HasPrefix(id.Head, match[1]) {
@@ -176,6 +191,9 @@ func pairHosted(ctx context.Context, events []hostedEvent, repo contracts.Public
 	if parent != id.Head || summary.ID == 0 || receipt.ID == 0 || receipt.ID == summary.ID || receipt.Created.Before(summary.Created) || receipt.Created.After(summary.Updated) {
 		return empty, "", hostedHold("no matching completion and receipt")
 	}
+	if requireCodeSummary && !cleanCodeSummary(summary.Body, id.Head) {
+		return empty, "", hostedHold("missing clean code summary")
+	}
 	completed := summary.Updated
 	var history string
 	if completed.Sub(receipt.Created) > time.Minute {
@@ -187,23 +205,38 @@ func pairHosted(ctx context.Context, events []hostedEvent, repo contracts.Public
 	return contracts.HostedSecurity{HistoryDigest: history, Repository: repo, Pull: id, AppID: connectorApp, BotID: connectorBot, Summary: summary.URL, Receipt: receipt.URL, SummaryDigest: contracts.SHA256([]byte(summary.Body)), ReceiptDigest: contracts.SHA256([]byte(receipt.Body)), CompletedAt: completed, ReceiptAt: receipt.Created, Outcome: "no_issues_reported"}, short, nil
 }
 
+type reviewState struct {
+	Head       string `json:"commit_sha"`
+	Status     string `json:"status"`
+	Any        *bool  `json:"has_any_findings"`
+	Unresolved *bool  `json:"has_unresolved_findings"`
+}
+
+func parseSummaryLine(line, name string, v any) bool {
+	s, ok := strings.CutPrefix(line, "<!-- "+name+":v1 ")
+	s, end := strings.CutSuffix(s, " -->")
+	return ok && end && json.Unmarshal([]byte(s), v) == nil
+}
+
+func cleanCodeSummary(body, head string) bool {
+	lines := strings.SplitN(body, "\n", 3)
+	var state struct {
+		Code reviewState `json:"code_review"`
+	}
+	if len(lines) < 2 || !parseSummaryLine(lines[1], "codex-review-state", &state) {
+		return false
+	}
+	c := state.Code
+	return c.Head == head && c.Status == "completed" && c.Any != nil && !*c.Any && c.Unresolved != nil && !*c.Unresolved
+}
+
 func matchesSummary(body, full string, id contracts.ReviewPullIdentity, status string) bool {
 	lines := strings.SplitN(body, "\n", 4)
 	if len(lines) < 3 || lines[0] != summaryMarker || strings.Count(body, "<!-- codex-security-review:") != 1 || strings.Count(body, "<!-- codex-review-state:") != 1 {
 		return false
 	}
-	parse := func(line, name string, v any) bool {
-		s, ok := strings.CutPrefix(line, "<!-- "+name+":v1 ")
-		s, end := strings.CutSuffix(s, " -->")
-		return ok && end && json.Unmarshal([]byte(s), v) == nil
-	}
 	var state struct {
-		Security struct {
-			Head       string `json:"commit_sha"`
-			Status     string `json:"status"`
-			Any        *bool  `json:"has_any_findings"`
-			Unresolved *bool  `json:"has_unresolved_findings"`
-		} `json:"security_review"`
+		Security reviewState `json:"security_review"`
 	}
 	var review struct {
 		Head       string `json:"headSha"`
@@ -212,7 +245,7 @@ func matchesSummary(body, full string, id contracts.ReviewPullIdentity, status s
 		Status     string `json:"status"`
 	}
 	s := &state.Security
-	return parse(lines[1], "codex-review-state", &state) && parse(lines[2], "codex-security-review", &review) &&
+	return parseSummaryLine(lines[1], "codex-review-state", &state) && parseSummaryLine(lines[2], "codex-security-review", &review) &&
 		s.Head == id.Head && s.Status == status && (s.Any == nil || !*s.Any) && (s.Unresolved == nil || !*s.Unresolved) &&
 		review.Head == id.Head && review.Repository == full && review.Number == id.PullNumber && review.Status == status
 }

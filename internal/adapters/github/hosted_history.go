@@ -80,7 +80,12 @@ func (h commentHistory) match(summary hostedEvent, receipt time.Time, full strin
 	var previous, first time.Time
 	for i := len(edits) - 1; i >= 0; i-- {
 		e := edits[i]
-		if e.Editor != h.Author || !e.At.After(previous) {
+		// GitHub timestamps can tie when marking a draft ready restarts
+		// both reviews. Only tolerate a completed -> running pair strictly
+		// between the proven original completion and the final update.
+		restart := e.At.Equal(previous) && !first.IsZero() && e.At.After(first) && e.At.Before(h.Updated) &&
+			matchesSummary(edits[i+1].Body, full, id, "completed") && matchesSummary(e.Body, full, id, "running")
+		if e.Editor != h.Author || (!e.At.After(previous) && !restart) {
 			return time.Time{}, ""
 		}
 		if matchesSummary(e.Body, full, id, "completed") {

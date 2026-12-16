@@ -28,7 +28,8 @@ func TestHostedSecurityRequiresTwoAuthenticatedRecords(t *testing.T) {
 	if err := json.Unmarshal([]byte(fmt.Sprintf(`{"parents":[{"sha":%q}]}`, baseSHA)), &commit); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"valid", "separate code receipt", "code only", "edited code receipt", "altered code receipt", "earlier setup", "edited setup", "setup alone", "later setup", "appended text", "duplicate setup", "wrong setup app", "forged bot", "wrong app", "edited", "stale", "contradiction", "missing receipt", "duplicate", "wrong base", "changed PR", "ambiguous short id", "paginated", "unknown footer", "retargeted", "summary only"} {
+	codeReceipt := event(9, codeOnlyMarker+headSHA+"`\n\n"+"<details> <summary>ℹ️ About Codex in GitHub</summary>\n<br/>\n\n[Your team has set up Codex to review pull requests in this repo](https://chatgpt.com/codex/cloud/settings/general). Reviews are triggered when you\n- Open a pull request for review\n- Mark a draft as ready\n- Comment \"@codex review\".\n\nIf Codex has suggestions, it will comment; otherwise it will react with 👍.\n\n\n\n\nCodex can also answer questions or update the PR. Try commenting \"@codex address that feedback\".\n            \n</details>")
+	for _, name := range []string{"valid", "ready pair", "different signoff", "code pending", "code findings", "code unresolved", "code stale", "missing code flags", "missing code summary", "code extra line", "auto edited", "auto duplicate", "auto findings", "auto unknown heading", "separate code receipt", "code only", "edited code receipt", "altered code receipt", "earlier setup", "edited setup", "setup alone", "later setup", "appended text", "duplicate setup", "wrong setup app", "forged bot", "wrong app", "edited", "stale", "contradiction", "missing receipt", "duplicate", "wrong base", "changed PR", "ambiguous short id", "paginated", "unknown footer", "retargeted", "summary only"} {
 		t.Run(name, func(t *testing.T) {
 			s, r := summary, receipt
 			events := []hostedEvent{commit, s, r}
@@ -36,8 +37,48 @@ func TestHostedSecurityRequiresTwoAuthenticatedRecords(t *testing.T) {
 			notice.Created = observedTime.Add(-1)
 			notice.Updated = notice.Created
 			switch name {
+			case "ready pair", "different signoff", "code pending", "code findings", "code unresolved", "code stale", "missing code flags", "missing code summary", "code extra line":
+				code := codeReceipt
+				signoff := "Can't wait for the next one!"
+				if name == "different signoff" {
+					signoff = "Nice work."
+				}
+				if name == "code extra line" {
+					signoff += "\nOther text."
+				}
+				code.Body = strings.Replace(code.Body, "More of your lovely PRs please.", signoff, 1)
+				state := fmt.Sprintf(`"code_review":{"commit_sha":%q,"has_any_findings":false,"has_unresolved_findings":false,"status":"completed"},`, headSHA)
+				switch name {
+				case "code pending":
+					state = strings.Replace(state, "completed", "running", 1)
+				case "code findings":
+					state = strings.Replace(state, "false", "true", 1)
+				case "code unresolved":
+					state = strings.Replace(state, `"has_unresolved_findings":false`, `"has_unresolved_findings":true`, 1)
+				case "code stale":
+					state = strings.Replace(state, headSHA, newSHA, 1)
+				case "missing code flags":
+					state = strings.ReplaceAll(state, "false", "null")
+				case "missing code summary":
+					state = ""
+				}
+				events[1].Body = strings.Replace(s.Body, `"security_review"`, state+`"security_review"`, 1)
+				events[2].Body = strings.Replace(r.Body, receiptMarker, autoReceiptMarker, 1)
+				events = append(events, code)
+			case "auto edited", "auto duplicate", "auto findings", "auto unknown heading":
+				events[2].Body = strings.Replace(r.Body, receiptMarker, autoReceiptMarker, 1)
+				switch name {
+				case "auto edited":
+					events[2].Updated = r.Updated.Add(1)
+				case "auto duplicate":
+					events = append(events, r)
+				case "auto findings":
+					events[2].Body = strings.Replace(events[2].Body, "No security issues", "Some security issues", 1)
+				case "auto unknown heading":
+					events[2].Body = strings.Replace(events[2].Body, "Automatically triggered", "Unknown", 1)
+				}
 			case "separate code receipt", "code only", "edited code receipt", "altered code receipt":
-				code := event(9, codeOnlyMarker+headSHA+"`\n\n"+"<details> <summary>ℹ️ About Codex in GitHub</summary>\n<br/>\n\n[Your team has set up Codex to review pull requests in this repo](https://chatgpt.com/codex/cloud/settings/general). Reviews are triggered when you\n- Open a pull request for review\n- Mark a draft as ready\n- Comment \"@codex review\".\n\nIf Codex has suggestions, it will comment; otherwise it will react with 👍.\n\n\n\n\nCodex can also answer questions or update the PR. Try commenting \"@codex address that feedback\".\n            \n</details>")
+				code := codeReceipt
 				if name == "edited code receipt" {
 					code.Updated = code.Updated.Add(1)
 				}
@@ -118,7 +159,7 @@ func TestHostedSecurityRequiresTwoAuthenticatedRecords(t *testing.T) {
 			}))
 			defer server.Close()
 			out, err := readHostedSecurity(t.Context(), &probe{client: server.Client(), origin: server.URL}, repo, "main", id)
-			if name == "valid" || name == "separate code receipt" || name == "earlier setup" {
+			if name == "valid" || name == "ready pair" || name == "different signoff" || name == "separate code receipt" || name == "earlier setup" {
 				if err != nil || out.Pull != id || out.Receipt != receipt.URL || out.Outcome != "no_issues_reported" {
 					t.Fatalf("readback: %+v %v", out, err)
 				}
