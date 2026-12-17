@@ -8,7 +8,7 @@ The optional [hosted review source](adr/0026-hosted-review-evidence.md) feeds ve
 
 [Signed-in GitHub CLI reads](adr/0027-signed-in-review-reads.md) are optional for disposition commands. The dedicated review App remains the only check writer.
 
-[Proposed pre-login enrollment](adr/0033-prelogin-app-enrollment.md) separates both GitHub App signers from the evidence reader. The supervised installation remains the default.
+[Pre-login enrollment](adr/0033-prelogin-app-enrollment.md) separates both GitHub App signers from the evidence reader. The three-App design awaits live verification. The supervised installation remains the default.
 
 ## First release and installation
 
