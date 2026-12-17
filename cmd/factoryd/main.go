@@ -20,10 +20,14 @@ import (
 )
 
 func main() {
-	if len(os.Args) == 2 && os.Args[1] == "--unattended-trial" {
+	if len(os.Args) == 2 && (os.Args[1] == "--unattended-trial" || os.Args[1] == "--check-unattended-trial") {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		if err := control.RunUnattendedTrial(ctx, os.Stdout); err != nil {
+		run := control.RunUnattendedTrial
+		if os.Args[1] == "--check-unattended-trial" {
+			run = control.CheckUnattendedTrial
+		}
+		if err := run(ctx, os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, "Unattended trial held:", err)
 			os.Exit(1)
 		}

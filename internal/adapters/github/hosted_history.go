@@ -49,17 +49,23 @@ func originalCompletion(ctx context.Context, summary hostedEvent, receipt time.T
 	if !ok || r.root != "/repos/"+full || !commentNodeID.MatchString(summary.NodeID) {
 		return time.Time{}, ""
 	}
-	cmd := r.api(ctx, "--hostname", "github.com", "graphql", "--include", "-H", "Cache-Control: no-cache", "-f", "query="+summaryQuery, "-f", "id="+summary.NodeID)
-	var capture boundedAttestationOutput
-	cmd.Stdout = &capture
-	if runVerifierProcess(ctx, cmd) != nil || capture.overflow || ctx.Err() != nil {
-		return time.Time{}, ""
-	}
 	var reply struct {
 		Errors []any `json:"errors"`
 		Data   struct {
 			Node commentHistory `json:"node"`
 		} `json:"data"`
+	}
+	if r.service != nil {
+		if _, why := r.service.read(ctx, readMessage{Node: summary.NodeID}, &reply); why != "" || len(reply.Errors) != 0 {
+			return time.Time{}, ""
+		}
+		return reply.Data.Node.match(summary, receipt, full, id)
+	}
+	cmd := r.api(ctx, "--hostname", "github.com", "graphql", "--include", "-H", "Cache-Control: no-cache", "-f", "query="+summaryQuery, "-f", "id="+summary.NodeID)
+	var capture boundedAttestationOutput
+	cmd.Stdout = &capture
+	if runVerifierProcess(ctx, cmd) != nil || capture.overflow || ctx.Err() != nil {
+		return time.Time{}, ""
 	}
 	if _, why := decodeReviewRead(capture.data.Bytes(), &reply); why != "" || len(reply.Errors) != 0 {
 		return time.Time{}, ""

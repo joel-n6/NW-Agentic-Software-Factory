@@ -82,6 +82,18 @@ func (t TrialPublisher) write(ctx context.Context, p *probe, permission, method,
 			if _, err := t.preflight(op, p); err != nil {
 				return err
 			}
+			if strings.HasSuffix(path, "/comments") {
+				if err := confirmOpenReviewPull(op, p, a.Repository, a.Branch, a.Strategy, a.Pull); err != nil {
+					return err
+				}
+				var pr humanMergePull
+				if _, why := p.get(op, fmt.Sprintf("%s/pulls/%d", t.root(), a.Pull.PullNumber), &pr); why != "" || !matchesOpenReviewPull(pr.pull, a.Repository, a.Branch, a.Pull) || pr.Head.Ref != t.branch() || pr.Author.ID != a.PublisherBotID || pr.Author.Type != "Bot" {
+					return hostedHold("review request target changed")
+				}
+				if err := t.Guard(op); err != nil {
+					return err
+				}
+			}
 			if strings.HasSuffix(path, "/merge") {
 				proof, err := ObserveDelegatedReview(op, a)
 				if err != nil || proof != t.Evidence {
@@ -198,4 +210,40 @@ func (t TrialPublisher) MergeTrial(ctx context.Context, digest string) (string, 
 		return "", hostedHold("merged tip unconfirmed")
 	}
 	return reply.SHA, nil
+}
+
+// CheckAdmission verifies the source and both publisher capabilities before
+// consuming the one-shot journal. No repository mutation callback is supplied.
+func (t TrialPublisher) CheckAdmission(ctx context.Context) error {
+	client := anonymousClient()
+	defer client.CloseIdleConnections()
+	p := &probe{client: client, origin: apiOrigin}
+	task, err := t.preflight(ctx, p)
+	if err != nil {
+		return err
+	}
+	a := t.Target
+	tree, err := trialTree(ctx, p, t.root(), a.Pull.Base)
+	if err != nil {
+		return err
+	}
+	before, blob, err := trialBlob(ctx, p, t.root(), task.File, a.Pull.Base)
+	if err != nil || tree[task.File].SHA != blob || !strings.HasSuffix(before, "\n") || strings.Contains(before, task.Paragraph) {
+		return hostedHold("unexpected trial source")
+	}
+	for _, permission := range []string{"contents", "pull_requests"} {
+		if err = t.Guard(ctx); err != nil {
+			return err
+		}
+		token, e := t.JWT(t.Installation.AppID)
+		if e != nil {
+			return e
+		}
+		target := Target{Owner: a.Repository.Owner, Repository: a.Repository.Name, RepositoryID: a.Repository.ID, Deadline: time.Now().Add(45 * time.Second)}
+		check, e := withVerifiedRepositoryApp(ctx, target, t.Installation, "push", permission, token, p.client, p.origin, apiVersion, time.Now, a.PublisherBotID, nil)
+		if e != nil || check.State != "verified" || check.RevocationStatus != "revoked" {
+			return hostedHold("publisher scope unconfirmed")
+		}
+	}
+	return t.Guard(ctx)
 }

@@ -154,11 +154,20 @@ func trialHelper(ctx context.Context, name, pin, op, path string, dst any) error
 // RunUnattendedTrial consumes an owner-enrolled issue only once. An uncertain
 // external effect is never replayed by relaunching the controller.
 func RunUnattendedTrial(parent context.Context, output io.Writer) error {
+	return unattended(parent, output, false)
+}
+
+// CheckUnattendedTrial exercises the same preflight without reserving a run.
+func CheckUnattendedTrial(parent context.Context, output io.Writer) error {
+	return unattended(parent, output, true)
+}
+
+func unattended(parent context.Context, output io.Writer, checkOnly bool) (runErr error) {
 	if os.Geteuid() == 0 {
 		return errors.New("use the enrolled service account")
 	}
 	var c trialController
-	if jsoninput.Load(filepath.Join(reviewHome, "controller.json"), &c) != nil || !contracts.IsDigest(c.Revision) || !contracts.IsDigest(c.CLIHash) || !contracts.IsDigest(c.ObserverHash) || !contracts.IsDigest(c.ServiceHash) {
+	if jsoninput.Load(filepath.Join(reviewHome, "controller.json"), &c) != nil || !contracts.IsDigest(c.Revision) || !contracts.IsDigest(c.ObserverHash) || !contracts.IsDigest(c.ServiceHash) {
 		return errors.New("trial controller is not enrolled")
 	}
 	s, err := providerconfig.Load(reviewHome)
@@ -186,11 +195,11 @@ func RunUnattendedTrial(parent context.Context, output io.Writer) error {
 	}
 	ctx, cancel := context.WithTimeout(parent, 45*time.Minute)
 	defer cancel()
-	ctx, cleanup, err := github.WithReviewCLI(ctx, *p.GitHub, c.CLI, c.CLIHash)
+	ctx, cleanup, err := g.OpenReader(ctx, *p.GitHub, c.CLI, c.CLIHash)
 	if err != nil {
 		return err
 	}
-	defer cleanup()
+	defer func() { runErr = errors.Join(runErr, cleanup()) }()
 	pub := github.TrialPublisher{Target: github.DelegatedTarget{Repository: *p.GitHub, Branch: p.Branch, Strategy: p.Strategy, Directory: d.Directory, Submitter: d.Submitter, Issue: g.Issue, Criteria: g.Criteria, PublisherBotID: d.PublisherBotID, Profiles: *p.Reviews, Pull: contracts.ReviewPullIdentity{Scope: c.Scope, Base: g.Base}}, Installation: g.Publisher, JWT: c.Publisher.Reader, Guard: guard}
 	// Do not create a public ref when a required observer is unavailable.
 	for _, helper := range []struct{ name, pin, key string }{
@@ -213,6 +222,21 @@ func RunUnattendedTrial(parent context.Context, output io.Writer) error {
 		return err
 	}
 	dir := filepath.Join(reviewHome, fmt.Sprintf("trial-%d-%d", p.GitHub.ID, g.Issue))
+	if _, e := os.Lstat(dir); !errors.Is(e, os.ErrNotExist) {
+		return errors.New("trial already started or unavailable")
+	}
+	if err = pub.CheckAdmission(ctx); err != nil {
+		return err
+	}
+	if checkOnly {
+		if err = cleanup(); err != nil {
+			return err
+		}
+		return json.NewEncoder(output).Encode(map[string]any{"stage": "preflight", "issue": g.Issue, "revision": s.Revision})
+	}
+	if err = guard(ctx); err != nil {
+		return err
+	}
 	if err = os.Mkdir(dir, 0700); err != nil {
 		return errors.New("existing trial or unavailable journal, reconcile before proceeding")
 	}
@@ -257,6 +281,14 @@ func RunUnattendedTrial(parent context.Context, output io.Writer) error {
 			return record("acceptance", a)
 		},
 		ready: func(ctx context.Context) (string, error) {
+			if g.RequestReviews {
+				if err := pub.RequestTrialReviews(ctx); err != nil {
+					return "", err
+				}
+				if err := record("requests_checked", pub.Target.Pull); err != nil {
+					return "", err
+				}
+			}
 			for {
 				if e := guard(ctx); e != nil {
 					return "", e
