@@ -22,14 +22,14 @@ import tempfile
 import time
 
 
-SERVER = "1.32.2"
-CLI = "1.10.1"
+SERVER = "1.32.3"
+CLI = "1.10.2"
 POSTGRES = "18.7"
 ASSETS = {
     "temporal": (SERVER, f"temporal_{SERVER}_darwin_arm64.tar.gz",
-                 "6c34c8ac087da20234ad90568e9485703af876de6e1be4aa26b6d9fba408b2f0"),
+                 "be602a827fe9457cc32e8e665347f598cfc04e4eebdc6f79ec6db4617bb91872"),
     "cli": (CLI, f"temporal_cli_{CLI}_darwin_arm64.tar.gz",
-            "94f7f982b26438e8abbde6000ba471b694be6a2413b31f6162f87a9f9c48c738"),
+            "517b60d811253a8e2b109896ae6fbbd2f261d67bd07f8da85ba78e331f2bc0dc"),
 }
 TARGETS = ("a", "b")
 

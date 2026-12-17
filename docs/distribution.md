@@ -358,7 +358,7 @@ pollers stopped if any comparison fails or a required record is missing.
 ## Exercise the installed archive
 
 From a checkout of the same reviewed revision, run the following check with
-Python 3.12 or newer and Temporal CLI 1.10.1 (embedded Server 1.32.2). Set
+Python 3.12 or newer and Temporal CLI 1.10.2 (embedded Server 1.32.3). Set
 `expected_sha256` to the archive digest you verified above. The check runs
 the archived executables from a fresh directory with an empty home and system
 Git. It starts a disposable loopback Temporal service, enrolls two repositories

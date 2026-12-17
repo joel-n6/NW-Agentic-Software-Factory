@@ -11,7 +11,7 @@ python3 -I scripts/check-postgres-restore.py \
   --pg-bin /absolute/path/to/postgresql-18.7/bin
 ```
 
-The script downloads the official macOS arm64 Temporal Server and SQL Tool 1.32.2 archive and the Temporal CLI 1.10.1 archive. It checks the fixed published SHA-256 hashes before extracting the three tools. Use `--server-archive` and `--cli-archive` to use locally cached copies with the same verification. Allow a little over 1 GB of temporary disk space for the tools, database, and physical copies. [Temporal Server release](https://github.com/temporalio/temporal/releases/tag/v1.32.2) · [Temporal CLI release](https://github.com/temporalio/cli/releases/tag/v1.10.1)
+The script downloads the official macOS arm64 Temporal Server and SQL Tool 1.32.3 archive and the Temporal CLI 1.10.2 archive. It checks the fixed published SHA-256 hashes before extracting the three tools. Use `--server-archive` and `--cli-archive` to use locally cached copies with the same verification. Allow a little over 1 GB of temporary disk space for the tools, database, and physical copies. [Temporal Server release](https://github.com/temporalio/temporal/releases/tag/v1.32.3) · [Temporal CLI release](https://github.com/temporalio/cli/releases/tag/v1.10.2)
 
 The script stops the poller, Temporal, and PostgreSQL before copying the entire database directory. It restores two separate copies on loopback and keeps the original synthetic evidence files, enrollment receipts, and checkpoints for comparison. [PostgreSQL file system backup guidance](https://www.postgresql.org/docs/18/backup-file.html)
 
