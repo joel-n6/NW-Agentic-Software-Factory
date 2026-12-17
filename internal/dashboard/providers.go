@@ -88,11 +88,16 @@ func serveProviders(w http.ResponseWriter, r *http.Request, host, directory stri
 		}
 		var change struct {
 			providerconfig.Snapshot
-			BudgetRevision *string                         `json:"budget_revision,omitempty"`
-			Approvals      []providerconfig.PolicyApproval `json:"policy_approvals,omitempty"`
+			PreviewInvolvement bool                            `json:"preview_involvement,omitempty"`
+			BudgetRevision     *string                         `json:"budget_revision,omitempty"`
+			Approvals          []providerconfig.PolicyApproval `json:"policy_approvals,omitempty"`
 		}
 		if readErr != nil || jsoninput.DecodeBounded(body, &change, maxRequest) != nil {
 			http.Error(w, "Invalid provider settings.", http.StatusBadRequest)
+			return
+		}
+		if change.PreviewInvolvement && r.Method != http.MethodPost {
+			http.Error(w, "Preview requires POST.", http.StatusBadRequest)
 			return
 		}
 		if r.Method == http.MethodPost {
@@ -102,8 +107,12 @@ func serveProviders(w http.ResponseWriter, r *http.Request, host, directory stri
 				err = providerconfig.ErrConflict
 			}
 			if err == nil {
-				var plan []providerconfig.PolicyChangePreview
-				plan, err = providerconfig.PreviewPolicyChanges(previous, change.Config)
+				var plan any
+				if change.PreviewInvolvement {
+					plan, err = providerconfig.PreviewInvolvement(previous, change.Config)
+				} else {
+					plan, err = providerconfig.PreviewPolicyChanges(previous, change.Config)
+				}
 				if err == nil {
 					w.Header().Set("Content-Type", "application/json")
 					_ = json.NewEncoder(w).Encode(plan)

@@ -265,7 +265,7 @@ static int enroll_vault(SecKeychainRef keychain, const unsigned char *key, UInt3
     if (result != BROKER_VAULT_OK) goto done;
     const void *onlyBroker[] = {trusted};
     applications = CFArrayCreate(kCFAllocatorDefault, onlyBroker, 1, &kCFTypeArrayCallBacks);
-    if (!applications || SecAccessCreate(CFSTR("Factory OpenAI connection"), applications, &access)) {
+    if (!applications || SecAccessCreate(CFSTR(BROKER_KEYCHAIN_LABEL), applications, &access)) {
         result = BROKER_VAULT_UNAVAILABLE;
         goto done;
     }

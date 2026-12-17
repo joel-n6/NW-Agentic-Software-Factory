@@ -72,6 +72,10 @@ func (r reviewReader) get(ctx context.Context, path string, out any) (http.Heade
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := r.command(ctx, path)
+	return reviewOutput(ctx, cmd, out)
+}
+
+func reviewOutput(ctx context.Context, cmd *exec.Cmd, out any) (http.Header, string) {
 	if cmd == nil {
 		return nil, "review_path_out_of_scope"
 	}

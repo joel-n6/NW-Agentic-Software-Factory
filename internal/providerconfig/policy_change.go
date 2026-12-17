@@ -52,6 +52,16 @@ func PreviewPolicyChanges(previous Snapshot, next Config) ([]PolicyChangePreview
 }
 
 func policyChanges(previous Snapshot, next Config) ([]policyChangeRequirement, error) {
+	// An initial settings import cannot enroll its own service authority.
+	for _, repo := range next.Repositories {
+		if repo.Release == nil || repo.Release.Delegation == nil {
+			continue
+		}
+		old, err := previous.ReleasePolicy(repo.Scope)
+		if err != nil || old.PolicyEditor == nil || *old.PolicyEditor != *repo.Release.PolicyEditor || old.GitHub == nil || *old.GitHub != *repo.Release.GitHub || old.Branch != repo.Release.Branch {
+			return nil, ErrDenied
+		}
+	}
 	nextRelease := make(map[contracts.Scope]*ReleasePolicy, len(next.Repositories))
 	for _, repo := range next.Repositories {
 		nextRelease[repo.Scope] = repo.Release

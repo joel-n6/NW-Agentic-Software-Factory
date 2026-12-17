@@ -46,12 +46,16 @@ func publishReviewCheck(ctx context.Context, plan ReviewCheckPlan, role, strateg
 	}
 	policyRole := role == "policy" && plan.Policy != nil && check.Producer.Name == contracts.SoloCheckName &&
 		check.Producer.AppID == pin.AppID && check.Rule == "required_with_current_branch"
+	expected := reviewCheckPayload(check.Producer.Name, plan.Pull.Head, role, statement, outcome)
+	if check.Payload.Output.Summary == serviceSummary && plan.Policy != nil && outcome == "accepted" && check.Rule == "required_with_current_branch" {
+		expected.Output.Summary = serviceSummary
+	}
 	if plan.SchemaVersion != contracts.Version || plan.State != "preview" ||
 		(role != "code" && role != "security" && !policyRole) || check.Role != role || reserve == nil ||
 		profiles.Validate() != nil || profiles.Code.Name == profiles.Security.Name ||
 		profiles.Code.AppID != pin.AppID || profiles.Security.AppID != pin.AppID ||
 		check.Rule == "unconfirmed_producer" || !found || !contracts.IsDigest(statement) ||
-		check.Payload != reviewCheckPayload(check.Producer.Name, plan.Pull.Head, role, statement, outcome) {
+		check.Payload != expected {
 		return out, contracts.Reject(contracts.CodeInvalid, "check dispatch requires a matching planned review, exact App and durable reservation")
 	}
 	out = ReviewCheckPublication{SchemaVersion: contracts.Version, Role: role, State: "unconfirmed"}

@@ -1,5 +1,7 @@
 # Implementation plan
 
+**Next engineering priority** · [Unattended Factory Operation](unattended-factory-operation.md) (M7). Stable phase numbers preserve existing references. Work can start alongside the remaining alpha qualifications without waiting for M5 or M6.
+
 The first deliverable is a runnable fixture, followed by a local alpha that can take one approved task through a reviewed code change. Use the [architecture](architecture.md) for system contracts and the [backlog](backlog.json) for issue scope, dependencies and acceptance criteria. F01/F02 now have a credential-free implementation and an automated recovery fixture; [the runbook](fixture.md) defines its tested scope and limits. F04 adds [pinned roles and local context assembly](context.md). F03 qualifies the [supervised credential-free Codex worker](worker-fixture.md). F22 is the first planned live route and F30 tracks direct access separately. F21 can [prepare and verify a native Codex profile](native-profiles.md) for one launch and exercise it in a disposable guest. F06 provides [read-only Beads/Dolt intake](beads-intake.md). This fixture does not qualify the standalone alpha or factory self-development. F08 connects native admission to the deterministic worker journal and preserves unknown launches for reconciliation. [Live route decision](adr/0011-gateway-first-live-qualification.md)
 
 For [#14](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/14), verify [hosted evidence](adr/0026-hosted-review-evidence.md) on a disposable PR. Prove a missing review holds the merge, then prove a fresh commit invalidates both previous checks before rollout.
@@ -131,3 +133,19 @@ Future review profiles under F27 remain on the roadmap. **Team** requires indepe
 - **F29 — Evaluate optional Backstage context.** Qualify Git descriptors and scoped relation queries independently of planning and research integrations. Catalog ownership cannot grant access.
 
 **Accept:** Each enabled profile has independent support evidence. Context and research additions show a measured improvement against the Git and artifact baseline. The standalone release works with these profiles absent.
+
+### Phase 7 — Unattended Factory Operation
+
+The isolated controller pilot targets one trusted Markdown request under seven required checks. It remains unqualified until an actual protected merge and intervention report. The pilot does not qualify general issue execution, repair or crash recovery.
+
+See the [delivery sequence and GUI behavior](unattended-factory-operation.md) and [accepted delegation decision](adr/0032-unattended-operation.md).
+
+- **F39 — Define when a run may proceed without a human.** [#63](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/63) Specify a versioned policy shared by Settings, CLI and controller. Record the intervention baseline from #62. Resolve the independent human requirement in ADR-0030 explicitly before enabling any new mode.
+- **F40 — Configure human involvement in Settings for each repository.** [#64](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/64) Extend #8 with a Human involvement page. Let an owner see which stages will interrupt a run and why, without editing configuration files.
+- **F41 — Run authorized operations after reboot without password prompts.** [#65](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/65) Use the installed broker and separate publisher and review identities. Exercise this first in a disposable guest with synthetic data. Coordinate upgrade testing with #38.
+- **F42 — Drive one approved issue through a reviewable PR and bounded repair.** [#66](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/66) Use the existing durable workflow for trusted GitHub issue admission, isolated execution, verification, handoff, branch publication, draft creation and review requests. Reuse #54–#56 where applicable.
+- **F43 — Verify both Codex reviews and merge eligible changes under protection.** [#67](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/67) Separate the authority to publish evidence from the authority to write code. Qualify a narrowly delegated decision path behind an approved policy. Keep all seven required checks.
+- **F44 — Resolve exceptions and inspect the run report in the console.** [#68](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/68) Extend the stopped-run and handoff work in #52, #53 and #55. Surface real decisions once and move routine progress into the run history.
+- **F45 — Prove zero routine interventions on a real factory change.** [#69](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/69) Qualify the complete path in a disposable fixture before a narrowly authorized factory change. Keep the existing human-reviewed adoption gate separate.
+
+**Accept:** An eligible factory issue reaches protected merge with all seven required checks on the final revision and zero human interventions after admission. A reviewer can inspect the diff, checks, cost and decision history. A blocked run stops safely and resumes from the GUI.

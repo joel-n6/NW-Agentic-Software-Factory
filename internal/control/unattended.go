@@ -1,0 +1,311 @@
+package control
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/github"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/appsign"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/jsoninput"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/providerconfig"
+)
+
+const reviewHome = "/Library/Application Support/NW Agentic Software Factory/Review Service"
+
+type trialController struct {
+	Scope        contracts.Scope `json:"scope"`
+	Revision     string          `json:"settings_revision"`
+	CLI          string          `json:"github_cli"`
+	CLIHash      string          `json:"github_cli_sha256"`
+	ObserverHash string          `json:"observer_sha256"`
+	ServiceHash  string          `json:"service_sha256"`
+	Publisher    appsign.Pin     `json:"publisher_signer"`
+}
+
+type trialStages struct {
+	guard   func(context.Context) error
+	open    func(context.Context) (contracts.ReviewPullIdentity, error)
+	observe func(context.Context, contracts.ReviewPullIdentity) error
+	ready   func(context.Context) (string, error)
+	decide  func(context.Context, string) (string, error)
+	publish func(context.Context, string) error
+	gate    func(context.Context, string) error
+	merge   func(context.Context, string) (string, error)
+	record  func(string, any) error
+}
+
+func (s trialStages) run(ctx context.Context) error {
+	if err := s.guard(ctx); err != nil {
+		return err
+	}
+	id, err := s.open(ctx)
+	if err != nil {
+		return err
+	}
+	if id.Validate() != nil {
+		return errors.New("invalid PR identity")
+	}
+	if err = s.record("opened", id); err != nil {
+		return err
+	}
+	if err = s.guard(ctx); err != nil {
+		return err
+	}
+	if err = s.observe(ctx, id); err != nil {
+		return err
+	}
+	if err = s.guard(ctx); err != nil {
+		return err
+	}
+	proof, err := s.ready(ctx)
+	if err != nil {
+		return err
+	}
+	if !contracts.IsDigest(proof) {
+		return errors.New("missing hosted evidence")
+	}
+	if err = s.guard(ctx); err != nil {
+		return err
+	}
+	digest, err := s.decide(ctx, proof)
+	if err != nil {
+		return err
+	}
+	if !contracts.IsDigest(digest) {
+		return errors.New("missing service decision")
+	}
+	if err = s.record("decision", digest); err != nil {
+		return err
+	}
+	for _, role := range []string{"code", "security", "policy"} {
+		if err = s.guard(ctx); err != nil {
+			return err
+		}
+		if err = s.publish(ctx, role); err != nil {
+			return err
+		}
+		if err = s.record(role, digest); err != nil {
+			return err
+		}
+	}
+	if err = s.guard(ctx); err != nil {
+		return err
+	}
+	if err = s.gate(ctx, digest); err != nil {
+		return err
+	}
+	if err = s.record("verified", digest); err != nil {
+		return err
+	}
+	if err = s.guard(ctx); err != nil {
+		return err
+	}
+	sha, err := s.merge(ctx, digest)
+	if err != nil {
+		return err
+	}
+	if sha == "" {
+		return errors.New("empty merge receipt")
+	}
+	return s.record("merged", sha)
+}
+
+// Only root-installed, hash-pinned helpers receive a request. No issue data
+// supplies executable names, flags, credentials or environment variables.
+func trialHelper(ctx context.Context, name, pin, op, path string, dst any) error {
+	binary := filepath.Join("/Library/PrivilegedHelperTools", name)
+	info, err := os.Lstat(binary)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0022 != 0 || info.Size() > 128<<20 {
+		return errors.New("review helper missing or writable")
+	}
+	if st, ok := info.Sys().(*syscall.Stat_t); !ok || st.Uid != 0 {
+		return errors.New("review helper owner changed")
+	}
+	raw, err := os.ReadFile(binary)
+	if err != nil || contracts.SHA256(raw) != pin {
+		return errors.New("review helper identity changed")
+	}
+	args := []string{op}
+	if path != "" {
+		args = append(args, path)
+	}
+	cmd := exec.CommandContext(ctx, binary, args...)
+	cmd.Dir = reviewHome
+	cmd.Env = []string{"HOME=" + os.Getenv("HOME"), "PATH=/usr/bin:/bin", "GH_PROMPT_DISABLED=1"}
+	cmd.WaitDelay = time.Second
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	if cmd.Run() != nil || jsoninput.Decode(bytes.TrimSpace(out.Bytes()), dst) != nil {
+		return fmt.Errorf("%s held", op)
+	}
+	return nil
+}
+
+// RunUnattendedTrial consumes an owner-enrolled issue only once. An uncertain
+// external effect is never replayed by relaunching the controller.
+func RunUnattendedTrial(parent context.Context, output io.Writer) error {
+	if os.Geteuid() == 0 {
+		return errors.New("use the enrolled service account")
+	}
+	var c trialController
+	if jsoninput.Load(filepath.Join(reviewHome, "controller.json"), &c) != nil || !contracts.IsDigest(c.Revision) || !contracts.IsDigest(c.CLIHash) || !contracts.IsDigest(c.ObserverHash) || !contracts.IsDigest(c.ServiceHash) {
+		return errors.New("trial controller is not enrolled")
+	}
+	s, err := providerconfig.Load(reviewHome)
+	if err != nil || s.Revision != c.Revision {
+		return providerconfig.ErrConflict
+	}
+	p, err := s.ReleasePolicy(c.Scope)
+	if err != nil || p.Delegation == nil || p.Delegation.Trial == nil || p.Delegation.Merge != "automatic" || p.Delegation.Review != "automatic" {
+		return providerconfig.ErrDenied
+	}
+	d := p.Delegation
+	g := d.Trial
+	if c.Publisher.AppID != g.Publisher.AppID || !contracts.IsDigest(c.Publisher.PublicSHA256) {
+		return providerconfig.ErrDenied
+	}
+	guard := func(ctx context.Context) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		snapshot, e := providerconfig.Load(reviewHome)
+		if e != nil || snapshot.Revision != s.Revision {
+			return providerconfig.ErrConflict
+		}
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(parent, 45*time.Minute)
+	defer cancel()
+	ctx, cleanup, err := github.WithReviewCLI(ctx, *p.GitHub, c.CLI, c.CLIHash)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+	pub := github.TrialPublisher{Target: github.DelegatedTarget{Repository: *p.GitHub, Branch: p.Branch, Strategy: p.Strategy, Directory: d.Directory, Submitter: d.Submitter, Issue: g.Issue, Criteria: g.Criteria, PublisherBotID: d.PublisherBotID, Profiles: *p.Reviews, Pull: contracts.ReviewPullIdentity{Scope: c.Scope, Base: g.Base}}, Installation: g.Publisher, JWT: c.Publisher.Reader, Guard: guard}
+	// Do not create a public ref when a required observer is unavailable.
+	for _, helper := range []struct{ name, pin, key string }{
+		{"factory-acceptance", c.ObserverHash, d.Observer.PublicKey},
+		{"factory-review-service", c.ServiceHash, d.Service.PublicKey},
+	} {
+		var status struct {
+			Public string `json:"public_key"`
+		}
+		if err := trialHelper(ctx, helper.name, helper.pin, "status", "", &status); err != nil || status.Public != helper.key {
+			return errors.New("trial identity unavailable before admission")
+		}
+	}
+	dir := filepath.Join(reviewHome, fmt.Sprintf("trial-%d-%d", p.GitHub.ID, g.Issue))
+	if err = os.Mkdir(dir, 0700); err != nil {
+		return errors.New("existing trial or unavailable journal, reconcile before proceeding")
+	}
+	path := func(key string) string { return filepath.Join(dir, key+".json") }
+	record := func(key string, value any) error {
+		f, e := os.OpenFile(path(key), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if e != nil {
+			return e
+		}
+		enc := json.NewEncoder(f).Encode(value)
+		if err := errors.Join(enc, f.Sync(), f.Close()); err != nil {
+			return err
+		}
+		folder, err := os.Open(dir)
+		if err != nil {
+			return err
+		}
+		defer folder.Close()
+		if err = folder.Sync(); err != nil {
+			return err
+		}
+		return json.NewEncoder(output).Encode(map[string]any{"stage": key, "at": time.Now().UTC(), "issue": g.Issue})
+	}
+	var a providerconfig.SignedAcceptance
+	var request providerconfig.AcceptanceRequest
+	if err = record("admitted", map[string]any{"issue": g.Issue, "base": g.Base, "revision": s.Revision, "at": time.Now().UTC(), "paid_requests": 0}); err != nil {
+		return err
+	}
+	stages := trialStages{guard: guard, open: pub.OpenTrial, record: record,
+		observe: func(ctx context.Context, id contracts.ReviewPullIdentity) error {
+			pub.Target.Pull = id
+			request = providerconfig.AcceptanceRequest{Revision: s.Revision, Pull: id, Issue: g.Issue, Criteria: g.Criteria}
+			if err := record("target", request); err != nil {
+				return err
+			}
+			if err := trialHelper(ctx, "factory-acceptance", c.ObserverHash, "evaluate", path("target"), &a); err != nil {
+				return err
+			}
+			if _, e := s.CheckAcceptance(a); e != nil || a.Observation.Pull != id {
+				return providerconfig.ErrDenied
+			}
+			return record("acceptance", a)
+		},
+		ready: func(ctx context.Context) (string, error) {
+			for {
+				if e := guard(ctx); e != nil {
+					return "", e
+				}
+				if proof, e := github.ObserveDelegatedReview(ctx, pub.Target); e == nil {
+					return proof, nil
+				}
+				select {
+				case <-ctx.Done():
+					return "", ctx.Err()
+				case <-time.After(time.Minute):
+				}
+			}
+		},
+		decide: func(ctx context.Context, proof string) (string, error) {
+			var decision providerconfig.ServiceDecision
+			if e := trialHelper(ctx, "factory-review-service", c.ServiceHash, "decide", path("acceptance"), &decision); e != nil {
+				return "", e
+			}
+			if !decision.ValidFor(s, a, proof) {
+				return "", providerconfig.ErrDenied
+			}
+			if err := record("signed", decision); err != nil {
+				return "", err
+			}
+			pub.Evidence = proof
+			return contracts.Digest(decision.Statement)
+		},
+		publish: func(ctx context.Context, role string) error {
+			var result github.ReviewCheckPublication
+			if e := trialHelper(ctx, "factory-review-service", c.ServiceHash, role, path("acceptance"), &result); e != nil {
+				return e
+			}
+			if result.Role != role || result.State != "observed" || result.Check == nil || result.App != nil && result.App.RevocationStatus != "revoked" {
+				return errors.New("check not confirmed")
+			}
+			return record(role+"-receipt", result.Check)
+		},
+		gate: func(ctx context.Context, digest string) error {
+			var result struct {
+				State  string                       `json:"state"`
+				Pull   contracts.ReviewPullIdentity `json:"pull"`
+				Digest string                       `json:"service_statement_sha256"`
+			}
+			if e := trialHelper(ctx, "factory-review-service", c.ServiceHash, "gate", path("acceptance"), &result); e != nil {
+				return e
+			}
+			if result.State != "seven_checks_verified" || result.Pull != request.Pull || result.Digest != digest {
+				return providerconfig.ErrDenied
+			}
+			return nil
+		},
+		merge: func(ctx context.Context, digest string) (string, error) { return pub.MergeTrial(ctx, digest) },
+	}
+	if err = stages.run(ctx); err != nil {
+		_ = record("held", map[string]any{"at": time.Now().UTC(), "state": "reconciliation_required"})
+		return err
+	}
+	return nil
+}

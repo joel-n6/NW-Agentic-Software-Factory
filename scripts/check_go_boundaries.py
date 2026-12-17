@@ -93,6 +93,8 @@ PROVIDER_CONFIG_IMPORTS = CONTRACT_IMPORTS | {
 def allowed_imports(package):
     if package == DASHBOARD:
         return DASHBOARD_IMPORTS
+    if package == MODULE + "/internal/appsign":
+        return CONTRACT_IMPORTS | {CONTRACTS, "io", "encoding/base64", "C", "unsafe"}
     if package == PROVIDER_CONFIG:
         return PROVIDER_CONFIG_IMPORTS
     if package == REVIEW_EVIDENCE:

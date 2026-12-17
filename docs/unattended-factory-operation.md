@@ -1,0 +1,87 @@
+# Unattended Factory Operation
+
+[GitHub milestone](https://github.com/joel-n6/NW-Agentic-Software-Factory/milestone/3) · Next engineering priority · Planned
+
+An owner should be able to authorize a small class of work once, submit a qualifying issue, and come back to a merged PR and a readable account of what happened. A person who wants the final say should be able to choose exactly where the run pauses.
+
+### Delivery order
+
+1. **Establish the boundary.** [#63](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/63) records the interventions behind [PR #62](https://github.com/joel-n6/NW-Agentic-Software-Factory/pull/62) and specifies the policy. Count human work in chat, GitHub, the console, macOS and the terminal. Report missing observations as unknown. Decide delegated review authority before enabling automatic decisions.
+2. **Build two parts in parallel.** [#64](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/64) adds the Settings editor and a read-only preview. [#65](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/65) proves the service can act after a reboot with no person present. Start with a synthetic credential and a disposable Mac. Keep all external writes off during preview.
+3. **Connect the existing workflow.** [#66](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/66) takes a trusted issue to a reviewed PR. [#67](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/67) verifies evidence and performs protected merge. [#68](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/68) adds exception handling and the report. Develop these independently against recorded inputs, then run together on an existing disposable repository. Compare proposed decisions with supervised outcomes before granting any automatic write.
+4. **Qualify on the factory.** [#69](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/69) first exercises faults on disposable fixtures. After explicit enablement, use one real, low-risk factory issue with objective acceptance criteria. Publish the evidence before expanding eligibility. Keep downstream adoption subject to F27.
+
+### Settings → Human involvement
+
+Extend the release and review settings in [#8](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/8). Select installation defaults or a repository override. Start with **Supervised**, **Review before merge**, or **Scoped unattended**, then edit individual rows. Every row shows the effective choice, its source, who can respond and why a stronger rule is locked. Provide **Ask**, **Automatic** and **Block**. Disable automatic wherever it cannot be honored.
+
+| Stage | Example scoped unattended behavior | What interrupts the run |
+| --- | --- | --- |
+| Intake and plan | Accept work explicitly queued by a trusted actor for an enrolled repository | Missing criteria, changed issue, unknown risk or scope expansion |
+| Model use and repair | Reserve within Funding & Budget and honor the attempt limit | Unknown cost, exhausted allowance or need for a broader grant |
+| Verify and hand off | Run isolated tests and retain the exact candidate | Missing required evidence, disputed result or unexpected files |
+| Push, open draft, request reviews and mark ready | Reconcile each authorized transition separately | Unexpected ref, destination or permissions |
+| Decide reviews and merge | Require independently verified acceptance, both Codex reviews, policy and four CI checks | Findings, stale evidence, human requirement or changed target |
+| Build and attest | Allow a separately enabled verified build | Untrusted workflow or identity change |
+| Release, deploy and roll back | Block by default and retain separate authority | No implicit permission from merge or build |
+
+For example, a maintainer can automate documentation edits in a designated directory, ask before merging source changes and block workflow edits. Check the actual changed files as well as the issue. Changes to authority, signing, credentials, CI or funding need separate owner review. A public issue, model output or repository file cannot authorize execution.
+
+Before saving, preview a real or sample issue. Show expected pauses, remaining budget, maximum new spend, allowed writes and the exact rule behind each decision. Require an authorized change under the current policy and retain a revision history. A repository can narrow an installation grant. It cannot raise the ceiling. A running job cannot use new permissions without fresh admission.
+
+### What happens when work stops
+
+Retry transient failures within bounds using authenticated reads and durable workflow state. Reconcile a lost response before repeating a charge, push, check or merge. If a decision is necessary, notify once and show a single console item with the reason, evidence, permitted actions and cost. Keep it visible until resolved. An expired execution grant pauses execution. Silence never approves anything.
+
+Pause or revoke automation from Settings. Stop new side effects, reconcile in-flight operations, restore supervised behavior and preserve prior evidence. Resuming requires a fresh check of authority, revisions, budget and review state. Never discard spent funds, erase prior decisions or undo a merge automatically.
+
+### Qualification record
+
+Record initial setup separately. Start the unattended measurement when an eligible issue enters the queue and end after verifying the protected merge and report. Record the issue revision, policy version, PR and merge identifiers, check sources and results, tests run or skipped, cost reserved and charged, elapsed time, retries and every human action. Lead the report with failures and omissions. Link to the complete diff and CI evidence.
+
+A clean run needs **zero** approval clicks, personal signatures, password prompts, terminal commands, copied artifacts, manual retries or background operator assistance. A human rescue fails the trial even if the PR merges. Separately prove that missing reviews, altered scope, revoked authority and depleted funds stop the run. Restart during publication and confirm one PR, one set of checks and no duplicate spend. Restore supervised mode and verify the next run pauses as configured.
+
+### Intervention baseline and first implementation
+
+[PR #62](https://github.com/joel-n6/NW-Agentic-Software-Factory/pull/62) merged at `508ff85` after all seven required checks passed. The owner reported a GitHub approval, signing the decisions and allowing local prompts. That gives a lower bound of three interventions. The exact number of prompts, elapsed operator time and any other manual steps are unknown. This run fails the unattended criterion.
+
+Count each required operator action once, even if the operator only restarts stalled automation. Record the actor category, stage, time, reason and revision. Exclude initial installation and the original trusted submission. Do not infer zero from missing observations. Count separate prompts individually.
+
+The [Settings preview](operator-console.md#human-involvement-preview) models the installation and repository preference layers only. The offline transition tests also supply synthetic submitter, path, grant, risk, funding, evidence and host facts. Unknown or mismatched authority blocks the modeled action. A changed settings revision invalidates the modeled grant. Human requirements override automatic preferences. These tests do not establish that a live caller can verify those facts.
+
+The delegated design was accepted under [ADR-0032](adr/0032-unattended-operation.md). Never convert a saved preview into a grant during upgrade. A live implementation needs an independently authorized enrollment, durable history, revocation before effects and separate service qualification. Existing Solo and F27 runs still require their current human decisions.
+
+### Delegated review pilot · 2026-12-16
+
+[ADR-0032](adr/0032-unattended-operation.md) is accepted. The source now includes a separate [review service](../cmd/factory-review-service/main.go). The installed alpha still uses the original approval path. No release or live grant is implied.
+
+**Authority.** An existing repository policy editor must sign the change adding `release.review_delegation`. The first settings import cannot enroll a service. Pin a GitHub submitter login and account ID, publisher bot ID, a specific directory under `docs/`, two distinct public identities for independent acceptance and service decisions, and separate `review` and `merge` choices. Keep the owner and other release signing keys separate from both services. Changing the editor or branch requires removing the grant first. A new settings revision invalidates outstanding acceptance receipts and decisions.
+
+**Scope.** Limit the pilot to modifications of one to five existing Markdown files within the approved directory, with at most 100 changed lines total. Reject moves, missing patches, extra reviews, inline comments, changed criteria, an unexpected PR author, stale refs and ambiguous results. The independent observer must separately confirm eligibility and low risk. File extensions alone cannot establish that. Solo and F27 keep their human requirements.
+
+**Inputs.** The one-shot service expects a private settings store at `/Library/Application Support/NW Agentic Software Factory/Review Service` owned by its unprivileged account. Protect it from the builder and publisher. Its `installation.json` pins the reviewed GitHub CLI path and digest and the review App installation. Only the dedicated review App can post checks. Authenticated reads must be available in the service account. Never copy a personal session into the service.
+
+The independent observer must sign the canonical JSON bytes of [AcceptanceObservation](../internal/providerconfig/delegation.go) with its own Ed25519 key after a separate read-only acceptance evaluation. It binds the current settings revision, repository, PR, base, head, issue, submitter, exact issue body digest, report, session and result. The observer is trusted to attest its own work. The service checks that signature and re-reads the issue and PR. It also verifies separate hosted code and security receipts and the four successful GitHub Actions results. Merely receiving an agent's assertion of success is insufficient.
+
+**Operations.** One-time enrollment creates a new non-exported service identity in System Keychain. The service prints only the public key. Status signs a fixed health challenge and verifies the result. A locked, mismatched or missing identity yields a hold. No fallback to the owner's signing key is available.
+
+- `decide` takes a signed acceptance file, verifies hosted facts and records the machine decision privately under the settings lock. Repeating the same request reuses the verified decision.
+- `code`, `security` and `policy` each take that file. The isolated trial requires an enrolled Keychain signer. Only the separate supervised path can take an ephemeral App JWT on standard input. Recheck authority and evidence before reserving a write. On a lost response reconcile against GitHub and the existing reservation. Stop on an uncertain write. Each published summary explicitly attributes the decision to the service.
+- `gate` requires all seven checks, the same service statement and fresh protected refs. It reports eligibility only. It cannot merge. Any new or unsupported required check holds the pilot for review.
+- To pause, stop dispatch and set service review to Block under the current policy editor. Reconcile in-flight writes. Never reuse a head with stale successes after revocation. Restore supervised operation on a fresh head and preserve the records.
+
+**Observed results.** Two isolated Tart 2.43.0 clones of macOS 26.6.2 arm64 used synthetic identities, a read-only fixture share and no network uplink. The final locally signed test executable had SHA-256 `40fc77df4b596af4002e3f6e1375c9cec1a4cc7f3c04fdc16267e3a4794e5af4`. After one-time guest enrollment, a different unprivileged process used the same public key. After each reboot a system launch daemon ran once, exited zero and verified the same identity while the console owner was still root. No password or signing prompt was needed. An alternate executable identity returned a hold and the original succeeded again. The harness used a disposable unprivileged guest account and ad hoc signing. This does not establish production upgrade compatibility. The temporary clones were removed.
+
+### Isolated controller pilot
+
+The opt-in `factoryd --unattended-trial` entry point is for [the M7 trial](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/69). Leave it disabled outside the pilot. The installed alpha does not enroll it. The controller has no method for approving or installing its own build.
+
+1. Before admission, independently review the controller and both helpers. Use an isolated service store, a reviewed GitHub CLI with authenticated reads and separate System Keychain identities. Scope each App key to its intended signed executable. Keep the publisher out of Checks and the review App out of Contents writes. The two RSA public key pins are SHA-256 digests of PKCS#1 DER. Missing access must stop execution without prompting.
+2. The existing editor signs a change adding `isolated_trial` to the delegation. Bind the exact base revision of `joel/unattended-69-base`, trusted issue number and body digest, and publisher installation. Both delegated choices must be automatic. Pin the resulting settings revision, scope, CLI, helper hashes and publisher signer in `controller.json`. The observer reads the CLI pin from `observer.json`. The service reads its own CLI and review App pins from `installation.json`. These files contain no private keys.
+3. The controller writes a private journal before creating a fresh branch. The publisher applies one plain paragraph from the issue to `docs/trials/unattended.md` and opens a ready PR. This deterministic exercise uses no paid model or repository execution. The independent acceptance executable fetches the issue and both complete trees and verifies the exact blob change, modes, PR origin and extent before signing.
+4. The controller waits up to 45 minutes for automated hosted reviews and CI. The review service independently verifies the observer signature, hosted evidence, settings and checks before publishing. The publisher rechecks evidence and all seven required checks before requesting a protected merge for the exact head. It reads back the merged PR and branch tip. No administrative merge or rule change is available.
+5. A hold or uncertain write requires reconciliation against the private journal and GitHub. A repeated invocation cannot automatically replay a started trial. Preserve the journal and count any manual recovery as an intervention.
+
+**Live preparation only.** [Issue #70](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/70) and the isolated branch passed read-only verification of issue identity, protected base, seven required producers, tree completeness and the source blob. The local controller stopped before admission because it was unenrolled. No unattended merge has been demonstrated.
+
+**Remaining qualification.** Verify separation of the installed identities, authenticated reads after reboot, partial publication recovery, locked-session behavior, upgrades and rollback. Verify hosted review triggers on the isolated PR. Measure the full run and all operator actions. A synthetic stage test cannot establish a zero-intervention result.

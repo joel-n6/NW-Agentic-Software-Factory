@@ -11,6 +11,7 @@ import (
 
 // ReleasePolicy records integration, preview and signing policy for one repository.
 type ReleasePolicy struct {
+	Delegation          *ReviewDelegation                 `json:"review_delegation,omitempty"`
 	Branch              string                            `json:"branch"`
 	Strategy            string                            `json:"strategy"`
 	Schedule            *PreviewSchedule                  `json:"schedule,omitempty"`
@@ -35,7 +36,7 @@ var branchChars = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_./-]{0,127}$`)
 var zoneName = regexp.MustCompile(`^(UTC|[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+)+)$`)
 
 func (p ReleasePolicy) valid() bool {
-	if !branchChars.MatchString(p.Branch) || strings.Contains(p.Branch, "..") || strings.HasSuffix(p.Branch, ".") ||
+	if !p.validDelegation() || !branchChars.MatchString(p.Branch) || strings.Contains(p.Branch, "..") || strings.HasSuffix(p.Branch, ".") ||
 		p.PilotWindows < 0 || p.PilotWindows > 12 || p.GitHub != nil && p.GitHub.Validate() != nil ||
 		p.Reviews != nil && (p.GitHub == nil || p.Reviews.Validate() != nil || p.Reviews.Solo && (p.IndependentReviewer == nil || p.LocalReviews == nil)) ||
 		p.IndependentReviewer != nil && (p.GitHub == nil || p.IndependentReviewer.Validate() != nil) ||

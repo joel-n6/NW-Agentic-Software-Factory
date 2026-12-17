@@ -96,6 +96,23 @@
         "F25",
         "F29"
       ]
+    },
+    {
+      "key": "M7",
+      "title": "Unattended Factory Operation",
+      "dependsOn": [
+        "M4"
+      ],
+      "acceptance": "An eligible factory issue reaches protected merge with all seven required checks on the final revision and zero human interventions after admission. A reviewer can inspect the diff, checks, cost and decision history. A blocked run stops safely and resumes from the GUI.",
+      "issueKeys": [
+        "F39",
+        "F40",
+        "F41",
+        "F42",
+        "F43",
+        "F44",
+        "F45"
+      ]
     }
   ],
   "issues": [
@@ -672,6 +689,117 @@
       ],
       "milestone": "M6",
       "description": "Evaluate Backstage-compatible Git descriptors and optional relation queries for cited repository and ownership context on a reviewed project. Keep query identities and access mapped to the enrolled sources.\n\nAcceptance criteria\n\n- Compare reconstruction and search with the native baseline. Every permitted result has provenance and freshness, and a denied or stale source has a distinct status.\n- Owner metadata cannot grant access. Backstage installs and qualifies independently of Linear, research tooling and the core."
+    },
+    {
+      "key": "F39",
+      "title": "Define when a run may proceed without a human",
+      "dependsOn": [
+        "F09",
+        "F18"
+      ],
+      "scope": "Specify a versioned policy shared by Settings, CLI and controller. Record the intervention baseline from #62. Resolve the independent human requirement in ADR-0030 explicitly before enabling any new mode.",
+      "acceptance": [
+        "Existing installations keep their current approvals. An owner can delegate a narrow class of work by repository, trusted submitter, path, operation and risk. Unknown cases stop.",
+        "Test precedence across installation limits, repository policy and host rules. Pin the policy revision to each run. Revocation takes effect before the next side effect and broader grants require fresh admission.",
+        "Keep the current Solo and F27 requirements intact. Document the separate proposed review authority, measurable intervention count and conditions for rollback."
+      ],
+      "milestone": "M7",
+      "description": "Specify a versioned policy shared by Settings, CLI and controller. Record the intervention baseline from #62. Resolve the independent human requirement in ADR-0030 explicitly before enabling any new mode.\n\nAcceptance criteria\n\n- Existing installations keep their current approvals. An owner can delegate a narrow class of work by repository, trusted submitter, path, operation and risk. Unknown cases stop.\n- Test precedence across installation limits, repository policy and host rules. Pin the policy revision to each run. Revocation takes effect before the next side effect and broader grants require fresh admission.\n- Keep the current Solo and F27 requirements intact. Document the separate proposed review authority, measurable intervention count and conditions for rollback."
+    },
+    {
+      "key": "F40",
+      "title": "Configure human involvement in Settings for each repository",
+      "dependsOn": [
+        "F39"
+      ],
+      "scope": "Extend #8 with a Human involvement page. Let an owner see which stages will interrupt a run and why, without editing configuration files.",
+      "acceptance": [
+        "Offer supervised, review before merge and scoped unattended presets with per-stage Ask, Automatic where permitted, or Block controls. Show inherited values and explain locked requirements.",
+        "Cover intake, plan, spending, repair, handoff, push, PR creation and readiness, review decisions, merge, build and attestation, release and deployment. Keep unsupported actions disabled.",
+        "Preview a sample task and every expected pause before saving. Show the policy diff, persist across reboot, reject stale edits and audit changes under the previous policy. Verify GUI and CLI parity."
+      ],
+      "milestone": "M7",
+      "description": "Extend #8 with a Human involvement page. Let an owner see which stages will interrupt a run and why, without editing configuration files.\n\nAcceptance criteria\n\n- Offer supervised, review before merge and scoped unattended presets with per-stage Ask, Automatic where permitted, or Block controls. Show inherited values and explain locked requirements.\n- Cover intake, plan, spending, repair, handoff, push, PR creation and readiness, review decisions, merge, build and attestation, release and deployment. Keep unsupported actions disabled.\n- Preview a sample task and every expected pause before saving. Show the policy diff, persist across reboot, reject stale edits and audit changes under the previous policy. Verify GUI and CLI parity."
+    },
+    {
+      "key": "F41",
+      "title": "Run authorized operations after reboot without password prompts",
+      "dependsOn": [
+        "F39"
+      ],
+      "scope": "Use the installed broker and separate publisher and review identities. Exercise this first in a disposable guest with synthetic data. Coordinate upgrade testing with #38.",
+      "acceptance": [
+        "After one-time enrollment, a locked desktop and reboot require no interactive login, Keychain dialog, terminal or personal signature for delegated work. Document unsupported host states.",
+        "Keep secrets in protected storage and outside agent workspaces. Verify role separation, credential revocation, upgrade and rollback. Never use the human signing identity unattended.",
+        "An unavailable service or revoked grant creates one actionable hold without a prompt loop, duplicate operation or fallback to a broader identity."
+      ],
+      "milestone": "M7",
+      "description": "Use the installed broker and separate publisher and review identities. Exercise this first in a disposable guest with synthetic data. Coordinate upgrade testing with #38.\n\nAcceptance criteria\n\n- After one-time enrollment, a locked desktop and reboot require no interactive login, Keychain dialog, terminal or personal signature for delegated work. Document unsupported host states.\n- Keep secrets in protected storage and outside agent workspaces. Verify role separation, credential revocation, upgrade and rollback. Never use the human signing identity unattended.\n- An unavailable service or revoked grant creates one actionable hold without a prompt loop, duplicate operation or fallback to a broader identity."
+    },
+    {
+      "key": "F42",
+      "title": "Drive one approved issue through a reviewable PR and bounded repair",
+      "dependsOn": [
+        "F39",
+        "F41"
+      ],
+      "scope": "Use the existing durable workflow for trusted GitHub issue admission, isolated execution, verification, handoff, branch publication, draft creation and review requests. Reuse #54–#56 where applicable.",
+      "acceptance": [
+        "Reject unauthorized intake and changed scope. Require testable acceptance criteria. Deduplicate repeated deliveries and reconcile uncertain writes before retrying.",
+        "Reserve against installation, provider and repository limits before each paid attempt. Respect the original attempt limit. Retain uncertain charges and stop before overspending.",
+        "Exercise restart, quota exhaustion, lost responses and one permitted repair. Produce one PR with fresh evidence for the changed commit and no manual transitions on the eligible path."
+      ],
+      "milestone": "M7",
+      "description": "Use the existing durable workflow for trusted GitHub issue admission, isolated execution, verification, handoff, branch publication, draft creation and review requests. Reuse #54–#56 where applicable.\n\nAcceptance criteria\n\n- Reject unauthorized intake and changed scope. Require testable acceptance criteria. Deduplicate repeated deliveries and reconcile uncertain writes before retrying.\n- Reserve against installation, provider and repository limits before each paid attempt. Respect the original attempt limit. Retain uncertain charges and stop before overspending.\n- Exercise restart, quota exhaustion, lost responses and one permitted repair. Produce one PR with fresh evidence for the changed commit and no manual transitions on the eligible path."
+    },
+    {
+      "key": "F43",
+      "title": "Verify both Codex reviews and merge eligible changes under protection",
+      "dependsOn": [
+        "F39",
+        "F41"
+      ],
+      "scope": "Separate the authority to publish evidence from the authority to write code. Qualify a narrowly delegated decision path behind an approved policy. Keep all seven required checks.",
+      "acceptance": [
+        "Verify authentic Codex code and security results on the exact head. Require separate acceptance evidence, record machine authority honestly and publish only verified results through the review App.",
+        "Prove each missing check blocks independently. Stale, withdrawn, ambiguous or conflicting evidence and unresolved findings must hold. Recheck the current head, base, required approvals and policy immediately before protected merge.",
+        "Test crash recovery between check publications. Retain the human path wherever required. No self-approval, fabricated human signature, admin bypass or rule edits by the run."
+      ],
+      "milestone": "M7",
+      "description": "Separate the authority to publish evidence from the authority to write code. Qualify a narrowly delegated decision path behind an approved policy. Keep all seven required checks.\n\nAcceptance criteria\n\n- Verify authentic Codex code and security results on the exact head. Require separate acceptance evidence, record machine authority honestly and publish only verified results through the review App.\n- Prove each missing check blocks independently. Stale, withdrawn, ambiguous or conflicting evidence and unresolved findings must hold. Recheck the current head, base, required approvals and policy immediately before protected merge.\n- Test crash recovery between check publications. Retain the human path wherever required. No self-approval, fabricated human signature, admin bypass or rule edits by the run."
+    },
+    {
+      "key": "F44",
+      "title": "Resolve exceptions and inspect the run report in the console",
+      "dependsOn": [
+        "F40"
+      ],
+      "scope": "Extend the stopped-run and handoff work in #52, #53 and #55. Surface real decisions once and move routine progress into the run history.",
+      "acceptance": [
+        "Show one durable exception with the reason, impacted revision, evidence, spend, allowed actions and responsible role. Support pause, stop, deny and safe resume. Revalidate expired execution grants without treating silence as consent.",
+        "Deliver one notification per decision and preserve the queue across restart. Verify unauthorized and stale responses have no effect.",
+        "Rank failed and skipped checks first. Link the diff, tests, reviews, all seven checks, policy version, spend, retries, human interventions and final merge or hold. Redact private data."
+      ],
+      "milestone": "M7",
+      "description": "Extend the stopped-run and handoff work in #52, #53 and #55. Surface real decisions once and move routine progress into the run history.\n\nAcceptance criteria\n\n- Show one durable exception with the reason, impacted revision, evidence, spend, allowed actions and responsible role. Support pause, stop, deny and safe resume. Revalidate expired execution grants without treating silence as consent.\n- Deliver one notification per decision and preserve the queue across restart. Verify unauthorized and stale responses have no effect.\n- Rank failed and skipped checks first. Link the diff, tests, reviews, all seven checks, policy version, spend, retries, human interventions and final merge or hold. Redact private data."
+    },
+    {
+      "key": "F45",
+      "title": "Prove zero routine interventions on a real factory change",
+      "dependsOn": [
+        "F40",
+        "F42",
+        "F43",
+        "F44"
+      ],
+      "scope": "Qualify the complete path in a disposable fixture before a narrowly authorized factory change. Keep the existing human-reviewed adoption gate separate.",
+      "acceptance": [
+        "Demonstrate supervised and unattended behavior on equivalent inputs. Include reboot, interrupted publication, missing review, changed head, budget exhaustion and emergency stop. Prove recovery without duplicate cost or writes.",
+        "From trusted submission to protected merge, count every prompt, personal signature, command, manual restart and approval across all operators. Require zero on the eligible run and verify seven passing checks on the merged PR head.",
+        "Publish redacted evidence, elapsed time, costs and rollback results. Treat any manual rescue as a failed unattended attempt. Keep release, deployment and downstream adoption separate."
+      ],
+      "milestone": "M7",
+      "description": "Qualify the complete path in a disposable fixture before a narrowly authorized factory change. Keep the existing human-reviewed adoption gate separate.\n\nAcceptance criteria\n\n- Demonstrate supervised and unattended behavior on equivalent inputs. Include reboot, interrupted publication, missing review, changed head, budget exhaustion and emergency stop. Prove recovery without duplicate cost or writes.\n- From trusted submission to protected merge, count every prompt, personal signature, command, manual restart and approval across all operators. Require zero on the eligible run and verify seven passing checks on the merged PR head.\n- Publish redacted evidence, elapsed time, costs and rollback results. Treat any manual rescue as a failed unattended attempt. Keep release, deployment and downstream adoption separate."
     }
   ]
 }
