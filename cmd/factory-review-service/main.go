@@ -56,6 +56,16 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, input io.Reader) (any, error) {
+	if len(args) == 1 && args[0] == "trial-status" && os.Geteuid() != 0 {
+		var install installation
+		if jsoninput.Load(filepath.Join(directory, "installation.json"), &install) != nil || install.Signer == nil || install.Signer.Check(install.App.AppID) != nil {
+			return nil, errHold
+		}
+		return struct {
+			App github.AppInstallationTarget `json:"app"`
+			Pin appsign.Pin                  `json:"pin"`
+		}{install.App, *install.Signer}, nil
+	}
 	if len(args) == 1 && (args[0] == "enroll" || args[0] == "status") {
 		var public string
 		err := useKey(args[0] == "enroll", func(k ed25519.PrivateKey) error {
@@ -101,7 +111,8 @@ func run(ctx context.Context, args []string, input io.Reader) (any, error) {
 	if op != "decide" && d.Merge != "automatic" {
 		return nil, providerconfig.ErrDenied
 	}
-	if d.Trial != nil && (install.Signer == nil || install.Signer.AppID != install.App.AppID || !contracts.IsDigest(install.Signer.PublicSHA256)) {
+	if g := d.Trial; g != nil && (!g.SigningReady(policy.Reviews.Code.AppID) || install.App != g.Signing.Reviewer ||
+		install.Signer == nil || install.Signer.AppID != install.App.AppID || install.Signer.PublicSHA256 != g.Signing.ReviewerKey) {
 		return nil, errHold
 	}
 	if install.App.AppID != policy.Reviews.Code.AppID || !contracts.IsDigest(install.Digest) || !filepath.IsAbs(install.CLI) {

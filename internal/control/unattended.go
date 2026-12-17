@@ -171,7 +171,7 @@ func RunUnattendedTrial(parent context.Context, output io.Writer) error {
 	}
 	d := p.Delegation
 	g := d.Trial
-	if c.Publisher.AppID != g.Publisher.AppID || !contracts.IsDigest(c.Publisher.PublicSHA256) {
+	if !g.SigningReady(p.Reviews.Code.AppID) || c.Publisher.AppID != g.Publisher.AppID || c.Publisher.PublicSHA256 != g.Signing.PublisherKey {
 		return providerconfig.ErrDenied
 	}
 	guard := func(ctx context.Context) error {
@@ -203,6 +203,14 @@ func RunUnattendedTrial(parent context.Context, output io.Writer) error {
 		if err := trialHelper(ctx, helper.name, helper.pin, "status", "", &status); err != nil || status.Public != helper.key {
 			return errors.New("trial identity unavailable before admission")
 		}
+	}
+	if err := checkTrialSigners(*g, p.Reviews.Code.AppID, c.Publisher, c.Publisher.Check, func(status *trialSignerStatus) error {
+		return trialHelper(ctx, "factory-review-service", c.ServiceHash, "trial-status", "", status)
+	}); err != nil {
+		return err
+	}
+	if err := guard(ctx); err != nil {
+		return err
 	}
 	dir := filepath.Join(reviewHome, fmt.Sprintf("trial-%d-%d", p.GitHub.ID, g.Issue))
 	if err = os.Mkdir(dir, 0700); err != nil {
@@ -306,6 +314,27 @@ func RunUnattendedTrial(parent context.Context, output io.Writer) error {
 	if err = stages.run(ctx); err != nil {
 		_ = record("held", map[string]any{"at": time.Now().UTC(), "state": "reconciliation_required"})
 		return err
+	}
+	return nil
+}
+
+type trialSignerStatus struct {
+	App github.AppInstallationTarget `json:"app"`
+	Pin appsign.Pin                  `json:"pin"`
+}
+
+// Run both noninteractive signing checks before creating the one-use journal.
+// Each identity is probed in its own binary. No JWT or signature crosses IPC.
+func checkTrialSigners(g providerconfig.TrialGrant69, reviewID uint64, publisher appsign.Pin, probe func(uint64) error, review func(*trialSignerStatus) error) error {
+	if !g.SigningReady(reviewID) || publisher.AppID != g.Publisher.AppID || publisher.PublicSHA256 != g.Signing.PublisherKey {
+		return providerconfig.ErrDenied
+	}
+	if probe(g.Publisher.AppID) != nil {
+		return errors.New("publisher App signing unavailable before admission")
+	}
+	var result trialSignerStatus
+	if review(&result) != nil || result.App != g.Signing.Reviewer || result.Pin.AppID != reviewID || result.Pin.PublicSHA256 != g.Signing.ReviewerKey {
+		return errors.New("review App signing unavailable before admission")
 	}
 	return nil
 }

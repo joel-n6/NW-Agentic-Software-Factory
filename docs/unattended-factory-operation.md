@@ -85,3 +85,11 @@ The opt-in `factoryd --unattended-trial` entry point is for [the M7 trial](https
 **Live preparation only.** [Issue #70](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/70) and the isolated branch passed read-only verification of issue identity, protected base, seven required producers, tree completeness and the source blob. The local controller stopped before admission because it was unenrolled. No unattended merge has been demonstrated.
 
 **Remaining qualification.** Verify separation of the installed identities, authenticated reads after reboot, partial publication recovery, locked-session behavior, upgrades and rollback. Verify hosted review triggers on the isolated PR. Measure the full run and all operator actions. A synthetic stage test cannot establish a zero-intervention result.
+
+### Pre-login signing evidence
+
+[ADR-0033](adr/0033-prelogin-app-enrollment.md) describes the proposed enrollment boundary. The local controller changes require `isolated_trial.signing` for execution. The object contains `reviewer` (App installation target), `publisher_public_sha256` and `reviewer_public_sha256`. The hashes cover PKCS#1 DER public keys. The reviewer installation and public pin must match the review service configuration. Each signer verifies a fixed, non-JWT challenge inside its own executable. The controller compares the returned public metadata against the grant before creating its one-use journal.
+
+An offline macOS guest used two synthetic signing-only RSA keys and two separately signed test binaries calling the native signing check. A launch daemon running as an unprivileged guest account recorded a new boot ID and console owner `root`. Both expected signatures verified. Both cross-role requests and both wrong fingerprint requests were refused. This exercise used synthetic keys generated inside the guest. It did not import a GitHub key, exercise a live installation, validate service reads or authorize a merge.
+
+The supervised baseline stays in force until a no-file provisioning channel, authenticated pre-login reads, owner-approved grant, and protected deployment are verified. Never use a successful local probe to publish a review result.

@@ -11,15 +11,33 @@ import (
 // TrialGrant69 authorizes one branch, task and publisher. Ordinary automatic
 // review and merge preferences alone never authorize a write.
 type TrialGrant69 struct {
+	Signing   *TrialSigning                `json:"signing,omitempty"`
 	Issue     uint64                       `json:"issue,string"`
 	Criteria  string                       `json:"criteria_sha256"`
 	Base      string                       `json:"base_sha"`
 	Publisher github.AppInstallationTarget `json:"publisher"`
 }
 
+// TrialSigning binds the second installation and both public key digests to
+// the editor-approved grant. Historical records without pins remain readable.
+type TrialSigning struct {
+	Reviewer     github.AppInstallationTarget `json:"reviewer"`
+	PublisherKey string                       `json:"publisher_public_sha256"`
+	ReviewerKey  string                       `json:"reviewer_public_sha256"`
+}
+
+func (g TrialGrant69) SigningReady(reviewID uint64) bool {
+	s := g.Signing
+	return s != nil && reviewID != 0 && s.Reviewer.SchemaVersion == contracts.Version &&
+		s.Reviewer.AppID == reviewID && reviewID != g.Publisher.AppID &&
+		s.Reviewer.InstallationID != 0 && s.Reviewer.InstallationID != g.Publisher.InstallationID &&
+		s.Reviewer.AccountID != 0 && s.Reviewer.AccountID == g.Publisher.AccountID &&
+		contracts.IsDigest(s.PublisherKey) && contracts.IsDigest(s.ReviewerKey) && s.PublisherKey != s.ReviewerKey
+}
+
 func (g TrialGrant69) valid(p ReleasePolicy) bool {
 	return p.Branch == github.TrialBase && p.Strategy == "merge" && p.Delegation.Directory == "docs/trials" &&
-		p.Reviews != nil && g.Publisher.SchemaVersion == contracts.Version && g.Publisher.AppID != 0 && g.Publisher.AppID != p.Reviews.Code.AppID &&
+		p.Reviews != nil && (g.Signing == nil || g.SigningReady(p.Reviews.Code.AppID)) && g.Publisher.SchemaVersion == contracts.Version && g.Publisher.AppID != 0 && g.Publisher.AppID != p.Reviews.Code.AppID &&
 		g.Publisher.InstallationID != 0 && g.Publisher.AccountID != 0 && g.Issue != 0 && contracts.IsDigest(g.Criteria) && gitRevision.MatchString(g.Base)
 }
 
