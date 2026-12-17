@@ -47,3 +47,36 @@ func TestSignerRequiresAppPinAndBoundedLifetime(t *testing.T) {
 		t.Fatal("signing fallback")
 	}
 }
+
+func TestReadinessSignsOnlyFixedChallenge(t *testing.T) {
+	p := Pin{AppID: 123, PublicSHA256: contracts.SHA256([]byte("public"))}
+	calls := 0
+	var buf []byte
+	sign := func(got Pin, b []byte) ([]byte, error) {
+		calls++
+		if got != p || string(b) != "nwaf-app-readiness-v1:123" {
+			t.Fatal("unexpected signing request")
+		}
+		buf = []byte(strings.Repeat("a", 256))
+		return buf, nil
+	}
+	if p.check(124, sign) == nil || calls != 0 {
+		t.Fatal("wrong App reached signer")
+	}
+	if err := p.check(123, sign); err != nil || calls != 1 {
+		t.Fatal(err)
+	}
+	for _, b := range buf {
+		if b != 0 {
+			t.Fatal("signature retained")
+		}
+	}
+	for _, n := range []int{0, 255, 513} {
+		if p.check(123, func(Pin, []byte) ([]byte, error) { return make([]byte, n), nil }) == nil {
+			t.Fatalf("accepted %d bytes", n)
+		}
+	}
+	if p.check(123, func(Pin, []byte) ([]byte, error) { return make([]byte, 256), ErrUnavailable }) == nil {
+		t.Fatal("ignored signer error")
+	}
+}

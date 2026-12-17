@@ -40,3 +40,4 @@ Accepted means the project has chosen a direction, not that the implementation e
 | [0030](0030-solo-maintainer.md) | Accepted | Solo maintainer review for a repository with one eligible human |
 | [0031](0031-broker-identity.md) | Proposed | Opt-in broker identity migration |
 | [0032](0032-unattended-operation.md) | Accepted | Delegate narrowly scoped unattended decisions |
+| [0033](0033-prelogin-app-enrollment.md) | Accepted | Require separate pre-login GitHub identities |

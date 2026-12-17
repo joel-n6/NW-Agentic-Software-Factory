@@ -41,3 +41,20 @@ func (p Pin) reader(expected uint64, now time.Time, fn nativeSign) (io.Reader, e
 	}
 	return bytes.NewReader(append(append(message, '.'), enc(signature)...)), nil
 }
+
+// Check verifies a pinned key without minting a GitHub credential. The native
+// signer verifies its signature against the pinned public key before returning.
+func (p Pin) Check(expected uint64) error { return p.check(expected, sign) }
+
+func (p Pin) check(expected uint64, fn nativeSign) error {
+	if expected == 0 || p.AppID != expected || !contracts.IsDigest(p.PublicSHA256) {
+		return ErrUnavailable
+	}
+	message := []byte(fmt.Sprintf("nwaf-app-readiness-v1:%d", expected))
+	signature, err := fn(p, message)
+	defer clear(signature)
+	if err != nil || len(signature) < 256 || len(signature) > 512 {
+		return ErrUnavailable
+	}
+	return nil
+}
