@@ -35,7 +35,7 @@ func main() {
 		os.Exit(1)
 	}
 }
-func run(ctx context.Context, args []string) (any, error) {
+func run(ctx context.Context, args []string) (answer any, runErr error) {
 	if len(args) == 1 && (args[0] == "enroll" || args[0] == "status") {
 		var pub string
 		err := useKey(args[0] == "enroll", func(k ed25519.PrivateKey) error {
@@ -55,9 +55,6 @@ func run(ctx context.Context, args []string) (any, error) {
 		CLI    string `json:"github_cli"`
 		Digest string `json:"github_cli_sha256"`
 	}
-	if jsoninput.Load(filepath.Join(directory, "observer.json"), &reader) != nil || !contracts.IsDigest(reader.Digest) || !filepath.IsAbs(reader.CLI) {
-		return nil, errHold
-	}
 	s, err := providerconfig.Load(directory)
 	if err != nil {
 		return nil, err
@@ -66,11 +63,21 @@ func run(ctx context.Context, args []string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	ctx, cleanup, err := github.WithReviewCLI(ctx, target.Repository, reader.CLI, reader.Digest)
+	policy, err := s.ReleasePolicy(request.Pull.Scope)
+	if err != nil || policy.Delegation == nil {
+		return nil, errHold
+	}
+	g := policy.Delegation.Trial
+	if g == nil {
+		if jsoninput.Load(filepath.Join(directory, "observer.json"), &reader) != nil || !contracts.IsDigest(reader.Digest) || !filepath.IsAbs(reader.CLI) {
+			return nil, errHold
+		}
+	}
+	ctx, cleanup, err := g.OpenReader(ctx, target.Repository, reader.CLI, reader.Digest)
 	if err != nil {
 		return nil, err
 	}
-	defer cleanup()
+	defer func() { runErr = errors.Join(runErr, cleanup()) }()
 	report, err := github.AcceptTrial(ctx, target)
 	if err != nil {
 		return nil, err

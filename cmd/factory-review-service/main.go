@@ -55,7 +55,7 @@ func main() {
 	}
 }
 
-func run(ctx context.Context, args []string, input io.Reader) (any, error) {
+func run(ctx context.Context, args []string, input io.Reader) (answer any, runErr error) {
 	if len(args) == 1 && args[0] == "trial-status" && os.Geteuid() != 0 {
 		var install installation
 		if jsoninput.Load(filepath.Join(directory, "installation.json"), &install) != nil || install.Signer == nil || install.Signer.Check(install.App.AppID) != nil {
@@ -115,7 +115,7 @@ func run(ctx context.Context, args []string, input io.Reader) (any, error) {
 		install.Signer == nil || install.Signer.AppID != install.App.AppID || install.Signer.PublicSHA256 != g.Signing.ReviewerKey) {
 		return nil, errHold
 	}
-	if install.App.AppID != policy.Reviews.Code.AppID || !contracts.IsDigest(install.Digest) || !filepath.IsAbs(install.CLI) {
+	if install.App.AppID != policy.Reviews.Code.AppID || d.Trial == nil && (!contracts.IsDigest(install.Digest) || !filepath.IsAbs(install.CLI)) {
 		return nil, errHold
 	}
 	// A cached decision must not outlive availability of the enrolled identity.
@@ -127,11 +127,11 @@ func run(ctx context.Context, args []string, input io.Reader) (any, error) {
 	}); err != nil {
 		return nil, err
 	}
-	ctx, closeReader, err := github.WithReviewCLI(ctx, o.Repository, install.CLI, install.Digest)
+	ctx, closeReader, err := d.Trial.OpenReader(ctx, o.Repository, install.CLI, install.Digest)
 	if err != nil {
 		return nil, errHold
 	}
-	defer closeReader()
+	defer func() { runErr = errors.Join(runErr, closeReader()) }()
 	target := github.DelegatedTarget{Repository: o.Repository, Pull: o.Pull, Branch: policy.Branch, Strategy: policy.Strategy,
 		Directory: d.Directory, Criteria: o.Criteria, Submitter: o.Submitter, Issue: o.Issue, PublisherBotID: d.PublisherBotID, Profiles: *policy.Reviews}
 	proof, err := github.ObserveDelegatedReview(ctx, target)

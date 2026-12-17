@@ -2,7 +2,17 @@
 
 // The signing identifier is also the Keychain service. Never look up the
 // legacy item from a build with a team-wide designated requirement.
-#if defined(FACTORY_ACCEPTANCE_SERVICE)
+// The optional trial build uses new items. Never replace the installed
+// supervised identities or require an ACL change to roll back.
+#if defined(FACTORY_ACCEPTANCE_SERVICE) && defined(NWAF_READER_TRIAL)
+#define BROKER_KEYCHAIN_SERVICE "org.nwagentic.software-factory.acceptance-service.trial"
+#define BROKER_KEYCHAIN_ACCOUNT "independent-acceptance-ed25519-trial"
+#define BROKER_KEYCHAIN_LABEL "Factory trial acceptance"
+#elif defined(FACTORY_REVIEW_SERVICE) && defined(NWAF_READER_TRIAL)
+#define BROKER_KEYCHAIN_SERVICE "org.nwagentic.software-factory.review-service.trial"
+#define BROKER_KEYCHAIN_ACCOUNT "review-attestation-ed25519-trial"
+#define BROKER_KEYCHAIN_LABEL "Factory trial review"
+#elif defined(FACTORY_ACCEPTANCE_SERVICE)
 #define BROKER_KEYCHAIN_SERVICE "org.nwagentic.software-factory.acceptance-service"
 #define BROKER_KEYCHAIN_ACCOUNT "independent-acceptance-ed25519-v1"
 #define BROKER_KEYCHAIN_LABEL "Factory acceptance reviewer"

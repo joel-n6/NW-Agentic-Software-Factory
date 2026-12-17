@@ -1,6 +1,7 @@
 package providerconfig
 
 import (
+	"context"
 	"crypto/ed25519"
 	"encoding/json"
 
@@ -11,16 +12,18 @@ import (
 // TrialGrant69 authorizes one branch, task and publisher. Ordinary automatic
 // review and merge preferences alone never authorize a write.
 type TrialGrant69 struct {
-	Signing   *TrialSigning                `json:"signing,omitempty"`
-	Issue     uint64                       `json:"issue,string"`
-	Criteria  string                       `json:"criteria_sha256"`
-	Base      string                       `json:"base_sha"`
-	Publisher github.AppInstallationTarget `json:"publisher"`
+	RequestReviews bool                         `json:"request_reviews,omitempty"`
+	Signing        *TrialSigning                `json:"signing,omitempty"`
+	Issue          uint64                       `json:"issue,string"`
+	Criteria       string                       `json:"criteria_sha256"`
+	Base           string                       `json:"base_sha"`
+	Publisher      github.AppInstallationTarget `json:"publisher"`
 }
 
-// TrialSigning binds the second installation and both public key digests to
+// TrialSigning binds the writer identities and independent evidence reader to
 // the editor-approved grant. Historical records without pins remain readable.
 type TrialSigning struct {
+	Reader       *github.ServiceReader        `json:"reader,omitempty"`
 	Reviewer     github.AppInstallationTarget `json:"reviewer"`
 	PublisherKey string                       `json:"publisher_public_sha256"`
 	ReviewerKey  string                       `json:"reviewer_public_sha256"`
@@ -35,9 +38,38 @@ func (g TrialGrant69) SigningReady(reviewID uint64) bool {
 		contracts.IsDigest(s.PublisherKey) && contracts.IsDigest(s.ReviewerKey) && s.PublisherKey != s.ReviewerKey
 }
 
+// A nil grant is the supervised profile. A legacy trial grant remains
+// inspectable but must never fall through to a desktop credential.
+func (g *TrialGrant69) OpenReader(ctx context.Context, repo contracts.PublicGitHubRepository, cli, digest string) (context.Context, func() error, error) {
+	if g == nil {
+		next, done, err := github.WithReviewCLI(ctx, repo, cli, digest)
+		if err != nil {
+			return ctx, nil, err
+		}
+		return next, func() error { done(); return nil }, nil
+	}
+	if !g.readerReady() {
+		return ctx, nil, ErrDenied
+	}
+	return github.WithServiceReader(ctx, repo, g.Issue, *g.Signing.Reader)
+}
+
+func (g TrialGrant69) readerReady() bool {
+	s := g.Signing
+	if s == nil || s.Reader == nil || !g.SigningReady(s.Reviewer.AppID) {
+		return false
+	}
+	r := s.Reader
+	a := r.App
+	return a.SchemaVersion == contracts.Version && a.AccountID == g.Publisher.AccountID &&
+		a.AppID != 0 && a.AppID != s.Reviewer.AppID && a.AppID != g.Publisher.AppID &&
+		a.InstallationID != 0 && a.InstallationID != s.Reviewer.InstallationID && a.InstallationID != g.Publisher.InstallationID &&
+		contracts.IsDigest(r.PublicSHA256) && r.PublicSHA256 != s.PublisherKey && r.PublicSHA256 != s.ReviewerKey && contracts.IsDigest(r.BinarySHA256)
+}
+
 func (g TrialGrant69) valid(p ReleasePolicy) bool {
 	return p.Branch == github.TrialBase && p.Strategy == "merge" && p.Delegation.Directory == "docs/trials" &&
-		p.Reviews != nil && (g.Signing == nil || g.SigningReady(p.Reviews.Code.AppID)) && g.Publisher.SchemaVersion == contracts.Version && g.Publisher.AppID != 0 && g.Publisher.AppID != p.Reviews.Code.AppID &&
+		p.Reviews != nil && (g.Signing == nil || (g.SigningReady(p.Reviews.Code.AppID) && (g.Signing.Reader == nil || g.readerReady()))) && g.Publisher.SchemaVersion == contracts.Version && g.Publisher.AppID != 0 && g.Publisher.AppID != p.Reviews.Code.AppID &&
 		g.Publisher.InstallationID != 0 && g.Publisher.AccountID != 0 && g.Issue != 0 && contracts.IsDigest(g.Criteria) && gitRevision.MatchString(g.Base)
 }
 

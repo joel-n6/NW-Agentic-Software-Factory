@@ -25,6 +25,9 @@ from urllib.parse import urlencode
 verify_installed_pair = runpy.run_path(str(Path(__file__).with_name("check_installed_pair.py")))["verify_installed_pair"]
 
 
+TEMPORAL_VERSION_PREFIX = "temporal version 1.10.2 (Server 1.32.3,"
+
+
 def require(condition, message):
     if not condition:
         raise ValueError(message)
@@ -289,8 +292,8 @@ def check_install(raw, temporal, work, *, check_owner_socket=False, check_other_
     def result(*args):
         return json.loads(run(*args).stdout)
 
-    require(run(temporal, "--version").stdout.startswith("temporal version 1.10.1 (Server 1.32.2,"),
-            "requires Temporal CLI 1.10.1 with Server 1.32.2")
+    require(run(temporal, "--version").stdout.startswith(TEMPORAL_VERSION_PREFIX),
+            "requires Temporal CLI 1.10.2 with Server 1.32.3")
     installed = work / "installed"
     identities = {}
     for name in ("factory", "factoryd"):

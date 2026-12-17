@@ -18,7 +18,10 @@ import (
 )
 
 type reviewReadKey struct{}
-type reviewReader struct{ binary, home, root string }
+type reviewReader struct {
+	binary, home, root string
+	service            *readPipe
+}
 
 // WithReviewCLI confines signed-in reads to the saved public repository for
 // one command. The caller owns cleanup. App requests never use this reader.
@@ -32,7 +35,7 @@ func WithReviewCLI(ctx context.Context, repo contracts.PublicGitHubRepository, p
 		return ctx, nil, err
 	}
 	name := repo.Owner + "/" + repo.Name
-	reader := reviewReader{binary, home, "/repos/" + name}
+	reader := reviewReader{binary: binary, home: home, root: "/repos/" + name}
 	var observed appRepository
 	if _, why := reader.get(ctx, reader.root, &observed); why != "" {
 		cleanup()
@@ -71,6 +74,9 @@ func (r reviewReader) api(ctx context.Context, args ...string) *exec.Cmd {
 func (r reviewReader) get(ctx context.Context, path string, out any) (http.Header, string) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	if r.service != nil {
+		return r.service.read(ctx, readMessage{Path: path}, out)
+	}
 	cmd := r.command(ctx, path)
 	return reviewOutput(ctx, cmd, out)
 }

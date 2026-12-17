@@ -14,6 +14,17 @@ BUILD = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/build-
 
 
 class DistributionTest(unittest.TestCase):
+    def test_temporal_pins_agree_across_ci_install_and_recovery(self):
+        repo = BUILD["REPO"]
+        pins = dict(line.split("=", 1) for line in (repo / "deploy/local/versions.env").read_text().splitlines()
+                    if line.startswith("TEMPORAL_"))
+        install = runpy.run_path(str(repo / "scripts/check-distribution-install.py"))
+        restore = runpy.run_path(str(repo / "scripts/check-postgres-restore.py"))
+        cli, server = pins["TEMPORAL_CLI_VERSION"], pins["TEMPORAL_SERVER_VERSION"]
+        self.assertEqual(install["TEMPORAL_VERSION_PREFIX"], f"temporal version {cli} (Server {server},")
+        self.assertEqual((restore["CLI"], restore["SERVER"]), (cli, server))
+        self.assertEqual(restore["ASSETS"]["cli"][2], pins["TEMPORAL_CLI_DARWIN_ARM64_SHA256"])
+
     def test_doctor_must_match_the_requested_repository_and_installed_pair(self):
         validate = runpy.run_path(str(BUILD["REPO"] / "scripts/check-distribution-install.py"))["check_readiness"]
         enrollment = dict(scope={"repository_id": "alpha"}, base_revision="base", namespace="default")

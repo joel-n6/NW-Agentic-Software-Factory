@@ -3,6 +3,7 @@
 package main
 
 /*
+#cgo nwaf_reader_trial CFLAGS: -DNWAF_READER_TRIAL
 #cgo CFLAGS: -Wno-deprecated-declarations
 #cgo LDFLAGS: -framework Security -framework CoreFoundation
 #define FACTORY_ACCEPTANCE_SERVICE

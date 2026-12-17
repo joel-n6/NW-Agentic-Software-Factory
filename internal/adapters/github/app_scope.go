@@ -215,7 +215,11 @@ func withVerifiedRepositoryApp(ctx context.Context, t Target, p AppInstallationT
 			if r.root != repoPath || origin != apiOrigin {
 				return result("blocked", "bot_repository_mismatch")
 			}
-			_, botReason = reviewOutput(ctx, r.api(ctx, "--hostname", "github.com", "--method", "GET", "--include", botPath), &bot)
+			if r.service != nil {
+				_, botReason = r.get(ctx, botPath, &bot)
+			} else {
+				_, botReason = reviewOutput(ctx, r.api(ctx, "--hostname", "github.com", "--method", "GET", "--include", botPath), &bot)
+			}
 		} else {
 			_, _, botReason = requests.request(ctx, http.MethodGet, botPath, "", "", http.StatusOK, &bot)
 		}
