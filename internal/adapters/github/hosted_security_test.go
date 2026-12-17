@@ -16,7 +16,7 @@ func TestHostedSecurityRequiresTwoAuthenticatedRecords(t *testing.T) {
 	repo := contracts.PublicGitHubRepository{Owner: "fixture", Name: "example", ID: pr.RepositoryID}
 	id := contracts.ReviewPullIdentity{Scope: e.Scope, PullID: 48, PullNumber: 3, Base: baseSHA, Head: headSHA}
 	event, summary, receipt, commit, codeReceipt := hostedTestEvents(t)
-	for _, name := range []string{"valid", "ready pair", "different signoff", "code pending", "code findings", "code unresolved", "code stale", "missing code flags", "missing code summary", "code extra line", "auto edited", "auto duplicate", "auto findings", "auto unknown heading", "separate code receipt", "code only", "edited code receipt", "altered code receipt", "earlier setup", "edited setup", "setup alone", "later setup", "appended text", "duplicate setup", "wrong setup app", "forged bot", "wrong app", "edited", "stale", "contradiction", "missing receipt", "duplicate", "wrong base", "changed PR", "ambiguous short id", "paginated", "unknown footer", "retargeted", "summary only"} {
+	for _, name := range []string{"valid", "ready pair", "different signoff", "app footer", "app legacy signoff", "app changed", "app stale", "code pending", "code findings", "code unresolved", "code stale", "missing code flags", "missing code summary", "code extra line", "auto edited", "auto duplicate", "auto findings", "auto unknown heading", "separate code receipt", "code only", "edited code receipt", "altered code receipt", "earlier setup", "edited setup", "setup alone", "later setup", "appended text", "duplicate setup", "wrong setup app", "forged bot", "wrong app", "edited", "stale", "contradiction", "missing receipt", "duplicate", "wrong base", "changed PR", "ambiguous short id", "paginated", "unknown footer", "retargeted", "summary only"} {
 		t.Run(name, func(t *testing.T) {
 			s, r := summary, receipt
 			events := []hostedEvent{commit, s, r}
@@ -24,7 +24,7 @@ func TestHostedSecurityRequiresTwoAuthenticatedRecords(t *testing.T) {
 			notice.Created = observedTime.Add(-1)
 			notice.Updated = notice.Created
 			switch name {
-			case "ready pair", "different signoff", "code pending", "code findings", "code unresolved", "code stale", "missing code flags", "missing code summary", "code extra line":
+			case "ready pair", "different signoff", "app footer", "app legacy signoff", "app changed", "app stale", "code pending", "code findings", "code unresolved", "code stale", "missing code flags", "missing code summary", "code extra line":
 				code := codeReceipt
 				signoff := "Can't wait for the next one!"
 				if name == "different signoff" {
@@ -34,6 +34,19 @@ func TestHostedSecurityRequiresTwoAuthenticatedRecords(t *testing.T) {
 					signoff += "\nOther text."
 				}
 				code.Body = strings.Replace(code.Body, "More of your lovely PRs please.", signoff, 1)
+				if strings.HasPrefix(name, "app ") {
+					prefix, _, _ := strings.Cut(codeReceipt.Body, "<details>")
+					code.Body = prefix + testAppFooter
+					if name != "app legacy signoff" {
+						code.Body = strings.Replace(code.Body, "More of your lovely PRs please.", "You're on a roll.", 1)
+					}
+					if name == "app changed" {
+						code.Body += " extra"
+					}
+					if name == "app stale" {
+						code.Body = strings.Replace(code.Body, headSHA, newSHA, 1)
+					}
+				}
 				state := fmt.Sprintf(`"code_review":{"commit_sha":%q,"has_any_findings":false,"has_unresolved_findings":false,"status":"completed"},`, headSHA)
 				switch name {
 				case "code pending":
@@ -46,7 +59,7 @@ func TestHostedSecurityRequiresTwoAuthenticatedRecords(t *testing.T) {
 					state = strings.Replace(state, headSHA, newSHA, 1)
 				case "missing code flags":
 					state = strings.ReplaceAll(state, "false", "null")
-				case "missing code summary":
+				case "missing code summary", "app legacy signoff":
 					state = ""
 				}
 				events[1].Body = strings.Replace(s.Body, `"security_review"`, state+`"security_review"`, 1)
@@ -146,7 +159,7 @@ func TestHostedSecurityRequiresTwoAuthenticatedRecords(t *testing.T) {
 			}))
 			defer server.Close()
 			out, err := readHostedSecurity(t.Context(), &probe{client: server.Client(), origin: server.URL}, repo, "main", id)
-			if name == "valid" || name == "ready pair" || name == "different signoff" || name == "separate code receipt" || name == "earlier setup" {
+			if name == "valid" || name == "ready pair" || name == "different signoff" || name == "app footer" || name == "separate code receipt" || name == "earlier setup" {
 				if err != nil || out.Pull != id || out.Receipt != receipt.URL || out.Outcome != "no_issues_reported" {
 					t.Fatalf("readback: %+v %v", out, err)
 				}
@@ -156,6 +169,9 @@ func TestHostedSecurityRequiresTwoAuthenticatedRecords(t *testing.T) {
 		})
 	}
 }
+
+// Public Connector help text from #74, comment 7824144557.
+const testAppFooter = "<details> <summary>ℹ️ About Codex in GitHub</summary>\n<br/>\n\nCodex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you\n- Open a pull request for review\n- Mark a draft as ready\n- Comment \"@codex review\".\n\nIf Codex has suggestions, it will comment; otherwise it will react with 👍.\n\n\n\n\nWhen you [sign up for Codex through ChatGPT](https://openai.com/codex), Codex can also answer questions or update the PR, like \"@codex address that feedback\".\n            \n</details>"
 
 // Static Connector boilerplate from factory-publish-test-a PR 7, comment 7664636269.
 const testFooter = "\n_Only the user who started this review can view the report in Codex._\n\n<details> <summary>ℹ️ About Codex security reviews in GitHub</summary>\n<br/>\n\nThis is an experimental Codex feature. Security reviews are triggered when:\n- You comment \"@codex security review\"\n- A regular code review gets triggered (for example, \"@codex review\" or when a PR is opened), and you’re opted in so security review runs alongside code review\n\nOnce complete, Codex will leave suggestions, or a comment if no findings are found.\n\n\n</details>"

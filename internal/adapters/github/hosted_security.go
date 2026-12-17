@@ -102,6 +102,10 @@ const summaryMarker = "<!-- codex-pull-request-review-summary -->"
 const codeOnlyMarker = "<!-- codex-review-receipt:v1 -->\n\nCodex Review: Didn't find any major issues. More of your lovely PRs please.\n\n**Reviewed commit:** `"
 const codeOnlyFooterSHA256 = "fe9b47a70617eecb2b96a3d4b7d9a7446312ba5acbb1c89f7c7fa6269c06bbdf"
 
+// PR #74, comment 7824144557. This variant always requires clean code state,
+// even when the sign-off happens to match the historical template.
+const appFooterSHA256 = "49da220766f82a66a85ea8c3a727107bd4841ba20802d8248cb471a50b37b7ca"
+
 // The code-only comment contributes no security decision. For new sign-offs,
 // require a separate, explicit clean code result in the authenticated summary.
 // Keep the original pinned template compatible with pre-code-state summaries.
@@ -154,10 +158,14 @@ func pairHosted(ctx context.Context, events []hostedEvent, repo contracts.Public
 				summary = ev
 			case strings.HasPrefix(ev.Body, codeReceiptPrefix):
 				match := codeReceipt.FindStringSubmatch(ev.Body)
-				if match == nil || contracts.SHA256([]byte(ev.Body[len(match[0]):])) != codeOnlyFooterSHA256 || !ev.Created.Equal(ev.Updated) {
+				if match == nil || !ev.Created.Equal(ev.Updated) {
 					return empty, "", hostedHold("unrecognized code receipt")
 				}
-				if !strings.HasPrefix(ev.Body, codeOnlyMarker) {
+				footer := contracts.SHA256([]byte(ev.Body[len(match[0]):]))
+				if footer != codeOnlyFooterSHA256 && footer != appFooterSHA256 {
+					return empty, "", hostedHold("unrecognized code receipt")
+				}
+				if footer != codeOnlyFooterSHA256 || !strings.HasPrefix(ev.Body, codeOnlyMarker) {
 					if !strings.HasPrefix(id.Head, match[1]) {
 						return empty, "", hostedHold("code receipt revision mismatch")
 					}
