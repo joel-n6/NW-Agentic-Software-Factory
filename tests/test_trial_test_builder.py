@@ -98,3 +98,17 @@ class TrialTestBuilderTest(unittest.TestCase):
                 self.assertEqual(sandbox.call_count, index + 1)
         with patch.dict(verify.__globals__, sandbox=Mock(side_effect=expected)):
             self.assertEqual(verify(ROOT, candidate), "")
+
+    def test_revoked_queue_never_repairs_after_logout(self):
+        build = WORKER["build"]
+        generate = Mock(return_value=WORKER["render"](BEFORE, "save(False)"))
+        scope = dict(file=WORKER["TARGET"], preimage_sha256=WORKER["sha"](BEFORE), base_revision="base")
+        guard = Mock(side_effect=[None, ValueError("logged out")])
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(build.__globals__, generate=generate,
+                                                             verify=Mock(return_value="failed")):
+            output = Path(tmp) / "attempt"
+            with self.assertRaisesRegex(ValueError, "logged out"):
+                build(b"synthetic", BEFORE, scope, WORKER["sha"](b"synthetic"), output, guard=guard)
+            generate.assert_called_once()
+            self.assertTrue(output.exists())
+            self.assertFalse((output / "proposal.txt").exists())

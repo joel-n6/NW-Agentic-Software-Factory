@@ -2,9 +2,9 @@
 import argparse
 import ast
 import hashlib
-import os
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import tarfile
@@ -165,21 +165,23 @@ Write only the code for the following task. No imports, definitions or markdown.
     return render(before, response)
 
 
+RUNNER = "scripts/check-alpha-repeatability.py"
+SOURCES = (RUNNER, "scripts/check-supervised-gateway.py", "scripts/check-delivery-fixture.py",
+           "scripts/check-model-gateway.py", "scripts/check-native-profile-fixture.py",
+           "scripts/build-distribution.py", "scripts/build-distribution-sbom.py", "scripts/check_installed_pair.py",
+           "internal/adapters/lima/native.py", "tests/test_alpha_repeatability.py", TARGET)
+
+
 def sandbox(root, proposal, mutation):
     """Copy a fixed set of public inputs into a fresh, networkless guest."""
-    runner = "scripts/check-alpha-repeatability.py"
-    paths = [runner, "scripts/check-supervised-gateway.py", "scripts/check-delivery-fixture.py",
-             "scripts/check-model-gateway.py", "scripts/check-native-profile-fixture.py",
-             "scripts/build-distribution.py", "scripts/build-distribution-sbom.py", "scripts/check_installed_pair.py"]
-    paths += ["internal/adapters/lima/native.py", "tests/test_alpha_repeatability.py", TARGET]
     archive = io.BytesIO()
     with tarfile.open(fileobj=archive, mode="w") as tar:
-        for name in paths:
+        for name in SOURCES:
             path = root / name
             if path.resolve() != path or not path.is_file():
                 raise ValueError("expected regular source file")
             data = proposal if name == TARGET else path.read_bytes()
-            if name == runner and mutation:
+            if name == RUNNER and mutation:
                 old, new = mutation
                 if data.count(old) != 1:
                     raise ValueError("mutation no longer applies")
@@ -250,7 +252,7 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def build(issue, before, scope, criteria, output):
+def build(issue, before, scope, criteria, output, *, guard=None):
     if (not 0 < len(issue) <= 4096 or sha(issue) != criteria
             or scope["file"] != TARGET or scope["preimage_sha256"] != sha(before)):
         raise ValueError("issue or preimage changed")
@@ -265,6 +267,8 @@ def build(issue, before, scope, criteria, output):
     }))
     feedback = ""
     for attempt in (1, 2):
+        if guard:
+            guard()
         try:
             proposal = generate(issue.decode(), before, feedback)
         except (ValueError, SyntaxError) as exc:
@@ -283,6 +287,8 @@ def build(issue, before, scope, criteria, output):
         feedback = "Correct this previous attempt:\n" + proposal[len(before) + len(FIXTURE):].decode() + "\n" + reason
     else:
         raise ValueError("verification failed twice")
+    if guard:
+        guard()
     (output / "builder.json").write_text(json.dumps({
         "model": MODEL, "codex_sha256": DIGEST, "criteria": criteria, "base": scope["base_revision"],
         "proposal_sha256": sha(proposal), "elapsed_seconds": time.monotonic() - start,
