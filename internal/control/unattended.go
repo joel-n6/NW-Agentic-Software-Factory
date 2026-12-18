@@ -162,6 +162,21 @@ func CheckUnattendedTrial(parent context.Context, output io.Writer) error {
 	return unattended(parent, output, true)
 }
 
+// trialRevisionGuard binds all stages to the settings admitted for this run.
+// Any replacement, including a broader policy or restoration, needs new admission.
+func trialRevisionGuard(directory, admitted string) func(context.Context) error {
+	return func(ctx context.Context) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		snapshot, e := providerconfig.Load(directory)
+		if e != nil || snapshot.Revision != admitted {
+			return providerconfig.ErrConflict
+		}
+		return nil
+	}
+}
+
 func unattended(parent context.Context, output io.Writer, checkOnly bool) (runErr error) {
 	if os.Geteuid() == 0 {
 		return errors.New("use the enrolled service account")
@@ -183,16 +198,7 @@ func unattended(parent context.Context, output io.Writer, checkOnly bool) (runEr
 	if !g.SigningReady(p.Reviews.Code.AppID) || c.Publisher.AppID != g.Publisher.AppID || c.Publisher.PublicSHA256 != g.Signing.PublisherKey {
 		return providerconfig.ErrDenied
 	}
-	guard := func(ctx context.Context) error {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		snapshot, e := providerconfig.Load(reviewHome)
-		if e != nil || snapshot.Revision != s.Revision {
-			return providerconfig.ErrConflict
-		}
-		return nil
-	}
+	guard := trialRevisionGuard(reviewHome, s.Revision)
 	ctx, cancel := context.WithTimeout(parent, 45*time.Minute)
 	defer cancel()
 	ctx, cleanup, err := g.OpenReader(ctx, *p.GitHub, c.CLI, c.CLIHash)
