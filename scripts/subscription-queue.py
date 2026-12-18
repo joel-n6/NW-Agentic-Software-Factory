@@ -36,21 +36,6 @@ def console_user():
     return os.stat("/dev/console").st_uid
 
 
-def verify_base(worker, scope):
-    # Only the reviewed, detached public checkout may supply the verifier.
-    def git(*args):
-        return subprocess.check_output(["/usr/bin/git", "-C", str(ROOT), *args],
-                                       timeout=10, stderr=subprocess.DEVNULL)
-
-    head = git("rev-parse", "--verify", "HEAD").decode().strip()
-    if head != scope["base_revision"]:
-        raise ValueError("stale builder checkout")
-    for name in (*worker["SOURCES"], "scripts/build-trial-test.py", "scripts/subscription-queue.py"):
-        path = ROOT / name
-        if path.resolve() != path or git("show", head + ":" + name) != path.read_bytes():
-            raise ValueError("checkout inputs changed")
-
-
 def ready(worker):
     # Never ask the CLI to log in or pull an image from a login agent.
     try:
@@ -89,13 +74,12 @@ def dispatch(role, directory, uid, expected):
     if not ticket.is_dir() or ticket.is_symlink() or console_user() != uid:
         return "waiting for controller or login"
     worker = runpy.run_path(str(BUILDER))
-    verify_base(worker, scope)
+    worker["verify_base"](scope)
     if not ready(worker):
         return "waiting for subscription or verifier"
     before = (ROOT / worker["TARGET"]).read_bytes()
 
     def guard():
-        verify_base(worker, scope)
         if (console_user() != uid or not ticket.is_dir() or ticket.is_symlink()
                 or boot_id() != boot or os.path.lexists(directory / "cancel")
                 or fingerprint(directory, uid)[0] != expected):

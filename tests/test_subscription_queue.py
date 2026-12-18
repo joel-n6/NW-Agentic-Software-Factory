@@ -24,9 +24,9 @@ class SubscriptionQueueTest(unittest.TestCase):
             self.skipTest("queue requires an unprivileged user")
         self.pin = QUEUE["fingerprint"](self.directory, self.uid)[0]
         self.enterContext(patch.dict(QUEUE["dispatch"].__globals__, console_user=self.console,
-                                    boot_id=self.boot, ready=self.ready, verify_base=Mock()))
+                                    boot_id=self.boot, ready=self.ready))
         self.enterContext(patch("runpy.run_path", return_value={
-            "TARGET": "Makefile", "sha": lambda b: hashlib.sha256(b).hexdigest(), "build": self.build}))
+            "verify_base": Mock(), "TARGET": "Makefile", "sha": lambda b: hashlib.sha256(b).hexdigest(), "build": self.build}))
 
     def tick(self, role="worker"):
         return QUEUE["dispatch"](role, self.directory, self.uid, self.pin)
@@ -66,11 +66,3 @@ class SubscriptionQueueTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "session changed"):
             self.tick()
         self.build.assert_not_called()
-
-    def test_stale_base_or_modified_source_stops_before_generation(self):
-        worker = {"SOURCES": ["Makefile"]}
-        with patch("subprocess.check_output", return_value=b"head\n"):
-            with self.assertRaisesRegex(ValueError, "stale"):
-                QUEUE["verify_base"](worker, {"base_revision": "other"})
-            with self.assertRaisesRegex(ValueError, "inputs changed"):
-                QUEUE["verify_base"](worker, {"base_revision": "head"})

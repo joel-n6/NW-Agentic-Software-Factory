@@ -172,6 +172,24 @@ SOURCES = (RUNNER, "scripts/check-supervised-gateway.py", "scripts/check-deliver
            "internal/adapters/lima/native.py", "tests/test_alpha_repeatability.py", TARGET)
 
 
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def verify_base(scope):
+    # Only the reviewed, detached public checkout may supply the verifier.
+    def git(*args):
+        return subprocess.check_output(["/usr/bin/git", "-C", str(ROOT), *args],
+                                       timeout=10, stderr=subprocess.DEVNULL)
+
+    head = git("rev-parse", "--verify", "HEAD").decode().strip()
+    if head != scope["base_revision"]:
+        raise ValueError("stale builder checkout")
+    for name in (*SOURCES, "scripts/build-trial-test.py", "scripts/subscription-queue.py"):
+        path = ROOT / name
+        if path.resolve() != path or git("show", head + ":" + name) != path.read_bytes():
+            raise ValueError("checkout inputs changed")
+
+
 def sandbox(root, proposal, mutation):
     """Copy a fixed set of public inputs into a fresh, networkless guest."""
     archive = io.BytesIO()
@@ -257,8 +275,8 @@ def build(issue, before, scope, criteria, output, *, guard=None):
             or scope["file"] != TARGET or scope["preimage_sha256"] != sha(before)):
         raise ValueError("issue or preimage changed")
     start = time.monotonic()
-    root = Path(__file__).resolve().parents[1]
-    if (root / TARGET).read_bytes() != before:
+    verify_base(scope)
+    if (ROOT / TARGET).read_bytes() != before:
         raise ValueError("verification checkout differs")
     output.mkdir(mode=0o700)
     (output / "request.json").write_text(json.dumps({
@@ -267,6 +285,7 @@ def build(issue, before, scope, criteria, output, *, guard=None):
     }))
     feedback = ""
     for attempt in (1, 2):
+        verify_base(scope)
         if guard:
             guard()
         try:
@@ -278,7 +297,8 @@ def build(issue, before, scope, criteria, output, *, guard=None):
             (output / f"attempt-{attempt}.json").write_text(json.dumps({"outcome": "invalid syntax"}))
             continue
         (output / f"attempt-{attempt}.txt").write_bytes(proposal)
-        reason = verify(root, proposal)
+        verify_base(scope)
+        reason = verify(ROOT, proposal)
         (output / f"attempt-{attempt}.json").write_text(json.dumps({
             "proposal_sha256": sha(proposal), "outcome": reason or "passed",
         }))
@@ -287,6 +307,7 @@ def build(issue, before, scope, criteria, output, *, guard=None):
         feedback = "Correct this previous attempt:\n" + proposal[len(before) + len(FIXTURE):].decode() + "\n" + reason
     else:
         raise ValueError("verification failed twice")
+    verify_base(scope)
     if guard:
         guard()
     (output / "builder.json").write_text(json.dumps({

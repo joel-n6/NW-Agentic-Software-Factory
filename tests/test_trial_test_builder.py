@@ -67,7 +67,7 @@ class TrialTestBuilderTest(unittest.TestCase):
         build = WORKER["build"]
         generate = Mock(return_value=WORKER["render"](BEFORE, "save(False)"))
         verify = Mock(return_value="failed")
-        with tempfile.TemporaryDirectory() as tmp, patch.dict(build.__globals__, generate=generate, verify=verify):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(build.__globals__, verify_base=Mock(), generate=generate, verify=verify):
             out = Path(tmp) / "job"
             for changed in (dict(file="elsewhere"), dict(preimage_sha256="stale")):
                 with self.assertRaises(ValueError):
@@ -104,7 +104,7 @@ class TrialTestBuilderTest(unittest.TestCase):
         generate = Mock(return_value=WORKER["render"](BEFORE, "save(False)"))
         scope = dict(file=WORKER["TARGET"], preimage_sha256=WORKER["sha"](BEFORE), base_revision="base")
         guard = Mock(side_effect=[None, ValueError("logged out")])
-        with tempfile.TemporaryDirectory() as tmp, patch.dict(build.__globals__, generate=generate,
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(build.__globals__, verify_base=Mock(), generate=generate,
                                                              verify=Mock(return_value="failed")):
             output = Path(tmp) / "attempt"
             with self.assertRaisesRegex(ValueError, "logged out"):
@@ -112,3 +112,21 @@ class TrialTestBuilderTest(unittest.TestCase):
             generate.assert_called_once()
             self.assertTrue(output.exists())
             self.assertFalse((output / "proposal.txt").exists())
+
+    def test_stale_base_or_modified_source_stops_before_generation(self):
+        with patch("subprocess.check_output", return_value=b"head\n"):
+            with self.assertRaisesRegex(ValueError, "stale"):
+                WORKER["verify_base"]({"base_revision": "other"})
+            with self.assertRaisesRegex(ValueError, "inputs changed"):
+                WORKER["verify_base"]({"base_revision": "head"})
+
+    def test_direct_build_rejects_stale_checkout_before_generation(self):
+        scope = dict(file=WORKER["TARGET"], preimage_sha256=WORKER["sha"](BEFORE), base_revision="stale")
+        build = WORKER["build"]
+        generate = Mock()
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(build.__globals__, generate=generate):
+            out = Path(tmp) / "job"
+            with patch("subprocess.check_output", return_value=b"current\n"), self.assertRaisesRegex(ValueError, "stale"):
+                build(b"test", BEFORE, scope, WORKER["sha"](b"test"), out)
+            generate.assert_not_called()
+            self.assertFalse(out.exists())
