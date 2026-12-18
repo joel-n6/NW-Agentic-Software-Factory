@@ -1197,6 +1197,106 @@ function settingsTabs(target, form, sections, onSelect) {
   show(Number(target.dataset.tab || 0));
 }
 
+// Compare only release policy fields. Provider credentials and unrelated settings
+// are never part of this view. Render values as text, including explicit removal.
+function releasePolicyDiff(before, after, path = "") {
+  if (before === after) return [];
+  if ([before, after].some(value => value && typeof value === "object")) {
+    const fields = new Set([...Object.keys(before ?? {}), ...Object.keys(after ?? {})]);
+    return [...fields].flatMap(field => releasePolicyDiff(before?.[field], after?.[field],
+      path ? path + " / " + field : field));
+  }
+  const display = value => value === undefined ? "unset" : JSON.stringify(value);
+  return [path.replaceAll("_", " ") + " · " + display(before) + " → " + display(after)];
+}
+
+function policyApprovalPreview(form, releases, settings, draft) {
+  const policySignatures = [];
+  if (settings.config.repositories.some((repository) => repository.release?.policy_editor)) {
+    const previewPolicy = element("button", "button secondary", "Preview policy approvals");
+    previewPolicy.type = "button";
+    const approvals = element("div", "provider-repositories");
+    approvals.setAttribute("aria-live", "polite");
+    const key = scope => JSON.stringify([scope.project_id, scope.repository_id, scope.source_id]);
+    const saved = new Map(settings.config.repositories.filter(repo => repo.release?.policy_editor)
+      .map(repo => [key(repo.scope), repo.release]));
+    const policies = () => JSON.stringify(draft.repositories.filter(repo => saved.has(key(repo.scope)))
+      .map(repo => [key(repo.scope), repo.release]));
+    // Restore an input only if the server returns the identical scoped message.
+    const retained = new Map();
+    function remember() {
+      for (const {scope, signature, message} of policySignatures) {
+        retained.set(key(scope), {value: signature.value, message});
+      }
+      policySignatures.length = 0;
+    }
+    let snapshot;
+    function invalidate() {
+      if (snapshot === undefined || snapshot === policies()) return;
+      snapshot = undefined;
+      remember();
+      approvals.textContent = "Release policy changed. Preview approvals again.";
+    }
+    // Delegation controls on Human involvement edit the same release policy.
+    form.addEventListener("input", invalidate);
+    form.addEventListener("change", invalidate);
+    form.addEventListener("submit", invalidate);
+    previewPolicy.addEventListener("click", async () => {
+      if (!form.reportValidity()) return;
+      snapshot = policies();
+      previewPolicy.disabled = true;
+      approvals.textContent = "Checking the draft against saved policies…";
+      remember();
+      try {
+        const response = await fetch("/api/providers", {
+          method: "POST", headers: {Authorization: "Bearer " + token, "Content-Type": "application/json"},
+          body: JSON.stringify({revision: settings.revision, config: draft}),
+        });
+        if (!response.ok) throw new Error((await response.text()).trim());
+        const plan = await response.json();
+        invalidate();
+        if (snapshot === undefined) return;
+        approvals.replaceChildren();
+        if (!plan.length) approvals.textContent = "No signature is required for this draft.";
+        for (const {change, principal, message_base64} of plan) {
+          const item = element("fieldset", "provider-connection");
+          const scope = change.scope;
+          item.append(element("legend", "", [scope.project_id, scope.repository_id, scope.source_id].join(" / ")),
+            element("p", "", "Signature required from " + principal + ". Preview again if you edit the draft."));
+          const after = draft.repositories.find(repo => key(repo.scope) === key(scope))?.release;
+          const changes = element("ul", "release-preview");
+          for (const line of releasePolicyDiff(saved.get(key(scope)), after)) {
+            changes.append(element("li", "", line));
+          }
+          item.append(changes);
+          const message = element("textarea");
+          message.readOnly = true;
+          message.rows = 3;
+          message.value = message_base64;
+          const signature = element("input");
+          signature.type = "text";
+          signature.maxLength = 88;
+          signature.autocomplete = "off";
+          signature.spellcheck = false;
+          const previous = retained.get(key(scope));
+          if (previous && previous.message === message_base64) signature.value = previous.value;
+          policySignatures.push({scope, signature, message: message_base64});
+          item.append(settingsField("Message to sign (Base64)", message), settingsField("Signature (Base64)", signature));
+          approvals.append(item);
+        }
+        retained.clear();
+      } catch (error) {
+        policySignatures.length = 0;
+        if (snapshot !== undefined) approvals.textContent = error.message || "The policy draft could not be previewed.";
+      } finally {
+        previewPolicy.disabled = false;
+      }
+    });
+    releases.append(previewPolicy, approvals);
+  }
+  return policySignatures;
+}
+
 function drawProviderEditor(target, view) {
   const {configured, settings, routes, connect_openai: canConnect, release_calendars: calendars = [], release_proposals: proposals = []} = view;
   if (!configured) {
@@ -1782,52 +1882,7 @@ function drawProviderEditor(target, view) {
       scope.repository_id === repository.scope.repository_id && scope.source_id === repository.scope.source_id;
     releases.append(releaseEditor(repository, calendars.find(matchesScope), proposals.find(matchesScope), settings.revision));
   }
-  const policySignatures = [];
-  if (settings.config.repositories.some((repository) => repository.release?.policy_editor)) {
-    const previewPolicy = element("button", "button secondary", "Preview policy approvals");
-    previewPolicy.type = "button";
-    const approvals = element("div", "provider-repositories");
-    approvals.setAttribute("aria-live", "polite");
-    previewPolicy.addEventListener("click", async () => {
-      if (!form.reportValidity()) return;
-      previewPolicy.disabled = true;
-      approvals.textContent = "Checking the draft against saved policies…";
-      policySignatures.length = 0;
-      try {
-        const response = await fetch("/api/providers", {
-          method: "POST", headers: {Authorization: "Bearer " + token, "Content-Type": "application/json"},
-          body: JSON.stringify({revision: settings.revision, config: draft}),
-        });
-        if (!response.ok) throw new Error((await response.text()).trim());
-        const plan = await response.json();
-        approvals.replaceChildren();
-        if (!plan.length) approvals.textContent = "No signature is required for this draft.";
-        for (const {change, principal, message_base64} of plan) {
-          const item = element("fieldset", "provider-connection");
-          const scope = change.scope;
-          item.append(element("legend", "", [scope.project_id, scope.repository_id, scope.source_id].join(" / ")),
-            element("p", "", "Signature required from " + principal + ". Preview again if you edit the draft."));
-          const message = element("textarea");
-          message.readOnly = true;
-          message.rows = 3;
-          message.value = message_base64;
-          const signature = element("input");
-          signature.type = "text";
-          signature.maxLength = 88;
-          signature.autocomplete = "off";
-          signature.spellcheck = false;
-          policySignatures.push({scope, signature});
-          item.append(settingsField("Message to sign (Base64)", message), settingsField("Signature (Base64)", signature));
-          approvals.append(item);
-        }
-      } catch (error) {
-        approvals.textContent = error.message || "The policy draft could not be previewed.";
-      } finally {
-        previewPolicy.disabled = false;
-      }
-    });
-    releases.append(previewPolicy, approvals);
-  }
+  const policySignatures = policyApprovalPreview(form, releases, settings, draft);
   const buttons = element("div", "provider-buttons");
   buttons.append(reload, save);
   const connections = element("section", "provider-list");
