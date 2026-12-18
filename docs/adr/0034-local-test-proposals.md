@@ -10,7 +10,7 @@ Decision authority: Pending maintainer review
 
 ## Decision
 
-Experiment with a pinned local model returning only a Python test body. Bind the public issue bytes and tracked preimage before inference. Use a fixed fixture, a small syntax subset, a disposable networkless verifier, and at most one repair. Check unchanged source, observe actual transitions and challenge the test with deliberate regressions. Keep untrusted proposals outside Git. The candidate importer must separately validate launch, enrollment, scope and exact bytes.
+Experiment with a pinned Codex CLI using ChatGPT sign-in returning only a Python test body. Bind the public issue bytes and tracked preimage before inference. Use a fixed fixture, a small syntax subset, a disposable networkless verifier, and at most one repair. Check unchanged source, observe actual transitions and challenge the test with deliberate regressions. Keep untrusted proposals outside Git. The candidate importer must separately validate launch, enrollment, scope and exact bytes.
 
 ## Alternatives
 
@@ -18,7 +18,9 @@ A larger paid request needs separate funding and a qualified transport. A script
 
 ## Consequences
 
-This experiment needs local inference and a container runtime. Model tag checks depend on a trusted local server. Neither a desktop session nor local files qualify pre-login operation. The fixture simulates the Settings CLI, so actual persistence needs a separate installed check. Never execute the proposal on the controller host.
+Run the [official non-interactive CLI](https://developers.openai.com/codex/noninteractive/) in an empty directory with read-only sandboxing. Set a separate factory CODEX_HOME, force ChatGPT authentication and require [keyring storage](https://developers.openai.com/codex/auth/). Never import an existing login file. Disable shell, plugins, apps, hooks and web search. Exclude API keys from the environment. Stop on failed sign-in or quota errors. Subscription credits and usage are account-managed and cannot be inferred from a successful CLI call.
+
+This experiment needs a signed-in macOS session and a container runtime. Neither a desktop session nor local files qualify pre-login operation. The fixture simulates the Settings CLI, so actual persistence needs a separate installed check. Never execute the proposal on the controller host.
 
 ## Evidence and revisit conditions
 

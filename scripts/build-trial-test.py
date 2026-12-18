@@ -2,17 +2,23 @@
 import argparse
 import ast
 import hashlib
-import http.client
+import os
 import io
 import json
 from pathlib import Path
 import subprocess
 import tarfile
+import tempfile
 import textwrap
 import time
 
-MODEL = "qwen3:4b-instruct-2507-q4_K_M"
-DIGEST = "0edcdef34593eac1aa2be9c7d06c432dcf81945adca5eca2f27662c18f168ba0"
+MODEL = "gpt-6.3-astra"
+CODEX = Path("/opt/homebrew/bin/codex")
+DIGEST = "6d04966587a2a8e4673cb93d1e2ea42c750b272b30abfa03c69e70a32012dd53"
+PROFILE = Path.home() / "Library/Application Support/NW Agentic Software Factory/codex-test-builder"
+AUTH = ("-c", 'cli_auth_credentials_store="keyring"', "-c", 'forced_login_method="chatgpt"')
+DISABLED = ("shell_tool", "unified_exec", "apps", "plugins", "hooks", "computer_use",
+            "image_generation", "multi_agent")
 IMAGE = "python@sha256:d1f53c761efb83cc3c238a8ee02e85384c7482f2b282fcbc817e5a38e3d55cd7"
 TARGET = "tests/test_delivery_fixture_object_format.py"
 FIXTURE = '''
@@ -96,28 +102,42 @@ def render(before, body):
     return proposal
 
 
-def local(path, payload=None):
-    conn = http.client.HTTPConnection("127.0.0.1", 11434, timeout=90)
-    try:
-        conn.request("GET" if payload is None else "POST", path,
-                     None if payload is None else json.dumps(payload).encode(),
-                     {"Content-Type": "application/json"})
-        response = conn.getresponse()
-        data = response.read(65537)
-        if response.status != 200 or len(data) > 65536:
-            raise ValueError("local inference unavailable")
-        return json.loads(data)
-    finally:
-        conn.close()
+def subscription_environment():
+    if (PROFILE.resolve() != PROFILE or not PROFILE.is_dir() or PROFILE.stat().st_uid != os.getuid()
+            or PROFILE.stat().st_mode & 0o077 or os.path.lexists(PROFILE / "auth.json")
+            or os.path.lexists(PROFILE / "config.toml")):
+        raise ValueError("private factory Codex profile required")
+    with CODEX.open("rb") as binary:
+        if hashlib.file_digest(binary, "sha256").hexdigest() != DIGEST:
+            raise ValueError("Codex binary pin mismatch")
+    return {"HOME": str(Path.home()), "CODEX_HOME": str(PROFILE), "PATH": "/usr/bin:/bin"}
 
 
-def check_model():
-    if [m["digest"] for m in local("/api/tags")["models"] if m["name"] == MODEL] != [DIGEST]:
-        raise ValueError("local model pin mismatch")
+def check_subscription():
+    env = subscription_environment()
+    status = subprocess.run([str(CODEX), *AUTH, "login", "status"], cwd=PROFILE, env=env,
+                            stdin=subprocess.DEVNULL, capture_output=True, timeout=15)
+    if status.returncode or (status.stdout + status.stderr).strip() != b"Logged in using ChatGPT":
+        raise ValueError("ChatGPT Keychain sign-in required")
+    return env
+
+
+def completion(prompt):
+    env = check_subscription()
+    opts = [item for feature in DISABLED for item in ("--disable", feature)]
+    with tempfile.TemporaryDirectory() as scratch:
+        command = [str(CODEX), *AUTH, *opts, "-c", 'web_search="disabled"', "-a", "never",
+                   "exec", "--ignore-user-config", "--ignore-rules", "--ephemeral", "--skip-git-repo-check",
+                   "--sandbox", "read-only", "--model", MODEL, "--color", "never", "-"]
+        result = subprocess.run(command, env=env, cwd=scratch, input=prompt.encode(),
+                                capture_output=True, timeout=180)
+    if result.returncode or not 0 < len(result.stdout) <= 8192:
+        raise ValueError("subscription completion unavailable")
+    check_subscription()
+    return result.stdout.decode().strip()
 
 
 def generate(issue, before, feedback=""):
-    check_model()
     prompt = f"""Python unittest coding exercise. Complete the method body, using only statements.
 Environment:
 - save(flag, label) persists True (enabled) or False (disabled) and a string label.
@@ -139,14 +159,7 @@ self.assertEqual(evidence()["plan.json"], plan)
 Write only the code for the following task. No imports, definitions or markdown. Take a copy of evidence using assignment before comparing it. Every change requires a call to save. Use positional arguments.
 {issue}
 {feedback}"""
-    answer = local("/api/generate", {
-        "model": MODEL, "stream": False, "prompt": prompt,
-        "options": {"temperature": 0.25 if feedback else 0, "num_predict": 1024, "num_ctx": 4096},
-    })
-    check_model()
-    if answer["model"] != MODEL or answer["done"] is not True or answer["done_reason"] != "stop":
-        raise ValueError("incomplete local inference")
-    response = answer["response"]
+    response = completion(prompt)
     if response.count("```") == 2 and "```python" in response:
         response = response.split("```python")[1].split("```")[0].strip()
     return render(before, response)
@@ -248,7 +261,7 @@ def build(issue, before, scope, criteria, output):
     output.mkdir(mode=0o700)
     (output / "request.json").write_text(json.dumps({
         "criteria": criteria, "scope_sha256": sha(json.dumps(scope, sort_keys=True).encode()),
-        "builder_sha256": sha(Path(__file__).read_bytes()), "image": IMAGE, "model_digest": DIGEST,
+        "builder_sha256": sha(Path(__file__).read_bytes()), "image": IMAGE, "codex_sha256": DIGEST, "auth": "chatgpt-keyring",
     }))
     feedback = ""
     for attempt in (1, 2):
@@ -271,9 +284,9 @@ def build(issue, before, scope, criteria, output):
     else:
         raise ValueError("verification failed twice")
     (output / "builder.json").write_text(json.dumps({
-        "model": MODEL, "digest": DIGEST, "criteria": criteria, "base": scope["base_revision"],
+        "model": MODEL, "codex_sha256": DIGEST, "criteria": criteria, "base": scope["base_revision"],
         "proposal_sha256": sha(proposal), "elapsed_seconds": time.monotonic() - start,
-        "api_cost_usd": 0, "attempts": attempt,
+        "billing": "chatgpt-subscription", "credit_usage": "unknown", "attempts": attempt,
     }))
     (output / "proposal.txt").write_bytes(proposal)
 

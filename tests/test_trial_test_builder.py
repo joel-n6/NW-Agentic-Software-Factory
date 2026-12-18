@@ -1,5 +1,7 @@
 """Offline checks for the local proposal boundary. Never run generated code here."""
+import hashlib
 import json
+import subprocess
 from pathlib import Path
 import runpy
 import tempfile
@@ -25,16 +27,38 @@ class TrialTestBuilderTest(unittest.TestCase):
         self.assertLessEqual(len(result), 8192)
         compile(result, "proposal", "exec")
 
-    def test_model_pin_and_truncation(self):
-        local = Mock(return_value={"models": []})
-        with patch.dict(WORKER["generate"].__globals__, local=local):
-            with self.assertRaisesRegex(ValueError, "pin mismatch"):
-                WORKER["generate"]("test", BEFORE)
-            self.assertEqual(local.call_count, 1)
-            tags = {"models": [{"name": WORKER["MODEL"], "digest": WORKER["DIGEST"]}]}
-            local.side_effect = [tags, {"model": WORKER["MODEL"], "done": False}, tags]
-            with self.assertRaisesRegex(ValueError, "incomplete"):
-                WORKER["generate"]("test", BEFORE)
+    def test_keychain_subscription_only(self):
+        execute = WORKER["completion"]
+        with tempfile.TemporaryDirectory() as tmp, patch("subprocess.run") as run:
+            root = Path(tmp).resolve()
+            binary = root / "cli"
+            binary.write_bytes(b"test")
+            with patch.dict(execute.__globals__, CODEX=binary, PROFILE=root,
+                            DIGEST=hashlib.sha256(b"test").hexdigest()):
+                binary.write_bytes(b"changed")
+                with self.assertRaisesRegex(ValueError, "pin mismatch"):
+                    execute("synthetic")
+                binary.write_bytes(b"test")
+                (root / "auth.json").touch()
+                with self.assertRaisesRegex(ValueError, "private factory"):
+                    execute("synthetic")
+                run.assert_not_called()
+                (root / "auth.json").unlink()
+                run.return_value = subprocess.CompletedProcess([], 0, b"", b"Logged in using an API key")
+                with self.assertRaisesRegex(ValueError, "Keychain sign-in"):
+                    execute("synthetic")
+                self.assertEqual(run.call_count, 1)
+                login = subprocess.CompletedProcess([], 0, b"", b"Logged in using ChatGPT")
+                run.side_effect = [login, subprocess.CompletedProcess([], 0, b"proposal", b""), login]
+                self.assertEqual(execute("synthetic"), "proposal")
+                request = run.call_args_list[-2]
+                self.assertEqual(set(request.kwargs["env"]), {"HOME", "CODEX_HOME", "PATH"})
+                for flag in ('forced_login_method="chatgpt"', 'cli_auth_credentials_store="keyring"',
+                             "--ignore-user-config", "--ephemeral", "read-only"):
+                    self.assertIn(flag, request.args[0])
+                run.side_effect = [login, subprocess.CompletedProcess([], 1, b"", b"limit")]
+                with self.assertRaisesRegex(ValueError, "unavailable"):
+                    execute("synthetic")
 
     def test_scope_and_bounded_repair(self):
         issue = b"synthetic"

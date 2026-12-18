@@ -107,3 +107,13 @@ An offline macOS guest used two synthetic signing-only RSA keys and two separate
 The supervised baseline stays in force until a no-file provisioning channel, authenticated pre-login reads, owner-approved grant, and protected deployment are verified. Never use a successful local probe to publish a review result.
 
 A second isolated macOS rehearsal imported three synthetic keys from memory into the guest System Keychain. Before desktop login the unprivileged daemon verified three correct signatures, refused six cross-role attempts and rejected three incorrect fingerprints. This tested the import and executable restrictions only. Live App enrollment and a full unattended merge remain unverified.
+
+### ChatGPT test builder rehearsal
+
+[ADR-0034](adr/0034-local-test-proposals.md) describes an experimental [Python test builder](../scripts/build-trial-test.py). It runs under a signed-in Mac user. Its private Codex profile under the factory application support directory is separate from the console's default subscription profile. The builder checks the CLI binary digest, requires keyring-only ChatGPT sign-in and excludes API credentials from its child environment. It stops if the profile contains a file credential or custom configuration. The model receives the public task and fixture interface. Generated tests run in disposable containers without a network or host mounts.
+
+On 2026-12-18, Codex CLI 0.177.4 with the requested model `gpt-6.3-astra` produced a test for a synthetic settings brief on base `7922ac86ad6e83797b60cd0a9e55ef728db5b6e9`. The first response failed syntax screening. Automatic repair passed in the same run, which took 18.78 seconds including verification. The CLI did not report subscription credit consumption. The resulting file had SHA-256 `3d7aa05f3d4d81e300074f2d7b1147df19b26ef2cd20dd88aaa3e02301c81ea6`.
+
+An operator separately imported the proposal and restored the sealed Git bundle. The candidate had one changed file and the expected parent and tree. The restored bytes passed the baseline and sequence checks and caught four injected faults covering an ignored preference, an extra launch, an unexpected evidence file and a rewritten plan. A separate control exercised the installed Settings CLI with a private synthetic store and a fake delivery driver. The saved preference change blocked delivery without changing existing files. Restoring the preference allowed the next case, and changing a synthetic connection left the plan intact.
+
+This exercise establishes signed-in proposal generation only. The independent acceptance service, pre-login dispatch, authenticated candidate import and protected issue-to-merge trial remain outstanding. The existing documentation grant cannot publish Python changes.
