@@ -201,7 +201,11 @@ func observeDelegatedReview(ctx context.Context, p *probe, t DelegatedTarget) (s
 			clean = cleanCodeSummary(e.Body, t.Pull.Head)
 		}
 		if short, _ := codeReceiptRevision(e.Body); short != "" {
-			if code != "" || parent != t.Pull.Head || !strings.HasPrefix(t.Pull.Head, short) {
+			// pairHosted authenticated this same timeline and required a fresh pair.
+			if !strings.HasPrefix(t.Pull.Head, short) {
+				continue
+			}
+			if code != "" || parent != t.Pull.Head {
 				return "", hostedHold("ambiguous code receipt")
 			}
 			var commit struct {

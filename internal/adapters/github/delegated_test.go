@@ -109,7 +109,7 @@ func TestDelegatedHostedReadback(t *testing.T) {
 		}
 	}
 	for _, test := range []string{
-		"valid", "rocket", "new wording", "duplicate code", "forged code", "edited code",
+		"valid", "rocket", "new wording", "prior review", "prior alone", "duplicate code", "forged code", "edited code",
 		"ambiguous revision", "unknown version", "second marker", "second revision",
 		"legacy without state", "conflicting state", "findings with rocket", "missing flag",
 		"no code", "no security", "changed criteria", "inline comment", "wrong author", "foreign CI",
@@ -169,10 +169,21 @@ func TestDelegatedHostedReadback(t *testing.T) {
 						s.Body = strings.Replace(s.Body, `"has_any_findings":false,`, "", 1)
 					}
 					events := []hostedEvent{commit, s}
+					if test == "prior review" || test == "prior alone" {
+						_, _, _, last, _ := hostedTestEvents(t)
+						first := commit
+						first.SHA = newSHA
+						last.Parents[0].SHA = newSHA
+						prev := code
+						prev.ID = 10
+						prev.URL = strings.Replace(prev.URL, "issuecomment-9", "issuecomment-10", 1)
+						prev.Body = codeReceiptPrefix + "Previous.\n\n**Reviewed commit:** `" + newSHA[:10] + "`\n\n" + testAppFooter
+						events = []hostedEvent{first, s, prev, last}
+					}
 					if test != "no security" {
 						events = append(events, receipt)
 					}
-					if test != "no code" {
+					if test != "no code" && test != "prior alone" {
 						c := code
 						switch test {
 						case "rocket", "findings with rocket", "missing flag", "conflicting state":
@@ -209,7 +220,7 @@ func TestDelegatedHostedReadback(t *testing.T) {
 			}))
 			defer server.Close()
 			digest, err := observeDelegatedReview(t.Context(), &probe{client: server.Client(), origin: server.URL}, target)
-			want := test == "valid" || test == "rocket" || test == "new wording"
+			want := test == "prior review" || test == "valid" || test == "rocket" || test == "new wording"
 			if (err == nil && contracts.IsDigest(digest)) != want {
 				t.Fatal(digest, err)
 			}

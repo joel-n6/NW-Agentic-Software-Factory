@@ -194,3 +194,60 @@ func hostedTestEvents(t *testing.T) (func(uint64, string) hostedEvent, hostedEve
 
 	return event, summary, receipt, commit, codeReceipt
 }
+
+// PR #84 received a clean code comment before the final commit. Its older
+// security receipt arrived after that push. Neither is evidence for the head.
+func TestHostedReviewAcrossLinearPush(t *testing.T) {
+	e, pr := inputs(t)
+	repo := contracts.PublicGitHubRepository{Owner: "fixture", Name: "example", ID: pr.RepositoryID}
+	id := contracts.ReviewPullIdentity{Scope: e.Scope, PullID: 48, PullNumber: 3, Base: baseSHA, Head: headSHA}
+	event, summary, receipt, first, code := hostedTestEvents(t)
+	_, _, _, last, _ := hostedTestEvents(t)
+	first.SHA = newSHA
+	last.Parents[0].SHA = newSHA
+	state := fmt.Sprintf(`"code_review":{"commit_sha":%q,"has_any_findings":false,"has_unresolved_findings":false,"status":"completed"},`, headSHA)
+	summary.Body = strings.Replace(summary.Body, `"security_review"`, state+`"security_review"`, 1)
+	code.Body = strings.Replace(code.Body, "More of your lovely PRs please.", "Nice work.", 1)
+	code.Body = strings.Replace(code.Body, headSHA, headSHA[:10], 1)
+	old := event(10, strings.Replace(code.Body, headSHA[:10], newSHA[:10], 1))
+	oldSecurity := event(11, strings.Replace(receipt.Body, headSHA[:10], newSHA[:10], 1))
+	for _, name := range []string{"fresh pair", "prior only", "edited", "wrong producer", "unrelated", "ambiguous", "no summary", "no security", "force push", "future commit"} {
+		t.Run(name, func(t *testing.T) {
+			events := []hostedEvent{first, summary, old, last, oldSecurity, code, receipt}
+			switch name {
+			case "prior only":
+				events[5] = hostedEvent{}
+			case "edited":
+				events[2].Updated = old.Created.Add(1)
+			case "wrong producer":
+				events[2].App.ID++
+			case "unrelated":
+				events[2].Body = strings.Replace(old.Body, newSHA[:10], baseSHA[:10], 1)
+			case "ambiguous":
+				collision := first
+				collision.SHA = newSHA[:10] + headSHA[10:]
+				// Give each commit its own parents slice.
+				_, _, _, middle, _ := hostedTestEvents(t)
+				middle.SHA = newSHA
+				middle.Parents[0].SHA = collision.SHA
+				events = append([]hostedEvent{collision, middle}, events[1:]...)
+			case "no summary":
+				events[1].Body = strings.Replace(summary.Body, state, "", 1)
+			case "no security":
+				events = events[:6]
+			case "force push":
+				events = append(events, hostedEvent{Event: "head_ref_force_pushed"})
+			case "future commit":
+				events[0], events[2] = events[2], events[0]
+			}
+			got, _, err := pairHosted(t.Context(), events, repo, id)
+			if name == "fresh pair" {
+				if err != nil || got.Receipt != receipt.URL || got.Pull != id {
+					t.Fatalf("current receipt: %+v %v", got, err)
+				}
+			} else if err == nil {
+				t.Fatal("accepted incomplete or inconsistent review history")
+			}
+		})
+	}
+}
