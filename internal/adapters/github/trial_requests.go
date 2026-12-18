@@ -31,7 +31,7 @@ func missingRequests(events []hostedEvent, head string) ([]string, error) {
 		if event.App.ID != connectorApp {
 			return nil, hostedHold("unexpected review producer")
 		}
-		if m := codeReceipt.FindStringSubmatch(event.Body); m != nil && strings.HasPrefix(head, m[1]) {
+		if short, _ := codeReceiptRevision(event.Body); short != "" && strings.HasPrefix(head, short) {
 			code = true
 		}
 		for _, prefix := range []string{receiptMarker, autoReceiptMarker} {

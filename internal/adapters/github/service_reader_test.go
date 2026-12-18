@@ -129,12 +129,15 @@ func TestServiceReaderSession(t *testing.T) {
 
 func TestMissingTrialRequests(t *testing.T) {
 	event, summary, security, _, code := hostedTestEvents(t)
+	rocket := code
+	rocket.Body = strings.Replace(code.Body, "More of your lovely PRs please.", ":rocket:", 1)
 	for _, tc := range []struct {
 		events []hostedEvent
 		want   string
 	}{
 		{[]hostedEvent{summary}, codeRequest + "|" + securityRequest},
 		{[]hostedEvent{code}, securityRequest},
+		{[]hostedEvent{rocket}, securityRequest},
 		{[]hostedEvent{security}, codeRequest},
 		{[]hostedEvent{security, code}, ""},
 		{[]hostedEvent{event(7, codeRequest), event(8, securityRequest)}, ""},

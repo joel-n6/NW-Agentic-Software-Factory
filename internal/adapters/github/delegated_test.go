@@ -108,7 +108,12 @@ func TestDelegatedHostedReadback(t *testing.T) {
 			runs = append(runs, r)
 		}
 	}
-	for _, test := range []string{"valid", "no code", "no security", "changed criteria", "inline comment", "wrong author", "foreign CI"} {
+	for _, test := range []string{
+		"valid", "rocket", "new wording", "duplicate code", "forged code", "edited code",
+		"ambiguous revision", "unknown version", "second marker", "second revision",
+		"legacy without state", "conflicting state", "findings with rocket", "missing flag",
+		"no code", "no security", "changed criteria", "inline comment", "wrong author", "foreign CI",
+	} {
 		t.Run(test, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method != "GET" {
@@ -151,14 +156,50 @@ func TestDelegatedHostedReadback(t *testing.T) {
 					}
 					_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 4, "check_runs": rows})
 				case testRepo + "/issues/3/timeline":
-					events := []hostedEvent{commit, summary}
+					s := summary
+					switch test {
+					case "legacy without state":
+						s.Body = strings.Replace(s.Body, state, "", 1)
+					case "conflicting state":
+						stale := strings.Replace(state, headSHA, newSHA, 1)
+						s.Body = strings.Replace(s.Body, state, stale+state, 1)
+					case "findings with rocket":
+						s.Body = strings.Replace(s.Body, "false", "true", 1)
+					case "missing flag":
+						s.Body = strings.Replace(s.Body, `"has_any_findings":false,`, "", 1)
+					}
+					events := []hostedEvent{commit, s}
 					if test != "no security" {
 						events = append(events, receipt)
 					}
 					if test != "no code" {
-						events = append(events, code)
+						c := code
+						switch test {
+						case "rocket", "findings with rocket", "missing flag", "conflicting state":
+							// #77, Connector comment 7829041380.
+							c.Body = codeReceiptPrefix + "Didn't find any major issues. :rocket:\n\n**Reviewed commit:** `" + headSHA[:10] + "`\n\n" + testAppFooter
+						case "new wording":
+							c.Body = codeReceiptPrefix + "Review complete 🚀\n\n**Reviewed commit:** `" + headSHA + "`\n\n<details>Updated help</details>"
+						case "duplicate code":
+							events = append(events, c)
+						case "forged code":
+							c.App.ID++
+						case "edited code":
+							c.Updated = c.Updated.Add(1)
+						case "ambiguous revision":
+							c.Body = strings.Replace(c.Body, headSHA, headSHA[:11], 1)
+						case "unknown version":
+							c.Body = strings.Replace(c.Body, "receipt:v1", "receipt:v2", 1)
+						case "second marker":
+							c.Body = strings.Replace(c.Body, "</details>", summaryMarker+"</details>", 1)
+						case "second revision":
+							c.Body = strings.Replace(c.Body, "</details>", "**Reviewed commit:** `"+newSHA+"`</details>", 1)
+						}
+						events = append(events, c)
 					}
 					_ = json.NewEncoder(w).Encode(events)
+				case testRepo + "/commits/" + headSHA[:11]:
+					fmt.Fprintf(w, `{"sha":%q}`, newSHA)
 				case testRepo + "/commits/" + headSHA[:10], testRepo + "/commits/" + headSHA:
 					fmt.Fprintf(w, `{"sha":%q}`, headSHA)
 				default:
@@ -168,7 +209,8 @@ func TestDelegatedHostedReadback(t *testing.T) {
 			}))
 			defer server.Close()
 			digest, err := observeDelegatedReview(t.Context(), &probe{client: server.Client(), origin: server.URL}, target)
-			if (err == nil && contracts.IsDigest(digest)) != (test == "valid") {
+			want := test == "valid" || test == "rocket" || test == "new wording"
+			if (err == nil && contracts.IsDigest(digest)) != want {
 				t.Fatal(digest, err)
 			}
 		})

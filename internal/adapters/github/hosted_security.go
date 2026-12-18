@@ -97,23 +97,34 @@ func readHostedSecurity(ctx context.Context, p *probe, repo contracts.PublicGitH
 const setupNotice = "To use Codex here, [create an environment for this repo](https://chatgpt.com/codex/cloud/settings/environments)."
 const summaryMarker = "<!-- codex-pull-request-review-summary -->"
 
-// PR #45 also has a plain code-review receipt from the same App. It
-// contributes no security evidence. Reject edits and unrecognized formats.
+// Only the exact historic #45 template may accompany a supervised security
+// receipt without code state. It never satisfies delegated code review.
 const codeOnlyMarker = "<!-- codex-review-receipt:v1 -->\n\nCodex Review: Didn't find any major issues. More of your lovely PRs please.\n\n**Reviewed commit:** `"
 const codeOnlyFooterSHA256 = "fe9b47a70617eecb2b96a3d4b7d9a7446312ba5acbb1c89f7c7fa6269c06bbdf"
 
-// PR #74, comment 7824144557. This variant always requires clean code state,
-// even when the sign-off happens to match the historical template.
-const appFooterSHA256 = "49da220766f82a66a85ea8c3a727107bd4841ba20802d8248cb471a50b37b7ca"
-
-// The code-only comment contributes no security decision. For new sign-offs,
-// require a separate, explicit clean code result in the authenticated summary.
-// Keep the original pinned template compatible with pre-code-state summaries.
-const codeReceiptPrefix = "<!-- codex-review-receipt:v1 -->\n\nCodex Review: Didn't find any major issues."
+const codeReceiptPrefix = "<!-- codex-review-receipt:v1 -->\n\nCodex Review: "
 const receiptMarker = "<!-- codex-review-receipt:v1 -->\n\n### 🛡️ Codex Security Review\n\n"
 const autoReceiptMarker = "<!-- codex-review-receipt:v1 -->\n\n### 🛡️ Codex Security Review · _Automatically triggered_\n\n"
 
-var codeReceipt = regexp.MustCompile("^" + regexp.QuoteMeta(codeReceiptPrefix) + "(?: [A-Za-z][A-Za-z ,’'!-]{0,119}[.!])?\n\n\\*\\*Reviewed commit:\\*\\* `([0-9a-f]{10,128})`\n\n")
+// The v1 envelope identifies the review and revision. The sentence and
+// help text are presentation only. Never derive an outcome from them.
+var codeEnvelope = regexp.MustCompile("^" + regexp.QuoteMeta(codeReceiptPrefix) +
+	"[^\\r\\n]+\\n\\n\\*\\*Reviewed commit:\\*\\* `([0-9a-f]{10,128})`\\n\\n")
+
+func codeReceiptRevision(body string) (short string, legacy bool) {
+	m := codeEnvelope.FindStringSubmatch(body)
+	if m == nil || strings.Count(body, "**Reviewed commit:**") != 1 ||
+		strings.Count(body, "<!--") != 1 || strings.Count(body, "<details") != 1 ||
+		strings.Count(body, "</details>") != 1 {
+		return "", false
+	}
+	footer := body[len(m[0]):]
+	if !strings.HasPrefix(footer, "<details>") || !strings.HasSuffix(footer, "</details>") {
+		return "", false
+	}
+	return m[1], strings.HasPrefix(body, codeOnlyMarker) && contracts.SHA256([]byte(footer)) == codeOnlyFooterSHA256
+}
+
 var cleanReceipt = regexp.MustCompile("^Security review completed\\. No security issues were found in this pull request\\.\n\n\\*\\*Reviewed commit:\\*\\* `([0-9a-f]{10,128})`\n\n\\[View security finding report\\]\\(https://chatgpt\\.com/codex/cloud/tasks/task_[A-Za-z0-9_]+\\)\n")
 
 // Pin the experimental v1 explanatory footer so additional text or
@@ -157,16 +168,12 @@ func pairHosted(ctx context.Context, events []hostedEvent, repo contracts.Public
 				}
 				summary = ev
 			case strings.HasPrefix(ev.Body, codeReceiptPrefix):
-				match := codeReceipt.FindStringSubmatch(ev.Body)
-				if match == nil || !ev.Created.Equal(ev.Updated) {
+				revision, legacy := codeReceiptRevision(ev.Body)
+				if revision == "" || !ev.Created.Equal(ev.Updated) {
 					return empty, "", hostedHold("unrecognized code receipt")
 				}
-				footer := contracts.SHA256([]byte(ev.Body[len(match[0]):]))
-				if footer != codeOnlyFooterSHA256 && footer != appFooterSHA256 {
-					return empty, "", hostedHold("unrecognized code receipt")
-				}
-				if footer != codeOnlyFooterSHA256 || !strings.HasPrefix(ev.Body, codeOnlyMarker) {
-					if !strings.HasPrefix(id.Head, match[1]) {
+				if !legacy {
+					if !strings.HasPrefix(id.Head, revision) {
 						return empty, "", hostedHold("code receipt revision mismatch")
 					}
 					requireCodeSummary = true
