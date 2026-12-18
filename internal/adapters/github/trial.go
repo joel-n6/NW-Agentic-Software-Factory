@@ -197,19 +197,75 @@ func (t TrialPublisher) MergeTrial(ctx context.Context, digest string) (string, 
 	if err != nil || reply.Merged == nil || !*reply.Merged || !revision.MatchString(reply.SHA) {
 		return "", hostedHold("merge unconfirmed")
 	}
+	return t.confirmTrialMerge(ctx, p, reply.SHA)
+}
+
+// confirmTrialMerge only reads. An uncertain result must never replay the PUT.
+func (t TrialPublisher) confirmTrialMerge(ctx context.Context, p *probe, merged string) (string, error) {
+	a := t.Target
+	if !revision.MatchString(merged) || merged == a.Pull.Base || merged == a.Pull.Head {
+		return "", hostedHold("invalid trial merge revision")
+	}
 	var pr humanMergePull
-	if _, why := p.get(ctx, t.root()+path, &pr); why != "" || pr.ID != a.Pull.PullID || pr.Number != a.Pull.PullNumber || pr.Base.Ref != a.Branch || pr.Head.SHA != a.Pull.Head || pr.Head.Ref != t.branch() || pr.Merged == nil || !*pr.Merged || pr.MergeCommit != reply.SHA {
-		return "", hostedHold("merged PR readback differs")
+	path := fmt.Sprintf("%s/pulls/%d", t.root(), a.Pull.PullNumber)
+	if _, why := p.get(ctx, path, &pr); why != "" {
+		return "", hostedHold("merged PR unavailable: " + why)
+	}
+	if pr.ID != a.Pull.PullID || pr.Number != a.Pull.PullNumber ||
+		pr.Base.Repo.ID != a.Repository.ID || pr.Base.Ref != a.Branch || pr.Base.SHA != a.Pull.Base ||
+		pr.Head.Repo.ID != a.Repository.ID || pr.Head.Ref != t.branch() || pr.Head.SHA != a.Pull.Head ||
+		pr.Author.ID != a.PublisherBotID || pr.Author.Type != "Bot" || pr.Draft == nil || *pr.Draft {
+		return "", hostedHold("merged PR identity differs")
+	}
+	if pr.State != "closed" || pr.Merged == nil || !*pr.Merged || pr.MergedAt == nil || pr.MergedAt.IsZero() ||
+		pr.MergedBy.ID != a.PublisherBotID || pr.MergedBy.Type != "Bot" ||
+		(pr.MergeCommit != "" && pr.MergeCommit != merged) {
+		return "", hostedHold("merged PR outcome differs")
+	}
+
+	// The pinned API can omit merge_commit_sha. Bind the merge response to
+	// this PR through its complete timeline, even when the field is present.
+	var events []struct {
+		Event   string     `json:"event"`
+		Commit  string     `json:"commit_id"`
+		Actor   appAccount `json:"actor"`
+		Created time.Time  `json:"created_at"`
+	}
+	timeline := fmt.Sprintf("%s/issues/%d/timeline?per_page=100", t.root(), a.Pull.PullNumber)
+	if h, why := p.get(ctx, timeline, &events); why != "" || len(h.Values("Link")) != 0 || len(events) >= 100 {
+		return "", hostedHold("merge timeline incomplete")
+	}
+	found := false
+	for _, event := range events {
+		if event.Event != "merged" {
+			continue
+		}
+		if found || event.Commit != merged || event.Actor.ID != a.PublisherBotID || event.Actor.Type != "Bot" || !event.Created.Equal(*pr.MergedAt) {
+			return "", hostedHold("merge event differs")
+		}
+		found = true
+	}
+	if !found {
+		return "", hostedHold("merge event missing")
+	}
+
+	var commit stagedGitCommit
+	if _, why := p.get(ctx, t.root()+"/commits/"+merged, &commit); why != "" || commit.SHA != merged ||
+		len(commit.Parents) != 2 || commit.Parents[0].SHA != a.Pull.Base || commit.Parents[1].SHA != a.Pull.Head {
+		return "", hostedHold("trial merge ancestry unconfirmed")
 	}
 	var tip struct {
 		Commit struct {
 			SHA string `json:"sha"`
 		} `json:"commit"`
 	}
-	if _, why := p.get(ctx, t.root()+"/branches/"+url.PathEscape(a.Branch), &tip); why != "" || tip.Commit.SHA != reply.SHA {
-		return "", hostedHold("merged tip unconfirmed")
+	if _, why := p.get(ctx, t.root()+"/branches/"+url.PathEscape(a.Branch), &tip); why != "" {
+		return "", hostedHold("merged branch unavailable: " + why)
 	}
-	return reply.SHA, nil
+	if tip.Commit.SHA != merged {
+		return "", hostedHold("merged tip differs")
+	}
+	return merged, nil
 }
 
 // CheckAdmission verifies the source and both publisher capabilities before
