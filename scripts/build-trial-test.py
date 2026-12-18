@@ -6,12 +6,16 @@ import io
 import json
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import tarfile
 import tempfile
 import textwrap
 import time
 
+LIMITS = runpy.run_path(str(Path(__file__).with_name("trial_limits.py")))
+bounded = LIMITS["bounded"]
+read_regular = LIMITS["read_regular"]
 MODEL = "gpt-6.3-astra"
 CODEX = Path("/opt/homebrew/bin/codex")
 DIGEST = "6d04966587a2a8e4673cb93d1e2ea42c750b272b30abfa03c69e70a32012dd53"
@@ -115,8 +119,7 @@ def subscription_environment():
 
 def check_subscription():
     env = subscription_environment()
-    status = subprocess.run([str(CODEX), *AUTH, "login", "status"], cwd=PROFILE, env=env,
-                            stdin=subprocess.DEVNULL, capture_output=True, timeout=15)
+    status = bounded([str(CODEX), *AUTH, "login", "status"], cwd=PROFILE, env=env, timeout=15)
     if status.returncode or (status.stdout + status.stderr).strip() != b"Logged in using ChatGPT":
         raise ValueError("ChatGPT Keychain sign-in required")
     return env
@@ -129,8 +132,7 @@ def completion(prompt):
         command = [str(CODEX), *AUTH, *opts, "-c", 'web_search="disabled"', "-a", "never",
                    "exec", "--ignore-user-config", "--ignore-rules", "--ephemeral", "--skip-git-repo-check",
                    "--sandbox", "read-only", "--model", MODEL, "--color", "never", "-"]
-        result = subprocess.run(command, env=env, cwd=scratch, input=prompt.encode(),
-                                capture_output=True, timeout=180)
+        result = bounded(command, env=env, cwd=scratch, payload=prompt.encode(), timeout=180)
     if result.returncode or not 0 < len(result.stdout) <= 8192:
         raise ValueError("subscription completion unavailable")
     check_subscription()
@@ -178,15 +180,16 @@ ROOT = Path(__file__).resolve().parents[1]
 def verify_base(scope):
     # Only the reviewed, detached public checkout may supply the verifier.
     def git(*args):
-        return subprocess.check_output(["/usr/bin/git", "-C", str(ROOT), *args],
-                                       timeout=10, stderr=subprocess.DEVNULL)
+        result = bounded(["/usr/bin/git", "-C", str(ROOT), *args], timeout=10, limit=1048576)
+        result.check_returncode()
+        return result.stdout
 
     head = git("rev-parse", "--verify", "HEAD").decode().strip()
     if head != scope["base_revision"]:
         raise ValueError("stale builder checkout")
-    for name in (*SOURCES, "scripts/build-trial-test.py", "scripts/subscription-queue.py"):
+    for name in (*SOURCES, "scripts/trial_limits.py", "scripts/build-trial-test.py", "scripts/subscription-queue.py"):
         path = ROOT / name
-        if path.resolve() != path or git("show", head + ":" + name) != path.read_bytes():
+        if path.resolve() != path or git("show", head + ":" + name) != read_regular(path, 1048576):
             raise ValueError("checkout inputs changed")
 
 
@@ -198,7 +201,7 @@ def sandbox(root, proposal, mutation):
             path = root / name
             if path.resolve() != path or not path.is_file():
                 raise ValueError("expected regular source file")
-            data = proposal if name == TARGET else path.read_bytes()
+            data = proposal if name == TARGET else read_regular(path, 1048576)
             if name == RUNNER and mutation:
                 old, new = mutation
                 if data.count(old) != 1:
@@ -213,7 +216,7 @@ def sandbox(root, proposal, mutation):
                "-i", IMAGE, "sh", "-ec",
                "cd /tmp && tar xf - && cd tests && timeout 15 python -B -m unittest "
                "test_delivery_fixture_object_format.SavedSettingsSeriesTest"]
-    result = subprocess.run(command, input=archive.getvalue(), capture_output=True, timeout=45)
+    result = bounded(command, payload=archive.getvalue(), timeout=45)
     if result.returncode == 0 and result.stderr.endswith(b"\nOK\n") and b"Ran 1 test in " in result.stderr:
         return True
     if (result.returncode == 1 and b"Ran 1 test in " in result.stderr
@@ -276,7 +279,7 @@ def build(issue, before, scope, criteria, output, *, guard=None):
         raise ValueError("issue or preimage changed")
     start = time.monotonic()
     verify_base(scope)
-    if (ROOT / TARGET).read_bytes() != before:
+    if read_regular(ROOT / TARGET, 8192) != before:
         raise ValueError("verification checkout differs")
     output.mkdir(mode=0o700)
     (output / "request.json").write_text(json.dumps({
@@ -324,5 +327,5 @@ if __name__ == "__main__":
         parser.add_argument("--" + name, required=True, type=Path)
     parser.add_argument("--criteria", required=True)
     args = parser.parse_args()
-    build(args.issue.read_bytes(), args.before.read_bytes(), json.loads(args.scope.read_bytes()),
+    build(read_regular(args.issue, 4096), read_regular(args.before, 8192), json.loads(read_regular(args.scope, 16384)),
           args.criteria, args.output)

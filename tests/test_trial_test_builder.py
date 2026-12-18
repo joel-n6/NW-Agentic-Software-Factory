@@ -2,6 +2,7 @@
 import hashlib
 import json
 import subprocess
+import sys
 from pathlib import Path
 import runpy
 import tempfile
@@ -29,7 +30,8 @@ class TrialTestBuilderTest(unittest.TestCase):
 
     def test_keychain_subscription_only(self):
         execute = WORKER["completion"]
-        with tempfile.TemporaryDirectory() as tmp, patch("subprocess.run") as run:
+        run = Mock()
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(execute.__globals__, bounded=run):
             root = Path(tmp).resolve()
             binary = root / "cli"
             binary.write_bytes(b"test")
@@ -114,7 +116,7 @@ class TrialTestBuilderTest(unittest.TestCase):
             self.assertFalse((output / "proposal.txt").exists())
 
     def test_stale_base_or_modified_source_stops_before_generation(self):
-        with patch("subprocess.check_output", return_value=b"head\n"):
+        with patch.dict(WORKER["verify_base"].__globals__, bounded=Mock(return_value=subprocess.CompletedProcess([], 0, b"head\n"))):
             with self.assertRaisesRegex(ValueError, "stale"):
                 WORKER["verify_base"]({"base_revision": "other"})
             with self.assertRaisesRegex(ValueError, "inputs changed"):
@@ -126,7 +128,18 @@ class TrialTestBuilderTest(unittest.TestCase):
         generate = Mock()
         with tempfile.TemporaryDirectory() as tmp, patch.dict(build.__globals__, generate=generate):
             out = Path(tmp) / "job"
-            with patch("subprocess.check_output", return_value=b"current\n"), self.assertRaisesRegex(ValueError, "stale"):
+            with patch.dict(build.__globals__, bounded=Mock(return_value=subprocess.CompletedProcess([], 0, b"current\n"))), self.assertRaisesRegex(ValueError, "stale"):
                 build(b"test", BEFORE, scope, WORKER["sha"](b"test"), out)
             generate.assert_not_called()
             self.assertFalse(out.exists())
+
+    def test_bounded_collection(self):
+        collect = WORKER["bounded"]
+        exact = collect([sys.executable, "-c", "print('abc', end='')"], limit=3, timeout=5)
+        self.assertEqual(exact.stdout, b"abc")
+        for fd in (1, 2):
+            child = f"import os,time; os.write({fd}, b'x'*70000); time.sleep(30)"
+            with self.assertRaisesRegex(ValueError, "output limit"):
+                collect([sys.executable, "-c", child], timeout=5)
+        with self.assertRaises(subprocess.TimeoutExpired):
+            collect([sys.executable, "-c", "import time; time.sleep(5)"], timeout=0.2)

@@ -10,17 +10,19 @@ import sys
 
 
 ROOT = Path(__file__).resolve().parents[1]
+LIMITS = ROOT / "scripts/trial_limits.py"
+read_regular = runpy.run_path(str(LIMITS))["read_regular"]
 BUILDER = ROOT / "scripts/build-trial-test.py"
 DOCKER = "/usr/local/bin/docker"
 
 
 def fingerprint(directory, uid):
     """Run at enrollment over reviewed input. Pin the result in both launch jobs."""
-    issue = (directory / "issue.txt").read_bytes()
-    raw = (directory / "scope.json").read_bytes()
+    issue = read_regular(directory / "issue.txt", 4096)
+    raw = read_regular(directory / "scope.json", 16384)
     scope = json.loads(raw)
-    inputs = [str(uid).encode(), str(directory).encode(), issue, raw, BUILDER.read_bytes(),
-              Path(__file__).read_bytes()]
+    inputs = [str(uid).encode(), str(directory).encode(), issue, raw, read_regular(BUILDER, 131072),
+              read_regular(Path(__file__), 131072), read_regular(LIMITS, 131072)]
     digest = hashlib.sha256(b"nwaf-subscription-queue-v1")
     for data in inputs:
         digest.update(hashlib.sha256(data).digest())
@@ -77,7 +79,7 @@ def dispatch(role, directory, uid, expected):
     worker["verify_base"](scope)
     if not ready(worker):
         return "waiting for subscription or verifier"
-    before = (ROOT / worker["TARGET"]).read_bytes()
+    before = read_regular(ROOT / worker["TARGET"], 8192)
 
     def guard():
         if (console_user() != uid or not ticket.is_dir() or ticket.is_symlink()

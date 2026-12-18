@@ -66,3 +66,18 @@ class SubscriptionQueueTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "session changed"):
             self.tick()
         self.build.assert_not_called()
+
+    def test_refuse_oversized_or_streaming_inputs(self):
+        for name, size in (("issue.txt", 4096), ("scope.json", 16384)):
+            path = self.directory / name
+            original = path.read_bytes()
+            path.write_bytes(b"x" * (size + 1))
+            with self.assertRaisesRegex(ValueError, "oversized"):
+                self.tick("controller")
+            path.unlink()
+            os.mkfifo(path)
+            with self.assertRaisesRegex(ValueError, "invalid"):
+                self.tick("worker")
+            path.unlink()
+            path.write_bytes(original)
+        self.ready.assert_not_called()
