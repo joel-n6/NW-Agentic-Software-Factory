@@ -200,14 +200,14 @@ func observeDelegatedReview(ctx context.Context, p *probe, t DelegatedTarget) (s
 		if e.URL == security.Summary {
 			clean = cleanCodeSummary(e.Body, t.Pull.Head)
 		}
-		if m := codeReceipt.FindStringSubmatch(e.Body); m != nil {
-			if code != "" || parent != t.Pull.Head || !strings.HasPrefix(t.Pull.Head, m[1]) {
+		if short, _ := codeReceiptRevision(e.Body); short != "" {
+			if code != "" || parent != t.Pull.Head || !strings.HasPrefix(t.Pull.Head, short) {
 				return "", hostedHold("ambiguous code receipt")
 			}
 			var commit struct {
 				SHA string `json:"sha"`
 			}
-			if _, why := p.get(ctx, root+"/commits/"+m[1], &commit); why != "" || commit.SHA != t.Pull.Head {
+			if _, why := p.get(ctx, root+"/commits/"+short, &commit); why != "" || commit.SHA != t.Pull.Head {
 				return "", hostedHold("code receipt abbreviation unresolved")
 			}
 			code = contracts.SHA256([]byte(e.URL + "\n" + e.Body))
