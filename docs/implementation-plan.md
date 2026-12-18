@@ -136,6 +136,8 @@ Future review profiles under F27 remain on the roadmap. **Team** requires indepe
 
 ### Phase 7 — Unattended Factory Operation
 
+Under F45, [qualify the test builder](adr/0034-local-test-proposals.md) against a synthetic task before using a separate grant for issue 40. Measure interventions through protected merge. A local proposal alone does not qualify the factory.
+
 The isolated controller pilot targets one trusted Markdown request under seven required checks. It remains unqualified until an actual protected merge and intervention report. The pilot does not qualify general issue execution, repair or crash recovery.
 
 See the [delivery sequence and GUI behavior](unattended-factory-operation.md) and [accepted delegation decision](adr/0032-unattended-operation.md).

@@ -10,6 +10,8 @@ The optional [hosted review source](adr/0026-hosted-review-evidence.md) feeds ve
 
 [Pre-login enrollment](adr/0033-prelogin-app-enrollment.md) separates both GitHub App signers from the evidence reader. The three-App design awaits live verification. The supervised installation remains the default.
 
+The [local test proposal experiment](adr/0034-local-test-proposals.md) isolates model output from GitHub and runs synthetic Python tests in disposable containers. Its output has no delegated authority.
+
 ## First release and installation
 
 [ADR-0024](adr/0024-stable-broker-identity.md) selects persistent directory identity for macOS. The [funded upgrade and fresh-install trials](alpha-2.md#funded-system-broker-reboot) passed in isolated APFS guests with synthetic reservations. Login Keychain remains separate. [ADR-0029](adr/0029-legacy-broker-remount.md) proposes a separate administrator-reviewed reconciliation for funded legacy brokers after a verified remount.
