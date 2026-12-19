@@ -237,29 +237,11 @@ func unattended(parent context.Context, output io.Writer, checkOnly bool) (runEr
 	if err = guard(ctx); err != nil {
 		return err
 	}
-	if err = os.Mkdir(dir, 0700); err != nil {
-		return errors.New("existing trial or unavailable journal, reconcile before proceeding")
+	journal, err := startTrialJournal(dir, g.Issue, output)
+	if err != nil {
+		return err
 	}
-	path := func(key string) string { return filepath.Join(dir, key+".json") }
-	record := func(key string, value any) error {
-		f, e := os.OpenFile(path(key), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-		if e != nil {
-			return e
-		}
-		enc := json.NewEncoder(f).Encode(value)
-		if err := errors.Join(enc, f.Sync(), f.Close()); err != nil {
-			return err
-		}
-		folder, err := os.Open(dir)
-		if err != nil {
-			return err
-		}
-		defer folder.Close()
-		if err = folder.Sync(); err != nil {
-			return err
-		}
-		return json.NewEncoder(output).Encode(map[string]any{"stage": key, "at": time.Now().UTC(), "issue": g.Issue})
-	}
+	path, record := journal.path, journal.record
 	var a providerconfig.SignedAcceptance
 	var request providerconfig.AcceptanceRequest
 	if err = record("admitted", map[string]any{"issue": g.Issue, "base": g.Base, "revision": s.Revision, "at": time.Now().UTC(), "paid_requests": 0}); err != nil {
@@ -369,4 +351,41 @@ func checkTrialSigners(g providerconfig.TrialGrant69, reviewID uint64, publisher
 		return errors.New("review App signing unavailable before admission")
 	}
 	return nil
+}
+
+// The directory is a single-use claim, including after an abrupt exit
+// before the first receipt or before a hold could be recorded.
+type trialJournal struct {
+	dir    string
+	issue  uint64
+	output io.Writer
+}
+
+func startTrialJournal(dir string, issue uint64, output io.Writer) (trialJournal, error) {
+	if err := os.Mkdir(dir, 0700); err != nil {
+		return trialJournal{}, errors.New("existing trial or unavailable journal, reconcile before proceeding")
+	}
+	return trialJournal{dir, issue, output}, nil
+}
+
+func (j trialJournal) path(key string) string { return filepath.Join(j.dir, key+".json") }
+
+func (j trialJournal) record(key string, value any) error {
+	f, e := os.OpenFile(j.path(key), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if e != nil {
+		return e
+	}
+	enc := json.NewEncoder(f).Encode(value)
+	if err := errors.Join(enc, f.Sync(), f.Close()); err != nil {
+		return err
+	}
+	folder, err := os.Open(j.dir)
+	if err != nil {
+		return err
+	}
+	defer folder.Close()
+	if err = folder.Sync(); err != nil {
+		return err
+	}
+	return json.NewEncoder(j.output).Encode(map[string]any{"stage": key, "at": time.Now().UTC(), "issue": j.issue})
 }

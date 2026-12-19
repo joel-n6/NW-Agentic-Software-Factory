@@ -190,3 +190,74 @@ func TestReviewPolicyIndependentOfMergeStrategyAndRuleOrder(t *testing.T) {
 		}
 	}
 }
+
+// Keep every rule pinned while omitting one App result at a time. The four
+// Actions results are independently exercised in TestDelegatedSevenRequiredChecks.
+func TestMissingDelegatedReviewResult(t *testing.T) {
+	e, pr := inputs(t)
+	pr.CheckName, pr.CheckAppID = "", 0
+	target := ReviewGateTarget{SchemaVersion: e.SchemaVersion, Pull: pr, Solo: true, Code: ReviewCheck{AppID: 20, Name: "Codex code review"}, Security: ReviewCheck{AppID: 20, Name: "Codex Security"}}
+	id := contracts.ReviewPullIdentity{Scope: e.Scope, PullID: pr.DraftID, PullNumber: pr.DraftNumber, Head: headSHA, Base: baseSHA}
+	digest := contracts.SHA256([]byte("service statement"))
+	pins := delegatedChecks(contracts.ReviewProfiles{Solo: true, Code: target.Code, Security: target.Security})
+	var rules []string
+	for _, pin := range pins {
+		rules = append(rules, fmt.Sprintf(`{"context":%q,"integration_id":%d}`, pin.Name, pin.AppID))
+	}
+	for _, missing := range []string{"none", target.Code.Name, target.Security.Name, contracts.SoloCheckName} {
+		t.Run(missing, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet {
+					t.Error("unexpected write")
+					http.Error(w, "", 405)
+					return
+				}
+				switch r.URL.Path {
+				case testRepo:
+					fmt.Fprintf(w, `{"id":%d,"full_name":"fixture/example"}`, pr.RepositoryID)
+				case testRepo + "/rules/branches/main":
+					fmt.Fprintf(w, `[{"type":"deletion","ruleset_id":1},{"type":"non_fast_forward","ruleset_id":1},
+        {"type":"pull_request","ruleset_id":1,"parameters":{"required_approving_review_count":0,"dismiss_stale_reviews_on_push":true,"require_last_push_approval":false,"required_review_thread_resolution":true,"allowed_merge_methods":["squash"]}},
+        {"type":"required_status_checks","ruleset_id":1,"parameters":{"strict_required_status_checks_policy":true,"required_status_checks":[%s]}}]`, strings.Join(rules, ","))
+				case testRepo + "/pulls/3":
+					fmt.Fprint(w, strings.Replace(wirePR(), `"draft":true`, `"draft":false`, 1))
+				case testRepo + "/commits/" + headSHA + "/check-suites":
+					fmt.Fprint(w, `{"total_count":2}`)
+				case testRepo + "/commits/" + headSHA + "/check-runs":
+					name := r.URL.Query().Get("check_name")
+					if name == missing {
+						fmt.Fprint(w, checks(0))
+						return
+					}
+					for i, role := range []string{"code", "security", "policy"} {
+						pin := pins[i+4]
+						if name != pin.Name {
+							continue
+						}
+						run := wireCheck(uint64(10+i), pin.AppID, "completed", "success", `"2026-12-02T11:59:00Z"`, wirePR())
+						run = strings.Replace(run, `"name":"review / build"`, fmt.Sprintf(`"name":%q,"external_id":"nwaf-review-%s-%s"`, name, role, digest), 1)
+						fmt.Fprint(w, checks(1, run))
+						return
+					}
+					t.Errorf("unexpected check %q", name)
+				default:
+					t.Errorf("unexpected lookup %q", r.URL.Path)
+				}
+			}))
+			defer server.Close()
+			out, err := readOpenReviews(t.Context(), target, &probe{client: server.Client(), origin: server.URL}, func() time.Time { return observedTime }, true, "squash")
+			if err != nil || out.Policy != "required" || out.SoloPolicy == nil || out.MatchesDisposition(id, digest) != (missing == "none") {
+				t.Fatalf("incorrect service disposition: %+v %v", out, err)
+			}
+			for _, result := range []ReviewGateResult{out.Code, out.Security, *out.SoloPolicy} {
+				expected := "check_succeeded"
+				if result.Expected.Name == missing {
+					expected = "missing"
+				}
+				if result.State != expected {
+					t.Fatalf("unexpected %s result %s", result.Expected.Name, result.State)
+				}
+			}
+		})
+	}
+}
