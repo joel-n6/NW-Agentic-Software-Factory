@@ -4,6 +4,7 @@ import (
 	"errors"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -93,5 +94,51 @@ func TestTrialTransitionRequiresCurrentNarrowGrant(t *testing.T) {
 	current.Revision = "v2"
 	if got, _ := ModelIntervention(current, grant, trial); got != "block" {
 		t.Fatal(got)
+	}
+}
+
+func TestSamplePausesAndConstrainedPreferenceDiff(t *testing.T) {
+	c := Empty()
+	for _, stage := range stages {
+		if restricted(stage) {
+			continue
+		}
+		if c.Involvement == nil {
+			c.Involvement = Involvement{}
+		}
+		c.Involvement[stage] = "automatic"
+	}
+	c.Involvement["repair"] = "block"
+	c.Involvement["merge"] = "ask"
+	c.Involvement["attest"] = "ask"
+	for _, id := range []string{"a", "b"} {
+		c.Repositories = append(c.Repositories, Repository{Scope: contracts.Scope{ProjectID: "demo", RepositoryID: id, SourceID: "native"}, Allowed: []string{}})
+	}
+	previous := Snapshot{Config: c}
+	c.Repositories = append([]Repository(nil), c.Repositories...)
+	c.Repositories[0].Involvement = Involvement{"merge": "automatic", "push": "block", "intake": "ask"}
+	rows, err := PreviewInvolvement(previous, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, i := range []int{0, 2} {
+		if strings.Join(rows[i].SamplePauses, ",") != "merge,attest" || rows[i].SampleStop != "" {
+			t.Fatal(rows[i])
+		}
+	}
+	if strings.Join(rows[1].SamplePauses, ",") != "intake" || rows[1].SampleStop != "push" {
+		t.Fatal(rows[1])
+	}
+	merge := rows[1].Stages[9]
+	if !merge.Constrained || merge.Changed || !merge.PreferenceChanged || merge.PreviousPreference != "" || merge.Preference != "automatic" || merge.Choice != "ask" {
+		t.Fatal(merge)
+	}
+	reset, err := PreviewInvolvement(Snapshot{Config: c}, previous.Config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cleared := reset[1].Stages[9]
+	if !cleared.PreferenceChanged || cleared.PreviousPreference != "automatic" || cleared.Preference != "" || cleared.Constrained || cleared.Changed {
+		t.Fatal(cleared)
 	}
 }
