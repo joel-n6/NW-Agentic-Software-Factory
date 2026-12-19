@@ -852,6 +852,9 @@ class DeliveryFixture:
         assert item["run"] == run and item["candidate_revision"] == result["candidate_revision"]
         assert item["evidence_sha256"] == result["evidence_sha256"] and item["state"] == "waiting-for-review"
         assert item["reason"] == "candidate stdout exceeded the 256-byte limit"
+        assert item["delivery_stage"] == "verify" and item["verification"] == "failed"
+        assert item["build_attempt"] == 1 and item["further_builds"] == 1
+        assert json.loads(self.run(self.bin, "operator", "list", "--socket", self.socket)) == page
         assert item["permitted_next_actions"] == ["request-changes", "cancel"]
         receipt = self.read_verifier(progress)
         proof = receipt["observation"]["verification"]
