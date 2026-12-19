@@ -134,11 +134,11 @@ const footerSHA256 = "2ec96f4e5c52fd30c88cf8b07606846b9c7b358e198529b48d85e7278c
 func pairHosted(ctx context.Context, events []hostedEvent, repo contracts.PublicGitHubRepository, id contracts.ReviewPullIdentity) (contracts.HostedSecurity, string, error) {
 	var empty contracts.HostedSecurity
 	var summary, receipt, setup hostedEvent
-	var requireCodeSummary bool
+	var requireCodeSummary, currentCode, priorCode bool
 	full := repo.Owner + "/" + repo.Name
 	parent := id.Base
 	short := ""
-	for _, ev := range events {
+	for index, ev := range events {
 		switch ev.Event {
 		case "base_ref_changed", "base_ref_deleted", "head_ref_changed", "head_ref_force_pushed", "base_ref_force_pushed", "head_ref_deleted", "head_ref_restored":
 			return empty, "", hostedHold("history changed")
@@ -172,13 +172,29 @@ func pairHosted(ctx context.Context, events []hostedEvent, repo contracts.Public
 				if revision == "" || !ev.Created.Equal(ev.Updated) {
 					return empty, "", hostedHold("unrecognized code receipt")
 				}
-				if !legacy {
-					if !strings.HasPrefix(id.Head, revision) {
-						return empty, "", hostedHold("code receipt revision mismatch")
+				// A prior review is historical only if the authenticated linear
+				// timeline already contained that unique commit when it was posted.
+				match := -1
+				for i, entry := range events {
+					if entry.Event == "committed" && strings.HasPrefix(entry.SHA, revision) {
+						if match >= 0 {
+							return empty, "", hostedHold("ambiguous code receipt revision")
+						}
+						match = i
 					}
-					requireCodeSummary = true
 				}
-				continue
+				if match < 0 || match >= index {
+					return empty, "", hostedHold("code receipt revision mismatch")
+				}
+				if events[match].SHA != id.Head {
+					priorCode = true
+					continue
+				}
+				if currentCode {
+					return empty, "", hostedHold("duplicate code receipt")
+				}
+				currentCode = true
+				requireCodeSummary = !legacy
 			case strings.HasPrefix(ev.Body, receiptMarker), strings.HasPrefix(ev.Body, autoReceiptMarker):
 				body, ok := strings.CutPrefix(ev.Body, receiptMarker)
 				if !ok {
@@ -206,7 +222,10 @@ func pairHosted(ctx context.Context, events []hostedEvent, repo contracts.Public
 	if parent != id.Head || summary.ID == 0 || receipt.ID == 0 || receipt.ID == summary.ID || receipt.Created.Before(summary.Created) || receipt.Created.After(summary.Updated) {
 		return empty, "", hostedHold("no matching completion and receipt")
 	}
-	if requireCodeSummary && !cleanCodeSummary(summary.Body, id.Head) {
+	if priorCode && !currentCode {
+		return empty, "", hostedHold("missing current code receipt")
+	}
+	if (priorCode || requireCodeSummary) && !cleanCodeSummary(summary.Body, id.Head) {
 		return empty, "", hostedHold("missing clean code summary")
 	}
 	completed := summary.Updated
