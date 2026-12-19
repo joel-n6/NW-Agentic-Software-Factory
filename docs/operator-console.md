@@ -286,6 +286,10 @@ The readback requires the current signed selection and a workflow run created af
 
 ### Solo maintainer
 
+The default Solo route also applies to high-risk changes. To require a hold on your own PRs, select **Hold my PRs on high-risk paths** in the review profile. The CLI field is `release.solo_hold_paths`. For example, use `[".github/workflows", "go.mod"]` to cover a directory tree and one file. Omit the field to keep the default. Use 1–64 distinct, case-sensitive repository paths of up to 240 bytes each, without wildcards or trailing slashes.
+
+The live Solo route checks both rename paths. It stops on a match, incomplete or unsupported file lists, more than 100 files, or a changed PR. A hold cannot be resolved through the maintainer's own approval. Other authors still require the pinned human's current approval. This setting does not grant delegated service access or change the seven checks, F27, or GitHub rules. Apply policy changes through the previous editor and use a fresh reviewed head after changing policy. Previously published GitHub checks cannot be withdrawn by a local settings edit.
+
 In **Settings → Releases & reviews → GitHub source**, enable **Solo maintainer**. Pin the human maintainer by login and account ID, the local owner signer, and two distinct review names from one dedicated Review App. The saved field is `release.reviews.solo_maintainer`. Saving settings never edits GitHub.
 
 Require strict checks for **Codex code review**, **Codex Security** and **Factory Review Policy** pinned to the Review App. Preserve all existing CI pins, PRs, stale dismissal, thread resolution, force-push and deletion protections and empty bypass lists. Solo uses zero universal GitHub approvals and no universal last-push approval. For other profiles the original approval preflight remains in effect.

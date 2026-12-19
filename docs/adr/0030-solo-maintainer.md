@@ -22,6 +22,10 @@ A second maintainer would support universal approval but is unavailable. Republi
 
 A separate session can use the same model. The operator judges its report and signs the decision. Transcript hashes establish capture integrity, not vendor attestation. A check records a point in time. GitHub keys checks to commits and cannot retract a published success automatically when a review is dismissed without a push. Run the live merge gate immediately before merging. Never reuse a reviewed head for another PR. Require a new commit after revocation. The operator must hold merges if the review App or owner signer is unavailable.
 
+### Maintainer clarification for #8
+
+The maintainer confirmed that risk alone does not change the Solo route. For their own changes the independent acceptance session remains mandatory. A factory-authored change still requires the pinned human's independent approval. A repository may choose a stricter hold for maintainer-authored changes on selected paths. The [operator guide](../operator-console.md#solo-maintainer) describes the scope and evidence limits. The hold adds no new authority.
+
 ## Evidence and revisit conditions
 
 See the [operator procedure](../operator-console.md#solo-maintainer) and [F27 plan](../implementation-plan.md). Test both routes, wrong producers, missing approvals, replaced captures and stale heads before activation. Revisit when multiple eligible humans join or automatic merge is considered.
