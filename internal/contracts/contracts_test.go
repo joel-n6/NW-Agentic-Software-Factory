@@ -126,3 +126,19 @@ func TestManagedQueuesCannotBeSwappedAcrossSameEvidenceRoot(t *testing.T) {
 		t.Fatal("managed enrollment accepted the legacy queue")
 	}
 }
+
+func TestSingleRunEpochBoundaries(t *testing.T) {
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	end := start.Add(24 * time.Hour)
+	for _, instant := range []time.Time{start.Add(-1), start, end.Add(-1), end, end.Add(1)} {
+		err := ValidateEpoch("issue-40", start, end, instant)
+		if (err == nil) != (!instant.Before(start) && instant.Before(end)) {
+			t.Fatalf("unexpected epoch decision at %v: %v", instant, err)
+		}
+	}
+	if ValidateEpoch("issue-40", start, end.Add(1), start) == nil ||
+		ValidateEpoch("issue-40", start, start, start) == nil ||
+		ValidateEpoch("issue-40", start.In(time.FixedZone("other", 3600)), end, start) == nil {
+		t.Fatal("accepted invalid epoch")
+	}
+}

@@ -12,6 +12,8 @@ Decision authority: Pending maintainer review
 
 Experiment with a pinned Codex CLI using ChatGPT sign-in returning only a Python test body. Bind the public issue bytes and tracked preimage before inference. Use a fixed fixture, a small syntax subset, a disposable networkless verifier, and at most one repair. Check unchanged source, observe actual transitions and challenge the test with deliberate regressions. Keep untrusted proposals outside Git. The candidate importer must separately validate launch, enrollment, scope and exact bytes.
 
+The maintainer also approved implementing a foreground [single-run option](../unattended-factory-operation.md#one-local-proposal-for-issue-40) for the exact issue 40 brief. Reuse the enrollment window validation without creating a Temporal workflow. Bind a separately retained digest to the local job and consume its claim before generation, even on interruption. Implementation approval grants no live run.
+
 ## Alternatives
 
 A larger paid request needs separate funding and a qualified transport. A scripted sequence can exercise delivery but cannot establish that a coding worker solved the issue.
@@ -24,4 +26,4 @@ On 2026-12-18 the maintainer chose pre-login queueing and post-login subscriptio
 
 ## Evidence and revisit conditions
 
-See [M7](../unattended-factory-operation.md). Before live use, independently reproduce verification against a restored candidate, pin the worker and verifier, authenticate the issue and base, verify queueing before login and dispatch after login, and enroll a distinct test-only grant. Require the four existing CI checks, both Codex reviews and Factory Review Policy. Keep F27 human review separate. Reject stale or missing evidence. No change to publication, merge, installation or spending authority.
+See [M7](../unattended-factory-operation.md). Before live use, independently reproduce verification against a restored candidate, pin the worker and verifier, authenticate the issue and base, and enroll a distinct test-only grant. For the unattended route also verify queueing before login and dispatch after login. Foreground runs cannot satisfy that requirement. Require the four existing CI checks, both Codex reviews and Factory Review Policy. Keep F27 human review separate. Reject stale or missing evidence. No change to publication, merge, installation or spending authority.

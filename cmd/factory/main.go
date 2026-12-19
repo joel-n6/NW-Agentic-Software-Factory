@@ -71,7 +71,25 @@ func isArchiveVerificationCommand(args []string) bool {
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
-		fmt.Fprintln(stdout, "Usage: factory <gui|settings|providers|install|release|credential-status|fixture|context|profile|candidate|delivery|operator|draft-preflight|draft-observe|draft-workflow|draft-reconcile|draft-feedback|draft-app-check|branch-preflight|branch-create|branch-reconcile|draft-create|doctor|validate|enroll|submit|status|cancel|reconcile|evidence|restore-check> [options]")
+		fmt.Fprintln(stdout, "Usage: factory <gui|settings|providers|install|release|credential-status|fixture|context|profile|candidate|delivery|operator|draft-preflight|draft-observe|draft-workflow|draft-reconcile|draft-feedback|draft-app-check|branch-preflight|branch-create|branch-reconcile|draft-create|doctor|validate|validate-epoch|enroll|submit|status|cancel|reconcile|evidence|restore-check> [options]")
+		return 0
+	}
+	if args[0] == "validate-epoch" {
+		if len(args) != 4 {
+			fmt.Fprintln(stderr, "Usage: factory validate-epoch EPOCH_ID ISSUED_UTC EXPIRES_UTC")
+			return 2
+		}
+		issued, startErr := time.Parse(time.RFC3339, args[2])
+		expires, endErr := time.Parse(time.RFC3339, args[3])
+		if startErr != nil || endErr != nil {
+			fmt.Fprintln(stderr, "expected RFC3339 timestamps")
+			return 2
+		}
+		if err := contracts.ValidateEpoch(args[1], issued, expires, time.Now().UTC()); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		fmt.Fprintln(stdout, "epoch valid")
 		return 0
 	}
 	if args[0] == "gui" {

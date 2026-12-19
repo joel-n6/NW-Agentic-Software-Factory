@@ -171,6 +171,22 @@ func (s Scope) Validate() error {
 	return nil
 }
 
+// ValidateEpoch checks the shared, half-open enrollment window without
+// requiring a Temporal route for a single local operation.
+func ValidateEpoch(epochID string, issuedAt, expiresAt, now time.Time) error {
+	if !slug.MatchString(epochID) || !canonicalTime(issuedAt) || !canonicalTime(expiresAt) ||
+		!issuedAt.Before(expiresAt) || expiresAt.Sub(issuedAt) > MaxEpoch {
+		return Reject(CodeInvalid, "enrollment must name an epoch with a UTC window of at most 24 hours")
+	}
+	if now.Before(issuedAt) {
+		return Reject(CodeInvalid, "enrollment epoch has not started")
+	}
+	if !now.Before(expiresAt) {
+		return Reject(CodeExpired, "enrollment epoch has expired")
+	}
+	return nil
+}
+
 func (e Enrollment) Validate(now time.Time) error {
 	if e.SchemaVersion != Version {
 		return Reject(CodeInvalid, "unsupported enrollment version")
@@ -178,15 +194,8 @@ func (e Enrollment) Validate(now time.Time) error {
 	if err := e.Scope.Validate(); err != nil {
 		return err
 	}
-	if !slug.MatchString(e.EpochID) || !canonicalTime(e.IssuedAt) || !canonicalTime(e.ExpiresAt) ||
-		!e.IssuedAt.Before(e.ExpiresAt) || e.ExpiresAt.Sub(e.IssuedAt) > MaxEpoch {
-		return Reject(CodeInvalid, "enrollment must name an epoch with a UTC window of at most 24 hours")
-	}
-	if now.Before(e.IssuedAt) {
-		return Reject(CodeInvalid, "enrollment epoch has not started")
-	}
-	if !now.Before(e.ExpiresAt) {
-		return Reject(CodeExpired, "enrollment epoch has expired")
+	if err := ValidateEpoch(e.EpochID, e.IssuedAt, e.ExpiresAt, now); err != nil {
+		return err
 	}
 	if !opaque(e.BaseRevision, 256) || !opaque(e.RepositoryPath, 4096) ||
 		!opaque(e.TemporalAddress, 256) || !opaque(e.Namespace, 256) ||

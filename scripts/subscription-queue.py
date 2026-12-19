@@ -55,6 +55,8 @@ def dispatch(role, directory, uid, expected):
     if (uid <= 0 or os.getuid() != uid or directory.resolve() != directory
             or directory.stat().st_uid != uid or directory.stat().st_mode & 0o077):
         raise ValueError("private operator queue required")
+    if os.path.lexists(directory / "single-run.json") or os.path.lexists(directory / "claimed.json"):
+        raise ValueError("single-run enrollment requires its own dispatcher")
     claim = directory / "attempt"
     if os.path.lexists(claim):
         return "already claimed"
