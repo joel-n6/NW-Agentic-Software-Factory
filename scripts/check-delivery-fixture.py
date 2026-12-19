@@ -719,6 +719,26 @@ class DeliveryFixture:
         assert snapshot == json.loads(self.run(self.bin, "settings", "show", "--settings", self.settings))
         return snapshot["revision"]
 
+    def preview_repair(self, progress, read_pool):
+        receipt = progress["receipt"]
+        before = self.review_observations(read_pool)
+        args = (self.bin, "delivery", "repair-preview", "--enrollment", self.enrollment,
+                "--delivery-config", self.config, "--manifest", self.manifest,
+                "--socket", self.socket, "--run-id", self.admitted["run"]["run_id"],
+                "--evidence-sha256")
+        try:
+            self.run(*args, digest(b"stale evidence"))
+        except subprocess.CalledProcessError as error:
+            assert json.loads(error.stderr.splitlines()[-1])["code"] == "conflict"
+        else:
+            raise AssertionError("stale repair preview accepted")
+        preview = json.loads(self.run(*args, receipt["evidence_sha256"]))
+        assert preview["candidate_revision"] == receipt["candidate_revision"]
+        assert preview["instructions"] == self.public_task["task"]["instructions"]
+        assert preview["builder_message"] == "Verification rejected the previous candidate."
+        assert self.review_observations(read_pool) == before
+        return preview
+
     def prepare_attempt(self, profile, *extra):
         args = (self.bin, "delivery", "prepare-attempt", "--enrollment", self.enrollment,
                 "--delivery-config", self.config, "--manifest", self.manifest,
@@ -750,6 +770,9 @@ class DeliveryFixture:
 
     def launch(self, profile, progress, prompt, request, grant, worker_config, ref_file):
         if self.public_task:
+            if progress["call"]["attempt"] == 2:
+                assert self.repair_preview["prompt_sha256"] == digest(prompt.encode())
+                assert self.repair_preview["prior_sha256"] == request["public_task"]["repair"]["prior_sha256"]
             grant_file = self.save(profile / "grant.json", grant)
             bad_grant = self.save(profile / "wrong-grant.json", {**grant, "binding": {
                 **grant["binding"], "request_sha256": digest(b"foreign request"),
@@ -899,6 +922,8 @@ class DeliveryFixture:
             assert self.await_status("WAITING_DECISION", "verify", 1) == failed
             if overflow:
                 assert self.confirm_output_limit(failed) == overflow
+            if self.public_task:
+                self.repair_preview = self.preview_repair(failed, read_pool)
             self.decide(failed, "request-changes",
                         note=self.repair_note)
             results.append(builder(self.await_status("WAITING_PLAN" if self.public_task else "RUNNING", "build", 2)))
@@ -939,6 +964,9 @@ class DeliveryFixture:
                 assert repaired["request_digest"] != overflow["worker"]["request_digest"]
                 overflow["repaired_worker"] = repaired
             report = self.finish(review, read_pool())
+            if self.public_task:
+                report["repair_preview"] = {"prompt_sha256": self.repair_preview["prompt_sha256"],
+                                            "matches_dispatch": True, "stale_refused": True}
             if overflow:
                 report["stdout_limit_repair"] = overflow
             if self.check_review_source:

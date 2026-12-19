@@ -120,7 +120,32 @@ factory operator approve --socket "$socket" --manifest "$manifest" \
   --run-id "$run_id" --review "$review"
 ```
 
-After the first verifier result or review input, `request-changes` can
+For an enrolled public-file task, inspect a local repair **before** choosing
+`request-changes`. Use the pending candidate's evidence digest from
+`factory operator list` and the exact child run ID.
+
+```bash
+factory delivery repair-preview --enrollment "$enrollment" \
+  --delivery-config "$config" --socket "$socket" --manifest "$manifest" \
+  --run-id "$run_id" --evidence-sha256 "$evidence_sha256"
+```
+
+Compare the public instructions, prior revision and builder message. A
+failed verifier and an owner revision after a passing check send different
+fixed messages. The builder gets the previous file, **without** your review
+notes, private test cases or verifier logs. The preview shows the file digest.
+Inspect the actual file only through authorized private inspection. For a
+passing candidate use [review-source](operator.md). Keep the preview private.
+
+The preview reads stored evidence and rechecks the decision window. It
+does not submit a decision, reserve spending or install a plan. Compare
+`prompt_sha256` with the next prepared prompt before granting dispatch.
+A repair uses build two of two, leaving no later draft correction. A funded
+single-dispatch task has no paid repair. Clarification stays on the same
+candidate. Changed scope needs new admission. A published draft has a
+[separate correction process](operator.md#repair-a-published-draft).
+
+After the first verifier rejection or passing review input, `request-changes` can
 authorize one repair. Use a new decision ID with that action and the exact
 current candidate. A repair that repeats the same file bytes ends without a new commit.
 A changed candidate requires fresh verification and review.
