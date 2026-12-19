@@ -139,7 +139,9 @@ passing candidate use [review-source](operator.md). Keep the preview private.
 
 The preview reads stored evidence and rechecks the decision window. It
 does not submit a decision, reserve spending or install a plan. Compare
-`prompt_sha256` with the next prepared prompt before granting dispatch.
+`prompt_sha256` with `binding.prompt_sha256` in the
+[public-task projection](model-gateway-fixture.md#exercise-an-operator-pinned-public-file-task)
+of the new preparation's `request.public_task` before granting dispatch.
 A repair uses build two of two, leaving no later draft correction. A funded
 single-dispatch task has no paid repair. Clarification stays on the same
 candidate. Changed scope needs new admission. A published draft has a
@@ -283,6 +285,14 @@ stock gateway from this runbook.
 ```sh
 python3 -I scripts/check-supervised-gateway.py "$lima_home" "$agentgateway" --public-task-delivery
 ```
+
+To exercise the repair preview after a passing verification instead, use
+`--public-task-owner-delivery`. The simulated owner asks for a revision,
+checks a fresh commit and verification, and tests refusal of a third build.
+Use `--public-task-review-source` for the failed-verifier path with a moved
+checkout and a missing receipt. Both exercises compare the preview to the
+second builder prompt and check that previewing preserves reservations,
+scheduled activities and worker receipts. All responses are synthetic.
 
 The target repository defaults to Git SHA-1, matching the GitHub publication
 targets. To opt into a SHA-256 compatibility trial, add `--object-format sha256`

@@ -416,6 +416,7 @@ class DeliveryFixture:
         note = checkout / "fixture-local-note.txt"
         note.write_text("Retain this local edit during historical lookup.\n", encoding="utf-8")
         try:
+            self.refuse_repair_preview(failed)
             assert self.review_summary(failed) == report
             assert note.read_text(encoding="utf-8") == "Retain this local edit during historical lookup.\n"
             assert self.git("-C", checkout, "rev-parse", "HEAD").decode().strip() == self.base
@@ -433,12 +434,13 @@ class DeliveryFixture:
         held = path.with_name("held-verifier-receipt")
         path.rename(held)
         try:
+            self.refuse_repair_preview(failed)
             unknown = self.review_summary(failed)["checks"][0]
             assert unknown["name"] == first["name"] and unknown["status"] == "unconfirmed"
         finally:
             held.rename(path)
         assert self.review_summary(failed) == report
-        return {"with_receipt": first["status"], "with_checkout_moved_and_dirty": first["status"],
+        return {"repair_held_on_moved_checkout_and_missing_proof": True, "with_receipt": first["status"], "with_checkout_moved_and_dirty": first["status"],
                 "without_receipt": unknown["status"], "verification_sha256": first["evidence_sha256"]}
 
     def inspect_pending_review_source(self, progress, failed):
@@ -720,13 +722,24 @@ class DeliveryFixture:
         assert snapshot == json.loads(self.run(self.bin, "settings", "show", "--settings", self.settings))
         return snapshot["revision"]
 
-    def preview_repair(self, progress, read_pool):
-        receipt = progress["receipt"]
-        before = self.review_observations(read_pool)
-        args = (self.bin, "delivery", "repair-preview", "--enrollment", self.enrollment,
+    def repair_preview_args(self):
+        return (self.bin, "delivery", "repair-preview", "--enrollment", self.enrollment,
                 "--delivery-config", self.config, "--manifest", self.manifest,
                 "--socket", self.socket, "--run-id", self.admitted["run"]["run_id"],
                 "--evidence-sha256")
+
+    def refuse_repair_preview(self, progress):
+        try:
+            self.run(*self.repair_preview_args(), progress["receipt"]["evidence_sha256"])
+        except subprocess.CalledProcessError as error:
+            assert json.loads(error.stderr.splitlines()[-1])["code"] in ("conflict", "unknown", "evidence_lost")
+        else:
+            raise AssertionError("offered repair without current candidate and proof")
+
+    def preview_repair(self, progress, read_pool):
+        receipt = progress["receipt"]
+        before = self.review_observations(read_pool)
+        args = self.repair_preview_args()
         try:
             self.run(*args, digest(b"stale evidence"))
         except subprocess.CalledProcessError as error:
@@ -900,6 +913,7 @@ class DeliveryFixture:
         for key in ("candidate_revision", "verification_sha256"):
             assert first["receipt"]["review_input"][key] != second["receipt"]["review_input"][key]
         self.statuses.append(second)
+        self.refuse_repair_preview(second)
         self.decide(second, "request-changes", expected_error=True, identity="third-build",
                     note="Synthetic negative test: the shared allowance is exhausted.")
         assert self.await_status("WAITING_DECISION", "review-input", 2) == second
