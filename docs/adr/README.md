@@ -41,3 +41,4 @@ Accepted means the project has chosen a direction, not that the implementation e
 | [0031](0031-broker-identity.md) | Proposed | Opt-in broker identity migration |
 | [0032](0032-unattended-operation.md) | Accepted | Delegate narrowly scoped unattended decisions |
 | [0033](0033-prelogin-app-enrollment.md) | Accepted | Require separate pre-login GitHub identities |
+| [0034](0034-local-test-proposals.md) | Proposed | Qualify local Python test proposals before delegation |
