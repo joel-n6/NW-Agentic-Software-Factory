@@ -52,7 +52,7 @@ class DeliveryFixture:
     overflow_candidate = 'import sys\n\nsys.stdout.write("x" * 257)\n'
 
     def __init__(self, repo, work, cfg, port, save, run, *, public_task=False, output_limit=False,
-                 review_source=False, object_format="sha1", provider_settings=False):
+                 review_source=False, object_format="sha1", provider_settings=False, owner_revision=False):
         if object_format not in ("sha1", "sha256"):
             raise ValueError("delivery fixture requires SHA-1 or SHA-256")
         self.repo = repo
@@ -68,6 +68,7 @@ class DeliveryFixture:
         self.clarification = None
         self.statuses = []
         self.output_limit = output_limit
+        self.owner_revision = owner_revision
         self.check_review_source = review_source
         self.check_provider_settings = provider_settings
         self.funded = bool(cfg.get("funded_public_task_gateway"))
@@ -735,7 +736,9 @@ class DeliveryFixture:
         preview = json.loads(self.run(*args, receipt["evidence_sha256"]))
         assert preview["candidate_revision"] == receipt["candidate_revision"]
         assert preview["instructions"] == self.public_task["task"]["instructions"]
-        assert preview["builder_message"] == "Verification rejected the previous candidate."
+        expected = ("The owner requested a revision of the previous candidate." if self.owner_revision
+                    else "Verification rejected the previous candidate.")
+        assert preview["builder_message"] == expected
         assert self.review_observations(read_pool) == before
         return preview
 
@@ -884,9 +887,33 @@ class DeliveryFixture:
         assert base64.b64decode(candidate["artifact"], validate=True) == self.overflow_candidate.encode()
         return {"worker": receipt, "operator_work": item}
 
+    def owner_revision_trial(self, builder, read_pool):
+        self.first_builder = builder(self.start())
+        first = self.await_status("WAITING_DECISION", "review-input", 1)
+        assert first["receipt"]["outcome"] == "accepted"
+        self.statuses.append(first)
+        self.repair_preview = self.preview_repair(first, read_pool)
+        self.decide(first, "request-changes", note="Private fixture note: simplify double negation.")
+        second_builder = builder(self.await_status("WAITING_PLAN", "build", 2))
+        second = self.await_status("WAITING_DECISION", "review-input", 2)
+        assert second["receipt"]["outcome"] == "accepted"
+        for key in ("candidate_revision", "verification_sha256"):
+            assert first["receipt"]["review_input"][key] != second["receipt"]["review_input"][key]
+        self.statuses.append(second)
+        self.decide(second, "request-changes", expected_error=True, identity="third-build",
+                    note="Synthetic negative test: the shared allowance is exhausted.")
+        assert self.await_status("WAITING_DECISION", "review-input", 2) == second
+        report = self.finish(second, read_pool())
+        report["repair_preview"] = {"prompt_sha256": self.repair_preview["prompt_sha256"],
+                                    "matches_dispatch": True, "stale_refused": True,
+                                    "owner_revision": True, "third_build_refused": True}
+        return [self.first_builder, second_builder], report
+
     def exercise(self, builder, read_pool, guest):
         self.guest = guest
         try:
+            if self.owner_revision:
+                return self.owner_revision_trial(builder, read_pool)
             if self.funded:
                 pending = self.start()
                 assert pending["state"] == "WAITING_PLAN"
