@@ -135,14 +135,43 @@ A final full annotation page needs corroboration from the selected run's
 reported annotation count. The controller rejects incomplete inventories.
 [GitHub check run annotations](https://docs.github.com/en/rest/checks/runs#list-check-run-annotations)
 
+### Recover feedback after a lost draft response
+
+Use the original intent and its independently retained file digest. The command
+checks the local handoff and repair parent first, then looks for one matching
+pull request. It verifies the bot, marker and refs before reading checks.
+For signed-in public reads, supply both pins for the reviewed native GitHub CLI.
+Omit both reader flags for anonymous public reads.
+
+```sh
+factory draft-feedback --enrollment "$enrollment" --receipt "$receipt" \
+  --manifest "$manifest" --checkpoint "$checkpoint" \
+  --candidate-root "$candidate_root" --reviews \
+  --intent "$reviewed_intent" --intent-sha256 "$intent_sha256" \
+  --read-gh "$reviewed_gh" --read-gh-sha256 "$gh_sha256"
+```
+
+Read `reconciliation` first. If the exact open draft cannot be confirmed,
+`feedback` is absent and `next_action` stays at `reconcile_original_intent`.
+Do not resend a write on the strength of an empty lookup. When confirmed,
+`feedback.observation` contains the subsequent check and review readback.
+Its state can change after reconciliation. Inspect both records.
+
+If you retained the exact PR number and numeric ID, also supply
+`--target "$reviewed_target"` to skip discovery. Only those IDs and the
+observation deadline may differ from the intent. An expired dispatch window
+does not prevent readback. A new observation deadline cannot renew approval.
+This path cannot establish push token revocation, grant a repair, or prove
+merge eligibility. Check those separately.
+
 ### Read the draft's review feedback
 
 Add `--reviews` to `draft-feedback` to include `observation.reviews` when the
 draft and both branch tips still match the reviewed target after the read.
 The observer reads
 the public review list twice within the same 15-second window. Each list can
-span four pages of 50 reviews, and the whole command makes at most 18
-anonymous GETs. Unavailable, changing, or incomplete review data returns
+span four pages of 50 reviews, and the feedback phase makes at most 18
+GETs. Intent recovery and signed-in repository confirmation use additional reads. Unavailable, changing, or incomplete review data returns
 `unconfirmed` with no exact review entries. CI and review remain independent
 observations. A full page without a recognized continuation also leaves the
 inventory unconfirmed.
