@@ -84,7 +84,32 @@ The opt-in `factoryd --unattended-trial` entry point is for [the M7 trial](https
 4. The controller waits up to 45 minutes for automated hosted reviews and CI. The review service independently verifies the observer signature, hosted evidence, settings and checks before publishing. The publisher rechecks evidence and all seven required checks before requesting a protected merge for the exact head. After GitHub accepts the merge, the publisher checks the PR identity and requires one matching merge event in the complete PR timeline. The event must identify the publisher, merge time and returned commit. GitHub can omit `merge_commit_sha` on the PR. A conflicting value stops verification. The commit must have the approved base and head as its two parents in that order, and the protected branch must point to it. No administrative merge or rule change is available.
 5. A hold or uncertain write requires reconciliation against the private journal and GitHub. A repeated invocation cannot automatically replay a started trial. Preserve the journal and count any manual recovery as an intervention.
 
-**Trial evidence.** The service started before desktop login for [#79](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/79). The publisher opened and merged [#80](https://github.com/joel-n6/NW-Agentic-Software-Factory/pull/80) after all seven checks passed on `984d4b5`. The controller recorded a hold because the API omitted the PR merge SHA. A separate read-only verification confirmed merge `bc02af2`, its parents and the isolated branch tip. Preserve the original hold. A fresh run must still demonstrate that the installed controller records completion without intervention.
+**Trial evidence.** The service started before desktop login for [#79](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/79). The publisher opened and merged [#80](https://github.com/joel-n6/NW-Agentic-Software-Factory/pull/80) after all seven checks passed on `984d4b5`. The controller recorded a hold because the API omitted the PR merge SHA. A separate read-only verification confirmed merge `bc02af2`, its parents and the isolated branch tip. Preserve the original hold.
+
+**Installed confirmation after [#81](https://github.com/joel-n6/NW-Agentic-Software-Factory/pull/81).**
+A fresh [#82](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/82)
+trial used the isolated documentation task. The startup record showed
+pre-login identity verification and GitHub TLS readiness before admission.
+On December 18, 2026 (UTC), the controller recorded admission at 06:00:01,
+the open PR at 06:00:23, verification at 06:11:09 and completion at 06:11:42.
+That measures 11 minutes 41 seconds from admission to recorded completion.
+It excludes startup and does not measure the time from trusted submission.
+
+All [seven pinned checks](https://github.com/joel-n6/NW-Agentic-Software-Factory/pull/83/checks)
+succeeded on `5588004` before the dedicated publisher merged
+[#83](https://github.com/joel-n6/NW-Agentic-Software-Factory/pull/83) at 06:11:39.
+The single merge event identified [00961c5](https://github.com/joel-n6/NW-Agentic-Software-Factory/commit/00961c5ed392d13d48bc982a32e68c2f1b7e9c18).
+Its ordered parents were the previous trial tip `bc02af2` and candidate
+`5588004`. The merge tree matched the candidate tree. Readback confirmed
+`joel/unattended-69-base` at that merge. Keep this result separate from
+main, the live coding task and the intervention count for [#69](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/69).
+
+**Host limits.** Pre-login starts once the operating system can run its
+system services. FileVault disk unlock is outside the controller. An agent
+that requires an interactive subscription session must wait for that session.
+An unavailable identity or network connection cannot authorize a fallback to
+a personal credential. Inspect the original journal before resuming. Never
+replay a consumed trial to obtain missing evidence.
 
 **Remaining qualification.** Verify separation of the installed identities, authenticated reads after reboot, partial publication recovery, locked-session behavior, upgrades and rollback. Verify hosted review triggers on the isolated PR. Measure the full run and all operator actions. A synthetic stage test cannot establish a zero-intervention result.
 
