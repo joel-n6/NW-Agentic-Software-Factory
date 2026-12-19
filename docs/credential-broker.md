@@ -373,6 +373,25 @@ verify_boot=(python3 -I scripts/check-broker-boot.py
   --factory "$factory" --settings "$settings_dir" --connection openai
   --factory-sha256 "$approved_factory_sha" --broker-sha256 "$approved_binary_sha"
   --helper-sha256 "$approved_helper_sha" --daemon-sha256 "$approved_plist_sha")
+```
+
+For the combined Alpha 3 trial ([#38](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/38)
+and [#39](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/39)),
+include a previously approved delivery from each project. Use the same
+[recovery inputs](postgres-recovery.md#inspect-a-completed-delivery-after-restart)
+on both boots. Check that the pinned controller can restore each handoff
+before upgrading. Keep the checkpoints with the original private records.
+Start the recovered Temporal server before observation and leave the
+pollers stopped. For a broker-only diagnostic, omit the following additions.
+
+```bash
+verify_boot+=(--review-handoff "$enrollment_a" "$receipt_a" "$manifest_a" "$checkpoint_a" "$candidate_root_a")
+verify_boot+=(--review-handoff "$enrollment_b" "$receipt_b" "$manifest_b" "$checkpoint_b" "$candidate_root_b")
+```
+
+Capture the pre-reboot receipt with the signed candidate installed.
+
+```bash
 "${verify_boot[@]}" > "$trial_dir/before.json"
 ```
 
@@ -394,6 +413,17 @@ The comparison additionally requires the following:
 - a new boot session
 - the same pinned artifacts, accounts, connection and Settings revision
 - a broker on its first launch since boot
+
+For the combined trial, confirm that `review_handoffs.count` matches the
+selected distinct runs, `review_handoffs.projects` is two, and the same `review_handoffs.sha256` appears in both
+receipts. Each invocation runs the pinned CLI's `restore-check` to verify
+the exact workflow, final approval, findings, required clarification and
+restored Git bundle. The receipt contains only the counts and a digest of
+the verified set. Changing the set or dropping it on one side fails the
+comparison. A broker-only pair cannot qualify review retention. Separately
+compare spending limits, reservations and the guard checkpoint. This
+check does not inspect the protected ledger or prove that every historical
+record was selected.
 
 Keep both receipts with the reviewed digests. Record that the trial used no manual start. A failure prints only its reason and exits with status 1. This procedure only records the trial. See the [funded System trials](alpha-2.md#funded-system-broker-reboot) for the tested build and limits.
 
