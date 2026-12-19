@@ -36,17 +36,23 @@ func restricted(stage string) bool {
 }
 
 type StagePreview struct {
-	Stage        string `json:"stage"`
-	Choice       string `json:"choice"`
-	Source       string `json:"source"`
-	Changed      bool   `json:"changed"`
-	Before       string `json:"before,omitempty"`
-	BeforeSource string `json:"before_source,omitempty"`
+	Preference         string `json:"preference,omitempty"`
+	PreviousPreference string `json:"previous_preference,omitempty"`
+	PreferenceChanged  bool   `json:"preference_changed,omitempty"`
+	Constrained        bool   `json:"constrained,omitempty"`
+	Stage              string `json:"stage"`
+	Choice             string `json:"choice"`
+	Source             string `json:"source"`
+	Changed            bool   `json:"changed"`
+	Before             string `json:"before,omitempty"`
+	BeforeSource       string `json:"before_source,omitempty"`
 }
 
 type InvolvementPreview struct {
-	Scope  *contracts.Scope `json:"scope,omitempty"`
-	Stages []StagePreview   `json:"stages"`
+	SamplePauses []string         `json:"sample_pauses"`
+	SampleStop   string           `json:"sample_stop,omitempty"`
+	Scope        *contracts.Scope `json:"scope,omitempty"`
+	Stages       []StagePreview   `json:"stages"`
 }
 
 func preference(base, repo Involvement, stage string) (string, string) {
@@ -77,11 +83,31 @@ func PreviewInvolvement(previous Snapshot, next Config) ([]InvolvementPreview, e
 		old[repo.Scope] = repo.Involvement
 	}
 	preview := func(scope *contracts.Scope, before, after Involvement) InvolvementPreview {
-		row := InvolvementPreview{Scope: scope}
+		row := InvolvementPreview{Scope: scope, SamplePauses: []string{}}
+		saved, proposed := before, after
+		if scope == nil {
+			saved, proposed = previous.Config.Involvement, next.Involvement
+		}
 		for _, stage := range stages {
 			choice, source := preference(next.Involvement, after, stage)
 			prior, from := preference(previous.Config.Involvement, before, stage)
 			entry := StagePreview{Stage: stage, Choice: choice, Source: source}
+			entry.Preference = proposed[stage]
+			entry.Constrained = entry.Preference != "" && entry.Preference != choice
+			if entry.Preference != saved[stage] {
+				entry.PreferenceChanged = true
+				entry.PreviousPreference = saved[stage]
+			}
+			// One low-risk metered change succeeds on its first attempt.
+			// Assume each prompt is accepted. Publication is a separate decision.
+			if row.SampleStop == "" && stage != "repair" && !restricted(stage) {
+				switch choice {
+				case "ask":
+					row.SamplePauses = append(row.SamplePauses, stage)
+				case "block":
+					row.SampleStop = stage
+				}
+			}
 			if choice != prior || from != source {
 				entry.Changed = true
 				entry.Before = prior

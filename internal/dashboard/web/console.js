@@ -2431,6 +2431,7 @@ function involvementPanel(draft, revision) {
   const presets = element("div", "provider-buttons");
   const rows = element("div");
   const summary = element("p", "involvement-result");
+  const sample = element("p", "involvement-sample");
   summary.setAttribute("role", "status");
   const target = () => targets[selector.selectedIndex];
   const restricted = key => ["release", "deploy", "rollback"].includes(key);
@@ -2438,6 +2439,7 @@ function involvementPanel(draft, revision) {
   async function preview() {
     const current = ++version;
     summary.textContent = "Checking preferences…";
+    sample.textContent = "";
     rows.querySelectorAll("output").forEach(out => out.textContent = "");
     try {
       const response = await fetch("/api/providers", {
@@ -2447,14 +2449,24 @@ function involvementPanel(draft, revision) {
       if (!response.ok) throw new Error(response.status === 409 ? "Reload Settings to see the latest revision." : "Check the draft settings and try again.");
       const result = await response.json();
       if (current !== version) return;
-      const stages = result[selector.selectedIndex].stages;
+      const {stages, sample_pauses: pauses, sample_stop: stop} = result[selector.selectedIndex];
+      const fallback = target() === draft ? "Default" : "Inherit";
       for (const stage of stages) {
         const output = rows.querySelector('[data-stage="' + stage.stage + '"]');
         const before = stage.changed ? choices[stage.before] + " · " + stage.before_source + " → " : "";
-        output.textContent = before + choices[stage.choice] + " · " + stage.source;
+        const preference = stage.preference_changed
+          ? "Preference " + (choices[stage.previous_preference] || fallback) + " → " + (choices[stage.preference] || fallback) + ". "
+          : "";
+        const limit = stage.constrained ? " · Limited by installation" : "";
+        output.textContent = preference + (preference ? "Effective " : "") + before + choices[stage.choice] + " · " + stage.source + limit;
         output.dataset.choice = stage.choice;
       }
       const count = choice => stages.filter(s => s.choice === choice).length;
+      const steps = pauses.map(key => labels[key]);
+      if (stop) steps.push("Blocked at " + labels[stop]);
+      sample.textContent = "First attempt on a metered task through attestation. " +
+        (steps.length ? "Pauses and stops in order — " + steps.join(" → ") : "No simulated pauses.") +
+        " Live checks still apply.";
       summary.textContent = count("ask") + " ask  ·  " + count("automatic") + " automatic  ·  " + count("block") + " blocked";
     } catch (error) {
       if (current === version) summary.textContent = error.message;
@@ -2521,7 +2533,7 @@ function involvementPanel(draft, revision) {
   }
   selector.addEventListener("change", draw);
   panel.append(top, element("p", "", "All seven checks remain mandatory. Saving updates the full settings revision."),
-    settingsField("Scope", selector), live, element("h4", "", "Simulate a low-risk change"), presets, summary,
+    settingsField("Scope", selector), live, element("h4", "", "Simulate a low-risk change"), presets, summary, sample,
     element("p", "", "Repository choices cannot relax installation limits. Release, deployment and rollback require separate authority."), rows);
   return {panel, draw};
 }

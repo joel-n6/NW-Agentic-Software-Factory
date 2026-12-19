@@ -437,6 +437,14 @@ Open **Settings → Human involvement** in a console with an owner settings dire
 
 For example, select **Scoped unattended** at installation level and **Review before merge** for one repository. That repository now previews an owner decision at merge. A second repository inherits the installation preference. Setting installation push to **Block** stops both in the model. **Automatic** is unavailable for release, deployment and rollback.
 
+The sample follows one low-risk metered change through attestation, assuming
+it needs no repair and you accept each prompt. It lists pauses in order and
+ends at the first block. The row totals include all stages, even those the
+sample never reaches. The CLI returns the same `sample_pauses` and
+`sample_stop`. A preference edit appears even if an installation limit keeps
+the effective choice unchanged. The saved override can take effect later
+if the installation limit changes.
+
 **Save preferences** saves the entire Settings draft and advances its revision. Review other edits first. Existing revision-bound decisions may need renewal. An older editor must reload. The preview is a hypothetical eligible task. It neither authorizes work nor changes the live Solo requirements. Opening this panel does not send a provider request.
 
 The equivalent read-only command takes the config object used by settings validation and the revision from settings show. Omit the revision for an empty store.
