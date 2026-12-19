@@ -128,3 +128,28 @@ The system controller can queue a reviewed task after disk unlock. Only the sele
 4. To cancel, create `cancel` in the job directory and unload both jobs. Cancellation cannot recall an in-flight request. Preserve any attempt directory, even after a crash. Reconcile the evidence before authorizing a fresh job. Never remove the claim to retry. Review and publication require their own authority.
 
 This is a single-job prototype. The trusted operator controls the queue. The boot ticket is a scheduling signal and cannot serve as independent evidence of a pre-login run.
+
+### Recheck a restored subscription proposal
+
+Use [the read-only checker](../scripts/check-trial-proposal.py) on a disposable
+Mac checkout of the trusted base. Restore the reviewed candidate object into
+that clone without checking it out. Use a fresh clone with trusted Git
+configuration. Keep the original private job directory intact. Supply its
+previously enrolled queue digest and the full candidate commit from the
+independent handoff. Never derive those values from the job during readback.
+
+```sh
+python3 -I scripts/check-trial-proposal.py --job "$job" --pin "$queue_pin" --candidate "$candidate"
+```
+
+The checker reads Git objects without running candidate code on the host.
+It requires one direct child of the enrolled base and exactly the approved
+test file with its original mode. It checks the worker records against the
+job and restored blob, repeats each retained proposal in the pinned offline
+containers, then checks the inputs again. A syntax rejection has no retained
+proposal to replay. Keep the original evidence if any check fails.
+
+`candidate_reproduced` means the recorded result is reproducible with the
+same verifier. Attempts and duration are worker reports. Subscription credit
+usage remains unknown. The receipt cannot prove the launch identity, authorize
+an import or replace independent acceptance, F27 review or any GitHub check.
