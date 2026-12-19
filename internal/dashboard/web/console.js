@@ -566,6 +566,14 @@ function releaseGitHubEditor(policy) {
   const profile = element("fieldset", "provider-connection");
   profile.append(element("legend", "", "Review profile"), solo.control,
     element("p", "", "Requires both Codex checks and Factory Review Policy. Pin the maintainer as reviewer and configure a local signer. Your own PRs require a separate AI acceptance review. Other PRs require your GitHub approval."));
+  const strict = toggle("Hold my PRs on high-risk paths", Boolean(policy.solo_hold_paths?.length));
+  const paths = Object.assign(element("textarea"), {
+    rows: 3, required: true, spellcheck: false, placeholder: ".github/workflows",
+    value: (policy.solo_hold_paths || []).join("\n")
+  });
+  const pathsField = settingsField("High-risk files or directories · one per line", paths);
+  const strictHelp = element("p", "", "A match blocks Solo acceptance on your own PRs. Other authors still need your approval. Use exact repository paths without wildcards or trailing slashes.");
+  profile.append(strict.control, pathsField, strictHelp);
   repository.append(review, humanReview, profile);
   control.append(element("legend", "", "GitHub source"), enabled.control, repository);
   return {
@@ -574,12 +582,16 @@ function releaseGitHubEditor(policy) {
       repository.disabled = repository.hidden = !enabled.input.checked;
       checks.disabled = checks.hidden = !attachReviews.input.checked;
       identity.disabled = identity.hidden = !pinReviewer.input.checked;
+      solo.input.disabled = !attachReviews.input.checked;
+      strict.input.disabled = strict.control.hidden = solo.input.disabled || !solo.input.checked;
+      paths.disabled = pathsField.hidden = strictHelp.hidden = strict.input.disabled || !strict.input.checked;
       if (!enabled.input.checked) return {};
       const source = {github: {owner: owner.value, name: name.value, id: repositoryID.value}};
       if (attachReviews.input.checked) {
         source.reviews = {code: {name: codeName.value, app_id: codeApp.value},
           security: {name: securityName.value, app_id: securityApp.value}};
         if (solo.input.checked) source.reviews.solo_maintainer = true;
+        if (!paths.disabled) source.solo_hold_paths = paths.value.split("\n").filter(line => line !== "");
       }
       if (pinReviewer.input.checked) {
         source.independent_reviewer = {login: reviewerLogin.value, id: reviewerID.value};

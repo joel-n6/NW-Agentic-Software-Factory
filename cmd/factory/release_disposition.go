@@ -72,7 +72,7 @@ func releaseDisposition(ctx context.Context, operation string, args []string, he
 		// Live author and approval checks remain mandatory for every publication.
 		target.RequireAcceptance = target.AcceptanceDirectory != ""
 	} else if solo && !inspect {
-		target.RequireAcceptance, err = github.SoloMaintainerPull(ctx, target.Repository, policy.Branch, target.Pull, *policy.IndependentReviewer)
+		target.RequireAcceptance, err = github.SoloMaintainerPull(ctx, target.Repository, policy.Branch, target.Pull, *policy.IndependentReviewer, policy.SoloHoldPaths)
 		if err != nil {
 			return nil, err
 		}
@@ -117,7 +117,7 @@ func releaseDisposition(ctx context.Context, operation string, args []string, he
 		if (operation == "merge-review-gate" || solo) && policy.IndependentReviewer != nil {
 			if solo && target.RequireAcceptance {
 				confirmApproval = func(ctx context.Context) error {
-					same, err := github.SoloMaintainerPull(ctx, target.Repository, policy.Branch, target.Pull, *policy.IndependentReviewer)
+					same, err := github.SoloMaintainerPull(ctx, target.Repository, policy.Branch, target.Pull, *policy.IndependentReviewer, policy.SoloHoldPaths)
 					if err != nil {
 						return err
 					}
