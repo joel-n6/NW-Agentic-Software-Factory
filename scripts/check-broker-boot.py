@@ -93,6 +93,38 @@ def settings_readiness(factory, directory, connection):
     return revision
 
 
+def reviewed_handoffs(factory, inputs):
+    """Bind only verified deliveries, never arbitrary files or an empty directory."""
+    records = {}
+    projects = set()
+    for paths in inputs:
+        require(all(path.is_absolute() for path in paths), "use absolute review recovery paths")
+        flags = ("--enrollment", "--receipt", "--manifest", "--checkpoint", "--candidate-root")
+        options = [part for flag, path in zip(flags, paths) for part in (flag, str(path))]
+        try:
+            saved = json.loads(read_command(str(factory), "restore-check", *options))
+            project = saved["scope"]["project_id"]
+            require(isinstance(project, str) and project.strip(), "missing project")
+            projects.add(project)
+            progress = saved["delivery"]
+            call = progress["call"]
+            decision = call["decision"]
+            identity = (saved["run"]["workflow_id"], saved["run"]["run_id"])
+            require(saved["state"] == progress["state"] == "SUCCEEDED" and
+                    call["stage"] == "handoff" and decision["action"] == "approve" and
+                    decision["run"] == saved["run"] and all(identity),
+                    "expected an approved handoff")
+            digest_pin(decision["findings_sha256"])
+            require(identity not in records, "duplicate handoff")
+            canonical = json.dumps(saved, sort_keys=True, separators=(",", ":")).encode()
+            records[identity] = hashlib.sha256(canonical).hexdigest()
+        except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
+            raise ValueError("could not verify a distinct retained review and handoff") from None
+    require(records, "no retained reviews selected")
+    return {"count": len(records), "projects": len(projects),
+            "sha256": hashlib.sha256("".join(sorted(records.values())).encode()).hexdigest()}
+
+
 def observe(args):
     require(platform.system() == "Darwin" and platform.machine() == "arm64", "requires macOS arm64")
     artifacts = {
@@ -118,12 +150,16 @@ def observe(args):
     require(gui.returncode != 0 and f"Could not find domain for user gui: {uid}" in gui.stderr.splitlines(),
             "the dedicated broker GUI session is still active or cannot be verified")
     launch = current_launch(read_command("/bin/launchctl", "print", f"system/{LABEL}"), uid)
+    reviews = reviewed_handoffs(args.factory, args.review_handoff) if args.review_handoff else None
     revision = settings_readiness(args.factory, args.settings, args.connection)
     require(launch == current_launch(read_command("/bin/launchctl", "print", f"system/{LABEL}"), uid),
             "broker launch changed during the readiness check")
-    return {"schema_version": 1, "boot_session": boot, "broker_uid": uid, "controller_uid": os.geteuid(),
-            "connection": args.connection, "settings_revision": revision, "artifacts": artifacts,
-            "launch": launch, "broker_gui_domain_absent": True, "local_status": "keychain-readable"}
+    result = {"schema_version": 1, "boot_session": boot, "broker_uid": uid, "controller_uid": os.geteuid(),
+              "connection": args.connection, "settings_revision": revision, "artifacts": artifacts,
+              "launch": launch, "broker_gui_domain_absent": True, "local_status": "keychain-readable"}
+    if reviews:
+        result["review_handoffs"] = reviews
+    return result
 
 
 def compare(before, after):
@@ -133,6 +169,12 @@ def compare(before, after):
     require(str(uuid.UUID(before["boot_session"])) != after["boot_session"], "the Mac has not rebooted since the baseline")
     for field in ("broker_uid", "controller_uid", "connection", "settings_revision", "artifacts"):
         require(before[field] == after[field], f"{field} changed since the baseline")
+    if "review_handoffs" in before or "review_handoffs" in after:
+        prior = before.get("review_handoffs")
+        require(isinstance(prior, dict) and type(prior.get("count")) is int and prior["count"] > 0 and
+                type(prior.get("projects")) is int and 0 < prior["projects"] <= prior["count"] and
+                prior == after.get("review_handoffs"), "retained review set changed since the baseline")
+        digest_pin(prior["sha256"])
     require(after["launch"]["runs"] == 1, "the broker restarted after its first start on this boot")
 
 
@@ -143,6 +185,9 @@ def main():
     parser.add_argument("--connection", default="openai")
     for name in ("factory", "broker", "helper", "daemon"):
         parser.add_argument(f"--{name}-sha256", required=True)
+    parser.add_argument("--review-handoff", type=Path, action="append", nargs=5,
+                        metavar=("ENROLLMENT", "RECEIPT", "MANIFEST", "CHECKPOINT", "CANDIDATE_ROOT"),
+                        help="repeat for each approved delivery to verify against retained history")
     parser.add_argument("--before", type=Path, help="compare to this pre-reboot receipt")
     args = parser.parse_args()
     try:
