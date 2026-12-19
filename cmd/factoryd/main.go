@@ -126,7 +126,7 @@ func run(path, workerConfig, deliveryConfig string, bindDelivery bool, socket, r
 	}
 	views := operator.ViewHandlers{
 		List: func(call context.Context, after string) (contracts.OperatorWorkPage, error) {
-			return c.OperatorWork(call, receipt, after)
+			return c.OperatorWork(call, receipt, after, delivery)
 		},
 		Export: func(call context.Context, request operator.Request) (contracts.EvidenceExport, error) {
 			return c.OperatorExport(call, receipt, request.Manifest, request.RunID)

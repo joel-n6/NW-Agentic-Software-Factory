@@ -17,6 +17,10 @@ type OperatorWorkPage struct {
 // OperatorWork exposes evidence identities without exporting the manifest,
 // local files, worker output, or private review notes.
 type OperatorWork struct {
+	DeliveryStage        string              `json:"delivery_stage,omitempty"`
+	BuildAttempt         int                 `json:"build_attempt,omitempty"`
+	FurtherBuilds        *int                `json:"further_builds,omitempty"`
+	Verification         string              `json:"verification,omitempty"`
 	TaskID               string              `json:"task_id"`
 	SubmissionID         string              `json:"submission_id"`
 	Run                  RunRef              `json:"run"`
