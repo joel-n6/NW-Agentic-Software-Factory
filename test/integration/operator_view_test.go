@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -54,6 +55,9 @@ func operatorWorkView(t *testing.T, layout string, installed bool) {
 		}
 		instance = decode[control.Installation](t, command(t, work, factory, "install", "--root", private, "--factoryd", daemon))
 		factory, daemon = instance.Factory, instance.FactoryD
+		if layout == "separate" {
+			t.Run("release-settings-restart", func(t *testing.T) { verifyReleaseSettingsRestart(t, factory) })
+		}
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 80*time.Second)
 	defer cancel()
@@ -206,31 +210,9 @@ func operatorWorkView(t *testing.T, layout string, installed bool) {
 func verifyOperatorGUI(t *testing.T, ctx context.Context, factory string, sockets []string, admissions []contracts.Admission,
 	manifests []string, exports []contracts.EvidenceExport, private []string) {
 	t.Helper()
-	cmd := exec.CommandContext(ctx, factory, "gui", "--socket", sockets[0], "--socket", sockets[1],
+	link, token, stopConsole := startOperatorConsole(t, ctx, factory, "--socket", sockets[0], "--socket", sockets[1],
 		"--evidence-manifest", manifests[0], "--evidence-manifest", manifests[1])
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		_ = cmd.Process.Signal(syscall.SIGTERM)
-		_, _ = io.Copy(io.Discard, stdout)
-		if err := cmd.Wait(); err != nil {
-			t.Errorf("GUI did not shut down on signal: %v", err)
-		}
-	}()
-	reader := bufio.NewReader(stdout)
-	line, err := reader.ReadString('\n')
-	code, codeErr := reader.ReadString('\n')
-	link, parseErr := url.Parse(strings.TrimSpace(strings.TrimPrefix(line, "Factory console: ")))
-	token := strings.TrimSpace(strings.TrimPrefix(code, "Access code: "))
-	if err != nil || codeErr != nil || parseErr != nil || link.Scheme != "http" || link.Hostname() != "127.0.0.1" ||
-		link.Fragment != "" || link.RawQuery != "" || len(token) != 43 {
-		t.Fatal("GUI did not start a loopback session with a separate access code")
-	}
+	defer stopConsole()
 	link.Path = "/api/work"
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, link.String(), nil)
 	if err != nil {
@@ -301,4 +283,34 @@ func verifyOperatorGUI(t *testing.T, ctx context.Context, factory string, socket
 			t.Fatal("GUI export does not match the CLI record")
 		}
 	}
+}
+
+func startOperatorConsole(t *testing.T, ctx context.Context, factory string, args ...string) (*url.URL, string, func()) {
+	t.Helper()
+	cmd := exec.CommandContext(ctx, factory, append([]string{"gui"}, args...)...)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	stop := sync.OnceFunc(func() {
+		_ = cmd.Process.Signal(syscall.SIGTERM)
+		_, _ = io.Copy(io.Discard, stdout)
+		if err := cmd.Wait(); err != nil {
+			t.Errorf("GUI did not shut down on signal: %v", err)
+		}
+	})
+	t.Cleanup(stop)
+	reader := bufio.NewReader(stdout)
+	line, err := reader.ReadString('\n')
+	code, codeErr := reader.ReadString('\n')
+	link, parseErr := url.Parse(strings.TrimSpace(strings.TrimPrefix(line, "Factory console: ")))
+	token := strings.TrimSpace(strings.TrimPrefix(code, "Access code: "))
+	if err != nil || codeErr != nil || parseErr != nil || link.Scheme != "http" || link.Hostname() != "127.0.0.1" ||
+		link.Fragment != "" || link.RawQuery != "" || len(token) != 43 {
+		t.Fatal("GUI did not start a loopback session with a separate access code")
+	}
+	return link, token, stop
 }
