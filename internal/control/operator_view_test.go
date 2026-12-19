@@ -130,3 +130,69 @@ func TestOperatorWorkShowsPlanWaitBeforeDispatch(t *testing.T) {
 		t.Fatalf("expired plan wait offered an effect: %+v", expired)
 	}
 }
+
+func TestDeliveryViewRequiresProofForRepair(t *testing.T) {
+	for _, tc := range []struct {
+		name, stage, state string
+		attempt            int
+		funded             bool
+		proof, expected    string
+		further            int
+		repair             bool
+	}{
+		{"failed test", "verify", "WAITING_DECISION", 1, false, "failed", "failed", 1, true},
+		{"no dispatch", "verify", "WAITING_DECISION", 1, false, "not_run", "not_run", 1, false},
+		{"missing receipt", "verify", "WAITING_DECISION", 1, false, "", "unconfirmed", 1, false},
+		{"funded", "verify", "FAILED", 1, true, "failed", "failed", 0, false},
+		{"exhausted", "verify", "FAILED", 2, false, "failed", "failed", 0, false},
+		{"rejected review input", "review-input", "WAITING_DECISION", 1, false, "", "", 1, false},
+		{"unknown handoff", "handoff", "UNKNOWN", 1, false, "", "", 1, false},
+		{"unknown launch", "build", "UNKNOWN", 1, false, "", "", 1, false},
+		{"waiting", "verify", "RUNNING", 1, false, "", "pending", 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Now().UTC()
+			d := &contracts.DeliveryProgress{State: tc.state, Call: contracts.DeliveryCall{Attempt: tc.attempt, Stage: tc.stage, Deadline: now.Add(time.Minute)}}
+			if tc.state == "WAITING_DECISION" || tc.state == "FAILED" {
+				d.Receipt = &contracts.DeliveryStageResult{Outcome: contracts.DeliveryRejected, EvidenceSHA256: contracts.SHA256([]byte("proof"))}
+			}
+			a := contracts.Admission{State: d.State, Delivery: d}
+			before, _ := contracts.Digest(a)
+			for range 2 {
+				item := operatorWork(contracts.Manifest{}, a, now, tc.funded)
+				qualifyDeliveryView(&item, d, func(noDispatch bool) bool {
+					if tc.stage != "verify" || d.Receipt == nil {
+						t.Fatal("unrelated verifier query")
+					}
+					return tc.proof == "failed" && !noDispatch || tc.proof == "not_run" && noDispatch
+				})
+				if item.Verification != tc.expected || item.BuildAttempt != tc.attempt || item.DeliveryStage != tc.stage || item.FurtherBuilds == nil || *item.FurtherBuilds != tc.further || slices.Contains(item.PermittedNextActions, contracts.DeliveryRepair) != tc.repair {
+					t.Fatalf("incorrect projection: %+v", item)
+				}
+				if tc.state == "UNKNOWN" && !slices.Equal(item.PermittedNextActions, []string{"reconcile"}) {
+					t.Fatal("unknown operation escaped quarantine")
+				}
+			}
+			if after, _ := contracts.Digest(a); after != before {
+				t.Fatal("reading the projection mutated the admission")
+			}
+		})
+	}
+}
+
+func TestDeliveryViewRequiresExactPlanExpiryReceipt(t *testing.T) {
+	d := &contracts.DeliveryProgress{State: "FAILED", Call: contracts.DeliveryCall{Stage: contracts.DeliveryBuild, Attempt: 1}}
+	id, _ := contracts.Digest(d.Call)
+	d.Receipt = &contracts.DeliveryStageResult{CallSHA256: id, Outcome: contracts.DeliveryRejected}
+	for _, tc := range []struct{ digest, phrase string }{
+		{contracts.SHA256([]byte("plan window elapsed before dispatch:" + id)), "expired before dispatch"},
+		{contracts.SHA256([]byte("plan window elapsed before dispatch:another")), "launch and provider receipts"},
+	} {
+		d.Receipt.EvidenceSHA256 = tc.digest
+		item := operatorWork(contracts.Manifest{}, contracts.Admission{State: d.State, Delivery: d}, time.Now(), false)
+		qualifyDeliveryView(&item, d, nil)
+		if !strings.Contains(item.Reason, tc.phrase) || len(item.PermittedNextActions) != 0 {
+			t.Fatalf("ambiguous build rejection: %+v", item)
+		}
+	}
+}

@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
@@ -10,7 +11,7 @@ import (
 
 // OperatorWork reads the existing admission ledger and validates each selected
 // child exactly as status does. Unavailable child proof cannot grant an action.
-func (c *Controller) OperatorWork(ctx context.Context, r contracts.EnrollmentReceipt, after string) (contracts.OperatorWorkPage, error) {
+func (c *Controller) OperatorWork(ctx context.Context, r contracts.EnrollmentReceipt, after string, cfg ClampDeliveryConfig) (contracts.OperatorWorkPage, error) {
 	if !contracts.ValidOperatorCursor(after) {
 		return contracts.OperatorWorkPage{}, contracts.Reject(contracts.CodeInvalid, "invalid operator page cursor")
 	}
@@ -41,6 +42,12 @@ func (c *Controller) OperatorWork(ctx context.Context, r contracts.EnrollmentRec
 			continue
 		}
 		item := operatorWork(m, current, c.now(), funded)
+		if d := current.Delivery; d != nil {
+			qualifyDeliveryView(&item, d, func(unstarted bool) bool {
+				_, err := c.OperatorVerificationRejection(ctx, r, m, current.Run.RunID, item.EvidenceSHA256, cfg, unstarted)
+				return err == nil
+			})
+		}
 		if current.State == "WAITING_DECISION" && current.Delivery != nil && current.Delivery.Receipt != nil {
 			deadline := c.decisionDeadline(ctx, current.Run, *current.Delivery.Receipt)
 			if deadline.IsZero() {
@@ -137,6 +144,14 @@ func operatorWork(m contracts.Manifest, a contracts.Admission, now time.Time, fu
 }
 
 func projectDeliveryWork(w *contracts.OperatorWork, d *contracts.DeliveryProgress, now time.Time, funded bool) {
+	w.DeliveryStage, w.BuildAttempt = d.Call.Stage, d.Call.Attempt
+	if d.Call.Attempt == 1 || d.Call.Attempt == 2 {
+		further := 2 - d.Call.Attempt
+		if funded {
+			further = 0
+		}
+		w.FurtherBuilds = &further
+	}
 	// On a corrective build this is the previous draft supplied to the
 	// builder. The new candidate first appears in the commit receipt.
 	if d.Call.Stage != contracts.DeliveryBuild {
@@ -153,6 +168,8 @@ func projectDeliveryWork(w *contracts.OperatorWork, d *contracts.DeliveryProgres
 		w.Deadline = &d.Call.Deadline
 		if now.Before(d.Call.Deadline) {
 			w.PermittedNextActions = []string{"prepare-attempt", "cancel"}
+		} else {
+			w.Reason = "launch plan window elapsed; refresh status to confirm the outcome"
 		}
 	case "WAITING_CLARIFICATION":
 		if d.Question == nil {
@@ -167,6 +184,7 @@ func projectDeliveryWork(w *contracts.OperatorWork, d *contracts.DeliveryProgres
 	case "RUNNING":
 		w.Deadline = &d.Call.Deadline
 		if d.Call.Stage == contracts.DeliveryVerify {
+			w.Verification = "pending"
 			w.State, w.Reason = "waiting-for-checks", "the isolated verifier is checking the exact candidate"
 		}
 		if now.Before(d.Call.Deadline) {
@@ -176,7 +194,7 @@ func projectDeliveryWork(w *contracts.OperatorWork, d *contracts.DeliveryProgres
 		if d.Receipt != nil && d.Receipt.Outcome == contracts.DeliveryAccepted && d.Receipt.Review != nil {
 			w.PermittedNextActions = append(w.PermittedNextActions, "approve")
 		} else {
-			w.Reason = "the behavioral check did not pass"
+			w.Reason = "verification result requires confirmation"
 		}
 		if d.Call.Attempt == 1 && !funded {
 			w.PermittedNextActions = append(w.PermittedNextActions, "request-changes")
@@ -190,5 +208,44 @@ func projectDeliveryWork(w *contracts.OperatorWork, d *contracts.DeliveryProgres
 	if d.Receipt != nil && d.Receipt.FailureReason == contracts.PythonStdoutLimit &&
 		(d.State == "WAITING_DECISION" || d.State == "FAILED" && d.Call.Attempt == 2) {
 		w.Reason = "candidate stdout exceeded the 256-byte limit"
+	}
+}
+
+// qualifyDeliveryView refines the validated workflow snapshot before the
+// decision deadline read. A rejected stage alone cannot prove a test ran.
+func qualifyDeliveryView(w *contracts.OperatorWork, d *contracts.DeliveryProgress, proof func(bool) bool) {
+	if d.State == "UNKNOWN" || d.State == "CANCEL_REQUESTED" {
+		w.Reason = "outcome unconfirmed; reconcile the original operation before retrying"
+		return
+	}
+	if d.Receipt == nil || d.Receipt.Outcome != contracts.DeliveryRejected {
+		return
+	}
+	switch d.Call.Stage {
+	case contracts.DeliveryBuild:
+		if d.State == "FAILED" {
+			w.Reason = "builder rejected the attempt; inspect the original launch and provider receipts"
+			if d.Receipt.EvidenceSHA256 == contracts.SHA256([]byte("plan window elapsed before dispatch:"+d.Receipt.CallSHA256)) {
+				w.Reason = "launch plan expired before dispatch"
+			}
+		}
+	case contracts.DeliveryReview:
+		w.Reason = "review input rejected; inspect the original review evidence"
+		w.PermittedNextActions = slices.DeleteFunc(w.PermittedNextActions, func(s string) bool { return s == contracts.DeliveryRepair })
+	case contracts.DeliveryVerify:
+		if proof(false) {
+			w.Verification = "failed"
+			if d.State == "WAITING_DECISION" && d.Receipt.FailureReason == "" {
+				w.Reason = "the isolated behavioral verifier ran and rejected this candidate"
+			}
+			return
+		}
+		w.Verification = "unconfirmed"
+		w.Reason = "verification receipt unconfirmed; inspect the original operation"
+		if proof(true) {
+			w.Verification = "not_run"
+			w.Reason = "the verifier did not launch; inspect the original operation"
+		}
+		w.PermittedNextActions = slices.DeleteFunc(w.PermittedNextActions, func(s string) bool { return s == contracts.DeliveryRepair })
 	}
 }
