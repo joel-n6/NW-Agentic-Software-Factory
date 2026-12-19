@@ -1,0 +1,94 @@
+package control
+
+import (
+	"encoding/json"
+	"os"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+)
+
+func checkCriteria(t *testing.T, source contracts.Enrollment, cfg ClampDeliveryConfig, m contracts.Manifest) {
+	task := *cfg.Task
+	cfg.Task = &task
+	check := *cfg.Verifier.PythonCheck
+	check.Cases = []contracts.PythonCLICase{{Stdin: "61\n", ExpectedStdout: "2\n"}}
+	cfg.Verifier.PythonCheck = &check
+	digest, err := check.Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	task.CheckSHA256 = digest
+	task.Instructions = "Convert minutes to hours."
+	m.SourceURI = ""
+	bind := func() contracts.Enrollment {
+		e, err := BindClampDelivery(source, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+	e := bind()
+	before, err := InspectDeliveryPreRun(t.Context(), e, cfg, m, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const rounding = "Round partial hours up."
+	c := TaskCriteria{SchemaVersion: contracts.Version, Scope: e.Scope, TaskID: m.TaskID, BaseRevision: e.BaseRevision, File: task.File, Route: before.Builder.Route, CheckSHA256: digest, Behavior: task.Instructions, Boundaries: []BoundaryCriterion{{Rule: rounding, Case: 1}}}
+	preview := func(c TaskCriteria) DeliveryPreRun {
+		got, err := InspectTaskCriteria(t.Context(), e, cfg, m, c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Criteria == nil || got.Criteria.TaskSHA256 != e.Delivery.TaskSHA256 || !contracts.IsDigest(got.Criteria.SHA256) {
+			t.Fatal("missing task binding")
+		}
+		return got
+	}
+	hold := func(c TaskCriteria, want ...string) {
+		got := preview(c)
+		if got.State != "criteria_hold" || got.NextDecision != "resolve_criteria_before_submission" || !reflect.DeepEqual(got.Criteria.Gaps, want) {
+			t.Fatalf("expected %v, got %+v", want, got)
+		}
+	}
+	hold(c, "boundary_rule_or_case")
+	task.Instructions += "\n" + rounding
+	if _, err := InspectTaskCriteria(t.Context(), e, cfg, m, c); err == nil {
+		t.Fatal("changed task accepted under old enrollment")
+	}
+	e = bind()
+	stale := c
+	stale.BaseRevision = "older"
+	hold(stale, "base_revision")
+	stale = c
+	stale.Scope.RepositoryID += "other"
+	stale.CheckSHA256 = "other"
+	stale.Route = "other"
+	stale.File = "other"
+	stale.Behavior = "private sentinel"
+	stale.Boundaries = nil
+	hold(stale, "task_identity", "candidate_file", "builder_route", "private_check", "behavior", "boundary_rules")
+	data, err := json.Marshal(preview(stale))
+	if err != nil || strings.Contains(string(data), "private sentinel") || strings.Contains(string(data), "expected_stdout") {
+		t.Fatal("unsafe preview")
+	}
+	stale = c
+	stale.Boundaries = []BoundaryCriterion{{Rule: rounding, Case: 2}}
+	hold(stale, "boundary_rule_or_case")
+	for _, uri := range []string{"", "https://github.com/example/project/issues/1", "beads:nwaf-example"} {
+		m.SourceURI = uri
+		if uri != "" {
+			hold(c, "source_reference")
+		}
+		c.SourceURI = uri
+		got := preview(c)
+		if got.State != before.State || len(got.Criteria.Gaps) != 0 || !reflect.DeepEqual(got.Criteria, preview(c).Criteria) {
+			t.Fatalf("unexpected corrected preview %+v", got)
+		}
+	}
+	if files, err := os.ReadDir(cfg.PlansRoot); err != nil || len(files) != 0 {
+		t.Fatal("unexpected plan")
+	}
+}
