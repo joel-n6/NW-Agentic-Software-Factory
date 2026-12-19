@@ -119,16 +119,16 @@ def subscription_environment():
     return {"HOME": str(Path.home()), "CODEX_HOME": str(PROFILE), "PATH": "/usr/bin:/bin"}
 
 
-def check_subscription():
+def check_subscription(*, guard=None):
     env = subscription_environment()
-    status = bounded([str(CODEX), *AUTH, "login", "status"], cwd=PROFILE, env=env, timeout=15)
+    status = bounded([str(CODEX), *AUTH, "login", "status"], cwd=PROFILE, env=env, timeout=15, guard=guard)
     if status.returncode or (status.stdout + status.stderr).strip() != b"Logged in using ChatGPT":
         raise ValueError("ChatGPT Keychain sign-in required")
     return env
 
 
 def completion(prompt, *, guard=None):
-    env = check_subscription()
+    env = check_subscription(guard=guard)
     opts = [item for feature in DISABLED for item in ("--disable", feature)]
     with tempfile.TemporaryDirectory() as scratch:
         command = [str(CODEX), *AUTH, *opts, "-c", 'web_search="disabled"', "-a", "never",
@@ -137,7 +137,7 @@ def completion(prompt, *, guard=None):
         result = bounded(command, env=env, cwd=scratch, payload=prompt.encode(), timeout=180, guard=guard)
     if result.returncode or not 0 < len(result.stdout) <= 8192:
         raise ValueError("subscription completion unavailable")
-    check_subscription()
+    check_subscription(guard=guard)
     return result.stdout.decode().strip()
 
 

@@ -109,7 +109,7 @@ def execute(job, factory, expected):
     guard()
     require(not any(os.path.lexists(job / name) for name in ("attempt", "claimed.json", "result.json")),
             "already claimed")
-    require(QUEUE["ready"](WORKER), "subscription or verifier unavailable")
+    require(QUEUE["ready"](WORKER, guard=guard), "subscription or verifier unavailable")
     guard()
     # Exclusive creation before generation. Even an interrupted claim consumes this run.
     record(job / "claimed.json", dict(enrollment=expected, started=timestamp()))

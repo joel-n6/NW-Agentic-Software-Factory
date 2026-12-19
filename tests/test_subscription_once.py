@@ -17,6 +17,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class SingleRunTest(unittest.TestCase):
     def setUp(self):
+        if os.getuid() == 0:
+            self.skipTest("single-run enrollment requires an unprivileged user")
         self.lab = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.job = self.lab / "private"
         self.job.mkdir(mode=0o700)
@@ -158,10 +160,35 @@ class SingleRunTest(unittest.TestCase):
             self.execute(pin)
         self.generate.assert_called_once()
 
+    def test_readiness_rechecks_expiry_before_subscription(self):
+        ready = runpy.run_path(str(ROOT / "scripts/subscription-queue.py"))["ready"]
+        guard = Mock(side_effect=[1, ValueError("expired")])
+        status = Mock(returncode=0, stdout=b"Logged in using ChatGPT", stderr=b"")
+
+        def launch(command, *, guard, **kwargs):
+            guard()
+            return status
+
+        bounded = Mock(side_effect=launch)
+        with patch.dict(self.worker["check_subscription"].__globals__, bounded=bounded,
+                        subscription_environment=Mock(return_value={})):
+            self.assertFalse(ready(dict(self.worker, bounded=bounded), guard=guard))
+        self.assertEqual(guard.call_count, 2)
+        self.assertEqual(bounded.call_args_list[0].args[0][1:3], ["image", "inspect"])
+        self.assertEqual(bounded.call_args_list[1].args[0][-2:], ["login", "status"])
+
+    def test_completion_guards_both_status_checks_and_generation(self):
+        guard = Mock(return_value=1)
+        bounded = Mock(return_value=Mock(returncode=0, stdout=b"Logged in using ChatGPT", stderr=b""))
+        with patch.dict(self.worker["completion"].__globals__, bounded=bounded,
+                        subscription_environment=Mock(return_value={})):
+            self.worker["completion"]("synthetic", guard=guard)
+        self.assertEqual([call.kwargs["guard"] for call in bounded.call_args_list], [guard] * 3)
+
     def test_expiry_during_readiness(self):
         pin = self.enroll()
         with patch("time.time", return_value=datetime.now().timestamp()) as clock:
-            def expire(worker):
+            def expire(worker, *, guard):
                 clock.return_value += 86401
                 return True
             self.ready.side_effect = expire
