@@ -434,7 +434,7 @@ class DeliveryFixture:
         held = path.with_name("held-verifier-receipt")
         path.rename(held)
         try:
-            self.refuse_repair_preview(failed)
+            self.refuse_repair_preview(failed, "missing_lineage")
             unknown = self.review_summary(failed)["checks"][0]
             assert unknown["name"] == first["name"] and unknown["status"] == "unconfirmed"
         finally:
@@ -728,11 +728,11 @@ class DeliveryFixture:
                 "--socket", self.socket, "--run-id", self.admitted["run"]["run_id"],
                 "--evidence-sha256")
 
-    def refuse_repair_preview(self, progress):
+    def refuse_repair_preview(self, progress, expected_code="conflict"):
         try:
             self.run(*self.repair_preview_args(), progress["receipt"]["evidence_sha256"])
         except subprocess.CalledProcessError as error:
-            assert json.loads(error.stderr.splitlines()[-1])["code"] in ("conflict", "unknown", "evidence_lost")
+            assert json.loads(error.stderr.splitlines()[-1])["code"] == expected_code
         else:
             raise AssertionError("offered repair without current candidate and proof")
 
