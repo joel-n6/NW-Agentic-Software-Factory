@@ -93,10 +93,82 @@ func draftCommand(ctx context.Context, command string, args []string, help io.Wr
 	return github.Observe(ctx, e, target)
 }
 
-func draftFeedback(ctx context.Context, e contracts.Enrollment, handoff contracts.Admission, targetPath string, reviews bool) (github.Feedback, error) {
+type draftFeedbackOptions struct {
+	intent, digest string
+	reads          *reviewReads
+	reviews        bool
+}
+
+// A missing draft response does not imply the write failed. Keep the original
+// intent separate from the IDs and check deadline of a later observation.
+type recoveredFeedback struct {
+	SchemaVersion         int                        `json:"schema_version"`
+	Run                   contracts.RunRef           `json:"run"`
+	HandoffEvidenceSHA256 string                     `json:"handoff_evidence_sha256"`
+	IntentSHA256          string                     `json:"intent_sha256"`
+	Reconciliation        github.DraftReconciliation `json:"reconciliation"`
+	Feedback              *github.Feedback           `json:"feedback,omitempty"`
+	NextAction            string                     `json:"next_action"`
+}
+
+func (o draftFeedbackOptions) read(ctx context.Context, e contracts.Enrollment, handoff contracts.Admission, targetPath string) (any, error) {
 	var target github.Target
-	if err := jsoninput.Load(targetPath, &target); err != nil {
-		return github.Feedback{}, err
+	var ids github.DraftIDs
+	if targetPath != "" {
+		if err := jsoninput.Load(targetPath, &target); err != nil {
+			return nil, err
+		}
+		if err := github.ValidateHandoffTarget(e, handoff, target); err != nil {
+			return nil, err
+		}
+		if target.DraftNumber == 0 || target.DraftID == 0 {
+			return nil, contracts.Reject(contracts.CodeInvalid, "observation requires the exact existing draft number and ID")
+		}
+		ids = github.DraftIDs{Number: target.DraftNumber, ID: target.DraftID}
 	}
-	return github.ObserveFeedback(ctx, e, handoff, target, reviews)
+	var intent github.DraftIntent
+	if o.intent != "" {
+		if err := jsoninput.LoadPinned(o.intent, o.digest, &intent); err != nil {
+			return nil, err
+		}
+		if err := control.ValidatePublicationHandoff(e, handoff, intent); err != nil {
+			return nil, err
+		}
+		if targetPath == "" {
+			target = intent.Target
+		} else {
+			stable := target
+			stable.DraftNumber, stable.DraftID, stable.Deadline = 0, 0, intent.Target.Deadline
+			if stable != intent.Target {
+				return nil, contracts.Reject(contracts.CodeConflict, "draft target differs from the original publication intent")
+			}
+		}
+	}
+	ctx, cleanup, err := o.reads.open(ctx, contracts.PublicGitHubRepository{Owner: target.Owner, Name: target.Repository, ID: target.RepositoryID})
+	if err != nil {
+		return nil, err
+	}
+	defer cleanup()
+	if o.intent == "" {
+		return github.ObserveFeedback(ctx, e, handoff, target, o.reviews)
+	}
+	observed, err := github.ReconcileDraft(ctx, e, intent, ids)
+	if err != nil {
+		return nil, err
+	}
+	report := recoveredFeedback{
+		SchemaVersion: contracts.Version, Run: handoff.Run,
+		HandoffEvidenceSHA256: handoff.Artifact.SHA256, IntentSHA256: o.digest,
+		Reconciliation: observed, NextAction: "reconcile_original_intent",
+	}
+	if observed.State != "draft_observed" || observed.ObservedDraft == nil {
+		return report, nil
+	}
+	target.DraftNumber, target.DraftID = observed.ObservedDraft.Number, observed.ObservedDraft.ID
+	feedback, err := github.ObserveFeedback(ctx, e, handoff, target, o.reviews)
+	if err != nil {
+		return nil, err
+	}
+	report.Feedback, report.NextAction = &feedback, feedback.NextAction
+	return report, nil
 }

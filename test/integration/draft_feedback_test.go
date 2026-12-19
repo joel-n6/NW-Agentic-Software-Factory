@@ -65,6 +65,8 @@ func TestDraftFeedbackCLI(t *testing.T) {
 	plan := filepath.Join(work, "draft.json")
 	write(t, plan, draft)
 	pull := fmt.Sprintf(`{"id":42,"number":2,"draft":true,"merged":false,"state":"open","base":{"ref":"main","sha":%q,"repo":{"id":50}},"head":{"ref":"candidate","sha":%q,"repo":{"id":50}}}`, e.BaseRevision, candidate)
+	marker := contracts.SHA256([]byte("feedback recovery marker"))
+	var inventory atomic.Int32
 	var mode atomic.Value
 	mode.Store("")
 	var requests atomic.Int32
@@ -78,8 +80,22 @@ func TestDraftFeedbackCLI(t *testing.T) {
 		switch r.URL.Path {
 		case repoPath:
 			fmt.Fprint(w, `{"id":50,"full_name":"fixture/example"}`)
+		case repoPath + "/pulls":
+			inventory.Add(1)
+			if r.URL.Query().Get("head") != "fixture:candidate" || r.URL.Query().Get("state") != "all" {
+				t.Error("unscoped lookup")
+			}
+			if mode.Load() == "lost" {
+				fmt.Fprint(w, "[]")
+				return
+			}
+			fmt.Fprint(w, `[{"number":2,"id":42}]`)
 		case repoPath + "/pulls/2":
-			fmt.Fprint(w, pull)
+			tag := marker
+			if mode.Load() == "wrong_marker" {
+				tag = "different"
+			}
+			fmt.Fprintf(w, `%s,"user":{"id":7,"type":"Bot"},"body":"<!-- factory-draft-intent: %s -->"}`, strings.TrimSuffix(pull, "}"), tag)
 		case repoPath + "/pulls/2/reviews":
 			reviewRequests.Add(1)
 			if r.URL.Query().Get("per_page") != "50" || r.URL.Query().Get("page") != "1" {
@@ -184,6 +200,69 @@ func TestDraftFeedbackCLI(t *testing.T) {
 		}
 		t.Logf("%s -> %s (%s), %d anonymous GETs", c.input, out.State, out.NextAction, out.Observation.APIRequests)
 	}
+	t.Run("recover-original-intent", func(t *testing.T) {
+		intent := github.DraftIntent{SchemaVersion: contracts.Version, Target: draft, AppBotID: 7, Marker: marker}
+		intent.Target.DraftNumber, intent.Target.DraftID = 0, 0
+		intent.Target.Deadline = time.Now().UTC().Add(-time.Hour)
+		path := filepath.Join(work, "intent.json")
+		save := func() string {
+			write(t, path, intent)
+			b, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return contracts.SHA256(b)
+		}
+		pin := save()
+		base := args[: len(args)-2 : len(args)-2]
+		recovery := append(base, "--intent", path, "--intent-sha256", pin, "--reviews")
+		for _, tc := range []struct {
+			mode, next         string
+			retained, feedback bool
+		}{
+			{"lost", "reconcile_original_intent", false, false},
+			{"wrong_marker", "reconcile_original_intent", false, false},
+			{"moved", "reconcile_original_intent", false, false},
+			{"missing", "inspect_check_configuration", false, true},
+			{"success_with_review", "inspect_review_changes", true, true},
+		} {
+			mode.Store(tc.mode)
+			argv := recovery
+			if tc.retained {
+				argv = append(argv, "--target", plan)
+			}
+			before, reads := inventory.Load(), reviewRequests.Load()
+			out := decode[struct {
+				Run            contracts.RunRef           `json:"run"`
+				IntentSHA256   string                     `json:"intent_sha256"`
+				Handoff        string                     `json:"handoff_evidence_sha256"`
+				SchemaVersion  int                        `json:"schema_version"`
+				Reconciliation github.DraftReconciliation `json:"reconciliation"`
+				Feedback       *github.Feedback           `json:"feedback"`
+				Next           string                     `json:"next_action"`
+			}](t, command(t, work, fixtureCLI, argv...))
+			if out.Run != saved.Run || out.Handoff != saved.Artifact.SHA256 || out.IntentSHA256 != pin || out.Reconciliation.Target != intent.Target || out.Next != tc.next || (out.Feedback != nil) != tc.feedback || tc.retained != (inventory.Load() == before) {
+				t.Fatalf("bad %s recovery: %+v", tc.mode, out)
+			}
+			if !tc.feedback && reads != reviewRequests.Load() {
+				t.Fatal("unconfirmed identity reached review lookup")
+			}
+			if tc.feedback && (out.Feedback.Observation.Target.DraftID != 42 || out.Feedback.Observation.Target.DraftNumber != 2 || out.Feedback.Run != saved.Run) {
+				t.Fatal("lost exact draft identity")
+			}
+		}
+		before := requests.Load()
+		reject(t, work, contracts.CodeConflict, fixtureCLI, append(recovery, "--read-gh", fixtureCLI, "--read-gh-sha256", pin)...)
+		intent.Target.CheckName = "other"
+		changed := save()
+		reject(t, work, contracts.CodeConflict, fixtureCLI, recovery...)
+		reject(t, work, contracts.CodeConflict, fixtureCLI, append(args, "--intent", path, "--intent-sha256", changed)...)
+		intent.RepairParentSHA = candidate
+		reject(t, work, contracts.CodeConflict, fixtureCLI, append(base, "--intent", path, "--intent-sha256", save())...)
+		if requests.Load() != before {
+			t.Fatal("mismatched intent reached GitHub")
+		}
+	})
 	count := requests.Load()
 	draft.HeadSHA = strings.Repeat("a", len(candidate))
 	write(t, plan, draft)
