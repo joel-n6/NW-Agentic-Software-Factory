@@ -419,19 +419,36 @@ function releaseReviewControl(proposal, open = false) {
       const states = {check_succeeded: "Passed", check_failed: "Failed", pending: "Pending",
         missing: "Missing", inconclusive: "Skipped or neutral", unconfirmed: "Unconfirmed",
         ambiguous: "Multiple runs", timed_out: "Timed out", action_required: "Action required"};
+      const reviewRows = [["Code review", report.code, report.code_required],
+        ["Security review", report.security, report.security_required]];
+      if (report.solo_policy) reviewRows.push(["Factory Review Policy", report.solo_policy, report.policy === "required"]);
+      let summary = report.state === "reviews_passed"
+        ? (report.solo_policy ? "All three review checks passed" : "Both review checks passed")
+        : "Review evidence incomplete";
+      if (open && report.solo_policy && report.ci?.length === 4) {
+        for (const result of report.ci) reviewRows.push([result.expected.name, result, true]);
+        const passed = reviewRows.filter(([, result]) => result.state === "check_succeeded").length;
+        summary = passed + " of 7 checks passed";
+        if (report.state !== "reviews_passed") summary = "Review evidence incomplete · " + passed + " individual passes";
+      } else if (open && report.solo_policy) {
+        summary += " · CI requirements unconfirmed";
+      }
       output.replaceChildren(
-        element("strong", "", report.state === "reviews_passed" ? (report.solo_policy ? "All three review checks passed" : "Both review checks passed") : "Review evidence incomplete"),
+        element("strong", "", summary),
         element("p", "", "Reviewed PR head " + report.head_sha),
       );
       if (open) output.append(element("p", "", report.policy === "required" ? "GitHub requires both reviews on an up-to-date branch and resolved conversations."
           : "Hold merge · " + protectionGuidance(report.policy || "unconfirmed")));
-      const reviewRows = [["Code review", report.code], ["Security review", report.security]];
-      if (report.solo_policy) reviewRows.push(["Factory Review Policy", report.solo_policy]);
-      for (const [label, result] of reviewRows) {
+      const rank = ([, result]) => {
+        if (["check_failed", "timed_out", "action_required"].includes(result.state)) return 0;
+        if (result.state === "inconclusive") return 1;
+        return result.state === "check_succeeded" ? 3 : 2;
+      };
+      reviewRows.sort((a, b) => rank(a) - rank(b));
+      for (const [label, result, required] of reviewRows) {
         const row = element("div", "release-preview");
         row.append(element("strong", "", label + " · " + (states[result.state] || "Unconfirmed")),
           element("p", "", result.expected.name + " · GitHub App " + result.expected.app_id));
-        const required = result === report.solo_policy ? report.policy === "required" : result === report.code ? report.code_required : report.security_required;
         if (open) row.append(element("p", "", required ? "Required by GitHub" : "GitHub requirement not confirmed"));
         if (result.check?.completed_at) row.append(element("p", "", "Completed " + formattedDate(result.check.completed_at)));
         if (result.evidence) {

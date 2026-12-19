@@ -277,6 +277,14 @@ In **Settings → Releases & reviews → GitHub source**, enable **Solo maintain
 
 Require strict checks for **Codex code review**, **Codex Security** and **Factory Review Policy** pinned to the Review App. Preserve all existing CI pins, PRs, stale dismissal, thread resolution, force-push and deletion protections and empty bypass lists. Solo uses zero universal GitHub approvals and no universal last-push approval. For other profiles the original approval preflight remains in effect.
 
+For a ready PR, select **Check pull request reviews** in **Releases & reviews**.
+When the saved Solo reviewers and GitHub rules match the seven factory checks,
+the report includes the four CI results on the same head. Failures and skipped
+checks appear first. Follow **View check on GitHub** for the underlying run.
+A missing, ambiguous or incomplete inventory cannot count as a pass. If the
+PR changes during lookup, refresh before relying on any result. The snapshot
+does not authorize a merge. The controller checks protection again at merge time.
+
 1. For a factory or other contributor's PR, the pinned maintainer reviews the exact head in GitHub. Never push to a candidate you review. Use the publisher for revisions. Fork PRs remain outside this release path.
 2. For the maintainer's own PR, capture an extra clean, read-only Codex review in a fresh session. Store the exact opening criteria in `criteria.txt` without a trailing newline. Begin the user prompt with those bytes and a newline. Review the criteria and report independently. In the [disposition input](github-draft-observation.md) add an `acceptance` object with the second capture's `version`, `provenance_sha256`, `completion_sha256`, `criteria_sha256` and `disposition` (outcome and private notes digest). Supply `--acceptance-artifacts` pointing to that private capture alongside the original code and security evidence for preparation, verification, planning, publication and merge. Stop for any unresolved finding.
 3. Review and sign the exact disposition. Inspect the three entries from `release plan-review-checks`. Use each approved role once with `release publish-review-check` for `code`, `security` and `policy`. Confirm all required CI jobs separately. Run `release merge-review-gate` again immediately before merge. If the PR or evidence changes, hold and obtain new evidence. After revocation use a fresh commit. The three check runs must share one decision digest.
