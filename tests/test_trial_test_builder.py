@@ -87,6 +87,27 @@ class TrialTestBuilderTest(unittest.TestCase):
             build(issue, BEFORE, scope, criteria, out.with_name("second"))
             self.assertEqual(json.loads((Path(tmp) / "second/builder.json").read_text())["attempts"], 2)
 
+    def test_series_allows_only_optional_disabled_warm_b(self):
+        check = WORKER["_assert_series"]
+        required = [("cold-a", False, "initial"), ("warm-a", True, "initial"),
+                    ("warm-a", False, "initial"), ("cold-b", False, "edited")]
+        complete = required + [("warm-b", False, "edited")]
+        check(self, required, 3)
+        check(self, complete, 4)
+        for events, launches in (
+            (required[:-1], 2), (required, 4), (complete, 3), (complete + complete[-1:], 5),
+            (required + [("cold-b", False, "edited")], 4),
+            (required + [("warm-b", True, "edited")], 4),
+        ):
+            with self.subTest(events=events, launches=launches), self.assertRaises(AssertionError):
+                check(self, events, launches)
+
+        for i, (case, flag, label) in enumerate(required):
+            for replacement in (("warm-b", flag, label), (case, not flag, label),
+                                (case, flag, "initial" if i == 3 else "edited")):
+                with self.subTest(i=i, replacement=replacement), self.assertRaises(AssertionError):
+                    check(self, complete[:i] + [replacement] + complete[i+1:], 4)
+
     def test_each_sandbox_challenge_is_required(self):
         verify = WORKER["verify"]
         candidate = WORKER["render"](BEFORE, 'save(False)\nattempt("cold-a")')
