@@ -2,6 +2,7 @@
 import argparse
 import ast
 import hashlib
+import inspect
 import io
 import json
 import os
@@ -150,7 +151,9 @@ Environment:
 - Both functions read the most recently saved configuration. A refused case remains next in line.
 - evidence() reads a dictionary of filenames to bytes, including 'plan.json'.
 - launch.call_count counts successful calls. self.assertEqual is the assertion API.
-- Ordered cases: cold-a, warm-a, cold-b, warm-b.
+- Start with cold-a disabled. Change only the flag for refusal of warm-a, then restore the original
+  flag and label and retry warm-a. Change only the label for cold-b. Optionally finish with warm-b
+  while still disabled. No further attempts.
 
 Example for a DIFFERENT task: verify the first two deliveries with an unchanged flag and compare the plan:
 save(False, "example")
@@ -229,6 +232,25 @@ def sandbox(root, proposal, mutation, *, guard=None):
     raise ValueError("sandbox or test error")
 
 
+def _assert_series(self, events, launches):
+    """Shared by offline tests and the disposable trace, never by the proposal."""
+    self.assertIn(len(events), (4, 5))
+    first, refused, resumed, unrelated = events[:4]
+    self.assertEqual([event[0] for event in events[:4]], ["cold-a", "warm-a", "warm-a", "cold-b"])
+    self.assertEqual(first[2], refused[2])
+    self.assertIs(first[1], False)
+    self.assertIs(refused[1], True)
+    self.assertEqual(refused[0], resumed[0])
+    self.assertIs(resumed[1], False)
+    self.assertEqual(first[2], resumed[2])
+    self.assertIs(unrelated[1], False)
+    self.assertNotEqual(resumed[2], unrelated[2])
+    if len(events) == 5:
+        self.assertEqual(events[4][0], "warm-b")
+        self.assertIs(events[4][1], False)
+    self.assertEqual(launches, len(events) - 1)
+
+
 def verify(root, proposal, *, guard=None):
     if not sandbox(root, proposal, None, guard=guard):
         return "The test failed on the unchanged runner. Check when you save the changed flag and retry refused cases."
@@ -239,23 +261,11 @@ def verify(root, proposal, *, guard=None):
         raise ValueError("unexpected fixture")
     traced = proposal.replace(anchor, b"""            saved = json.loads(config.read_text())
             event = (case, saved["include_git_sha256_trials"], saved["label"])
-            events.append(event)
+            _events.append(event)
             self.assertEqual(run(args), 0)""").replace(
-        b"        def attempt(case):", b"        events = []\n        def attempt(case):")
-    traced += b"""
-        self.assertEqual(len(events), 4)
-        first, refused, resumed, unrelated = events[:4]
-        self.assertEqual([event[0] for event in events], ["cold-a", "warm-a", "warm-a", "cold-b"])
-        self.assertEqual(first[2], refused[2])
-        self.assertIs(first[1], False)
-        self.assertIs(refused[1], True)
-        self.assertEqual(refused[0], resumed[0])
-        self.assertIs(resumed[1], False)
-        self.assertEqual(first[2], resumed[2])
-        self.assertIs(unrelated[1], False)
-        self.assertNotEqual(resumed[2], unrelated[2])
-        self.assertEqual(launch.call_count, len(events) - 1)
-"""
+        b"        def attempt(case):", b"        _events = []\n        def attempt(case):")
+    traced += b"\n        _assert_series(self, _events, launch.call_count)\n"
+    traced += b"\n" + inspect.getsource(_assert_series).encode()
     if not sandbox(root, traced, None, guard=guard):
         return "Exercise refusal, retry of the same case with the initial settings, then another case with a new label."
     mutations = [
