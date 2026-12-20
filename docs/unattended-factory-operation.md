@@ -118,6 +118,72 @@ An operator separately imported the proposal and restored the sealed Git bundle.
 
 This exercise establishes signed-in proposal generation only. The independent acceptance service, pre-login dispatch, authenticated candidate import and protected issue-to-merge trial remain outstanding. The existing documentation grant cannot publish Python changes.
 
+### One local proposal for issue 40
+
+The [single-run entry point](../scripts/subscription-once.py) is a foreground,
+owner-operated experiment on macOS. It installs no jobs. It does not require
+Temporal, a reboot or a boot ticket. It shares the factory enrollment epoch
+validator with Temporal admission. Successful local generation is neither
+unattended startup evidence nor approval to import the proposal.
+
+Before enrollment, obtain separate approval for this one run. Independently
+verify the protected base, the exact public [issue body](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/40),
+and a reviewed factory binary built with the same validator. Use Python 3.11+
+and a clean detached checkout of that base. Use an absolute, resolved binary
+path and a fresh operator-owned directory outside the checkout, mode 0700.
+Only two files belong there initially.
+
+- `issue.txt` contains the exact approved UTF-8 body without extra newlines.
+- `scope.json` contains only `base_revision` (full approved Git ID), `file`
+  (`tests/test_delivery_fixture_object_format.py`) and `preimage_sha256`
+  (the digest of the original file). Changed criteria or starting bytes
+  require fresh review. Never substitute a queue ticket for this enrollment.
+
+The owner chooses 1–24 whole hours. The window starts at enrollment in UTC.
+The following commands describe separate actions. Keep the digest printed by
+the first command independently of the job. Never calculate it from a job
+submitted for execution.
+
+```sh
+python3 -IB scripts/subscription-once.py --job "$job" --factory "$factory" enroll --base "$base" --hours 24
+```
+
+For execution, confirm the approved issue and base still match GitHub. The
+runner checks local inputs only. Use the same foreground operator, pinned
+Codex CLI, dedicated ChatGPT Keychain profile and local Docker image as the
+builder. Subscription usage is account-managed and credit consumption is
+unknown. There is no API-key fallback.
+
+```sh
+python3 -IB scripts/subscription-once.py --job "$job" --factory "$factory" run --enrollment-sha256 "$approved_digest"
+```
+
+The runner refuses a changed digest, job, checkout, file, operator or binary.
+It exclusively creates `claimed.json` before generation. A failed or interrupted
+claim remains spent. A readiness failure before claiming may be retried within
+the original window. At most one repair follows the initial attempt. Expiry
+blocks new work and local acceptance. Child timeouts are capped by the
+remaining window. A local stop cannot recall a request already sent.
+Create `cancel` in the job to stop at the next guard.
+
+Keep `single-run.json`, `claimed.json`, the entire `attempt/` directory and
+`result.json` together. A missing or held result requires reconciliation.
+Never delete a claim to retry. The owner controls this private local store
+and clock. Restoring an earlier snapshot requires reconciliation before use.
+There is no service to uninstall. Independent verification, publication,
+F27 human review and all seven protected checks remain separate.
+
+Keep the three digests distinct when handing off a result.
+
+| Value | Use |
+|---|---|
+| Digest printed by `enroll` | Pin the exact bytes of `single-run.json` for `run`. |
+| `queue` in that verified enrollment | Retain separately before dispatch. This pins the inputs for restored-candidate replay. |
+| Digest printed by a successful `run` | Pin `result.json`. Require `verified_local_proposal`, the original enrollment digest and a matching `proposal_sha256` before handoff. |
+
+Replay checks reproducibility only. Even a reproducible proposal must stay
+on hold if the single-run result is missing, changed or held.
+
 ### Subscription queue on macOS
 
 The system controller can queue a reviewed task after disk unlock. Only the selected operator's graphical session may use ChatGPT or Docker. Queueing grants no authority to push, review or merge. The GitHub service identities keep their existing scopes.

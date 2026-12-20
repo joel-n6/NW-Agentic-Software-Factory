@@ -38,14 +38,14 @@ def console_user():
     return os.stat("/dev/console").st_uid
 
 
-def ready(worker):
+def ready(worker, *, guard=None):
     # Never ask the CLI to log in or pull an image from a login agent.
     try:
-        result = subprocess.run([DOCKER, "image", "inspect", worker["IMAGE"]],
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+        result = worker["bounded"]([DOCKER, "image", "inspect", "--format", "{{.Id}}", worker["IMAGE"]],
+                                   timeout=10, guard=guard)
         if result.returncode:
             return False
-        worker["check_subscription"]()
+        worker["check_subscription"](guard=guard)
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return False
     return True
@@ -55,6 +55,8 @@ def dispatch(role, directory, uid, expected):
     if (uid <= 0 or os.getuid() != uid or directory.resolve() != directory
             or directory.stat().st_uid != uid or directory.stat().st_mode & 0o077):
         raise ValueError("private operator queue required")
+    if os.path.lexists(directory / "single-run.json") or os.path.lexists(directory / "claimed.json"):
+        raise ValueError("single-run enrollment requires its own dispatcher")
     claim = directory / "attempt"
     if os.path.lexists(claim):
         return "already claimed"

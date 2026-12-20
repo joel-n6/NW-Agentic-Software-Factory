@@ -10,7 +10,7 @@ The optional [hosted review source](adr/0026-hosted-review-evidence.md) feeds ve
 
 [Pre-login enrollment](adr/0033-prelogin-app-enrollment.md) separates both GitHub App signers from the evidence reader. The three-App design awaits live verification. The supervised installation remains the default.
 
-The [local test proposal experiment](adr/0034-local-test-proposals.md) uses a separate ChatGPT Keychain profile, isolates model output from GitHub and runs synthetic Python tests in disposable containers. Its output has no delegated authority.
+The [local test proposal experiment](adr/0034-local-test-proposals.md) uses a separate ChatGPT Keychain profile, isolates model output from GitHub and runs synthetic Python tests in disposable containers. Its [foreground mode](unattended-factory-operation.md#one-local-proposal-for-issue-40) uses a single local claim and the shared enrollment epoch limit. Its output has no delegated authority.
 
 ## First release and installation
 

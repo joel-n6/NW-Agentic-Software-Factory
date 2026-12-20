@@ -20,11 +20,17 @@ def read_regular(path, limit):
         return data
 
 
-def bounded(command, *, timeout, payload=b"", limit=8192, **options):
+def bounded(command, *, timeout, payload=b"", limit=8192, guard=None, **options):
     # Only public prompts or public verifier inputs go to stdin.
     with tempfile.TemporaryFile() as source, selectors.DefaultSelector() as selector:
         source.write(payload)
         source.seek(0)
+        if guard is not None:
+            remaining = guard()
+            if remaining is not None:
+                if remaining <= 0:
+                    raise ValueError("expired before launch")
+                timeout = min(timeout, remaining)
         until = time.monotonic() + timeout
         proc = subprocess.Popen(command, **options, start_new_session=True, stdin=source,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
