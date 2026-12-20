@@ -12,7 +12,15 @@ from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKER = runpy.run_path(str(ROOT / "scripts/build-trial-test.py"))
-BEFORE = (ROOT / WORKER["TARGET"]).read_bytes()
+BEFORE = b"import unittest\n"
+
+
+def checkout(tmp):
+    root = Path(tmp).resolve() / "source"
+    target = root / WORKER["TARGET"]
+    target.parent.mkdir(parents=True)
+    target.write_bytes(BEFORE)
+    return root
 
 
 class TrialTestBuilderTest(unittest.TestCase):
@@ -27,6 +35,8 @@ class TrialTestBuilderTest(unittest.TestCase):
         self.assertTrue(result.startswith(BEFORE))
         self.assertLessEqual(len(result), 8192)
         compile(result, "proposal", "exec")
+        with self.assertRaisesRegex(ValueError, "unexpected target"):
+            WORKER["render"](result, "save(False)")
 
     def test_keychain_subscription_only(self):
         execute = WORKER["completion"]
@@ -69,7 +79,7 @@ class TrialTestBuilderTest(unittest.TestCase):
         build = WORKER["build"]
         generate = Mock(return_value=WORKER["render"](BEFORE, "save(False)"))
         verify = Mock(return_value="failed")
-        with tempfile.TemporaryDirectory() as tmp, patch.dict(build.__globals__, verify_base=Mock(), generate=generate, verify=verify):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(build.__globals__, ROOT=checkout(tmp), verify_base=Mock(), generate=generate, verify=verify):
             out = Path(tmp) / "job"
             for changed in (dict(file="elsewhere"), dict(preimage_sha256="stale")):
                 with self.assertRaises(ValueError):
@@ -127,7 +137,7 @@ class TrialTestBuilderTest(unittest.TestCase):
         generate = Mock(return_value=WORKER["render"](BEFORE, "save(False)"))
         scope = dict(file=WORKER["TARGET"], preimage_sha256=WORKER["sha"](BEFORE), base_revision="base")
         guard = Mock(side_effect=[None, ValueError("logged out")])
-        with tempfile.TemporaryDirectory() as tmp, patch.dict(build.__globals__, verify_base=Mock(), generate=generate,
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(build.__globals__, ROOT=checkout(tmp), verify_base=Mock(), generate=generate,
                                                              verify=Mock(return_value="failed")):
             output = Path(tmp) / "attempt"
             with self.assertRaisesRegex(ValueError, "logged out"):
