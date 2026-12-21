@@ -49,6 +49,19 @@ func WithReviewCLI(ctx context.Context, repo contracts.PublicGitHubRepository, p
 }
 
 func (r reviewReader) command(ctx context.Context, path string) *exec.Cmd {
+	return r.ownerCommand(ctx, path, apiVersion, "")
+}
+
+// The merge reviewer lookup also reads the exact named contributor account.
+// Never make that exception available to general repository reads.
+func (r reviewReader) ownerCommand(ctx context.Context, path, version, contributor string) *exec.Cmd {
+	if version != apiVersion && version != "2022-11-28" {
+		return nil
+	}
+	if contracts.ValidGitHubUserLogin(strings.TrimSuffix(contributor, "[bot]")) &&
+		path == "/users/"+url.PathEscape(contributor) && version == apiVersion {
+		return r.versionedGET(ctx, path, version)
+	}
 	u, err := url.ParseRequestURI(path)
 	if err != nil || u.IsAbs() || u.Host != "" || strings.ContainsAny(path, "{}#\\\r\n") || strings.ContainsAny(u.Path, "{}\\%") ||
 		(u.Path != r.root && !strings.HasPrefix(u.Path, r.root+"/")) {
@@ -59,8 +72,12 @@ func (r reviewReader) command(ctx context.Context, path string) *exec.Cmd {
 			return nil
 		}
 	}
+	return r.versionedGET(ctx, path, version)
+}
+
+func (r reviewReader) versionedGET(ctx context.Context, path, version string) *exec.Cmd {
 	return r.api(ctx, "--hostname", "github.com", "--method", "GET", "--include",
-		"-H", "Accept: application/vnd.github+json", "-H", "Cache-Control: no-cache", "-H", "X-GitHub-Api-Version: "+apiVersion, path)
+		"-H", "Accept: application/vnd.github+json", "-H", "Cache-Control: no-cache", "-H", "X-GitHub-Api-Version: "+version, path)
 }
 
 func (r reviewReader) api(ctx context.Context, args ...string) *exec.Cmd {

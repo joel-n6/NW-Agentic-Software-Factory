@@ -23,7 +23,7 @@ func ObserveSignedMergeReviews(ctx context.Context, target contracts.MergedRevie
 	var legacy readMergeOwnerAPI
 	if digest != "" {
 		var err error
-		legacy, err = mergeOwnerCLI("2022-11-28")
+		legacy, err = mergeOwnerCLI(ctx, "2022-11-28", "")
 		if err != nil {
 			return ReviewGateReport{}, err
 		}
@@ -101,17 +101,13 @@ func observeMergedReviewGates(ctx context.Context, p *probe, t contracts.MergedR
 	// reads to confirm the exact merge and base in the signed path.
 	signed := t.Profiles.Solo && contracts.IsDigest(digest) && revision.MatchString(base) &&
 		exact.Base.SHA == base && exact.MergeCommit == t.Revision
-	usedStatement := false
+	usedStatement, allBeforeMerge := false, true
 	out.readChecks(func(pin ReviewCheck) ReviewGateResult {
 		target := Target{Owner: t.Repository.Owner, Repository: t.Repository.Name, HeadSHA: t.HeadSHA}
 		return checkReviewGate(ctx, p, root, target, pin, func(run checkRun) (*Check, string, string) {
 			bound := signed && run.PullRequests != nil && len(run.PullRequests) == 0
-			if bound {
-				usedStatement = true
-				if run.CompletedAt == nil || !run.CompletedAt.Before(t.MergedAt) {
-					return nil, "unconfirmed", "review_completion_not_before_merge"
-				}
-			}
+			usedStatement = usedStatement || bound
+			allBeforeMerge = allBeforeMerge && run.CompletedAt != nil && run.CompletedAt.Before(t.MergedAt)
 			return evaluateMergedReviewCheck(t, exact.Head.Ref, run, now(), bound)
 		})
 	})
@@ -121,6 +117,9 @@ func observeMergedReviewGates(ctx context.Context, p *probe, t contracts.MergedR
 	}
 	if repeated.Head.Ref != exact.Head.Ref {
 		return hold("retained_pull_identity_changed")
+	}
+	if usedStatement && !allBeforeMerge {
+		return hold("review_completion_not_before_merge")
 	}
 	if usedStatement && (repeated.Base.SHA != base || repeated.MergeCommit != t.Revision ||
 		out.Code.externalID != "nwaf-review-code-"+digest || !out.soloPassed()) {

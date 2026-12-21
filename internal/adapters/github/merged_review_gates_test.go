@@ -71,7 +71,7 @@ func TestMergedReviewGatesUseExactHeadAndPreMergeEvidence(t *testing.T) {
 
 func TestSoloMergedCheckAttribution(t *testing.T) {
 	digest := contracts.SHA256([]byte("signed owner decision"))
-	for _, tc := range []string{"match", "legacy", "legacy mismatch", "no binding", "other decision", "wrong role", "missing field", "different pull", "late", "wrong base", "changed merge", "wrong app", "failed"} {
+	for _, tc := range []string{"match", "mixed", "mixed simultaneous", "legacy", "legacy mismatch", "no binding", "other decision", "wrong role", "missing field", "different pull", "late", "wrong base", "changed merge", "wrong app", "failed"} {
 		t.Run(tc, func(t *testing.T) {
 			e, pr := inputs(t)
 			target := contracts.MergedReviewTarget{Scope: e.Scope, Repository: contracts.PublicGitHubRepository{Owner: pr.Owner, Name: pr.Repository, ID: pr.RepositoryID}, Branch: pr.BaseBranch, Revision: newSHA, HeadSHA: pr.HeadSHA, PullID: pr.DraftID, PullNumber: pr.DraftNumber, MergedAt: observedTime.Add(-2 * time.Minute), Profiles: contracts.ReviewProfiles{Solo: true, Code: ReviewCheck{Name: "Code review", AppID: 20}, Security: ReviewCheck{Name: "Security review", AppID: 20}}}
@@ -108,6 +108,11 @@ func TestSoloMergedCheckAttribution(t *testing.T) {
 					app, conclusion, completed, assoc := uint64(20), "success", `"2026-12-02T11:57:00Z"`, ""
 					if role == "security" {
 						switch tc {
+						case "mixed", "mixed simultaneous":
+							assoc = body
+							if tc == "mixed simultaneous" {
+								completed = `"2026-12-02T11:58:00Z"`
+							}
 						case "different pull":
 							assoc = strings.Replace(body, `"number":3`, `"number":4`, 1)
 						case "wrong role":
@@ -141,7 +146,7 @@ func TestSoloMergedCheckAttribution(t *testing.T) {
 				base = headSHA
 			}
 			report, err := observeMergedReviewGates(t.Context(), &probe{client: server.Client(), origin: server.URL}, target, func() time.Time { return observedTime }, base, pin, legacy)
-			if err != nil || (report.State == "reviews_passed") != (tc == "match" || tc == "legacy") {
+			if err != nil || (report.State == "reviews_passed") != (tc == "match" || tc == "mixed" || tc == "legacy") {
 				t.Fatalf("%+v %v", report, err)
 			}
 		})

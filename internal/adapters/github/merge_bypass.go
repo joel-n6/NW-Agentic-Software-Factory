@@ -27,7 +27,18 @@ type mergeRulesetDetail struct {
 
 type readMergeOwnerAPI func(context.Context, string, any) bool
 
-func mergeOwnerCLI(version string) (readMergeOwnerAPI, error) {
+func mergeOwnerCLI(ctx context.Context, version, contributor string) (readMergeOwnerAPI, error) {
+	if reader, ok := ctx.Value(reviewReadKey{}).(reviewReader); ok {
+		if reader.service != nil || reader.binary == "" {
+			return nil, contracts.Reject(contracts.CodeInvalid, "merge owner reads require a native CLI")
+		}
+		return func(ctx context.Context, path string, out any) bool {
+			ctx, cancel := context.WithTimeout(ctx, timeout)
+			defer cancel()
+			_, why := reviewOutput(ctx, reader.ownerCommand(ctx, path, version, contributor), out)
+			return why == ""
+		}, nil
+	}
 	executable, err := exec.LookPath("gh")
 	if err != nil || !filepath.IsAbs(executable) {
 		return nil, contracts.Reject(contracts.CodeInvalid, "a trusted GitHub CLI is required on PATH to verify owner-only merge requirements")
