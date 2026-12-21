@@ -80,6 +80,36 @@ func TestRetainedLocalReviewReadbackBindsExactProposal(t *testing.T) {
 	if err := RetainLocalReview(t.Context(), dir, sign(older), now); !errors.Is(err, ErrConflict) {
 		t.Fatalf("older disposition replaced newer record: %v", err)
 	}
+	target := contracts.MergedReviewTarget{Scope: scope, Repository: repo, PullID: 30, PullNumber: 5, HeadSHA: head, MergedAt: now.Add(-time.Minute), Profiles: contracts.ReviewProfiles{Solo: true}}
+	if got, err := RetainedReviewDigest(dir, snapshot, target, "b00", now); err != nil || got != "" {
+		t.Fatal("negative decision inherited", got, err)
+	}
+	accepted := statement
+	accepted.ReviewedAt = now.Add(-90 * time.Second)
+	accepted.Input.Security.Disposition = accepted.Input.Code.Disposition
+	if err := RetainLocalReview(t.Context(), dir, sign(accepted), now); err != nil {
+		t.Fatal(err)
+	}
+	want, err := contracts.Digest(accepted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := RetainedReviewDigest(dir, snapshot, target, "b00", now); err != nil || got != want {
+		t.Fatal("wrong digest", got, err)
+	}
+	if got, err := RetainedReviewDigest(dir, snapshot, target, "b01", now); err != nil || got != "" {
+		t.Fatal("changed base", got, err)
+	}
+	early := target
+	early.MergedAt = now.Add(-3 * time.Minute)
+	if got, err := RetainedReviewDigest(dir, snapshot, early, "b00", now); err != nil || got != "" {
+		t.Fatal("late signature", got, err)
+	}
+	other := snapshot
+	other.Revision = contracts.SHA256([]byte("different settings"))
+	if got, err := RetainedReviewDigest(dir, other, target, "b00", now); err != nil || got != "" {
+		t.Fatal("different settings", got, err)
+	}
 	later := statement
 	later.ReviewedAt = now
 	if err := RetainLocalReview(t.Context(), dir, sign(later), now); err != nil {

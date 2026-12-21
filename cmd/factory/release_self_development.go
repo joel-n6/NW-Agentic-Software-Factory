@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/github"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/candidate"
@@ -42,6 +43,7 @@ func releaseSelfDevelopment(ctx context.Context, args []string, help io.Writer) 
 	settings := flags.String("settings", "", "Absolute owner-only settings directory")
 	revision := flags.String("revision", "", "Exact expected settings revision")
 	scope := releaseScopeFlags(flags)
+	reads := reviewReadFlags(flags)
 	flags.Uint64Var(&target.PullNumber, "pull", 0, "Exact pull request number")
 	flags.Uint64Var(&target.PullID, "pull-id", 0, "Exact numeric pull request ID")
 	flags.StringVar(&owner.Reviewer, "reviewer", "", "Independently selected human reviewer GitHub login")
@@ -85,13 +87,27 @@ func releaseSelfDevelopment(ctx context.Context, args []string, help io.Writer) 
 	if owner.Reviewer == "" {
 		return out, contracts.Reject(contracts.CodeInvalid, "supply --reviewer or save an independent reviewer for this repository")
 	}
+	ctx, cleanup, err := reads.open(ctx, *policy.GitHub)
+	if err != nil {
+		return out, err
+	}
+	defer cleanup()
 	owner.VerifyBypass = true
 	bundle.Strategy = policy.Strategy
 	target.Scope, target.Settings, target.Repository, target.Branch = *scope, *revision, *policy.GitHub, policy.Branch
 	target.Head, target.Merge = bundle.Candidate, bundle.Merge
 	report, err := observeSelfDevelopment(ctx, target, owner, bundle, *policy.Reviews, selfDevelopmentReaders{
 		protection: github.ObserveMergeProtection, human: github.ObserveHumanMerge,
-		ai: github.ObserveMergedReviewGates, bundle: candidate.VerifyReviewedMerge,
+		ai: func(ctx context.Context, t contracts.MergedReviewTarget) (github.ReviewGateReport, error) {
+			digest, err := providerconfig.RetainedReviewDigest(*settings, saved, t, bundle.Base, time.Now())
+			if err != nil {
+				return github.ReviewGateReport{}, err
+			}
+			if digest == "" {
+				return github.ObserveMergedReviewGates(ctx, t)
+			}
+			return github.ObserveSignedMergeReviews(ctx, t, bundle.Base, digest)
+		}, bundle: candidate.VerifyReviewedMerge,
 	})
 	if err != nil {
 		return out, err

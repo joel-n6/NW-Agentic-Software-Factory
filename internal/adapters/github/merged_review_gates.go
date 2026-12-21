@@ -12,12 +12,26 @@ import (
 // ObserveMergedReviewGates reads evidence for the original PR head of a
 // retained proposal, using the merge time as the review completion deadline.
 func ObserveMergedReviewGates(ctx context.Context, target contracts.MergedReviewTarget) (ReviewGateReport, error) {
-	client := anonymousClient()
-	defer client.CloseIdleConnections()
-	return observeMergedReviewGates(ctx, &probe{client: client, origin: apiOrigin}, target, time.Now)
+	return ObserveSignedMergeReviews(ctx, target, "", "")
 }
 
-func observeMergedReviewGates(ctx context.Context, p *probe, t contracts.MergedReviewTarget, now func() time.Time) (out ReviewGateReport, err error) {
+// ObserveSignedMergeReviews also accepts an independently verified owner
+// statement digest for the exact Solo pull, base, head and settings revision.
+func ObserveSignedMergeReviews(ctx context.Context, target contracts.MergedReviewTarget, base, digest string) (ReviewGateReport, error) {
+	client := anonymousClient()
+	defer client.CloseIdleConnections()
+	var legacy readMergeOwnerAPI
+	if digest != "" {
+		var err error
+		legacy, err = mergeOwnerCLI("2022-11-28")
+		if err != nil {
+			return ReviewGateReport{}, err
+		}
+	}
+	return observeMergedReviewGates(ctx, &probe{client: client, origin: apiOrigin}, target, time.Now, base, digest, legacy)
+}
+
+func observeMergedReviewGates(ctx context.Context, p *probe, t contracts.MergedReviewTarget, now func() time.Time, base, digest string, legacy readMergeOwnerAPI) (out ReviewGateReport, err error) {
 	if t.Scope.Validate() != nil || t.Repository.Validate() != nil || !validRef(t.Branch) ||
 		!revision.MatchString(t.Revision) || !revision.MatchString(t.HeadSHA) ||
 		t.PullID == 0 || t.PullNumber == 0 || t.MergedAt.IsZero() || t.MergedAt.After(now()) || t.Profiles.Validate() != nil {
@@ -29,6 +43,9 @@ func observeMergedReviewGates(ctx context.Context, p *probe, t contracts.MergedR
 	defer func() { out.ObservedAt = now().UTC() }()
 	hold := func(reason string) (ReviewGateReport, error) {
 		out.Reason = reason
+		if out.SoloPolicy != nil {
+			*out.SoloPolicy = ReviewGateResult{Expected: out.SoloPolicy.Expected, State: "unconfirmed", Reason: reason}
+		}
 		out.Code = ReviewGateResult{Expected: t.Profiles.Code, State: "unconfirmed", Reason: reason}
 		out.Security = ReviewGateResult{Expected: t.Profiles.Security, State: "unconfirmed", Reason: reason}
 		return out, nil
@@ -60,6 +77,18 @@ func observeMergedReviewGates(ctx context.Context, p *probe, t contracts.MergedR
 		if observed.Head.Repo.ID != t.Repository.ID {
 			return "fork_head"
 		}
+		// The current API can omit merge_commit_sha. Confirm the same
+		// merged pull through the authenticated compatibility reader.
+		if observed.MergeCommit == "" && legacy != nil {
+			var older releasePull
+			if !legacy(ctx, prPath, &older) || older.ID != observed.ID || older.Number != observed.Number ||
+				older.Base != observed.Base || older.Head != observed.Head || older.State != "closed" ||
+				older.Merged == nil || !*older.Merged || older.MergedAt == nil || !older.MergedAt.Equal(t.MergedAt) ||
+				older.MergeCommit != t.Revision {
+				return "exact_merge_identity_unavailable"
+			}
+			observed.MergeCommit = older.MergeCommit
+		}
 		return ""
 	}
 	if why := readPull(&exact); why != "" {
@@ -68,10 +97,22 @@ func observeMergedReviewGates(ctx context.Context, p *probe, t contracts.MergedR
 	if t.Profiles.Solo {
 		out.enableSolo()
 	}
+	// GitHub can clear pull_requests after a squash. Require both live
+	// reads to confirm the exact merge and base in the signed path.
+	signed := t.Profiles.Solo && contracts.IsDigest(digest) && revision.MatchString(base) &&
+		exact.Base.SHA == base && exact.MergeCommit == t.Revision
+	usedStatement := false
 	out.readChecks(func(pin ReviewCheck) ReviewGateResult {
 		target := Target{Owner: t.Repository.Owner, Repository: t.Repository.Name, HeadSHA: t.HeadSHA}
 		return checkReviewGate(ctx, p, root, target, pin, func(run checkRun) (*Check, string, string) {
-			return evaluateMergedReviewCheck(t, exact.Head.Ref, run, now())
+			bound := signed && run.PullRequests != nil && len(run.PullRequests) == 0
+			if bound {
+				usedStatement = true
+				if run.CompletedAt == nil || !run.CompletedAt.Before(t.MergedAt) {
+					return nil, "unconfirmed", "review_completion_not_before_merge"
+				}
+			}
+			return evaluateMergedReviewCheck(t, exact.Head.Ref, run, now(), bound)
 		})
 	})
 	var repeated releasePull
@@ -80,6 +121,10 @@ func observeMergedReviewGates(ctx context.Context, p *probe, t contracts.MergedR
 	}
 	if repeated.Head.Ref != exact.Head.Ref {
 		return hold("retained_pull_identity_changed")
+	}
+	if usedStatement && (repeated.Base.SHA != base || repeated.MergeCommit != t.Revision ||
+		out.Code.externalID != "nwaf-review-code-"+digest || !out.soloPassed()) {
+		return hold("signed_merge_attribution_unconfirmed")
 	}
 	if !out.soloPassed() {
 		out.Reason = "solo_policy_unconfirmed"
@@ -93,7 +138,7 @@ func observeMergedReviewGates(ctx context.Context, p *probe, t contracts.MergedR
 	return out, nil
 }
 
-func evaluateMergedReviewCheck(t contracts.MergedReviewTarget, headRef string, run checkRun, now time.Time) (*Check, string, string) {
+func evaluateMergedReviewCheck(t contracts.MergedReviewTarget, headRef string, run checkRun, now time.Time, bound bool) (*Check, string, string) {
 	if run.HeadSHA != t.HeadSHA {
 		return nil, "unconfirmed", "check_head_not_exact"
 	}
@@ -108,7 +153,7 @@ func evaluateMergedReviewCheck(t contracts.MergedReviewTarget, headRef string, r
 		}
 		associated++
 	}
-	if associated != 1 {
+	if associated != 1 && !(bound && run.PullRequests != nil && len(run.PullRequests) == 0) {
 		return nil, "unconfirmed", "review_pull_attribution_unconfirmed"
 	}
 	if run.CompletedAt != nil && run.CompletedAt.After(t.MergedAt) {
