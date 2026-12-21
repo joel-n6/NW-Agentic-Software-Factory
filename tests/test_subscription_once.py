@@ -29,19 +29,23 @@ class SingleRunTest(unittest.TestCase):
         self.worker = self.ns["WORKER"]
         self.queue = self.ns["QUEUE"]
         self.sha = self.ns["sha"]
-        self.before = (ROOT / self.ns["TARGET"]).read_bytes()
+        self.before = b"import unittest\n"
+        source = self.lab / "source"
+        self.target = source / self.ns["TARGET"]
+        self.target.parent.mkdir(parents=True)
+        self.target.write_bytes(self.before)
         self.scope = dict(base_revision="synthetic", file=self.ns["TARGET"], preimage_sha256=self.sha(self.before))
         (self.job / "issue.txt").write_bytes(b"offline test")
         (self.job / "scope.json").write_text(json.dumps(self.scope))
         self.generate = Mock(return_value=b"synthetic proposal")
         self.verify = Mock(return_value="")
         self.ready = Mock(return_value=True)
-        self.enterContext(patch.dict(self.worker["build"].__globals__, generate=self.generate, verify=self.verify,
+        self.enterContext(patch.dict(self.worker["build"].__globals__, ROOT=source, generate=self.generate, verify=self.verify,
                                      verify_base=Mock()))
         self.enterContext(patch.dict(self.worker, verify_base=Mock()))
         self.enterContext(patch.dict(self.queue, console_user=os.getuid, ready=self.ready))
         self.enterContext(patch.dict(self.run_once.__globals__, CRITERIA=self.sha(b"offline test"),
-                                     validate_epoch=Mock()))
+                                     ROOT=source, PREIMAGE=self.sha(self.before), validate_epoch=Mock()))
 
     def enroll(self):
         return self.ns["enroll"](self.job, self.factory, "synthetic", 24)
@@ -91,6 +95,14 @@ class SingleRunTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.execute(pin)
         self.ready.assert_not_called()
+        self.generate.assert_not_called()
+        self.assertFalse((self.job / "claimed.json").exists())
+
+    def test_changed_source_stops_before_claim(self):
+        pin = self.enroll()
+        self.target.write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "unexpected test file"):
+            self.execute(pin)
         self.generate.assert_not_called()
         self.assertFalse((self.job / "claimed.json").exists())
 
