@@ -96,3 +96,66 @@ raise SystemExit(not result.wasSuccessful())
         fixture.git = git_with_wrong_restore_format
         with self.assertRaisesRegex(AssertionError, "independent restore object format"):
             fixture.inspect_bundle(review, directory="wrong-restore")
+
+
+class SavedSettingsSeriesTest(unittest.TestCase):
+    def test_saved_preference_between_attempts(self):
+        from contextlib import redirect_stdout
+        import json
+        from unittest.mock import Mock, patch
+
+        module = runpy.run_path(str(ROOT / "tests/test_alpha_repeatability.py"))
+        fixture = module["RepeatabilityTest"]()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        run = module["CHECK"]["run"]
+        args = fixture.args
+        directory = fixture.root / "settings"
+        directory.mkdir(mode=0o700)
+        cli = fixture.root / "factory"
+        args.settings = (cli, directory)
+        config = directory / "config.json"
+
+        def show(command, **kwargs):
+            self.assertEqual(command, [str(cli), "settings", "show", "--settings", str(directory)])
+            return subprocess.CompletedProcess(command, 0, json.dumps({"config": json.loads(config.read_text())}))
+
+        def evidence():
+            return {p.name: p.read_bytes() for p in args.results.iterdir()}
+
+        def save(enabled, label="default"):
+            config.write_text(json.dumps({"include_git_sha256_trials": enabled, "label": label}))
+
+        def attempt(case):
+            args.case = case
+            self.assertEqual(run(args), 0)
+
+        def expect_refusal(case):
+            with self.assertRaisesRegex(ValueError, "trial inputs changed"):
+                attempt(case)
+
+        launch = Mock(return_value=subprocess.CompletedProcess([], 0, json.dumps(fixture.receipt), b""))
+        with patch.dict(run.__globals__, run_fixture=launch), patch("subprocess.run", show), redirect_stdout(StringIO()):
+            save(False, 'original')
+            attempt('cold-a')
+            before = evidence()
+            self.assertEqual(launch.call_count, 1)
+            save(True, 'original')
+            expect_refusal('warm-a')
+            after = evidence()
+            self.assertEqual(launch.call_count, 1)
+            self.assertEqual(after, before)
+            save(False, 'original')
+            attempt('warm-a')
+            retried = evidence()
+            self.assertEqual(launch.call_count, 2)
+            self.assertEqual(retried['plan.json'], before['plan.json'])
+            save(False, 'updated')
+            attempt('cold-b')
+            updated = evidence()
+            self.assertEqual(launch.call_count, 3)
+            self.assertEqual(updated['plan.json'], before['plan.json'])
+            attempt('warm-b')
+            finished = evidence()
+            self.assertEqual(launch.call_count, 4)
+            self.assertEqual(finished['plan.json'], before['plan.json'])
