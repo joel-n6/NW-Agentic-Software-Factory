@@ -2313,6 +2313,13 @@ function showDetail({run, source}, repair = null) {
   heading.id = "detail-title";
   content.replaceChildren(status(run.state), heading, element("p", "detail-scope", repoContext(source)),
     element("p", "", run.reason));
+  if (run.delivery_stage) {
+    const details = [taskLabel(run.delivery_stage), "Build " + run.build_attempt];
+    if (Number.isInteger(run.further_builds)) details.push("Further builds under limit · " + run.further_builds);
+    if (run.verification) details.push("Verification · " + taskLabel(run.verification.replaceAll("_", "-")));
+    content.append(element("p", "detail-scope", details.join(" | ")),
+      element("p", "", "Inspect with factory operator status using this run ID and the original manifest. Build limits do not authorize a retry."));
+  }
   if (repair) {
     const back = element("button", "button secondary", "Back to corrective run");
     back.type = "button";

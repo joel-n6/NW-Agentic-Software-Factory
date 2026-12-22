@@ -40,6 +40,18 @@ verify the retained evidence and `restore-check` to inspect the bundle during
 recovery. Missing child lineage quarantines the known admission and withholds
 controls. Missing enrollment lineage makes the list unavailable.
 
+For candidate delivery, the list and console show the recorded stage and build
+attempt. `further_builds` counts slots after this attempt under the build cap.
+A funded public task has no second slot. A slot does not grant a retry, prove
+dispatch, reserve money or establish a remaining balance.
+
+A rejected verifier stage offers repair only when the retained worker evidence
+confirms a failed test and the decision window and attempt permit it. A
+pre-dispatch fence shows `not_run`. Missing proof shows `unconfirmed`. Inspect
+the original run with `operator status` below before acting. A builder rejection
+alone cannot identify a specific provider fault. Only the matching plan expiry
+receipt establishes that the plan expired before dispatch.
+
 `permitted_next_actions` is a point-in-time hint for supported owner commands.
 For example, an isolated check can leave a candidate awaiting review or repair.
 A pending clarification displays its exact question digest and reply deadline.
