@@ -157,6 +157,21 @@ Do not resend a write on the strength of an empty lookup. When confirmed,
 `feedback.observation` contains the subsequent check and review readback.
 Its state can change after reconciliation. Inspect both records.
 
+The `correction` section separates the handoff's build limit from current
+feedback. A second local build or a published correction consumes the last
+build. A funded single-dispatch task has no correction. For an installed
+first-build public task, `verify_remaining_slot_with_controller` means
+another child may already have claimed the slot. Check the original run
+before preparing a [draft repair](operator.md#repair-a-published-draft).
+
+Inspect an exact change request against the current draft. A failed check
+alone cannot authorize changes. The controller must confirm the dedicated
+code check and matching file annotation or revalidate the selected review.
+A successor identifies the original run, candidate and handoff digest.
+Verify and review the new child independently. Use a fresh branch and
+separate branch and draft approvals. GitHub can mark an ancestor merged
+without a review of the successor.
+
 If you retained the exact PR number and numeric ID, also supply
 `--target "$reviewed_target"` to skip discovery. Only those IDs and the
 observation deadline may differ from the intent. An expired dispatch window

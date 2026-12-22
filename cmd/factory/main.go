@@ -529,7 +529,7 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 		if err != nil || command == "restore-check" {
 			return confirmed, err
 		}
-		return feedback.read(ctx, enrollment, confirmed, draftTargetFile)
+		return feedback.read(ctx, enrollment, confirmed, receipt.InstallationID != "", draftTargetFile)
 	case "submit":
 		return controller.Submit(ctx, receipt, manifest)
 	case "status":

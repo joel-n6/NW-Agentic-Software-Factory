@@ -102,6 +102,7 @@ type draftFeedbackOptions struct {
 // A missing draft response does not imply the write failed. Keep the original
 // intent separate from the IDs and check deadline of a later observation.
 type recoveredFeedback struct {
+	Correction            correctionStatus           `json:"correction"`
 	SchemaVersion         int                        `json:"schema_version"`
 	Run                   contracts.RunRef           `json:"run"`
 	HandoffEvidenceSHA256 string                     `json:"handoff_evidence_sha256"`
@@ -111,7 +112,7 @@ type recoveredFeedback struct {
 	NextAction            string                     `json:"next_action"`
 }
 
-func (o draftFeedbackOptions) read(ctx context.Context, e contracts.Enrollment, handoff contracts.Admission, targetPath string) (any, error) {
+func (o draftFeedbackOptions) read(ctx context.Context, e contracts.Enrollment, handoff contracts.Admission, installed bool, targetPath string) (any, error) {
 	var target github.Target
 	var ids github.DraftIDs
 	if targetPath != "" {
@@ -159,6 +160,7 @@ func (o draftFeedbackOptions) read(ctx context.Context, e contracts.Enrollment, 
 	report := recoveredFeedback{
 		SchemaVersion: contracts.Version, Run: handoff.Run,
 		HandoffEvidenceSHA256: handoff.Artifact.SHA256, IntentSHA256: o.digest,
+		Correction:     describeCorrection(e, handoff, installed, nil),
 		Reconciliation: observed, NextAction: "reconcile_original_intent",
 	}
 	if observed.State != "draft_observed" || observed.ObservedDraft == nil {
@@ -170,5 +172,66 @@ func (o draftFeedbackOptions) read(ctx context.Context, e contracts.Enrollment, 
 		return nil, err
 	}
 	report.Feedback, report.NextAction = &feedback, feedback.NextAction
+	report.Correction = describeCorrection(e, handoff, installed, &feedback)
 	return report, nil
+}
+
+// A historical handoff can rule out a correction. It cannot prove a slot
+// remains free: another child may already have claimed it.
+type correctionStatus struct {
+	Attempt           int               `json:"build_attempt"`
+	Limit             string            `json:"limit_status"`
+	Signal            string            `json:"feedback_status"`
+	OriginalRun       *contracts.RunRef `json:"original_run,omitempty"`
+	OriginalCandidate string            `json:"original_candidate,omitempty"`
+	OriginalHandoff   string            `json:"original_handoff_sha256,omitempty"`
+}
+
+// Called only after CheckRestore and ValidatePublicationHandoff.
+func describeCorrection(e contracts.Enrollment, a contracts.Admission, installed bool, f *github.Feedback) correctionStatus {
+	call := a.Delivery.Call
+	out := correctionStatus{Attempt: call.Attempt, Limit: "unconfirmed", Signal: "draft_unconfirmed"}
+	switch {
+	case a.DraftRepair != nil:
+		out.Limit = "correction_consumed"
+		out.OriginalRun = &a.DraftRepair.OriginalRun
+		out.OriginalCandidate = a.DraftRepair.OriginalReview.CandidateRevision
+		out.OriginalHandoff = a.DraftRepair.HandoffEvidenceSHA256
+	case call.Attempt == 2:
+		out.Limit = "second_build_consumed"
+	case e.Delivery != nil && e.Delivery.FundedPublicTask:
+		out.Limit = "single_dispatch"
+	case !installed || e.Delivery == nil || e.Delivery.TaskSHA256 == "":
+		out.Limit = "outside_installed_public_task"
+	case call.Attempt == 1 && call.TaskSHA256 == e.Delivery.TaskSHA256 && contracts.IsDigest(call.TaskSHA256):
+		out.Limit = "verify_remaining_slot_with_controller"
+	}
+	if f == nil || f.Run != a.Run || f.HandoffEvidenceSHA256 != a.Artifact.SHA256 ||
+		f.Observation.Target.HeadSHA != call.Candidate || f.Observation.Target.BaseSHA != call.BaseRevision {
+		return out
+	}
+	switch f.State {
+	case "check_succeeded", "check_failed", "pending", "check_missing", "protection_wait":
+	default:
+		return out
+	}
+	out.Signal = "no_confirmed_correction_signal"
+	if reviews := f.Observation.Reviews; reviews != nil {
+		switch reviews.State {
+		case "conflicting_reviews":
+			out.Signal = "resolve_conflicting_reviews"
+			return out
+		case "changes_requested":
+			for _, r := range reviews.Exact {
+				if r.State == "CHANGES_REQUESTED" && r.ID != 0 && r.CommitSHA == call.Candidate && contracts.IsDigest(r.BodySHA256) {
+					out.Signal = "inspect_exact_change_request"
+					return out
+				}
+			}
+		}
+	}
+	if check := f.Observation.Check; f.State == "check_failed" && check != nil && check.HeadSHA == call.Candidate && check.Conclusion == "failure" {
+		out.Signal = "verify_dedicated_code_check_and_annotation"
+	}
+	return out
 }

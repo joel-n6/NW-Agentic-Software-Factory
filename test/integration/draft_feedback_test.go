@@ -239,10 +239,25 @@ func TestDraftFeedbackCLI(t *testing.T) {
 				SchemaVersion  int                        `json:"schema_version"`
 				Reconciliation github.DraftReconciliation `json:"reconciliation"`
 				Feedback       *github.Feedback           `json:"feedback"`
-				Next           string                     `json:"next_action"`
+				Correction     struct {
+					Signal  string `json:"feedback_status"`
+					Limit   string `json:"limit_status"`
+					Attempt int    `json:"build_attempt"`
+				} `json:"correction"`
+				Next string `json:"next_action"`
 			}](t, command(t, work, fixtureCLI, argv...))
 			if out.Run != saved.Run || out.Handoff != saved.Artifact.SHA256 || out.IntentSHA256 != pin || out.Reconciliation.Target != intent.Target || out.Next != tc.next || (out.Feedback != nil) != tc.feedback || tc.retained != (inventory.Load() == before) {
 				t.Fatalf("bad %s recovery: %+v", tc.mode, out)
+			}
+			signal := "draft_unconfirmed"
+			switch tc.mode {
+			case "success_with_review":
+				signal = "inspect_exact_change_request"
+			case "missing":
+				signal = "no_confirmed_correction_signal"
+			}
+			if out.Correction.Signal != signal || out.Correction.Attempt != saved.Delivery.Call.Attempt || out.Correction.Limit != "outside_installed_public_task" {
+				t.Fatalf("%s: incorrect correction guidance: %+v", tc.mode, out.Correction)
 			}
 			if !tc.feedback && reads != reviewRequests.Load() {
 				t.Fatal("unconfirmed identity reached review lookup")
