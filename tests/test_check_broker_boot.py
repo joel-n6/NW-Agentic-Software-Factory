@@ -1,5 +1,7 @@
 """Exercise reboot evidence comparisons without rebooting the host."""
 import hashlib
+import json
+import subprocess
 from pathlib import Path
 import runpy
 import tempfile
@@ -41,6 +43,54 @@ class BrokerBootEvidence(unittest.TestCase):
         ):
             with self.subTest(update=update), self.assertRaises(ValueError):
                 CHECK["compare"](baseline, {**current, **update})
+
+        proof = {"count": 2, "projects": 2, "sha256": "a" * 64}
+        paired = {**baseline, "review_handoffs": proof}
+        reboot = {**current, "review_handoffs": proof}
+        CHECK["compare"](paired, reboot)
+        for old, new in ((baseline, reboot), (paired, current),
+                         (paired, {**reboot, "review_handoffs": {**proof, "sha256": "b" * 64}}),
+                         (paired, {**reboot, "review_handoffs": {**proof, "count": 1}})):
+            with self.assertRaises(ValueError):
+                CHECK["compare"](old, new)
+
+    def test_handoffs_require_distinct_approved_runs_and_hide_private_details(self):
+        inspect = CHECK["reviewed_handoffs"]
+        paths = [Path("/private/fixture") / str(i) for i in range(5)]
+
+        def record(name):
+            run = {"workflow_id": "delivery", "run_id": name}
+            decision = {"action": "approve", "run": run, "findings_sha256": "e" * 64}
+            return {"scope": {"project_id": name}, "run": run, "state": "SUCCEEDED", "delivery": {
+                "state": "SUCCEEDED", "call": {"stage": "handoff", "decision": decision}}}
+
+        def inspect_pair(*rows):
+            replies = iter(json.dumps(row) for row in rows)
+            with patch.dict(inspect.__globals__, {"read_command": lambda *args: next(replies)}):
+                return inspect(Path("/factory"), [paths] * len(rows))
+
+        first, second = record("private-first"), record("private-second")
+        result = inspect_pair(first, second)
+        self.assertEqual(set(result), {"count", "projects", "sha256"})
+        self.assertEqual(result["count"], 2)
+        self.assertEqual(result["projects"], 2)
+        self.assertEqual(inspect_pair(first, {**second, "scope": first["scope"]})["projects"], 1)
+        self.assertEqual(result, inspect_pair(second, first))
+        self.assertNotIn("private", json.dumps(result))
+        second["delivery"]["call"]["decision"]["findings_sha256"] = "f" * 64
+        self.assertNotEqual(result, inspect_pair(first, second))
+        for rows in ((), (first, first), ({"state": "SUCCEEDED"},), ({**first, "state": "FAILED"},)):
+            with self.assertRaises(ValueError):
+                inspect_pair(*rows)
+        with patch.dict(inspect.__globals__, {"read_command": lambda *args: self.fail("relative input opened")}):
+            with self.assertRaises(ValueError):
+                inspect(Path("/factory"), [[Path("relative")] * 5])
+
+        def timeout(*args):
+            raise subprocess.TimeoutExpired(["private-path"], 12)
+        with patch.dict(inspect.__globals__, {"read_command": timeout}):
+            with self.assertRaisesRegex(ValueError, "^could not verify a distinct retained review and handoff$"):
+                inspect(Path("/factory"), [paths])
 
     def test_launch_readback_checks_the_live_process_owner(self):
         launch = "\n".join([
