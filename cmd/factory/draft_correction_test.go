@@ -51,3 +51,40 @@ func TestCorrectionStatus(t *testing.T) {
 		t.Fatal("lost predecessor")
 	}
 }
+
+func TestWorkflowGuidance(t *testing.T) {
+	yes, n := true, 1
+	w := github.DraftWorkflowReport{
+		Push: github.WorkflowObservation{State: "success", Check: &github.Check{ID: 3, HeadSHA: "head"}},
+		Pull: github.WorkflowObservation{State: "success", Check: &github.Check{ID: 4, HeadSHA: "merge"}},
+		Base: &github.BaseRulesets{PinnedCheckRequired: &yes, PullRequestRule: &yes, MaxRequiredApprovalCount: &n},
+	}
+	f := github.Feedback{State: "check_succeeded", NextAction: "inspect_current_review", Observation: github.Observation{Check: &github.Check{ID: 4, HeadSHA: "merge"}}}
+	if got := workflowGuidance(w, f); got != "inspect_current_review" {
+		t.Fatal(got)
+	}
+	f.Observation.Reviews = &github.Reviews{State: "no_exact_review"}
+	if got := workflowGuidance(w, f); got != "inspect_required_human_approval" {
+		t.Fatal(got)
+	}
+	for state, want := range map[string]string{"pending": "wait_for_workflow", "failed": "inspect_workflow_failed", "future": "inspect_workflow_unconfirmed", "unconfirmed": "inspect_workflow_unconfirmed"} {
+		v := w
+		v.Push.State = state
+		if got := workflowGuidance(v, f); got != want {
+			t.Fatal(got)
+		}
+	}
+	f.Observation.Check.HeadSHA = "head"
+	if got := workflowGuidance(w, f); got != "reconcile_tested_revision" {
+		t.Fatal(got)
+	}
+	f.Observation.Check.HeadSHA = "merge"
+	w.Base = nil
+	if got := workflowGuidance(w, f); got != "inspect_branch_requirements" {
+		t.Fatal(got)
+	}
+	f.State, f.NextAction = "stale_candidate", "reconcile_draft_target"
+	if got := workflowGuidance(w, f); got != f.NextAction {
+		t.Fatal(got)
+	}
+}

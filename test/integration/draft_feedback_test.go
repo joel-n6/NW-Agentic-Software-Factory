@@ -267,6 +267,9 @@ func TestDraftFeedbackCLI(t *testing.T) {
 			}
 		}
 		before := requests.Load()
+		reject(t, work, contracts.CodeInvalid, fixtureCLI, append(recovery, "--workflow-pair", plan)...)
+		paired := append(args, "--intent", path, "--intent-sha256", pin, "--workflow-pair", plan, "--workflow-pair-sha256", pin)
+		reject(t, work, contracts.CodeConflict, fixtureCLI, paired...)
 		reject(t, work, contracts.CodeConflict, fixtureCLI, append(recovery, "--read-gh", fixtureCLI, "--read-gh-sha256", pin)...)
 		intent.Target.CheckName = "other"
 		changed := save()

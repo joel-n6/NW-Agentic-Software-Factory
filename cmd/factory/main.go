@@ -389,6 +389,8 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 	case "validate", "enroll", "submit", "status", "cancel", "reconcile", "evidence", "restore-check", "draft-feedback":
 		if command == "draft-feedback" {
 			feedback.reads = reviewReadFlags(flags)
+			flags.StringVar(&feedback.workflows, "workflow-pair", "", "File with reviewed push and pull_request run pins")
+			flags.StringVar(&feedback.workflowsDigest, "workflow-pair-sha256", "", "Reviewed SHA-256 of the workflow pair file")
 			flags.StringVar(&feedback.intent, "intent", "", "Original reviewed publication intent for read-only recovery")
 			flags.StringVar(&feedback.digest, "intent-sha256", "", "Reviewed SHA-256 of the intent file")
 			flags.StringVar(&draftTargetFile, "target", "", "Operator-reviewed existing draft and check identity JSON")

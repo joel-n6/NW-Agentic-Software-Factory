@@ -418,3 +418,64 @@ func TestObserveWorkflowPreservesMixedTerminalEvidence(t *testing.T) {
 		})
 	}
 }
+
+func TestDraftWorkflowPair(t *testing.T) {
+	e, target := inputs(t)
+	target.HeadBranch = "factory-fixture/change"
+	target.CheckName, target.CheckAppID = fixtureDraftCheck, fixtureCheckAppID
+	pushTarget := target
+	pushTarget.DraftNumber, pushTarget.DraftID = 0, 0
+	pushTarget.CheckName = "Factory fixture push"
+	p := newWorkflowAPIFixture(t, pushTarget, "push")
+	q := newWorkflowAPIFixture(t, target, "pull_request")
+	q.pull["head"].(map[string]any)["ref"] = target.HeadBranch
+	p.run["id"], p.job["run_id"] = 506, 506
+	p.run["check_suite_id"] = 902
+	p.check["check_suite"] = map[string]any{"id": 902}
+	p.job["id"], p.check["id"] = 304, 304
+	p.job["check_run_url"] = apiOrigin + testRepo + "/check-runs/304"
+	q.run["head_sha"], q.job["head_sha"], q.check["head_sha"] = newSHA, newSHA, newSHA
+	pin := WorkflowRunTarget{WorkflowID: 111, WorkflowPath: ".github/workflows/factory-fixture.yml", Event: "pull_request", RunID: 505, Attempt: 2, RunnerLabel: "ubuntu-24.04"}
+	pair := DraftWorkflowPair{Push: pin, Pull: pin}
+	pair.Push.RunID, pair.Push.Event = 506, "push"
+	jobs := func(f workflowAPIFixture) any { return map[string]any{"total_count": f.jobCount, "jobs": f.jobs} }
+	bodies := map[string]any{
+		testRepo: q.repository, fixtureActionsPR: q.pull, fixtureActionsRun: q.run, fixtureActionsJobs: jobs(q), fixtureActionsCheck: q.check,
+		testRepo + "/actions/runs/506": p.run, testRepo + "/actions/runs/506/attempts/2/jobs": jobs(p), testRepo + "/check-runs/304": p.check,
+		testRepo + "/rules/branches/main": json.RawMessage(stagedTestReplies()[testRepo+"/rules/branches/main?per_page=100"].body),
+	}
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		value, ok := bodies[r.URL.Path]
+		if !ok || r.Method != "GET" || r.Header.Get("Authorization") != "" {
+			t.Errorf("unexpected request %s", r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		if err := json.NewEncoder(w).Encode(value); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer server.Close()
+	inspect := func(pins DraftWorkflowPair) (DraftWorkflowReport, error) {
+		return observeDraftWorkflows(t.Context(), e, target, pins, server.Client(), server.URL, func() time.Time { return observedTime })
+	}
+	for _, edit := range []func(*DraftWorkflowPair){
+		func(v *DraftWorkflowPair) { v.Push.RunID = v.Pull.RunID },
+		func(v *DraftWorkflowPair) { v.Pull.Event = "push" },
+		func(v *DraftWorkflowPair) { v.Pull.WorkflowID++ },
+		func(v *DraftWorkflowPair) { v.Push.RunnerLabel = "self-hosted" },
+		func(v *DraftWorkflowPair) { v.Pull.Attempt = 0 },
+	} {
+		v := pair
+		edit(&v)
+		if _, err := inspect(v); err == nil || calls.Load() != 0 {
+			t.Fatal("invalid pair reached remote")
+		}
+	}
+	got, err := inspect(pair)
+	if err != nil || got.Push.State != "success" || got.Pull.State != "success" || got.Push.Run.HeadSHA != target.HeadSHA || got.Pull.Run.HeadSHA != newSHA || got.Base.PinnedCheckRequired == nil || !*got.Base.PinnedCheckRequired {
+		t.Fatalf("pair failed: push %s %s pull %s %s rules %+v error %v", got.Push.State, got.Push.Reason, got.Pull.State, got.Pull.Reason, got.Base, err)
+	}
+}

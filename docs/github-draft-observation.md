@@ -843,6 +843,39 @@ factory draft-workflow --enrollment "$enrollment" --target "$draft_target" \
   --workflow-run "$pr_run" > pr-receipt.json
 ```
 
+For one report while the disposable PR is still a draft, combine the
+two reviewed workflow inputs. Keep the original draft intent and use a
+target carrying both retained PR IDs and the current observation deadline.
+
+```sh
+jq -n --slurpfile push "$push_run" --slurpfile pr "$pr_run" \
+  '{push: $push[0], pull_request: $pr[0]}' > workflow-pair.json
+```
+
+Review the event, run ID, attempt, workflow and runner for each entry. Pin
+the reviewed bytes independently before reading the report.
+
+```sh
+factory draft-feedback --enrollment "$enrollment" --receipt "$receipt" \
+  --manifest "$manifest" --checkpoint "$checkpoint" --candidate-root "$candidate_root" \
+  --intent "$reviewed_intent" --intent-sha256 "$intent_sha256" --target "$draft_target" \
+  --workflow-pair workflow-pair.json --workflow-pair-sha256 "$pair_sha256" \
+  --read-gh "$reviewed_gh" --read-gh-sha256 "$gh_sha256"
+```
+
+This option includes reviews. After the original draft is confirmed,
+compare `workflows.push.run.head_sha` with
+`workflows.pull_request.run.head_sha`. GitHub can test a generated merge
+commit for the PR. The observer checks that association against the open
+PR. A historical workflow receipt never substitutes for a current check.
+Missing or changed evidence requires inspection, even if both earlier runs
+passed.
+
+`workflows.base_rulesets` reports visible approval and check requirements.
+It cannot establish classic protection, bypass rights or which approvals
+GitHub counts. Confirm remaining requirements in GitHub before any separate
+merge. Neither observation nor merge authorizes a release or task closure.
+
 Check the `state` in each receipt. Only `success` means that the workflow,
 the selected job and its check all succeeded. The command also returns receipts
 for pending, failed and inconclusive observations. The factory reads the

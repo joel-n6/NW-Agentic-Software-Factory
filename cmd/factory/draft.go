@@ -94,27 +94,40 @@ func draftCommand(ctx context.Context, command string, args []string, help io.Wr
 }
 
 type draftFeedbackOptions struct {
-	intent, digest string
-	reads          *reviewReads
-	reviews        bool
+	intent, digest             string
+	workflows, workflowsDigest string
+	reads                      *reviewReads
+	reviews                    bool
 }
 
 // A missing draft response does not imply the write failed. Keep the original
 // intent separate from the IDs and check deadline of a later observation.
 type recoveredFeedback struct {
-	Correction            correctionStatus           `json:"correction"`
-	SchemaVersion         int                        `json:"schema_version"`
-	Run                   contracts.RunRef           `json:"run"`
-	HandoffEvidenceSHA256 string                     `json:"handoff_evidence_sha256"`
-	IntentSHA256          string                     `json:"intent_sha256"`
-	Reconciliation        github.DraftReconciliation `json:"reconciliation"`
-	Feedback              *github.Feedback           `json:"feedback,omitempty"`
-	NextAction            string                     `json:"next_action"`
+	WorkflowPairSHA256    string                      `json:"workflow_pair_sha256,omitempty"`
+	Workflows             *github.DraftWorkflowReport `json:"workflows,omitempty"`
+	Correction            correctionStatus            `json:"correction"`
+	SchemaVersion         int                         `json:"schema_version"`
+	Run                   contracts.RunRef            `json:"run"`
+	HandoffEvidenceSHA256 string                      `json:"handoff_evidence_sha256"`
+	IntentSHA256          string                      `json:"intent_sha256"`
+	Reconciliation        github.DraftReconciliation  `json:"reconciliation"`
+	Feedback              *github.Feedback            `json:"feedback,omitempty"`
+	NextAction            string                      `json:"next_action"`
 }
 
 func (o draftFeedbackOptions) read(ctx context.Context, e contracts.Enrollment, handoff contracts.Admission, installed bool, targetPath string) (any, error) {
 	var target github.Target
 	var ids github.DraftIDs
+	var pair github.DraftWorkflowPair
+	if o.workflows != "" || o.workflowsDigest != "" {
+		if targetPath == "" || o.intent == "" || o.workflows == "" || !contracts.IsDigest(o.workflowsDigest) {
+			return nil, contracts.Reject(contracts.CodeInvalid, "workflow pair requires both file pins, the original intent and an existing draft target")
+		}
+		if err := jsoninput.LoadPinned(o.workflows, o.workflowsDigest, &pair); err != nil {
+			return nil, err
+		}
+		o.reviews = true
+	}
 	if targetPath != "" {
 		if err := jsoninput.Load(targetPath, &target); err != nil {
 			return nil, err
@@ -167,12 +180,23 @@ func (o draftFeedbackOptions) read(ctx context.Context, e contracts.Enrollment, 
 		return report, nil
 	}
 	target.DraftNumber, target.DraftID = observed.ObservedDraft.Number, observed.ObservedDraft.ID
+	if o.workflows != "" {
+		workflows, err := github.ObserveDraftWorkflows(ctx, e, target, pair)
+		if err != nil {
+			return nil, err
+		}
+		report.Workflows, report.WorkflowPairSHA256 = &workflows, o.workflowsDigest
+	}
+	// Read the current draft again after both earlier workflow observations.
 	feedback, err := github.ObserveFeedback(ctx, e, handoff, target, o.reviews)
 	if err != nil {
 		return nil, err
 	}
 	report.Feedback, report.NextAction = &feedback, feedback.NextAction
 	report.Correction = describeCorrection(e, handoff, installed, &feedback)
+	if report.Workflows != nil {
+		report.NextAction = workflowGuidance(*report.Workflows, feedback)
+	}
 	return report, nil
 }
 
@@ -234,4 +258,39 @@ func describeCorrection(e contracts.Enrollment, a contracts.Admission, installed
 		out.Signal = "verify_dedicated_code_check_and_annotation"
 	}
 	return out
+}
+
+// Keep an earlier successful run distinct from current check and review evidence.
+func workflowGuidance(w github.DraftWorkflowReport, f github.Feedback) string {
+	switch f.State {
+	case "stale_candidate", "blocked", "unconfirmed_check_identity", "inconclusive":
+		return f.NextAction
+	}
+	for _, state := range []string{"blocked", "failed", "action_required", "timed_out", "inconclusive", "unconfirmed", "pending"} {
+		if w.Push.State == state || w.Pull.State == state {
+			if state == "pending" {
+				return "wait_for_workflow"
+			}
+			return "inspect_workflow_" + state
+		}
+	}
+	if w.Push.State != "success" || w.Pull.State != "success" {
+		return "inspect_workflow_unconfirmed"
+	}
+	if f.State != "check_succeeded" || f.NextAction != "inspect_current_review" {
+		return f.NextAction
+	}
+	if w.Push.Check == nil || w.Pull.Check == nil || w.Push.Check.ID == w.Pull.Check.ID ||
+		f.Observation.Check == nil || f.Observation.Check.ID != w.Pull.Check.ID ||
+		f.Observation.Check.HeadSHA != w.Pull.Check.HeadSHA {
+		return "reconcile_tested_revision"
+	}
+	if w.Base == nil || w.Base.Unavailable != "" || w.Base.PullRequestRule == nil || !*w.Base.PullRequestRule ||
+		w.Base.PinnedCheckRequired == nil || !*w.Base.PinnedCheckRequired || w.Base.MaxRequiredApprovalCount == nil || *w.Base.MaxRequiredApprovalCount < 1 {
+		return "inspect_branch_requirements"
+	}
+	if f.Observation.Reviews == nil || f.Observation.Reviews.State == "unconfirmed" {
+		return "inspect_current_review"
+	}
+	return "inspect_required_human_approval"
 }
