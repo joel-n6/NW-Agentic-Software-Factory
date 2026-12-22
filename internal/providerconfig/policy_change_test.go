@@ -61,6 +61,14 @@ func TestReleasePolicyChangesRequirePreviousEditor(t *testing.T) {
 	if err != nil || rotated.Config.Repositories[0].Release.PolicyEditor.Principal != newEditor.Principal {
 		t.Fatalf("previous policy editor could not rotate authority: %+v %v", rotated, err)
 	}
+	history, err := History(dir)
+	if err != nil || history.Current != rotated.Revision || len(history.Entries) != 2 || history.Entries[0].Previous != saved.Revision {
+		t.Fatalf("unexpected policy history: %+v %v", history, err)
+	}
+	audit := history.Entries[0].Repositories[0]
+	if audit.Scope != a || audit.PreviousEditor != oldEditor.Principal || audit.PreviousPolicy != changes[0].Change.Previous || audit.Policy != changes[0].Change.Next || audit.ApprovalDigest != contracts.SHA256([]byte(sign(oldKey, a)[0].Signature)) {
+		t.Fatalf("rotation evidence %+v", audit)
+	}
 	config.Repositories[0].Release = nil
 	if _, err := SaveWithPolicyApprovals(t.Context(), dir, rotated.Revision, config, sign(oldKey, a)); !errors.Is(err, ErrDenied) {
 		t.Fatalf("an old signature could remove a policy after rotation: %v", err)

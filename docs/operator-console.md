@@ -455,6 +455,28 @@ factory settings involvement --settings "$settings" --revision "$revision" --inp
 
 The optional `involvement_preview` object on the installation or an individual repository maps stage IDs to `ask`, `automatic` or `block`. Omitted repository entries inherit. Run previews against the same revision to compare results. Use a disposable settings directory for experiments because older binaries may reject the new optional field.
 
+### Inspect saved preferences
+
+Run `factory settings history --settings "$settings"` to read the ten most
+recent saves, newest first. Each entry shows installation and repository
+preferences before and after the save. It identifies the previous policy
+editor where configured. A policy approval digest refers only to the
+authorized policy edit. Saving preview preferences alone grants no permission
+and requires no additional signature.
+
+Back up the entire private settings directory. Each save adds an owner-only
+`settings-history-<revision>.json` file before publishing `providers.json`.
+History follows links from the current revision, so interrupted saves cannot
+appear as committed edits. Records include policy and configuration digests
+and omit connection details, credentials and raw signatures. Keep them
+private. The history supports local inspection and cannot prove integrity
+against an owner who replaces the entire store.
+
+An `older_revision` indicates more retained records beyond the display limit.
+An `unavailable_revision` marks a gap, including saves by older versions.
+A damaged record stops inspection. History never grants authority or restores
+settings automatically.
+
 ### Enrolled service controls
 
 For a repository already enrolled under [ADR-0032](adr/0032-unattended-operation.md), **Settings → Human involvement** also shows the signed service policy separately from the simulation. The console must be editing the service settings store. Selecting a preset never grants service authority.
