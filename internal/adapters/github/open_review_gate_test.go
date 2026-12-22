@@ -116,3 +116,68 @@ func TestOpenIndependentReviewRequiresCurrentApprovalFromPinnedNonAuthor(t *test
 		})
 	}
 }
+
+func TestSoloPathHold(t *testing.T) {
+	e, pr := inputs(t)
+	repo := contracts.PublicGitHubRepository{Owner: pr.Owner, Name: pr.Repository, ID: pr.RepositoryID}
+	id := contracts.ReviewPullIdentity{Scope: e.Scope, PullID: pr.DraftID, PullNumber: pr.DraftNumber, Base: baseSHA, Head: headSHA}
+	owner := contracts.GitHubReviewer{Login: "owner", ID: 10}
+	for _, tc := range []struct {
+		name, files                             string
+		count                                   int
+		bot, defaultRoute, more, moved, allowed bool
+	}{
+		{name: "unchanged default", defaultRoute: true, allowed: true},
+		{name: "publisher needs human", bot: true, allowed: true},
+		{name: "ordinary", count: 1, files: `[{"filename":"src/main.go","status":"modified"}]`, allowed: true},
+		{name: "prefix sibling", count: 1, files: `[{"filename":".github/workflows-old/a","status":"added"}]`, allowed: true},
+		{name: "directory", count: 1, files: `[{"filename":".github/workflows/build.yml","status":"modified"}]`},
+		{name: "delete", count: 1, files: `[{"filename":"go.mod","status":"removed"}]`},
+		{name: "rename out", count: 1, files: `[{"filename":"new","previous_filename":"go.mod","status":"renamed"}]`},
+		{name: "rename in", count: 1, files: `[{"filename":"go.mod","previous_filename":"old","status":"renamed"}]`},
+		{name: "incomplete rename", count: 1, files: `[{"filename":"new","status":"renamed"}]`},
+		{name: "unknown", count: 1, files: `[{"filename":"new","status":"unknown"}]`},
+		{name: "duplicate", count: 2, files: `[{"filename":"a","status":"added"},{"filename":"a","status":"added"}]`},
+		{name: "partial", count: 2, files: `[{"filename":"a","status":"added"}]`},
+		{name: "paged", count: 1, files: `[{"filename":"a","status":"added"}]`, more: true},
+		{name: "new head", count: 1, files: `[{"filename":"a","status":"added"}]`, moved: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			paths := []string{"go.mod", ".github/workflows"}
+			if tc.defaultRoute {
+				paths = nil
+			}
+			var reads atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.RequestURI() {
+				case testRepo + "/pulls/3":
+					author := `{"id":10,"login":"owner","type":"User"}`
+					if tc.bot {
+						author = `{"id":11,"login":"writer","type":"Bot"}`
+					}
+					body := strings.Replace(wirePR(), `"draft":true`, fmt.Sprintf(`"draft":false,"user":%s,"changed_files":%d`, author, tc.count), 1)
+					if reads.Add(1) > 1 && tc.moved {
+						body = strings.Replace(body, headSHA, newSHA, 1)
+					}
+					fmt.Fprint(w, body)
+				case testRepo + "/pulls/3/files?per_page=100":
+					if tc.bot || tc.defaultRoute {
+						t.Error("unneeded file read")
+					}
+					if tc.more {
+						w.Header().Set("Link", "next")
+					}
+					fmt.Fprint(w, tc.files)
+				default:
+					t.Error(r.URL)
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			self, err := soloRoute(t.Context(), &probe{client: server.Client(), origin: server.URL}, repo, "main", id, owner, paths)
+			if (err == nil) != tc.allowed || self != (tc.allowed && !tc.bot) {
+				t.Fatalf("maintainer route %t, err %v", self, err)
+			}
+		})
+	}
+}

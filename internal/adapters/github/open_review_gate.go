@@ -2,6 +2,7 @@ package github
 
 import (
 	"context"
+	"io/fs"
 	"net/url"
 	"strconv"
 	"strings"
@@ -138,7 +139,7 @@ func confirmOpenReviewApproval(ctx context.Context, p *probe, repo contracts.Pub
 
 // SoloMaintainerPull resolves the route from the exact GitHub PR. No
 // client-provided classification can opt a bot into the maintainer path.
-func SoloMaintainerPull(ctx context.Context, repo contracts.PublicGitHubRepository, branch string, expected contracts.ReviewPullIdentity, owner contracts.GitHubReviewer) (bool, error) {
+func SoloMaintainerPull(ctx context.Context, repo contracts.PublicGitHubRepository, branch string, expected contracts.ReviewPullIdentity, owner contracts.GitHubReviewer, holdPaths []string) (bool, error) {
 	if repo.Validate() != nil || expected.Validate() != nil || owner.Validate() != nil || !validRef(branch) {
 		return false, contracts.Reject(contracts.CodeInvalid, "invalid Solo review target")
 	}
@@ -147,12 +148,61 @@ func SoloMaintainerPull(ctx context.Context, repo contracts.PublicGitHubReposito
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	p := &probe{client: client, origin: apiOrigin}
-	var info humanMergePull
+	return soloRoute(ctx, p, repo, branch, expected, owner, holdPaths)
+}
+
+func soloRoute(ctx context.Context, p *probe, repo contracts.PublicGitHubRepository, branch string, expected contracts.ReviewPullIdentity, owner contracts.GitHubReviewer, holdPaths []string) (bool, error) {
+	type target struct {
+		humanMergePull
+		Count int `json:"changed_files"`
+	}
+	var info target
 	path := "/repos/" + repo.Owner + "/" + repo.Name + "/pulls/" + strconv.FormatUint(expected.PullNumber, 10)
 	if _, why := p.get(ctx, path, &info); why != "" || !matchesOpenReviewPull(info.pull, repo, branch, expected) {
 		return false, contracts.Reject(contracts.CodeConflict, "Solo requires an exact ready pull request")
 	}
-	return soloAuthor(info.Author, owner)
+	self, err := soloAuthor(info.Author, owner)
+	if err != nil || !self || len(holdPaths) == 0 {
+		return self, err
+	}
+	// The files endpoint follows a mutable PR. Bracket the single-page read
+	// with the reviewed base, head, account and GitHub's own changed-file count.
+	var files []delegatedFile
+	h, why := p.get(ctx, path+"/files?per_page=100", &files)
+	if why != "" || len(h.Values("Link")) != 0 || info.Count < 1 || info.Count > 100 || len(files) != info.Count {
+		return false, contracts.Reject(contracts.CodeConflict, "Solo could not verify the complete changed file list")
+	}
+	seen := map[string]bool{}
+	for _, f := range files {
+		switch f.Status {
+		case "added", "modified", "removed":
+			if f.Previous != "" {
+				return false, contracts.Reject(contracts.CodeConflict, "unexpected previous path")
+			}
+		case "renamed":
+			if f.Previous == "" {
+				return false, contracts.Reject(contracts.CodeConflict, "missing previous path")
+			}
+		default:
+			return false, contracts.Reject(contracts.CodeConflict, "unsupported file change for Solo")
+		}
+		if !fs.ValidPath(f.Name) || f.Name == "." || seen[f.Name] || f.Previous != "" && (!fs.ValidPath(f.Previous) || f.Previous == ".") {
+			return false, contracts.Reject(contracts.CodeConflict, "unconfirmed Solo change path")
+		}
+		seen[f.Name] = true
+		for _, risk := range holdPaths {
+			for _, name := range []string{f.Name, f.Previous} {
+				if name == risk || strings.HasPrefix(name, risk+"/") {
+					return false, contracts.Reject(contracts.CodeConflict, "repository policy requires an independent human for this maintainer-authored change")
+				}
+			}
+		}
+	}
+	var current target
+	if _, why := p.get(ctx, path, &current); why != "" || !matchesOpenReviewPull(current.pull, repo, branch, expected) || current.Count != info.Count || current.Author != info.Author {
+		return false, contracts.Reject(contracts.CodeConflict, "Solo pull changed during path review")
+	}
+	return true, nil
 }
 
 func soloAuthor(author appAccount, owner contracts.GitHubReviewer) (bool, error) {
