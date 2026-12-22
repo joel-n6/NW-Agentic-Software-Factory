@@ -43,6 +43,12 @@ func (c *Controller) OperatorWork(ctx context.Context, r contracts.EnrollmentRec
 		}
 		item := operatorWork(m, current, c.now(), funded)
 		if d := current.Delivery; d != nil {
+			if cfg.Native.CredentialBroker && d.Call.Scope == page.Scope && d.Call.Run == item.Run && (d.Call.Attempt == 1 || d.Call.Attempt == 2) {
+				item.BuilderLaunchSHA256, err = contracts.Digest(deliveryLaunch(d.Call, "builder"))
+				if err != nil {
+					return contracts.OperatorWorkPage{}, err
+				}
+			}
 			qualifyDeliveryView(&item, d, func(unstarted bool) bool {
 				_, err := c.OperatorVerificationRejection(ctx, r, m, current.Run.RunID, item.EvidenceSHA256, cfg, unstarted)
 				return err == nil

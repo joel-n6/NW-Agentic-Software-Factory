@@ -385,3 +385,17 @@ func (p DeliveryProgress) validateClarifications(in FixtureInput) error {
 	}
 	return nil
 }
+
+// DeliveryLaunchRef supplies the same attempt identity to delivery and operator readback.
+func DeliveryLaunchRef(scope Scope, run RunRef, stage string, attemptNumber int, publicTask bool) LaunchRef {
+	attempt := "one"
+	if attemptNumber == 2 {
+		stage += "-repair"
+		attempt = "two"
+	}
+	launch := "clamp"
+	if publicTask {
+		launch = "public-file"
+	}
+	return LaunchRef{Scope: scope, Run: run, StepID: stage, AttemptID: attempt, LaunchID: launch}
+}

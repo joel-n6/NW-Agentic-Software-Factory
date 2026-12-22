@@ -37,16 +37,7 @@ type ClampDelivery struct {
 }
 
 func deliveryLaunch(c contracts.DeliveryCall, stage string) contracts.LaunchRef {
-	attempt := "one"
-	if c.Attempt == 2 {
-		stage += "-repair"
-		attempt = "two"
-	}
-	launch := "clamp"
-	if c.TaskSHA256 != "" {
-		launch = "public-file"
-	}
-	return contracts.LaunchRef{Scope: c.Scope, Run: c.Run, StepID: stage, AttemptID: attempt, LaunchID: launch}
+	return contracts.DeliveryLaunchRef(c.Scope, c.Run, stage, c.Attempt, c.TaskSHA256 != "")
 }
 
 func (d ClampDelivery) Advance(ctx context.Context, step contracts.DeliveryStep) (contracts.DeliveryStageResult, error) {

@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/broker"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/lima"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/control"
@@ -126,7 +127,11 @@ func run(path, workerConfig, deliveryConfig string, bindDelivery bool, socket, r
 	}
 	views := operator.ViewHandlers{
 		List: func(call context.Context, after string) (contracts.OperatorWorkPage, error) {
-			return c.OperatorWork(call, receipt, after, delivery)
+			page, err := c.OperatorWork(call, receipt, after, delivery)
+			if err == nil && delivery.Native.CredentialBroker {
+				broker.ObserveAttemptSpend(call, page.Items)
+			}
+			return page, err
 		},
 		Export: func(call context.Context, request operator.Request) (contracts.EvidenceExport, error) {
 			return c.OperatorExport(call, receipt, request.Manifest, request.RunID)

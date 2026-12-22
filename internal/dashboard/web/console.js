@@ -2287,6 +2287,26 @@ function originalHandoff(run, source, signal) {
   return section;
 }
 
+function attemptSpendFields(run) {
+  if (!run.delivery_stage) return [];
+  const observation = run.spend;
+  if (!observation || !run.builder_launch_sha256 || observation.launch_sha256 !== run.builder_launch_sha256) {
+    return [["Builder spending", "Unknown · no confirmed broker record for this attempt"]];
+  }
+  function dollars(value) {
+    if (!Number.isSafeInteger(value) || value < 0) return "Unknown";
+    const amount = BigInt(value);
+    return "$" + (amount / 1000000n) + "." + String(amount % 1000000n).padStart(6, "0");
+  }
+  return [
+    ["One-call ceiling", dollars(observation.one_call_ceiling_micro_usd)],
+    ["Reserved for this attempt", dollars(observation.reserved_micro_usd)],
+    ["Budget remaining under applicable limits", dollars(observation.remaining_micro_usd)],
+    ["Broker observation", formattedDate(observation.observed_at)],
+    ["Actual provider charge", "Unknown · the broker records reservations only"],
+  ];
+}
+
 function showDetail({run, source}, repair = null) {
   detailRequest?.abort();
   detailRequest = new AbortController();
@@ -2301,6 +2321,7 @@ function showDetail({run, source}, repair = null) {
     ["Submission", run.submission_id], ["Child run ID", run.run?.run_id], ["Workflow ID", run.run?.workflow_id],
     ["Submitted", formattedDate(run.issued_at)], ["Decision or run deadline", run.deadline && formattedDate(run.deadline)],
     ["Request digest", run.request_sha256],
+    ...attemptSpendFields(run),
   ];
   const list = element("dl");
   for (const [label, value] of fields) {

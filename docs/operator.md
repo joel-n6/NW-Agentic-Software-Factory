@@ -45,6 +45,17 @@ attempt. `further_builds` counts slots after this attempt under the build cap.
 A funded public task has no second slot. A slot does not grant a retry, prove
 dispatch, reserve money or establish a remaining balance.
 
+For a broker-backed builder, `operator list` and the console read the exact
+launch from the local broker. The `spend` object records the observed time,
+the approved one-call ceiling, the reservation held for that attempt and
+the remaining budget in millionths of a US dollar. The remaining amount
+is the smallest headroom across the lifetime pool and applied installation,
+provider, repository and task limits at that time. A zero reservation means
+the broker found the grant and no ledger hold. A missing `spend` means
+unknown, including when the installed broker predates this read operation.
+The provider's final charge remains unknown. A quote alone cannot establish
+a balance. Refreshing this snapshot cannot authorize a launch or repair.
+
 A rejected verifier stage offers repair only when the retained worker evidence
 confirms a failed test and the decision window and attempt permit it. A
 pre-dispatch fence shows `not_run`. Missing proof shows `unconfirmed`. Inspect

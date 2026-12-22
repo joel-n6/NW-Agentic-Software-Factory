@@ -17,6 +17,8 @@ type OperatorWorkPage struct {
 // OperatorWork exposes evidence identities without exporting the manifest,
 // local files, worker output, or private review notes.
 type OperatorWork struct {
+	BuilderLaunchSHA256  string              `json:"builder_launch_sha256,omitempty"`
+	Spend                *AttemptSpend       `json:"spend,omitempty"`
 	DeliveryStage        string              `json:"delivery_stage,omitempty"`
 	BuildAttempt         int                 `json:"build_attempt,omitempty"`
 	FurtherBuilds        *int                `json:"further_builds,omitempty"`
@@ -54,6 +56,9 @@ func (p OperatorWorkPage) CheckCursor(after string) bool {
 		return false
 	}
 	for _, item := range p.Items {
+		if !item.validSpend(p.Scope) {
+			return false
+		}
 		if item.SubmissionID <= after || !slug.MatchString(item.SubmissionID) || !slug.MatchString(item.TaskID) ||
 			!IsDigest(item.RequestSHA256) || !canonicalTime(item.IssuedAt) || item.State == "" || item.Reason == "" ||
 			item.PermittedNextActions == nil {
@@ -68,4 +73,23 @@ func (p OperatorWorkPage) CheckCursor(after string) bool {
 		after = item.SubmissionID
 	}
 	return p.NextAfter == "" || len(p.Items) == OperatorPageSize && p.NextAfter == after
+}
+
+func (w OperatorWork) validSpend(scope Scope) bool {
+	pin := w.BuilderLaunchSHA256
+	if pin == "" {
+		return w.Spend == nil
+	}
+	if w.DeliveryStage == "" || w.BuildAttempt < 1 || w.BuildAttempt > 2 || !IsDigest(pin) ||
+		(w.Spend != nil && !w.Spend.Matches(pin)) {
+		return false
+	}
+	for _, public := range []bool{false, true} {
+		ref := DeliveryLaunchRef(scope, w.Run, "builder", w.BuildAttempt, public)
+		digest, err := Digest(ref)
+		if err == nil && digest == pin && ref.Validate() == nil {
+			return true
+		}
+	}
+	return false
 }
