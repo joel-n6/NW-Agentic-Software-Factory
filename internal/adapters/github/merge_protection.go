@@ -55,7 +55,7 @@ func ObserveMergeProtection(ctx context.Context, repo contracts.PublicGitHubRepo
 	defer client.CloseIdleConnections()
 	var readOwner readMergeOwnerAPI
 	if owner.VerifyBypass || owner.Reviewer != "" || owner.Contributor != "" {
-		executable, err := mergeOwnerCLI(apiVersion)
+		executable, err := mergeOwnerCLI(ctx, apiVersion, owner.Contributor)
 		if err != nil {
 			return MergeProtectionObservation{}, err
 		}

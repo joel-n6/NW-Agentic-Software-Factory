@@ -331,6 +331,17 @@ factory release self-development-evidence --settings "$settings_dir" \
   --base "$reviewed_base" --candidate "$candidate_sha" --merge "$merge_sha"
 ```
 
+Use `--read-gh` and `--read-gh-sha256` together to route public reads
+through a reviewed, pinned GitHub CLI. Keep the signed Solo decision in
+the original settings directory. GitHub can return an empty PR list for
+a check after merge. In that case the factory verifies the owner signature,
+settings revision, repository, PR, base and head. All three checks from
+the pinned review App must carry the same signed decision digest under
+their respective roles. The factory confirms the merge identity before
+and after reading the checks. A missing field, conflicting PR, or late
+result holds the report. This procedure applies only to self-development
+evidence and still requires independent human approval.
+
 The report ties current protection, the named reviewer’s pre-merge approval, and both successful AI checks to the same pull request and candidate. It verifies the bundle against the integration commit and rereads protection and reviewer access before reporting a match. The merge-commit strategy checks both parents and the tree. The squash strategy checks the enrolled base parent and exact reviewed tree while using GitHub’s pull request record to establish which candidate was squashed.
 
 Keep this report with the pre-merge protection record, live factory run, and qualification review. The build, artifact provenance, activation, rollback, and post-activation smoke require their own evidence before the self-development gate passes.

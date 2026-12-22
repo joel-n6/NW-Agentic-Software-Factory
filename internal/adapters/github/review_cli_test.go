@@ -98,3 +98,27 @@ func TestSignedReviewPreflightKeepsAppTrafficSeparate(t *testing.T) {
 		t.Fatal("accepted alternate public origin")
 	}
 }
+
+func TestPinnedMergeOwnerReads(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	r := reviewReader{binary: "/tmp/pinned/gh", home: "/home/operator", root: testRepo}
+	ctx := context.WithValue(t.Context(), reviewReadKey{}, r)
+	for _, tc := range []struct{ path, version, contributor string }{
+		{testRepo + "/pulls/3", "2022-11-28", ""},
+		{testRepo + "/rulesets/1?includes_parents=true", apiVersion, ""},
+		{"/users/fixture%5Bbot%5D", apiVersion, "fixture[bot]"},
+	} {
+		if _, err := mergeOwnerCLI(ctx, tc.version, tc.contributor); err != nil {
+			t.Fatal(err)
+		}
+		cmd := r.ownerCommand(ctx, tc.path, tc.version, tc.contributor)
+		if cmd == nil || cmd.Path != r.binary || !strings.Contains(strings.Join(cmd.Args, " "), "X-GitHub-Api-Version: "+tc.version) || cmd.Args[len(cmd.Args)-1] != tc.path {
+			t.Fatalf("unexpected pinned command for %s", tc.path)
+		}
+	}
+	if r.ownerCommand(ctx, "/users/other", apiVersion, "fixture") != nil || r.command(ctx, "/users/fixture") != nil ||
+		r.ownerCommand(ctx, testRepo+"-other/pulls/3", "2022-11-28", "") != nil ||
+		r.ownerCommand(ctx, "/users/fixture", "2022-11-28", "fixture") != nil {
+		t.Fatal("expanded owner read scope")
+	}
+}

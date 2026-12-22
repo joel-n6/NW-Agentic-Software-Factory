@@ -49,7 +49,7 @@ func ObserveHumanMerge(ctx context.Context, target HumanMergeTarget, verifyIdent
 	var legacy readMergeOwnerAPI
 	if verifyIdentity {
 		var err error
-		legacy, err = mergeOwnerCLI("2022-11-28")
+		legacy, err = mergeOwnerCLI(ctx, "2022-11-28", "")
 		if err != nil {
 			return HumanMergeObservation{}, err
 		}

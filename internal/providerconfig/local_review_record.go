@@ -151,6 +151,44 @@ func supersedeLocalReview(ctx context.Context, root *os.Root, name string, saved
 }
 
 func ReadLocalReview(path string, snapshot Snapshot, proposal ScheduledProposal, now time.Time) (*LocalReviewSummary, error) {
+	statement, err := readReviewStatement(path, snapshot, proposal, now)
+	if err != nil || statement == nil {
+		return nil, err
+	}
+	pull := statement.Input.Pull
+	state := "recorded"
+	switch {
+	case statement.Settings != snapshot.Revision || statement.Settings != proposal.Settings:
+		state = "earlier_settings"
+	case statement.ReviewedAt.After(proposal.MergedAt):
+		state = "recorded_after_merge"
+	}
+	return &LocalReviewSummary{State: state, PullHead: pull.Head, Principal: statement.Principal,
+		ReviewedAt: statement.ReviewedAt, Code: statement.Input.Code.Disposition.Outcome,
+		Security: statement.Input.Security.Disposition.Outcome}, nil
+}
+
+// RetainedReviewDigest returns a binding for post-merge Solo verification only.
+// Missing records leave the normal GitHub association requirement in force.
+func RetainedReviewDigest(path string, snapshot Snapshot, t contracts.MergedReviewTarget, base string, now time.Time) (string, error) {
+	if !t.Profiles.Solo {
+		return "", nil
+	}
+	statement, err := readReviewStatement(path, snapshot, ScheduledProposal{
+		Scope: t.Scope, Repository: t.Repository, PullID: t.PullID, PullNumber: t.PullNumber, PullHead: t.HeadSHA,
+	}, now)
+	if err != nil || statement == nil {
+		return "", err
+	}
+	if statement.Settings != snapshot.Revision || statement.Input.Pull.Base != base ||
+		!statement.ReviewedAt.Before(t.MergedAt) || statement.Input.Code.Disposition.Outcome != "accepted" ||
+		statement.Input.Security.Disposition.Outcome != "accepted" {
+		return "", nil
+	}
+	return contracts.Digest(*statement)
+}
+
+func readReviewStatement(path string, snapshot Snapshot, proposal ScheduledProposal, now time.Time) (*reviewevidence.LocalReviewStatement, error) {
 	policy, err := snapshot.ReleasePolicy(proposal.Scope)
 	if err != nil || policy.LocalReviews == nil {
 		return nil, nil
@@ -180,14 +218,5 @@ func ReadLocalReview(path string, snapshot Snapshot, proposal ScheduledProposal,
 		pull.PullID != proposal.PullID || pull.PullNumber != proposal.PullNumber || pull.Head != proposal.PullHead {
 		return nil, ErrConflict
 	}
-	state := "recorded"
-	switch {
-	case statement.Settings != snapshot.Revision || statement.Settings != proposal.Settings:
-		state = "earlier_settings"
-	case statement.ReviewedAt.After(proposal.MergedAt):
-		state = "recorded_after_merge"
-	}
-	return &LocalReviewSummary{State: state, PullHead: pull.Head, Principal: statement.Principal,
-		ReviewedAt: statement.ReviewedAt, Code: statement.Input.Code.Disposition.Outcome,
-		Security: statement.Input.Security.Disposition.Outcome}, nil
+	return &statement, nil
 }
