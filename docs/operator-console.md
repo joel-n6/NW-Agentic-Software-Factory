@@ -40,6 +40,10 @@ An open decision loses its action list when its deadline expires or a refresh ca
 
 Open **Review queue**, choose a candidate, and select **Load report**. The report uses the same ranked checks as the [CLI reviewer report](operator.md#read-the-reviewer-report). Each result explains what the factory could confirm. External CI and individual test results are shown as unavailable when the local record lacks that detail. Load the report again to refresh the evidence.
 
+Expand **Evidence digest** beside a check to compare its SHA-256 reference with the CLI report. For example, the owner decision and the verifier result have separate references. A reference identifies the record and does not change the result. Checks without a recorded digest have no disclosure control.
+
+If the candidate, review evidence or retained handoff changes, refresh the run list and reopen the candidate. The console also checks the attempt, decision and bundle again before displaying a diff.
+
 Select **View verified diff** to request the source for the exact candidate and review digest. The factory checks that access is still open or that the handoff evidence is still retained. The browser displays the diff as private text. Use the owner CLI for decisions and handoff.
 
 Earlier daemons can still verify the Git source for an open review. The console holds the report and marks the current owner decision and retained verifier evidence as unconfirmed until a daemon can check those records.

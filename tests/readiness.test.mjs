@@ -328,3 +328,45 @@ test("a pending detail loses action guidance on expiry, stale evidence or failed
   assert.equal(closed.session.recheckDecision, null);
   assert.deepEqual(closed.holds, []);
 });
+
+test("review references disclose only a recorded digest", () => {
+  const source = readFileSync(new URL("../internal/dashboard/web/console.js", import.meta.url), "utf8");
+  const reference = runInNewContext(source.slice(source.indexOf("function checkEvidenceReference("),
+    source.indexOf("function matchesReviewSnapshot(")) + "\ncheckEvidenceReference", {
+    element: (tag, style, text) => ({tag, text, append(...children) { this.children = children; }}),
+  });
+  for (const value of [undefined, null, "private finding", ["a".repeat(64)], "a".repeat(63), "g".repeat(64)]) {
+    assert.equal(reference({evidence_sha256: value}), null);
+  }
+  const digest = "f".repeat(64);
+  const result = reference({evidence_sha256: digest, findings: "private finding"});
+  assert.equal(result.tag, "details");
+  assert.equal(result.children[0].text, "Evidence digest");
+  assert.equal(result.children[1].text, digest);
+  assert.doesNotMatch(JSON.stringify(result), /private finding/);
+});
+
+test("candidate reports and diff reads stay on the selected evidence and decision", () => {
+  const source = readFileSync(new URL("../internal/dashboard/web/console.js", import.meta.url), "utf8");
+  const matches = runInNewContext(source.slice(source.indexOf("function matchesReviewSnapshot("),
+    source.indexOf("function candidateReview(")) + "\nmatchesReviewSnapshot");
+  const run = {candidate_revision: "candidate", evidence_sha256: "a".repeat(64)};
+  const report = {candidate_revision: "candidate", attempt: 1, decision: "awaiting_owner_review",
+    diff: {access: "review-source", review_evidence_sha256: run.evidence_sha256, file: "test.py", bundle_sha256: "b".repeat(64)}};
+  assert.ok(matches(run, report));
+  assert.ok(matches(run, structuredClone(report), report));
+  assert.ok(matches({}, {diff: {access: "unavailable"}, decision: "hold"}));
+  assert.ok(!matches({...run, candidate_revision: "other"}, report));
+  assert.ok(!matches({...run, evidence_sha256: undefined}, report));
+  assert.ok(!matches({...run, evidence_sha256: "c".repeat(64)}, report));
+  for (const change of [{attempt: 2}, {decision: "hold"}, {diff: {...report.diff, file: "other"}},
+    {diff: {...report.diff, bundle_sha256: "c".repeat(64)}}, {diff: {...report.diff, access: "unavailable"}}]) {
+    assert.ok(!matches(run, {...report, ...change}, report));
+  }
+  const retained = {...report, handoff_evidence_sha256: "d".repeat(64), diff: {...report.diff, access: "retained-handoff"}};
+  assert.ok(!matches(run, retained));
+  assert.ok(!matches({...run, artifact_sha256: "e".repeat(64)}, retained));
+  const completed = {...run, artifact_sha256: retained.handoff_evidence_sha256};
+  assert.ok(matches(completed, retained));
+  assert.ok(!matches(completed, retained, report));
+});

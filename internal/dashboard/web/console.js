@@ -2006,6 +2006,30 @@ const reviewDecisions = {
   owner_approved_handoff_unconfirmed: "Owner approved · handoff unconfirmed",
 };
 
+function checkEvidenceReference(check) {
+  const digest = check.evidence_sha256;
+  if (typeof digest !== "string" || !/^[a-f0-9]{64}$/.test(digest)) return null;
+  const reference = element("details", "check-reference");
+  reference.append(element("summary", "", "Evidence digest"), element("code", "", digest));
+  return reference;
+}
+
+function matchesReviewSnapshot(run, report, previous) {
+  if (report.candidate_revision !== run.candidate_revision) return false;
+  const diff = report.diff;
+  if (diff.access === "review-source" || diff.access === "retained-handoff") {
+    if (!run.evidence_sha256 || diff.review_evidence_sha256 !== run.evidence_sha256) return false;
+    if (diff.access === "retained-handoff" && (!run.artifact_sha256 ||
+        report.handoff_evidence_sha256 !== run.artifact_sha256)) return false;
+  }
+  // An open review can become a retained handoff on the same Git commit.
+  // Never put a new proof under an earlier decision or attempt.
+  return !previous || (previous.attempt === report.attempt && previous.decision === report.decision &&
+    previous.diff.access === diff.access && previous.diff.file === diff.file &&
+    previous.diff.bundle_sha256 === diff.bundle_sha256 &&
+    previous.diff.review_evidence_sha256 === diff.review_evidence_sha256);
+}
+
 function candidateReview(run, source, signal) {
   const panel = element("section", "review-evidence");
   panel.setAttribute("aria-label", "Reviewer report");
@@ -2018,7 +2042,8 @@ function candidateReview(run, source, signal) {
   const results = element("div", "evidence-results");
   panel.append(heading, feedback, results);
 
-  async function read(evidence) {
+  async function read(previous) {
+    const evidence = previous?.diff.review_evidence_sha256;
     const query = new URLSearchParams({source: source.id, request: run.request_sha256, run: run.run.run_id,
       candidate: run.candidate_revision || ""});
     if (evidence) query.set("evidence", evidence);
@@ -2029,7 +2054,11 @@ function candidateReview(run, source, signal) {
       throw new Error((await response.text()).trim());
     }
     if (!response.ok) throw new Error("The local console could not read the report.");
-    return response.json();
+    const report = await response.json();
+    if (!matchesReviewSnapshot(run, report, previous)) {
+      throw new Error("The review changed. Refresh the run list and reopen this candidate.");
+    }
+    return report;
   }
 
   load.addEventListener("click", async () => {
@@ -2049,6 +2078,8 @@ function candidateReview(run, source, signal) {
         const summary = element("div", "evidence-check-title");
         summary.append(element("strong", "", check.name), element("span", "badge " + tone, label));
         row.append(summary, element("p", "", check.detail));
+        const reference = checkEvidenceReference(check);
+        if (reference) row.append(reference);
         checks.append(row);
       }
       results.append(checks);
@@ -2079,7 +2110,7 @@ function candidateReview(run, source, signal) {
         open.disabled = true;
         message.textContent = "Rechecking source access…";
         try {
-          const sourceReport = await read(report.diff.review_evidence_sha256);
+          const sourceReport = await read(report);
           if (signal.aborted || !diff.isConnected) return;
           if (!sourceReport.unified_diff) throw new Error("The exact diff is unavailable.");
           const lines = document.createDocumentFragment();

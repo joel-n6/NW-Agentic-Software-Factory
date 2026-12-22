@@ -244,6 +244,9 @@ dialog::backdrop { background: #141e3559; }
 .evidence-check { padding: 9px 10px; }
 .evidence-check + .evidence-check { border-top: 1px solid var(--border); }
 .evidence-check-title { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 5px; font-size: 12px; }
+.check-reference { margin-top: 6px; font-size: 12px; }
+.check-reference summary { cursor: pointer; width: fit-content; }
+.check-reference code { display: block; margin-top: 5px; overflow-wrap: anywhere; user-select: all; }
 .evidence-check p { margin-top: 5px; color: var(--muted); font-size: 12px; line-height: 1.45; }
 .preview-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 18px; }
 .preview-facts > div:first-child { grid-column: 1 / -1; }
