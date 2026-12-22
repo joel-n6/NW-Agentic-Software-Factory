@@ -178,7 +178,7 @@ The command returns the same calculation with the repository scope and saved set
 
 In **Releases & reviews**, use **Assign a policy editor** under **Policy changes**. Enter the principal and standard Base64 encoding of their Ed25519 public key. The CLI uses the equivalent `release.policy_editor` object. Once set, the previous editor must sign any release policy change, including replacement or removal of their own key. The settings store permits one release policy per pinned GitHub repository.
 
-In the console, edit the proposal in **Releases & reviews**, then select **Preview policy approvals**. The preview identifies each current signer and shows the exact bytes to sign as Base64. Decode the message, sign it outside the factory with the editor's Ed25519 key, and paste the Base64 signature for that scope. Review the draft again if it changes before saving. Other repositories and provider-only edits can save without that signature.
+In the console, edit the proposal in **Releases & reviews**, then select **Preview policy approvals**. The preview lists changed release fields by repository, identifies the previous policy editor and shows the exact bytes to sign as Base64. Editing a governed policy, including service controls on **Human involvement**, clears the preview and its signature inputs. The next preview restores a signature only for the same repository scope and byte-for-byte identical signing message. Decode the message, sign it outside the factory with the editor's Ed25519 key, and paste the Base64 signature for that scope. Review the draft again if it changes before saving. Other repositories and provider-only edits can save without that signature.
 
 The equivalent CLI preview is `factory settings plan --settings "$settings_dir" --revision "$saved_revision" --input settings.json`. Each preview shows `message_base64` and the previous editor. Save with `factory settings save` and the same arguments plus `--policy-approvals approvals.json`. The approvals file is a JSON array with one `scope` and Base64 `signature` per changed governed repository. [Signing with Ed25519](github-draft-observation.md#sign-both-local-review-dispositions)
 
@@ -194,7 +194,20 @@ factory release propose --settings "$settings_dir" \
 
 The command reports `proposed_for_review` when GitHub associates the protected default tip with a single merged PR and that merge was recorded by the requested cutoff. It reads the PR separately, checks the active PR rule permits the configured strategy, and rechecks the tip, settings revision, and window before reporting. A later merge holds that window because the [candidate workflow](release-candidate-attestations.md) builds the current protected tip. The timestamp is the actual observation time. The command performs public GitHub reads and is suitable for invoking from a scheduler. [GitHub commit association API](https://docs.github.com/en/rest/commits/commits?apiVersion=2026-03-10#list-pull-requests-associated-with-a-commit)
 
-In the December 6, 2026 read-only trial, a disposable local schedule proposed factory revision `1a805fb92ef6ef10cab832eec8da4a99bdca598a8299d8a374d6b0917ccc87f8` from protected `main` for the 19:29 UTC cutoff. GitHub reported the associated merge at 13:45:46 UTC. [Factory PR #101](https://github.com/joel-n6/NW-Agentic-Software-Factory/pull/101)
+On December 21, 2026, the CLI built from protected `main` checked two
+disposable schedules against the same tip. GitHub recorded the merge of
+[PR #106](https://github.com/joel-n6/NW-Agentic-Software-Factory/pull/106)
+at 00:42:19 UTC. The 00:42 UTC cutoff returned
+`hold` with `protected_tip_merged_after_cutoff`. The 03:48 UTC cutoff
+returned `proposed_for_review` for
+[`6841684`](https://github.com/joel-n6/NW-Agentic-Software-Factory/commit/684168446a55a958b86613ebcb11dce03f1c99b6).
+Both checks were read-only. Selection, build and publication still require
+their own decisions.
+
+The earlier December 6 trial used the
+[archived factory’s PR #101](https://github.com/joel-n6/NW-Agentic-Software-Factory-sha256/pull/101).
+It proposed `1a805fb92ef6ef10cab832eec8da4a99bdca598a8299d8a374d6b0917ccc87f8`
+at the 19:29 UTC cutoff after the 13:45:46 UTC merge.
 
 ### Watch saved release windows
 
@@ -294,16 +307,20 @@ factory release merge-protection-status --settings "$settings_dir" \
 
 The report shows which requirements need attention. To check bypass permissions, rerun the CLI command with `--verify-bypass` while signed into GitHub CLI with access to the active rulesets. The factory reads each ruleset twice using GET requests and requires an explicit empty bypass list. It holds the check when a bypass actor exists, access is missing, or the inventory changes. GitHub returns bypass details only to callers with write access to the ruleset. The browser uses public data and leaves this check to the owner CLI. Before the trial, repeat the command with `--reviewer "$reviewer_login" --contributor "$contributor_login"` to check that the named GitHub user has write access and a different numeric account ID from the planned contributor. Confirm that an independent person controls the reviewer account and is available for the trial. Keep the preflight results with the self-development qualification record, then capture the reviewer’s actual approval on the trial PR head. [GitHub collaborator permissions](https://docs.github.com/en/rest/collaborators/collaborators#get-repository-permissions-for-a-user) [GitHub active rules API](https://docs.github.com/en/rest/repos/rules#get-rules-for-a-branch) · [GitHub ruleset details](https://docs.github.com/en/rest/repos/rules#get-a-repository-ruleset)
 
-At factory revision `5c0e68a`, a December 7, 2026 readback found protected
-`main`, an empty ruleset bypass list, and four required GitHub Actions
-checks. The ruleset required zero GitHub approvals and had no required check
-from either of the two AI review producers. The approved exact-commit local
-review fallback for PR #102 was an operator decision during the connector
-outage. The self-development gate still needs GitHub to enforce independent
-human approval and the two pinned AI review check identities on the actual
-trial. If the connector remains unavailable, rehearse publishing signed
-local review dispositions through a dedicated Checks App before requiring
-its two check names. [PR #102](https://github.com/joel-n6/NW-Agentic-Software-Factory/pull/102) · [Preview public review checks](github-draft-observation.md#preview-public-review-checks)
+On December 21, 2026, the active factory’s `main` required seven checks.
+GitHub Actions (App 15368) supplied `check`, `Dependency review`,
+`Go checks` and `Model gateway fixture`. The separate review App (6204424)
+supplied `Codex code review`, `Codex Security` and `Factory Review Policy`.
+GitHub’s blanket approval count was zero. Under [Solo](#solo-maintainer),
+the policy check requires an independent human approval on the current
+head of a factory-authored PR. Retain that approval for F27. Recheck the
+actual rules and producers for each candidate.
+
+The December 7 readback at `5c0e68a` covered the archived factory with
+four required Actions checks and an empty bypass list. The owner approved
+a local review fallback for [archived PR #102](https://github.com/joel-n6/NW-Agentic-Software-Factory-sha256/pull/102)
+during the connector outage. That decision applied only to that revision.
+See [Preview public review checks](github-draft-observation.md#preview-public-review-checks).
 
 ### Record independent approval on a merged PR
 
