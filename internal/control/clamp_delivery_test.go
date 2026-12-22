@@ -141,6 +141,16 @@ func TestClampRepairRejectsIdenticalBlobBeforeWritingAnotherCommit(t *testing.T)
 }
 
 func TestDraftRepairBuildUsesTheSealedDraftAsItsParent(t *testing.T) {
+	for _, tc := range []struct{ name, rejection string }{
+		{"fresh correction", ""},
+		{"repeat draft", "unchanged_repair"},
+		{"restore enrolled file", "repair_removed_enrolled_change"},
+	} {
+		t.Run(tc.name, func(t *testing.T) { exerciseDraftRepairBuild(t, tc.rejection) })
+	}
+}
+
+func exerciseDraftRepairBuild(t *testing.T, rejection string) {
 	e, m, root := clampTestTask(t)
 	ctx := t.Context()
 	digest, _ := contracts.Digest(m)
@@ -238,9 +248,33 @@ func TestDraftRepairBuildUsesTheSealedDraftAsItsParent(t *testing.T) {
 	}
 	next := deliveryLaunch(call, "builder")
 	bytes := []byte("def clamp_percent(value):\n    return min(100, max(value, 0))\n")
+	switch rejection {
+	case "unchanged_repair":
+		bytes = priorBytes
+	case "repair_removed_enrolled_change":
+		bytes = []byte(clampBase)
+	}
 	d.Builder = clampTestBuilder{candidate.ProposalArtifact{Launch: next, Text: bytes,
 		SHA256: contracts.SHA256(bytes), Source: candidate.WorkerProposal}}
 	built, err := d.Advance(ctx, contracts.DeliveryStep{Call: call, Action: contracts.DeliveryStart})
+	if rejection != "" {
+		want := stageResult(call, contracts.DeliveryRejected, "", struct {
+			Reason               string                  `json:"reason"`
+			PreviousOutputSHA256 string                  `json:"previous_output_sha256"`
+			Launch               contracts.LaunchReceipt `json:"launch"`
+		}{rejection, priorSHA, contracts.LaunchReceipt{}})
+		if err != nil || call.CheckResult(built) != nil || built.Outcome != contracts.DeliveryRejected ||
+			built.Candidate != "" || built.EvidenceSHA256 != want.EvidenceSHA256 {
+			t.Fatalf("expected %s bound to the sealed draft, got %+v, %v", rejection, built, err)
+		}
+		if _, err := candidate.ReadAppliedProposal(ctx, root, e, next); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected absent successor proposal, got %v", err)
+		}
+		if stored, err := candidate.ReadAppliedProposal(ctx, root, e, ref); err != nil || stored.CandidateRevision != prior.CandidateRevision || stored.OutputSHA256 != priorSHA {
+			t.Fatalf("original draft changed after rejection: %+v, %v", stored, err)
+		}
+		return
+	}
 	if err != nil || built.Outcome != contracts.DeliveryAccepted || call.CheckResult(built) != nil {
 		t.Fatalf("approved draft repair did not produce a bound build: %+v, %v", built, err)
 	}

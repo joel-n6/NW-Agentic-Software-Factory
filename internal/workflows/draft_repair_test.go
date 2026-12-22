@@ -18,9 +18,10 @@ import (
 func TestDraftRepairPreservesOriginalAndReservesOneRemainingBuild(t *testing.T) {
 	for _, tc := range []struct {
 		name, terminalState string
-		spent               bool
+		spent, rejectBuild  bool
 	}{
 		{name: "first build handed off"},
+		{name: "rejected correction consumes the final build", rejectBuild: true},
 		{name: "both builds already used", spent: true},
 		{name: "repair expires before dispatch", terminalState: "FAILED"},
 		{name: "repair completion cannot be proved", terminalState: "UNKNOWN"},
@@ -85,6 +86,9 @@ func TestDraftRepairPreservesOriginalAndReservesOneRemainingBuild(t *testing.T) 
 						if step.PlanSHA256 != secondPlan || call.Attempt != 2 || call.Candidate != "candidate-one" ||
 							call.DraftRepair.Correction != "Correct the reviewed boundary case." {
 							t.Errorf("repair dispatched without its exact candidate, budget, correction or plan: %+v", step)
+						}
+						if tc.rejectBuild {
+							return deliveryResult(call, contracts.DeliveryRejected), nil
 						}
 					}
 				}
@@ -166,9 +170,11 @@ func TestDraftRepairPreservesOriginalAndReservesOneRemainingBuild(t *testing.T) 
 					}
 					readyRepairPlan.Store(true)
 				}, 46*time.Second)
-				env.RegisterDelayedCallback(func() {
-					decide(proposal.Repair.WorkflowID(), "repair-handoff", contracts.DeliveryApprove)
-				}, 60*time.Second)
+				if !tc.rejectBuild {
+					env.RegisterDelayedCallback(func() {
+						decide(proposal.Repair.WorkflowID(), "repair-handoff", contracts.DeliveryApprove)
+					}, 60*time.Second)
+				}
 			}
 			if !spent {
 				env.RegisterDelayedCallback(func() {
@@ -221,8 +227,18 @@ func TestDraftRepairPreservesOriginalAndReservesOneRemainingBuild(t *testing.T) 
 				}
 				return
 			}
+			wantState := "SUCCEEDED"
+			if tc.rejectBuild {
+				wantState = "FAILED"
+				d := repair.Admission.Delivery
+				if d == nil || d.Call.Stage != contracts.DeliveryBuild || d.Receipt == nil ||
+					d.Receipt.Outcome != contracts.DeliveryRejected || repair.Admission.Artifact != nil ||
+					retry.admission.State != wantState {
+					t.Fatalf("rejected build must remain terminal after a lost reply: %+v, retry %+v", repair, retry)
+				}
+			}
 			if repair.Error != nil || repair.Admission.DraftRepair == nil || repair.Admission.Run == original.Run ||
-				repair.Admission.State != "SUCCEEDED" || repair.Admission.Delivery.Call.Attempt != 2 ||
+				repair.Admission.State != wantState || repair.Admission.Delivery == nil || repair.Admission.Delivery.Call.Attempt != 2 ||
 				originalBuilds.Load() != 1 || repairBuilds.Load() != 1 {
 				t.Fatalf("wrong draft repair child outcome: %+v", repair)
 			}
