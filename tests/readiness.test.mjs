@@ -370,3 +370,33 @@ test("candidate reports and diff reads stay on the selected evidence and decisio
   assert.ok(matches(completed, retained));
   assert.ok(!matches(completed, retained, report));
 });
+
+test("Open original run uses retained artifact and bundle before pinning the review digest", async () => {
+  const js = readFileSync(new URL("../internal/dashboard/web/console.js", import.meta.url), "utf8");
+  const artifact = "a".repeat(64), bundle = "b".repeat(64), review = "c".repeat(64);
+  const original = {run: {run_id: "original"}, artifact_sha256: artifact};
+  let historical, open;
+  const {matchesReviewSnapshot: matches, originalHandoff} = runInNewContext(
+    js.slice(js.indexOf("function matchesReviewSnapshot("), js.indexOf("function candidateReview(")) +
+    js.slice(js.indexOf("function originalHandoff("), js.indexOf("  return section;\n}", js.indexOf("function originalHandoff(")) + "  return section;\n}".length) +
+    "\n({matchesReviewSnapshot, originalHandoff})", {
+      session: {data: {evidence_requests: ["request"]}},
+      element: () => ({append() {}, setAttribute() {}, addEventListener(_, fn) { open = fn; }}),
+      readRunEvidence: async () => ({report: {kind: "delivery", delivery: {
+        candidate_revision: "candidate", recorded_bundle_sha256: bundle}}}),
+      showDetail: ({run}) => { historical = run; },
+    });
+  originalHandoff({original_handoff: original, request_sha256: "request"}, {}, new AbortController().signal);
+  await open();
+  assert.equal(historical.evidence_sha256, undefined);
+  const retained = {candidate_revision: "candidate", handoff_evidence_sha256: artifact,
+    diff: {access: "retained-handoff", bundle_sha256: bundle, review_evidence_sha256: review}};
+  assert.ok(matches(historical, retained));
+  assert.ok(matches(historical, structuredClone(retained), retained));
+  assert.ok(!matches({...historical, artifact_sha256: bundle}, retained));
+  assert.ok(!matches({...historical, original_bundle_sha256: undefined}, retained));
+  for (const change of [{access: "review-source"}, {bundle_sha256: artifact}, {review_evidence_sha256: ""}]) {
+    assert.ok(!matches(historical, {...retained, diff: {...retained.diff, ...change}}));
+  }
+  assert.ok(!matches(historical, {...retained, diff: {...retained.diff, review_evidence_sha256: bundle}}, retained));
+});

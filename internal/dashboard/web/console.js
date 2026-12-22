@@ -2018,7 +2018,12 @@ function matchesReviewSnapshot(run, report, previous) {
   if (report.candidate_revision !== run.candidate_revision) return false;
   const diff = report.diff;
   if (diff.access === "review-source" || diff.access === "retained-handoff") {
-    if (!run.evidence_sha256 || diff.review_evidence_sha256 !== run.evidence_sha256) return false;
+    if (!/^[a-f0-9]{64}$/.test(diff.review_evidence_sha256)) return false;
+    if (run.original_bundle_sha256) {
+      // The redacted original handoff carries the bundle and artifact digests,
+      // but no review digest. Pin both and bind the diff to the first report.
+      if (diff.access !== "retained-handoff" || diff.bundle_sha256 !== run.original_bundle_sha256) return false;
+    } else if (diff.review_evidence_sha256 !== run.evidence_sha256) return false;
     if (diff.access === "retained-handoff" && (!run.artifact_sha256 ||
         report.handoff_evidence_sha256 !== run.artifact_sha256)) return false;
   }
@@ -2353,10 +2358,12 @@ function originalHandoff(run, source, signal) {
       const evidence = await readRunEvidence(original, source, signal);
       if (!evidence || signal.aborted) return;
       const report = evidence.report;
-      if (report.kind !== "delivery" || report.original_run || !report.delivery?.candidate_revision) {
+      if (report.kind !== "delivery" || report.original_run || !report.delivery?.candidate_revision ||
+          !/^[a-f0-9]{64}$/.test(report.delivery.recorded_bundle_sha256)) {
         throw new Error("The retained record could not confirm the original handoff.");
       }
       showDetail({source, run: {...original, state: "handed-off", candidate_revision: report.delivery.candidate_revision,
+        original_bundle_sha256: report.delivery.recorded_bundle_sha256,
         reason: "The owner socket verified the retained handoff."}}, {run, source});
     } catch (error) {
       if (!signal.aborted) feedback.textContent = error.message;

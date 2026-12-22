@@ -42,7 +42,7 @@ Open **Review queue**, choose a candidate, and select **Load report**. The repor
 
 Expand **Evidence digest** beside a check to compare its SHA-256 reference with the CLI report. For example, the owner decision and the verifier result have separate references. A reference identifies the record and does not change the result. Checks without a recorded digest have no disclosure control.
 
-If the candidate, review evidence or retained handoff changes, refresh the run list and reopen the candidate. The console also checks the attempt, decision and bundle again before displaying a diff.
+If the candidate, review evidence or retained handoff changes, refresh the run list and reopen the candidate. For **Open original run**, the redacted export supplies the retained artifact and bundle digests. The console matches both, then uses the report’s review digest to request the diff. It checks the attempt, decision and bundle again before displaying source.
 
 Select **View verified diff** to request the source for the exact candidate and review digest. The factory checks that access is still open or that the handoff evidence is still retained. The browser displays the diff as private text. Use the owner CLI for decisions and handoff.
 
