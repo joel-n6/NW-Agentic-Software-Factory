@@ -51,8 +51,12 @@ function reset() {
   page.timers = [];
 }
 function fakeFetch(url, options = {}) {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     page.requests.push({
+      abort: () => {
+        assert.ok(options.signal, "the request has no deadline");
+        reject(new Error("timed out"));
+      },
       url, method: options.method || "GET", headers: options.headers || {},
       reply: (status, body) => resolve({ok: status >= 200 && status < 300, status, json: async () => body}),
     });
@@ -61,6 +65,11 @@ function fakeFetch(url, options = {}) {
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 async function answer(request, status, body) {
   request.reply(status, body);
+  for (let i = 0; i < 10; i++) await settle();
+}
+// Ends a stalled request as its deadline would.
+async function expire(request) {
+  request.abort();
   for (let i = 0; i < 10; i++) await settle();
 }
 async function runTimers() {
@@ -93,8 +102,13 @@ const context = vm.createContext({
     },
   },
   element: (tag, className, text) => new FakeNode(tag, className, text),
+  AbortSignal: {timeout: (milliseconds) => {
+    assert.ok(milliseconds > 0 && milliseconds <= 30000);
+    return {};
+  }},
   signInView: null,
   signInAttempts: new Set(),
+  endedAttempts: new Map(),
   lastFileCheck: null,
   fileCheckAcknowledged: 0,
 });
@@ -112,6 +126,16 @@ function draw() {
   page.body.append(row);
   return check;
 }
+// Replaces the row, as a completed status refresh does.
+function redraw(check) {
+  check.parent.remove();
+  const row = new FakeNode("fieldset");
+  const next = fileCheck.credentialCheck(account);
+  row.append(next);
+  page.body.append(row);
+  return next;
+}
+
 const button = (check) => check.children.find((node) => node.textContent === "I checked");
 
 const tests = {
@@ -208,6 +232,69 @@ const tests = {
     await answer(acknowledgement, 500, null);
     await answer(take(), 200, {pending: true, attempt: "7", ended: true});
     assert.equal(button(check).disabled, false);
+  },
+
+  // A row redrawn while an acknowledgement is in flight keeps I checked
+  // disabled for that attempt, and makes it available again if it fails.
+  async "a redraw during an acknowledgement keeps I checked disabled"() {
+    const check = draw();
+    await runTimers();
+    await answer(take(), 200, {pending: true, attempt: "7", ended: true});
+    button(check).click();
+    await settle();
+    const acknowledgement = take("POST");
+    const redrawn = redraw(check);
+    await runTimers();
+    await answer(take(), 200, {pending: true, attempt: "7", ended: true});
+    assert.equal(redrawn.hidden, false);
+    assert.equal(button(redrawn).disabled, true);
+    await answer(acknowledgement, 500, null);
+    await answer(take(), 200, {pending: true, attempt: "7", ended: true});
+    assert.equal(button(redrawn).disabled, false);
+  },
+
+  // A stalled read ends at its deadline, so a queued recheck still runs.
+  async "a stalled read releases a queued recheck"() {
+    const check = draw();
+    await runTimers();
+    const stalled = take();
+    fileCheck.recheck();
+    assert.equal(open().length, 0);
+    await expire(stalled);
+    await answer(take(), 200, {pending: true, attempt: "7", ended: true});
+    assert.equal(check.hidden, false);
+    assert.equal(button(check).disabled, false);
+  },
+
+  // A stalled acknowledgement ends at its deadline and can be sent again.
+  async "a stalled acknowledgement can be retried"() {
+    const check = draw();
+    await runTimers();
+    await answer(take(), 200, {pending: true, attempt: "7", ended: true});
+    button(check).click();
+    await settle();
+    await expire(take("POST"));
+    await answer(take(), 200, {pending: true, attempt: "7", ended: true});
+    assert.equal(button(check).disabled, false);
+  },
+
+  // The row refreshes the status for a sign-in that ended unseen by the
+  // page, but not for one whose end the page already recorded.
+  async "a recorded sign-in end is not refreshed again"() {
+    for (const [recorded, expected] of [[null, 1], ["7", 0], ["6", 1]]) {
+      draw();
+      let refreshes = 0;
+      context.signInView = {refresh: () => { refreshes++; }};
+      context.endedAttempts.clear();
+      if (recorded) context.endedAttempts.set("claude", recorded);
+      await runTimers();
+      await answer(take(), 200, {pending: true, attempt: "7", ended: false});
+      await runTimers();
+      await answer(take(), 200, {pending: true, attempt: "7", ended: true});
+      assert.equal(refreshes, expected);
+    }
+    context.signInView = null;
+    context.endedAttempts.clear();
   },
 
   // The acknowledged attempt's reminder is hidden on its row.
