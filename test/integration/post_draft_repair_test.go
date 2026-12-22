@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -206,6 +207,38 @@ func TestColdDraftRepairRestore(t *testing.T) {
 	}
 	putDeliveryFixtureFile(t, filepath.Join(root, "repair-plan-ready"), []byte("fixture accepted the exact repair plan"))
 	pending = wait(successor.Run, "WAITING_DECISION")
+	// Restart while the decision itself is pending. The earlier restart
+	// exercises recovery of a plan, before there is an owner decision.
+	before := pendingConsoleDecision(t, ctx, installation.Factory, socket, pending)
+	owner.stop(t, syscall.SIGTERM)
+	temporal.Close()
+	server.stop(t, syscall.SIGTERM)
+	server = startServer()
+	temporal = dial(t, ctx, addr)
+	owner = startOwner()
+	if restored := wait(successor.Run, "WAITING_DECISION"); !reflect.DeepEqual(restored, pending) {
+		t.Fatal("pending corrective admission changed during restart")
+	}
+	if restored := pendingConsoleDecision(t, ctx, installation.Factory, socket, pending); !reflect.DeepEqual(restored, before) {
+		t.Fatal("restart changed the pending console decision")
+	}
+	stale := pending
+	stage := *pending.Delivery
+	stale.Delivery = &stage
+	receipt := *stage.Receipt
+	stage.Receipt = &receipt
+	receipt.EvidenceSHA256 = original.Delivery.Receipt.EvidenceSHA256
+	if receipt.EvidenceSHA256 == pending.Delivery.Receipt.EvidenceSHA256 {
+		t.Fatal("fixture requires distinct original and successor evidence")
+	}
+	var refusal *contracts.Error
+	if err := review(stale, "stale-evidence", contracts.DeliveryApprove); !errors.As(err, &refusal) || refusal.Code != contracts.CodeConflict {
+		t.Fatalf("expected a conflict for original evidence on the successor, got %v", err)
+	}
+	if after := pendingConsoleDecision(t, ctx, installation.Factory, socket, pending); !reflect.DeepEqual(after, before) {
+		t.Fatal("stale feedback changed the pending console decision")
+	}
+
 	type reviewSummary struct {
 		Decision          string `json:"decision"`
 		CandidateRevision string `json:"candidate_revision"`
@@ -593,4 +626,59 @@ func buildStarts(t *testing.T, history *historypb.History) int {
 		}
 	}
 	return started
+}
+
+type consoleDecision struct {
+	EnrollmentID string `json:"enrollment_id"`
+	Scope        contracts.Scope
+	Runs         []contracts.OperatorWork
+	Error        string
+}
+
+func pendingConsoleDecision(t *testing.T, ctx context.Context, factory, socket string, pending contracts.Admission) consoleDecision {
+	t.Helper()
+	link, token, stop := startOperatorConsole(t, ctx, factory, "--socket", socket)
+	defer stop()
+	link.Path = "/api/work"
+	client := &http.Client{Transport: &http.Transport{}, Timeout: 8 * time.Second}
+	defer client.CloseIdleConnections()
+	get := func(authenticated bool) *http.Response {
+		t.Helper()
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, link.String(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if authenticated {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	denied := get(false)
+	denied.Body.Close()
+	if denied.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated queue returned %d", denied.StatusCode)
+	}
+	res := get(true)
+	defer res.Body.Close()
+	var view struct{ Sources []consoleDecision }
+	if res.StatusCode != http.StatusOK || json.NewDecoder(res.Body).Decode(&view) != nil || len(view.Sources) != 1 {
+		t.Fatal("expected one console source")
+	}
+	source := view.Sources[0]
+	if source.Error != "" || source.EnrollmentID == "" || source.Scope != pending.Scope || len(source.Runs) != 1 {
+		t.Fatal("console did not retain a single enrolled decision")
+	}
+	item := source.Runs[0]
+	receipt := pending.Delivery.Receipt
+	if item.State != "waiting-for-review" || item.Run != pending.Run || item.RequestSHA256 != pending.RequestDigest ||
+		item.CandidateRevision != receipt.Candidate || item.EvidenceSHA256 != receipt.EvidenceSHA256 ||
+		item.Deadline == nil || item.OriginalHandoff == nil || item.Reason == "" ||
+		!reflect.DeepEqual(item.PermittedNextActions, []string{"approve", "cancel"}) {
+		t.Fatalf("wrong pending correction identity or actions: %s %v", item.State, item.PermittedNextActions)
+	}
+	return source
 }

@@ -206,3 +206,125 @@ test("human involvement presets edit only the selected scope and preview without
   assert.ok(requests.every(r => r.method === "POST" && r.url === "/api/providers" &&
     r.revision === "original" && r.preview_involvement));
 });
+
+test("review inbox restores pending decisions once and refuses conflicting snapshots", () => {
+  const js = readFileSync(new URL("../internal/dashboard/web/console.js", import.meta.url), "utf8");
+  const pending = {state: "waiting-for-input", task_id: "task", submission_id: "same",
+    question_sha256: "question", candidate_revision: "revision", run: {workflow_id: "wf", run_id: "child"}};
+  const source = {id: 1, scope: {project_id: "project", repository_id: "repo", source_id: "source"}, runs: [pending]};
+  const duplicate = structuredClone(source);
+  duplicate.id = 2;
+  const other = structuredClone(source);
+  other.scope.project_id = "other";
+  other.runs[0].state = "waiting-for-review";
+  const session = {data: {sources: [source, duplicate, other]}};
+  const notices = [];
+  const nodes = {announcement: {replaceChildren(message) { notices.push(message); }}, "review-list": {append(item) {this.cards.push(item);}, replaceChildren(...cards) {this.cards = cards;}}, "review-count": {}};
+  let inspected;
+  function refresh(selected) {
+    const render = runInNewContext(js.slice(js.indexOf("function decisionQueue("), js.indexOf("function renderSettings(")) +
+      "\nrenderReviews", {session, byID: id => nodes[id], showDetail: item => {inspected = item;},
+      repoContext: item => item.scope.repository_id, taskLabel: String, status: String,
+      empty: title => title, element: (tag, cls, text) => ({text, children: [],
+        append(...items) {this.children.push(...items);}, addEventListener(event, callback) {this[event] = callback;}})});
+    render(selected.flatMap(source => source.runs.map(run => ({source, run}))), true, false);
+    return nodes["review-list"].cards;
+  }
+  assert.deepEqual(refresh(session.data.sources).map(card => card.children[1].text), ["Inspect clarification", "Inspect candidate"]);
+  assert.deepEqual(notices, []);
+  duplicate.enrollment_id = "next";
+  assert.equal(refresh(session.data.sources).length, 3);
+  assert.deepEqual(notices, ["One new owner decision in the review queue."]);
+  duplicate.error = "read unavailable";
+  duplicate.runs = [];
+  refresh([duplicate]);
+  delete duplicate.error;
+  duplicate.runs = structuredClone(source.runs);
+  refresh([duplicate]);
+  assert.equal(notices.length, 1);
+  delete duplicate.enrollment_id;
+  const [card] = refresh([duplicate]);
+  card.children[1].click();
+  assert.equal(inspected.source, duplicate);
+  assert.equal(nodes["review-count"].textContent, 2);
+  duplicate.runs[0].candidate_revision = "changed";
+  assert.equal(refresh([source])[0].children.length, 1);
+  assert.equal(notices.length, 1);
+  duplicate.runs[0].state = "succeeded";
+  assert.equal(refresh([duplicate])[0].children.length, 1);
+  pending.state = "succeeded";
+  assert.equal(refresh([source])[0].children[0], "No pending decisions");
+  assert.equal(nodes["review-count"].textContent, 1);
+  other.runs[0] = {...pending, state: "waiting-for-input", question_sha256: "", candidate_revision: ""};
+  assert.equal(refresh([other])[0].children[1].text, "Inspect input");
+  assert.equal(notices.length, 2);
+  other.runs[0].question_sha256 = "new-question";
+  refresh([other]);
+  refresh([other]);
+  assert.equal(notices.length, 3);
+  delete session.notified;
+  refresh([other]);
+  assert.equal(notices.length, 3);
+});
+
+test("a pending detail loses action guidance on expiry, stale evidence or failed readback", () => {
+  const js = readFileSync(new URL("../internal/dashboard/web/console.js", import.meta.url), "utf8");
+  const functions = js.slice(js.indexOf("function decisionQueue("), js.indexOf("function announceDecisions(")) +
+    js.slice(js.indexOf("function watchDecision("), js.indexOf("function originalHandoff("));
+  function opened(state = "waiting-for-review", deadline = "2026-01-01T00:01:00Z") {
+    const run = {state, deadline, submission_id: "same", run: {workflow_id: "flow", run_id: "child"},
+      candidate_revision: "candidate", evidence_sha256: "evidence", permitted_next_actions: ["cancel"]};
+    const source = {id: 1, enrollment_id: "epoch-a", runs: [run]};
+    const live = structuredClone(source);
+    const session = {data: {sources: [live]}};
+    const holds = [];
+    const controller = new AbortController();
+    const document = new EventTarget();
+    let timer, now = Date.parse("2026-01-01T00:00:00Z");
+    const watch = runInNewContext(functions + "\nwatchDecision", {
+      session, document, Date: {now: () => now, parse: Date.parse},
+      setTimeout(fn, ms) { timer = {fn, ms}; }, clearTimeout() { timer = null; },
+    });
+    watch(source, run, controller.signal, reason => holds.push(reason));
+    return {session, live, holds, controller, document, timer: () => timer, advance(ms) { now += ms; }};
+  }
+  const detail = opened();
+  detail.session.recheckDecision();
+  assert.equal(detail.timer().ms, 60000);
+  detail.advance(59999);
+  detail.timer().fn();
+  assert.equal(detail.timer().ms, 1);
+  assert.deepEqual(detail.holds, []);
+  detail.advance(1);
+  detail.timer().fn();
+  assert.deepEqual(detail.holds, ["Decision window expired"]);
+  assert.equal(detail.timer(), null);
+  assert.equal(detail.session.recheckDecision, null);
+  const sleeping = opened("waiting-for-input");
+  sleeping.advance(70000);
+  sleeping.document.dispatchEvent(new Event("visibilitychange"));
+  assert.deepEqual(sleeping.holds, ["Decision window expired"]);
+  assert.deepEqual(opened("waiting-for-input", "").holds, ["Decision deadline unconfirmed"]);
+  for (const change of [
+    d => d.session.error = "offline",
+    d => d.live.error = "incomplete",
+    d => d.live.enrollment_id = "epoch-b",
+    d => d.live.runs[0].evidence_sha256 = "new",
+    d => d.live.runs[0].permitted_next_actions = [],
+    d => d.live.runs[0].state = "handed-off",
+    d => d.live.runs = [],
+    d => d.session.data.sources.push({...d.live, id: 2, runs: [{...d.live.runs[0], state: "stopped"}]}),
+  ]) {
+    const d = opened();
+    change(d);
+    d.session.recheckDecision();
+    assert.deepEqual(d.holds, ["Decision no longer confirmed"]);
+    assert.equal(d.session.recheckDecision, null);
+    assert.equal(d.timer(), null);
+  }
+  const closed = opened();
+  closed.controller.abort();
+  assert.equal(closed.timer(), null);
+  assert.equal(closed.session.recheckDecision, null);
+  assert.deepEqual(closed.holds, []);
+});

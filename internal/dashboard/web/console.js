@@ -276,7 +276,7 @@ async function loadHistory(source) {
     const response = await fetch("/api/work?" + query, {headers: {Authorization: "Bearer " + token}, cache: "no-store"});
     if (!response.ok) throw new Error((await response.text()).trim() || "Run history is unavailable.");
     const page = await response.json();
-    if (page.id !== source.id || ["project_id", "repository_id", "source_id"].some(key => page.scope?.[key] !== source.scope?.[key]) ||
+    if (page.id !== source.id || page.enrollment_id !== source.enrollment_id || ["project_id", "repository_id", "source_id"].some(key => page.scope?.[key] !== source.scope?.[key]) ||
         (page.continuation && page.continuation.enrollment !== cursor.enrollment)) {
       throw new Error("The enrollment changed. Refresh the run list before continuing.");
     }
@@ -297,19 +297,80 @@ async function loadHistory(source) {
   }
 }
 
+// Rebuild the inbox from the operator's durable records on each refresh.
+// Repeated socket views must agree before we offer a decision for inspection.
+function decisionQueue(items) {
+  const groups = new Map();
+  for (const {source, run} of items) {
+    const scope = source.scope;
+    const key = JSON.stringify([source.enrollment_id, scope?.project_id, scope?.repository_id, scope?.source_id,
+      run.submission_id, run.run?.workflow_id, run.run?.run_id]);
+    const pending = run.state === "waiting-for-review" || run.state === "waiting-for-input";
+    const previous = groups.get(key);
+    if (!previous) {
+      groups.set(key, {key, sources: [source], run, pending, conflict: false});
+    } else {
+      previous.sources.push(source);
+      previous.pending ||= pending;
+      previous.conflict ||= JSON.stringify(previous.run) !== JSON.stringify(run);
+    }
+  }
+  return [...groups.values()].filter(entry => entry.pending);
+}
+
+// The queue itself is the durable notification. Seed silently on reconnect
+// and announce arrivals once per console session, even across partial reads.
+function announceDecisions(all) {
+  if (!session.data || session.error) return;
+  const initial = !session.notified;
+  session.notified ??= new Set();
+  let arrivals = 0;
+  for (const {key, run, conflict, sources} of all) {
+    if (conflict || sources.every(source => source.error)) continue;
+    const decision = JSON.stringify([key, run.state, run.request_sha256, run.candidate_revision,
+      run.evidence_sha256, run.question_sha256]);
+    if (session.notified.has(decision)) continue;
+    session.notified.add(decision);
+    arrivals++;
+  }
+  if (initial || !arrivals) return;
+  const message = arrivals === 1 ? "One new owner decision" : arrivals + " new owner decisions";
+  byID("announcement").replaceChildren(message + " in the review queue.");
+}
+
 function renderReviews(items, ready, incomplete) {
-  const queue = items.filter(({run}) => run.state === "waiting-for-review");
-  const total = (session.data?.sources || []).reduce((count, source) =>
-    count + source.runs.filter((run) => run.state === "waiting-for-review").length, 0);
+  const all = decisionQueue((session.data?.sources || []).flatMap(source =>
+    source.runs.map(run => ({source, run}))));
+  announceDecisions(all);
+  const selected = new Set(items.map(item => item.source));
+  const queue = all.map(entry => ({...entry, source: entry.sources.find(source => selected.has(source))}))
+    .filter(entry => entry.source)
+    .sort((a, b) => Date.parse(b.run.issued_at) - Date.parse(a.run.issued_at));
+  const total = all.length;
   byID("review-count").hidden = !total;
   byID("review-count").textContent = total;
   byID("review-list").replaceChildren(...queue.map((item) => {
     const card = element("article", "card review-row");
     const summary = element("div");
+    if (item.conflict) {
+      summary.append(element("h2", "", "Conflicting run records"),
+        element("span", "subtle", repoContext(item.source) + " · " + item.run.submission_id),
+        element("p", "", "Refresh the repository connections before acting on this run."));
+      card.append(summary);
+      return card;
+    }
+    const {run} = item;
     summary.append(status(item.run.state), element("h2", "", taskLabel(item.run.task_id)),
       element("span", "subtle", repoContext(item.source) + " · " + item.run.submission_id),
       element("p", "", item.run.reason));
-    const button = element("button", "button secondary", "Inspect candidate");
+    const kind = run.state === "waiting-for-review" ? "candidate" :
+      run.question_sha256 ? "clarification" : "input";
+    const revision = run.candidate_revision || run.request_sha256;
+    const details = ["Owner", revision && (run.candidate_revision ? "Candidate " : "Request ") + revision.slice(0, 12)];
+    if (item.source.enrollment_id) details.push("Enrollment " + item.source.enrollment_id.slice(0, 12));
+    if (run.deadline) details.push("Deadline " + formattedDate(run.deadline));
+    summary.append(element("p", "", details.filter(Boolean).join(" · ")));
+    const button = element("button", "button secondary", "Inspect " + kind);
     button.type = "button";
     button.addEventListener("click", () => showDetail(item));
     card.append(summary, button);
@@ -318,8 +379,8 @@ function renderReviews(items, ready, incomplete) {
   if (!queue.length) {
     const card = element("div", "card");
     card.append(ready && !incomplete
-      ? empty("No candidates awaiting review", "This scope has no reported candidates waiting for a decision.")
-      : empty("No candidates in the available readback", "Refresh to check for updates from the selected repositories."));
+      ? empty("No pending decisions", "This scope has no reported requests for input or review.")
+      : empty("No decisions in the available readback", "Refresh to check for updates from the selected repositories."));
     byID("review-list").append(card);
   }
 }
@@ -2196,6 +2257,44 @@ function evidenceDownload(run, source, signal) {
   return actions;
 }
 
+// A detail dialog may outlive its queue entry. A later read or clock change
+// can withdraw suggestions, but only reopening a current row can restore them.
+function watchDecision(source, run, signal, hold) {
+  if (session.data?.mode === "demo" || !["waiting-for-review", "waiting-for-input"].includes(run.state)) return;
+  const deadline = Date.parse(run.deadline);
+  const expected = JSON.stringify(run);
+  let timer;
+  function stop() {
+    clearTimeout(timer);
+    document.removeEventListener("visibilitychange", check);
+    if (session.recheckDecision === check) session.recheckDecision = null;
+  }
+  function check() {
+    clearTimeout(timer);
+    if (signal.aborted) return stop();
+    const remaining = deadline - Date.now();
+    if (!Number.isFinite(remaining) || remaining <= 0) {
+      stop();
+      hold(Number.isFinite(remaining) ? "Decision window expired" : "Decision deadline unconfirmed");
+      return;
+    }
+    const sources = session.data?.sources || [];
+    const current = decisionQueue(sources.flatMap(item => item.runs.map(row => ({source: item, run: row}))))
+      .find(entry => entry.sources.some(item => item.id === source.id && !item.error &&
+        item.enrollment_id === source.enrollment_id) && JSON.stringify(entry.run) === expected);
+    if (session.error || !source.enrollment_id || !current || current.conflict) {
+      stop();
+      hold("Decision no longer confirmed");
+      return;
+    }
+    timer = setTimeout(check, Math.min(remaining, 60000));
+  }
+  session.recheckDecision = check;
+  signal.addEventListener("abort", stop, {once: true});
+  document.addEventListener("visibilitychange", check);
+  check();
+}
+
 function originalHandoff(run, source, signal) {
   const prior = run.original_handoff;
   const section = element("section", "review-evidence");
@@ -2284,8 +2383,15 @@ function showDetail({run, source}, repair = null) {
   if (run.permitted_next_actions?.length) {
     const tags = element("div", "action-tags");
     tags.append(...run.permitted_next_actions.map((action) => element("span", "", taskLabel(action))));
-    content.append(element("h3", "", "Permitted actions at last readback"), tags,
-      element("p", "", "Use the factory CLI with the original manifest and child run ID for an operator action."));
+    const title = element("h3", "", "Permitted actions at last readback");
+    const help = element("p", "", "Use the factory CLI with the original manifest and child run ID for an operator action.");
+    help.setAttribute("role", "status");
+    content.append(title, tags, help);
+    watchDecision(source, run, detailRequest.signal, reason => {
+      title.textContent = reason;
+      tags.remove();
+      help.textContent = "Refresh the run list and reopen this decision before acting. The evidence shown is historical.";
+    });
   }
   if (evidence.length) {
     const refs = element("dl", "evidence-list");
@@ -2325,6 +2431,7 @@ byID("detail").addEventListener("close", () => {
 byID("close-detail").addEventListener("click", () => byID("detail").close());
 
 function render() {
+  session.recheckDecision?.();
   const attention = [];
   const sources = session.data?.sources || [];
   const scopedSources = selectedSources();
@@ -2376,7 +2483,7 @@ async function refresh() {
     byID("history-feedback").textContent = "";
     session.refreshed = new Date();
     session.error = "";
-    byID("announcement").textContent = "Run list refreshed.";
+    if (byID("announcement").textContent) byID("announcement").textContent = "";
     return true;
   } catch (error) {
     session.error = error instanceof TypeError ? "Could not reach the local console. Check its terminal." : error.message;

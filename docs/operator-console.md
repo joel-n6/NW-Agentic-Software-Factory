@@ -28,6 +28,14 @@ Refresh on demand or enable visible-tab auto-refresh in **Settings**. Auto-refre
 
 The console binds to an ephemeral IPv4 loopback port. The terminal prints a separate random access code. The console clears the code field after submission and keeps the authenticated bearer in page memory for authorization headers. Enter the code again after reloading the page. Keep the terminal output private. Stop the process with Ctrl+C to end access. The private work API serves the existing read-only operator view. When launched with an owner settings directory, the same-origin Settings API can save provider metadata against the current revision.
 
+## Track pending decisions
+
+**Review queue** shows one card per pending run in the loaded history. Look at the enrollment identifier to distinguish separate enrollments of the same repository. Duplicate connections to one enrollment share a card. Conflicting records block inspection from that card until the connections agree.
+
+The console rebuilds the queue from operator records on reconnect. A screen reader announces newly observed decisions while connected. Repeated refreshes and repository filters do not repeat the alert. The initial list loads silently. If history is incomplete, load additional runs to check older decisions. The console keeps alert identities only in memory for the current session. It sends no external notifications and cannot authorize work by displaying a card.
+
+An open decision loses its action list when its deadline expires or a refresh can no longer confirm the same enrollment, run and evidence. You can still inspect the earlier record. Refresh and reopen the current run to see its actions. The console never extends a deadline or resumes work automatically.
+
 ## Read candidate evidence
 
 Open **Review queue**, choose a candidate, and select **Load report**. The report uses the same ranked checks as the [CLI reviewer report](operator.md#read-the-reviewer-report). Each result explains what the factory could confirm. External CI and individual test results are shown as unavailable when the local record lacks that detail. Load the report again to refresh the evidence.
