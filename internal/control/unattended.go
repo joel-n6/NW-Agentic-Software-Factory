@@ -162,6 +162,21 @@ func CheckUnattendedTrial(parent context.Context, output io.Writer) error {
 	return unattended(parent, output, true)
 }
 
+// trialRevisionGuard binds all stages to the settings admitted for this run.
+// Any replacement, including a broader policy or restoration, needs new admission.
+func trialRevisionGuard(directory, admitted string) func(context.Context) error {
+	return func(ctx context.Context) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		snapshot, e := providerconfig.Load(directory)
+		if e != nil || snapshot.Revision != admitted {
+			return providerconfig.ErrConflict
+		}
+		return nil
+	}
+}
+
 func unattended(parent context.Context, output io.Writer, checkOnly bool) (runErr error) {
 	if os.Geteuid() == 0 {
 		return errors.New("use the enrolled service account")
@@ -170,29 +185,35 @@ func unattended(parent context.Context, output io.Writer, checkOnly bool) (runEr
 	if jsoninput.Load(filepath.Join(reviewHome, "controller.json"), &c) != nil || !contracts.IsDigest(c.Revision) || !contracts.IsDigest(c.ObserverHash) || !contracts.IsDigest(c.ServiceHash) {
 		return errors.New("trial controller is not enrolled")
 	}
-	s, err := providerconfig.Load(reviewHome)
+	return runEnrolledTrial(parent, output, checkOnly, reviewHome, c)
+}
+
+func runEnrolledTrial(parent context.Context, output io.Writer, checkOnly bool, home string, c trialController) (runErr error) {
+	preAdmission := !checkOnly
+	defer func() {
+		if preAdmission && runErr != nil {
+			runErr = errors.Join(runErr, recordStartupHold(home, c, output, runErr))
+		}
+	}()
+	s, err := providerconfig.Load(home)
 	if err != nil || s.Revision != c.Revision {
 		return providerconfig.ErrConflict
 	}
 	p, err := s.ReleasePolicy(c.Scope)
-	if err != nil || p.Delegation == nil || p.Delegation.Trial == nil || p.Delegation.Merge != "automatic" || p.Delegation.Review != "automatic" {
+	if err != nil || p.GitHub == nil || p.Reviews == nil || p.Delegation == nil || p.Delegation.Trial == nil || p.Delegation.Merge != "automatic" || p.Delegation.Review != "automatic" {
 		return providerconfig.ErrDenied
 	}
 	d := p.Delegation
 	g := d.Trial
+	dir := filepath.Join(home, fmt.Sprintf("trial-%d-%d", p.GitHub.ID, g.Issue))
+	if _, e := os.Lstat(dir); !errors.Is(e, os.ErrNotExist) {
+		preAdmission = false
+		return errors.New("trial already started or unavailable")
+	}
 	if !g.SigningReady(p.Reviews.Code.AppID) || c.Publisher.AppID != g.Publisher.AppID || c.Publisher.PublicSHA256 != g.Signing.PublisherKey {
 		return providerconfig.ErrDenied
 	}
-	guard := func(ctx context.Context) error {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		snapshot, e := providerconfig.Load(reviewHome)
-		if e != nil || snapshot.Revision != s.Revision {
-			return providerconfig.ErrConflict
-		}
-		return nil
-	}
+	guard := trialRevisionGuard(home, s.Revision)
 	ctx, cancel := context.WithTimeout(parent, 45*time.Minute)
 	defer cancel()
 	ctx, cleanup, err := g.OpenReader(ctx, *p.GitHub, c.CLI, c.CLIHash)
@@ -221,10 +242,6 @@ func unattended(parent context.Context, output io.Writer, checkOnly bool) (runEr
 	if err := guard(ctx); err != nil {
 		return err
 	}
-	dir := filepath.Join(reviewHome, fmt.Sprintf("trial-%d-%d", p.GitHub.ID, g.Issue))
-	if _, e := os.Lstat(dir); !errors.Is(e, os.ErrNotExist) {
-		return errors.New("trial already started or unavailable")
-	}
 	if err = pub.CheckAdmission(ctx); err != nil {
 		return err
 	}
@@ -238,8 +255,12 @@ func unattended(parent context.Context, output io.Writer, checkOnly bool) (runEr
 		return err
 	}
 	if err = os.Mkdir(dir, 0700); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			preAdmission = false
+		}
 		return errors.New("existing trial or unavailable journal, reconcile before proceeding")
 	}
+	preAdmission = false
 	path := func(key string) string { return filepath.Join(dir, key+".json") }
 	record := func(key string, value any) error {
 		f, e := os.OpenFile(path(key), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)

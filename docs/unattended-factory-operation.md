@@ -84,6 +84,27 @@ The opt-in `factoryd --unattended-trial` entry point is for [the M7 trial](https
 4. The controller waits up to 45 minutes for automated hosted reviews and CI. The review service independently verifies the observer signature, hosted evidence, settings and checks before publishing. The publisher rechecks evidence and all seven required checks before requesting a protected merge for the exact head. After GitHub accepts the merge, the publisher checks the PR identity and requires one matching merge event in the complete PR timeline. The event must identify the publisher, merge time and returned commit. GitHub can omit `merge_commit_sha` on the PR. A conflicting value stops verification. The commit must have the approved base and head as its two parents in that order, and the protected branch must point to it. No administrative merge or rule change is available.
 5. A hold or uncertain write requires reconciliation against the private journal and GitHub. A repeated invocation cannot automatically replay a started trial. Preserve the journal and count any manual recovery as an intervention.
 
+#### Startup holds
+
+When an enrolled controller stops before admission, look in the private
+Review Service directory for `startup-<scope digest>-<settings revision>.json`.
+The first failure records the time, scope, revision, reason and next action.
+Repeated starts for that scope and revision preserve the original file and
+emit no second hold event. The command still exits with an error on failure.
+A missing controller configuration or inaccessible store can prevent a record
+from being written. Check the service exit status as well.
+
+- For `authority_unconfirmed`, compare the enrolled revision with the current
+  grant. A revoked grant cannot resume work.
+- For `preflight_unavailable`, check connectivity and the enrolled identities.
+  Run `factoryd --check-unattended-trial` as the service account to recheck
+  readiness. This check creates neither a hold nor an admission.
+
+A hold is historical evidence. Keep it after recovery. A subsequent run must
+pass full preflight. If the trial directory already exists, reconcile its
+journal and GitHub instead of repeating the operation. A hold cannot approve
+a retry, switch identities or establish that an operation never reached GitHub.
+
 **Trial evidence.** The service started before desktop login for [#79](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/79). The publisher opened and merged [#80](https://github.com/joel-n6/NW-Agentic-Software-Factory/pull/80) after all seven checks passed on `984d4b5`. The controller recorded a hold because the API omitted the PR merge SHA. A separate read-only verification confirmed merge `bc02af2`, its parents and the isolated branch tip. Preserve the original hold.
 
 **Installed confirmation after [#81](https://github.com/joel-n6/NW-Agentic-Software-Factory/pull/81).**
