@@ -124,19 +124,24 @@ from GitHub App 6188555 on the current branch. Neither ruleset allowed bypasses.
 | Same | [Codex Security](https://github.com/joel-n6/factory-publish-test-a/runs/150923753766) also passed | Eligible, intentionally left open |
 | `1064912b18cf` | [New CI](https://github.com/joel-n6/factory-publish-test-a/actions/runs/49064649091/job/150924002535) passed, prior approval dismissed, neither old review counted | Blocked |
 | Same | [Human approval renewed](https://github.com/joel-n6/factory-publish-test-a/pull/7#pullrequestreview-6317549965), both current checks still missing | Blocked |
+| Same | [Codex Security](https://github.com/joel-n6/factory-publish-test-a/runs/150950360596) passed, followed by [Codex code review](https://github.com/joel-n6/factory-publish-test-a/runs/150951220157), both from App 6188555 | [Merged at 11f4fae](https://github.com/joel-n6/factory-publish-test-a/commit/11f4faef05241126a506f817ee6b0373779cd55d) |
 
 On macOS arm64, [factory 802ebd7](https://github.com/joel-n6/NW-Agentic-Software-Factory/actions/runs/49062428022)
 verified the signed first decision, confirmed both published check identities
 and rejected reuse after the push. [Factory 3b657d0](https://github.com/joel-n6/NW-Agentic-Software-Factory/actions/runs/49064867115)
 confirmed the second hold using signed-in reads. It later refused the
 [new receipt](https://github.com/joel-n6/factory-publish-test-a/pull/7#issuecomment-7665793889)
-because the Connector had also posted a setup notice. A receipt alone cannot
-complete the second decision. Verify both current checks and final eligibility
-before closing the trial. No rollout to other repositories follows automatically.
+because the Connector had also posted a setup notice. GitHub subsequently
+recorded both successful checks against the new head before the merge.
+The merge commit has the reviewed head as its second parent and the same
+Git tree. The earlier approval remains dismissed.
 
 The adapter test `TestReviewGateRejectsGeneralCIAndDuplicateReviewerIdentity`
-rejects CI and CodeQL as substitutes for either reviewer. That result is a
-fixture test. Only the fixture CI check ran on the disposable PR. See the
+rejects CI and CodeQL as substitutes for either reviewer. CodeQL substitution
+was tested locally. The live trial used fixture CI from GitHub Actions and
+two distinct checks from the review App. This record demonstrates stale
+review handling for that disposable repository. It does not qualify the
+factory's seven-check Solo profile or authorize a rollout. See the
 [operator guide](github-draft-observation.md#signed-in-review-reads) for
 issuer checks and recovery. Independent human review for F27 remains separate.
 

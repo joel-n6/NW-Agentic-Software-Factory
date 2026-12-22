@@ -231,6 +231,7 @@ dialog::backdrop { background: #141e3559; }
 .release-fields > fieldset, .release-preview { grid-column: 1 / -1; }
 .release-preview { background: var(--canvas); border-radius: 6px; padding: 8px; }
 .release-preview code { overflow-wrap: anywhere; }
+ul.release-preview { padding-left: 26px; overflow-wrap: anywhere; }
 @media (max-width: 480px) { .release-fields { grid-template-columns: 1fr; } }
 
 .detail-top { position: sticky; top: 0; z-index: 1; background: var(--surface); }
