@@ -365,6 +365,11 @@ func startTrialJournal(dir string, issue uint64, output io.Writer) (trialJournal
 	if err := os.Mkdir(dir, 0700); err != nil {
 		return trialJournal{}, errors.New("existing trial or unavailable journal, reconcile before proceeding")
 	}
+	// Make the claim durable before any external write, even if the
+	// process stops before the first journal entry.
+	if err := syncDirectory(filepath.Dir(dir)); err != nil {
+		return trialJournal{}, err
+	}
 	return trialJournal{dir, issue, output}, nil
 }
 

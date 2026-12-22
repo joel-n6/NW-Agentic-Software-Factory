@@ -249,10 +249,26 @@ func (t TrialPublisher) confirmTrialMerge(ctx context.Context, p *probe, merged 
 		return "", hostedHold("merge event missing")
 	}
 
-	var commit stagedGitCommit
+	// The repository commits endpoint nests the tree under commit, unlike
+	// the Git database endpoint. Both reads use the existing reader scope.
+	type trialCommit struct {
+		SHA     string            `json:"sha"`
+		Parents []stagedGitObject `json:"parents"`
+		Commit  struct {
+			Tree stagedGitObject `json:"tree"`
+		} `json:"commit"`
+	}
+	var commit, candidate trialCommit
 	if _, why := p.get(ctx, t.root()+"/commits/"+merged, &commit); why != "" || commit.SHA != merged ||
 		len(commit.Parents) != 2 || commit.Parents[0].SHA != a.Pull.Base || commit.Parents[1].SHA != a.Pull.Head {
 		return "", hostedHold("trial merge ancestry unconfirmed")
+	}
+	if !commit.Commit.Tree.validFor(merged) {
+		return "", hostedHold("trial merge tree unconfirmed")
+	}
+	if _, why := p.get(ctx, t.root()+"/commits/"+a.Pull.Head, &candidate); why != "" ||
+		candidate.SHA != a.Pull.Head || !candidate.Commit.Tree.validFor(a.Pull.Head) || candidate.Commit.Tree != commit.Commit.Tree {
+		return "", hostedHold("trial merge tree unconfirmed")
 	}
 	var tip struct {
 		Commit struct {

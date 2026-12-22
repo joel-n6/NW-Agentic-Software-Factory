@@ -155,3 +155,17 @@ func TestTrialPublicationCrash(t *testing.T) {
 		}
 	}
 }
+
+func TestEmptyTrialClaimCannotBeReplayed(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "trial")
+	if _, err := startTrialJournal(dir, 1, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := startTrialJournal(dir, 1, io.Discard); err == nil {
+		t.Fatal("empty journal replayed")
+	}
+	contents, err := os.ReadDir(dir)
+	if err != nil || len(contents) != 0 {
+		t.Fatal("empty claim changed", err)
+	}
+}
