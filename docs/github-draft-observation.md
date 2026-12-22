@@ -596,6 +596,40 @@ factory branch-preflight --enrollment "$enrollment" --receipt "$receipt" \
 
 The preflight restores the exact handoff and reports its evidence digest, object format and proposed target. It checks the current public base, workflow, candidate namespace and protective rules using the same verifier as branch creation. The App fields identify the reviewed installation. Verify effective permissions and bypass separately before approving a write.
 
+After a factory push, inspect the original approval and the file saved
+from `branch-create`. Use their independently retained digests. This mode
+performs public reads and checks the installed journal. It never asks the
+App for a token, reserves an attempt or sends a write.
+
+```sh
+factory branch-preflight --enrollment "$enrollment" --receipt "$receipt" \
+  --manifest "$manifest" --checkpoint "$checkpoint" --candidate-root "$candidate_root" \
+  --intent "$reviewed_intent" --intent-sha256 "$intent_sha256" --installation "$app_installation" \
+  --staged-by factory --push-approval "$push_approval" --push-approval-sha256 "$push_approval_sha256" \
+  --push-receipt branch-creation.json --push-receipt-sha256 "$push_receipt_sha256" \
+  --read-gh "$reviewed_gh" --read-gh-sha256 "$gh_sha256"
+```
+
+For a branch staged independently by the operator, use `--staged-by operator`
+and omit all four push file options. This path refuses a recorded factory
+push. Either mode refuses an existing draft reservation. Use
+`draft-feedback` with the original draft intent to recover a prior attempt.
+Both preflight modes support the reviewed GitHub CLI for signed-in reads.
+Omitting both reader flags uses the anonymous quota.
+
+Inspect the exact base and head in `branch` and the separate `push_token`
+status. If the revocation reply was lost, wait for the recorded token
+expiry and rerun the inspection. An expired approval alone says nothing
+about token cleanup. A lost Git acknowledgment still requires reconciliation
+even if the public ref matches. The checks rely on the independently
+retained receipt and installation journal. They cannot establish external
+custody of the ref.
+
+Only `review_fresh_draft_approval` directs the operator to consider a new
+draft approval. Review the current rules and App permissions again. Use
+a new draft deadline and separate approval. Inspection leaves the original
+deadline unchanged and grants no authority.
+
 Check the anonymous GitHub REST quota before issuing a short write approval.
 From the publication host, use an unauthenticated `GET /rate_limit` and
 inspect `resources.core.remaining` and `resources.core.reset`. The publisher
