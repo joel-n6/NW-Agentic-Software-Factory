@@ -90,9 +90,6 @@ func (t TrialPublisher) write(ctx context.Context, p *probe, permission, method,
 				if _, why := p.get(op, fmt.Sprintf("%s/pulls/%d", t.root(), a.Pull.PullNumber), &pr); why != "" || !matchesOpenReviewPull(pr.pull, a.Repository, a.Branch, a.Pull) || pr.Head.Ref != t.branch() || pr.Author.ID != a.PublisherBotID || pr.Author.Type != "Bot" {
 					return hostedHold("review request target changed")
 				}
-				if err := t.Guard(op); err != nil {
-					return err
-				}
 			}
 			if strings.HasSuffix(path, "/merge") {
 				proof, err := ObserveDelegatedReview(op, a)
@@ -102,17 +99,13 @@ func (t TrialPublisher) write(ctx context.Context, p *probe, permission, method,
 				if err := ConfirmDelegatedMerge(op, a, t.decision); err != nil {
 					return err
 				}
-				if err := t.Guard(op); err != nil {
-					return err
+			}
+			return t.guardedWrite(op, expires, func() error {
+				if _, _, why := api.request(op, method, t.root()+path, bearer, string(raw), status, out); why != "" {
+					return hostedHold("publication uncertain, reconcile before another attempt")
 				}
-			}
-			if !time.Now().Before(expires) {
-				return hostedHold("publisher expired")
-			}
-			if _, _, why := api.request(op, method, t.root()+path, bearer, string(raw), status, out); why != "" {
-				return hostedHold("publication uncertain, reconcile before another attempt")
-			}
-			return nil
+				return nil
+			})
 		})
 	if err != nil {
 		return err
@@ -121,6 +114,24 @@ func (t TrialPublisher) write(ctx context.Context, p *probe, permission, method,
 		return hostedHold("publisher scope or revocation unconfirmed")
 	}
 	return nil
+}
+
+// Preflight reads can outlive a settings revision. Check again immediately
+// before every write, including ref, content and pull request creation.
+func (t TrialPublisher) guardedWrite(ctx context.Context, expires time.Time, write func() error) error {
+	if t.Guard == nil {
+		return hostedHold("missing trial guard")
+	}
+	if err := t.Guard(ctx); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !time.Now().Before(expires) {
+		return hostedHold("publisher expired")
+	}
+	return write()
 }
 
 // OpenTrial creates a fresh ref, one documentation commit and a ready PR.
