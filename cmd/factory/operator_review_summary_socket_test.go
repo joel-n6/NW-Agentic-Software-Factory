@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/dashboard"
@@ -45,7 +46,7 @@ func TestOperatorReviewSummaryReadsMatchingOwnerEvidence(t *testing.T) {
 	var differentSourceState atomic.Bool
 	var completed atomic.Bool
 	var rejected atomic.Bool
-	var verifiedRejection atomic.Bool
+	var verifiedRejection, denyRepair, otherScope atomic.Bool
 	var fenceVerified atomic.Bool
 	retained := reviewSummaryCompletedAdmission(t, admission, source)
 	rejection := admission
@@ -102,7 +103,24 @@ func TestOperatorReviewSummaryReadsMatchingOwnerEvidence(t *testing.T) {
 				return retained, nil
 			}
 			return admission, nil
-		}, operator.ViewHandlers{ReviewSource: func(_ context.Context, request operator.Request) (contracts.OperatorReviewSource, error) {
+		}, operator.ViewHandlers{List: func(context.Context, string) (contracts.OperatorWorkPage, error) {
+			now := time.Now().UTC()
+			deadline := now.Add(time.Minute)
+			if expired.Load() {
+				deadline = now.Add(-time.Minute)
+			}
+			item := contracts.OperatorWork{SubmissionID: manifest.SubmissionID, TaskID: manifest.TaskID, IssuedAt: now, Run: source.Run,
+				State: "waiting-for-review", Reason: "verification failed", Deadline: &deadline, RequestSHA256: admission.RequestDigest,
+				CandidateRevision: retainedRejection.Candidate, EvidenceSHA256: retainedRejection.EvidenceSHA256, PermittedNextActions: []string{"cancel"}}
+			if !denyRepair.Load() {
+				item.PermittedNextActions = append(item.PermittedNextActions, contracts.DeliveryRepair)
+			}
+			scope := manifest.Scope
+			if otherScope.Load() {
+				scope.RepositoryID = "another"
+			}
+			return contracts.OperatorWorkPage{SchemaVersion: contracts.Version, Scope: scope, EpochID: manifest.EpochID, Items: []contracts.OperatorWork{item}}, nil
+		}, ReviewSource: func(_ context.Context, request operator.Request) (contracts.OperatorReviewSource, error) {
 			sourceReads.Add(1)
 			if expired.Load() || request.RetainedHandoff != completed.Load() || request.EvidenceSHA256 != source.EvidenceSHA256 ||
 				request.RunID != source.Run.RunID || request.Manifest.Scope != manifest.Scope {
@@ -252,6 +270,86 @@ func TestOperatorReviewSummaryReadsMatchingOwnerEvidence(t *testing.T) {
 	rejected.Store(false)
 	completed.Store(false)
 	expired.Store(false)
+	t.Run("unsigned draft", func(t *testing.T) {
+		cancelled.Store(false)
+		verifiedRejection.Store(false)
+		fenceVerified.Store(false)
+		defer rejected.Store(false)
+		path := filepath.Join(dir, "decision.json")
+		write := func(file string) int {
+			t.Helper()
+			stdout.Reset()
+			stderr.Reset()
+			return run(t.Context(), append(base, "--decision-draft", file), &stdout, &stderr)
+		}
+		for _, flag := range []*atomic.Bool{&expired, &completed, &stateChanged, &differentSourceState, &rejected} {
+			flag.Store(true)
+			if write(path) == 0 {
+				t.Fatal("draft accepted unavailable review")
+			}
+			if _, err := os.Lstat(path); !os.IsNotExist(err) {
+				t.Fatalf("failed request left a file: %v", err)
+			}
+			flag.Store(false)
+		}
+		rejected.Store(true)
+		verifiedRejection.Store(true)
+		repairPath := filepath.Join(dir, "repair-draft.json")
+		for _, flag := range []*atomic.Bool{&expired, &denyRepair, &otherScope} {
+			flag.Store(true)
+			if write(repairPath) == 0 {
+				t.Fatal("prepared an ineligible repair")
+			}
+			flag.Store(false)
+		}
+		if write(repairPath) != 0 {
+			t.Fatal(stderr.String())
+		}
+		raw, err := os.ReadFile(repairPath)
+		var repair contracts.OperatorReview
+		if err != nil || json.Unmarshal(raw, &repair) != nil || repair.Decision.EvidenceSHA256 != retainedRejection.EvidenceSHA256 || repair.Validate() == nil {
+			t.Fatal("wrong repair draft", err)
+		}
+		rejected.Store(false)
+		verifiedRejection.Store(false)
+		if write(path) != 0 {
+			t.Fatal(stderr.String())
+		}
+		info, err := os.Stat(path)
+		if err != nil || info.Mode().Perm() != 0600 {
+			t.Fatal("not private", err)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := contracts.DeliveryDecision{Run: source.Run, RequestSHA256: admission.RequestDigest, Candidate: source.Review.CandidateRevision, EvidenceSHA256: source.EvidenceSHA256}
+		var review contracts.OperatorReview
+		if err := json.Unmarshal(data, &review); err != nil || review.Decision != want || review.Findings != "" || review.Validate() == nil ||
+			!bytes.Contains(data, []byte(`"findings": ""`)) || bytes.Contains(data, []byte(source.After)) || bytes.Contains(stdout.Bytes(), []byte("decision_id")) {
+			t.Fatal("draft or report was not scoped and unsigned", err)
+		}
+		if write(path) == 0 {
+			t.Fatal("overwrote draft")
+		}
+		link := filepath.Join(dir, "link")
+		if err := os.Symlink(path, link); err != nil {
+			t.Fatal(err)
+		}
+		if write(link) == 0 {
+			t.Fatal("followed link")
+		}
+		shared := t.TempDir()
+		if err := os.Chmod(shared, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if write(filepath.Join(shared, "draft")) == 0 {
+			t.Fatal("accepted shared directory")
+		}
+		if after, err := os.ReadFile(path); err != nil || !bytes.Equal(data, after) {
+			t.Fatal("changed original draft")
+		}
+	})
 	readers, err := consoleEvidenceReaders([]string{manifestPath}, false)
 	if err != nil {
 		t.Fatal(err)

@@ -230,7 +230,17 @@ The extracted files preserve the raw bytes for independent verification. Use
 
 The daemon restores the retained Git bundle into a fresh object database and reads the file from the base and candidate commits. Before returning either file, it checks that the same evidence is still pending and the review window is open. The result includes both file contents, their hashes, and the original review input identifying the candidate, verification and bundle. Give an independent reviewer the private result and retain control of the owner socket. A stale digest, a closed review window or a damaged bundle returns an error. You can also [inspect the Git objects independently](delivery-fixture.md#inspect-the-candidate-and-decide).
 
-After inspecting the change, save the following shape as a private review file. Use the run, manifest digest, candidate revision and evidence digest from the review you inspected. Choose a fresh decision ID for each distinct decision.
+To prepare an unsigned decision from a passing review, run the following in your private review directory. The report stays on standard output.
+
+```sh
+review_file="$review_dir/decision.json"
+factory operator review-summary --socket "$operator_socket" --manifest "$manifest" \
+  --run-id "$child_run_id" --decision-draft "$review_file"
+```
+
+Use a new absolute path in a directory you own with mode 0700. The CLI creates a mode 0600 file containing the workflow and child run IDs, request digest, candidate revision and review evidence digest. It leaves the action, decision ID and findings empty. Inspect the exact change and fill those fields before submitting. The draft grants no authority and cannot extend the decision window. A clarification wait, unverified evidence or completed handoff cannot produce a draft. For a failed behavioral check, the CLI requires a verified failure receipt and a current owner window permitting `request-changes`. That draft is only for repair. A stopped or unconfirmed launch cannot produce one.
+
+Alternatively, after inspecting the change, save the following shape as a private review file. Use the run, manifest digest, candidate revision and evidence digest from the review you inspected. Choose a fresh decision ID for each distinct decision.
 
 ```json
 {
