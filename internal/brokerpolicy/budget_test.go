@@ -116,3 +116,84 @@ func TestBudgetSerializesActualDispatchAndSurvivesRestart(t *testing.T) {
 		t.Fatalf("edited budget altered funding %v %v", updated, err)
 	}
 }
+
+func TestAttemptSpendingMatchesOnlyTheRecordedLaunch(t *testing.T) {
+	p, root := testPolicy(t, 50000)
+	ctx := t.Context()
+	uid := uint32(os.Geteuid())
+	g, bearer, body := testGrant(t, 1, "one")
+	_, cost, err := g.validate(50000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pin, _ := contracts.Digest(g.Launch)
+	other := g.Launch
+	other.Scope.RepositoryID = "other"
+	otherPin, _ := contracts.Digest(other)
+	retry := g.Launch
+	retry.AttemptID = "two"
+	retryPin, _ := contracts.Digest(retry)
+	pins := []string{otherPin, pin, retryPin}
+	if rows, err := p.AttemptSpending(ctx, uid, pins); err != nil || len(rows) != 0 {
+		t.Fatal("unapproved launch has an observation", rows, err)
+	}
+	if err := p.ApprovePlan(ctx, []Grant{g}); err != nil {
+		t.Fatal(err)
+	}
+	check := func(held, left int64) {
+		t.Helper()
+		for range 2 {
+			rows, err := p.AttemptSpending(ctx, uid, pins)
+			if err != nil || len(rows) != 1 || !rows[0].Matches(pin) || rows[0].Ceiling != cost || rows[0].Reserved != held || rows[0].Remaining != left {
+				t.Fatalf("got %+v, %v, want hold %d remaining %d", rows, err, held, left)
+			}
+		}
+	}
+	check(0, 50000)
+	if rows, _ := p.AttemptSpending(ctx, uid+1, pins); len(rows) != 0 {
+		t.Fatal("wrong caller saw the grant")
+	}
+	if _, err := p.AttemptSpending(ctx, uid, []string{pin, pin}); err == nil {
+		t.Fatal("duplicate request accepted")
+	}
+	if _, err := p.Authorize(ctx, uid, bearer, body); err != nil {
+		t.Fatal(err)
+	}
+	check(cost, 50000-cost)
+	p, err = Open(ctx, root, p.guardPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report, err := p.Budget(ctx, uid, nil)
+	if err != nil || report.Reserved != cost {
+		t.Fatal("wrong reservation after restart")
+	}
+	b := budgetFixture()
+	l := b.Installation
+	l.Monthly = 3
+	b.Providers["openai"] = l
+	l.Task = 1
+	b.Repositories = append(b.Repositories, contracts.RepositoryBudget{Scope: other.Scope, Limits: l})
+	report, err = p.Budget(ctx, uid, &contracts.BudgetChange{Revision: report.Revision, Policy: b})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(cost, 30000-cost)
+	b.Repositories[0].Scope = g.Launch.Scope
+	report, err = p.Budget(ctx, uid, &contracts.BudgetChange{Revision: report.Revision, Policy: b})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(cost, 10000-cost)
+	b.Installation.Daily = 0
+	if _, err = p.Budget(ctx, uid, &contracts.BudgetChange{Revision: report.Revision, Policy: b}); err != nil {
+		t.Fatal(err)
+	}
+	check(cost, 0)
+	if err := os.Rename(root+"/reservations.json", root+"/reservations.held"); err != nil {
+		t.Fatal(err)
+	}
+	if rows, err := p.AttemptSpending(ctx, uid, pins); err == nil || rows != nil {
+		t.Fatal("lost ledger returned a balance")
+	}
+}

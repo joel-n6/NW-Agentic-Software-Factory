@@ -140,3 +140,69 @@ func TestCredentialStatusUsesAuthenticatedUnixControlSocket(t *testing.T) {
 		t.Fatalf("foreign broker status = %q", status)
 	}
 }
+
+func TestAttemptSpendingReadsOneAuthenticatedPage(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "factory-readback-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	path := filepath.Join(dir, "control.sock")
+
+	first := contracts.SHA256([]byte("first"))
+	second := contracts.SHA256([]byte("second"))
+	a := contracts.AttemptSpend{LaunchSHA256: first, ObservedAt: "2026-12-01T00:00:00Z", Ceiling: 50, Reserved: 50, Remaining: 10}
+	b := a
+	b.LaunchSHA256 = second
+	b.Reserved = 0
+	unknown := a
+	unknown.LaunchSHA256 = contracts.SHA256([]byte("foreign"))
+	bad := a
+	bad.Reserved = 49
+	for _, tc := range []struct {
+		name  string
+		reply []contracts.AttemptSpend
+		want  bool
+	}{
+		{"reordered", []contracts.AttemptSpend{b, a}, true}, {"unknown", []contracts.AttemptSpend{a, unknown}, false}, {"duplicate", []contracts.AttemptSpend{a, a}, false}, {"contradiction", []contracts.AttemptSpend{bad, b}, false}, {"missing", nil, false}, {"legacy", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			listener, err := net.Listen("unix", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var pins []string
+				if r.Method != "POST" || r.RequestURI != "/v1/control/attempt-spend" || json.NewDecoder(r.Body).Decode(&pins) != nil || len(pins) != 2 || pins[0] != first || pins[1] != second {
+					t.Error("wrong operation")
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				if tc.name == "legacy" {
+					http.NotFound(w, r)
+					return
+				}
+				if tc.reply == nil {
+					_ = json.NewEncoder(w).Encode([]map[string]any{{"launch_sha256": first, "observed_at": a.ObservedAt, "one_call_ceiling_micro_usd": 50}})
+					return
+				}
+				_ = json.NewEncoder(w).Encode(tc.reply)
+			})}
+			done := make(chan struct{})
+			go func() { defer close(done); _ = srv.Serve(listener) }()
+			defer func() { _ = srv.Close(); <-done }()
+			items := []contracts.OperatorWork{{BuilderLaunchSHA256: first, State: "failed"}, {BuilderLaunchSHA256: second}, {Spend: &a}}
+			observeAttemptSpend(t.Context(), path, uint32(os.Geteuid()), items)
+			if items[0].State != "failed" || items[2].Spend != nil {
+				t.Fatal("unrelated data changed or stale evidence")
+			}
+			if tc.want {
+				if items[0].Spend == nil || *items[0].Spend != a || items[1].Spend == nil || *items[1].Spend != b {
+					t.Fatal("wrong attempt")
+				}
+			} else if items[0].Spend != nil || items[1].Spend != nil {
+				t.Fatal("partial page trusted")
+			}
+		})
+	}
+}

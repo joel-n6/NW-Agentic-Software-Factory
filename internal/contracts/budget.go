@@ -1,5 +1,10 @@
 package contracts
 
+import (
+	"slices"
+	"time"
+)
+
 // BudgetLimits are additional ceilings, never grants. Monetary fields use
 // integer cents. A zero ceiling pauses new paid work at that scope.
 type BudgetLimits struct {
@@ -84,4 +89,33 @@ type RepositoryUsage struct {
 type BudgetChange struct {
 	Revision string       `json:"revision"`
 	Policy   BudgetPolicy `json:"policy"`
+}
+
+// AttemptSpend describes a single builder authorization at observation time.
+// Reserved is the ledger hold, not an invoice. Remaining is budget headroom
+// across applicable limits, never permission to make another request.
+type AttemptSpend struct {
+	LaunchSHA256 string `json:"launch_sha256"`
+	ObservedAt   string `json:"observed_at"`
+	Ceiling      int64  `json:"one_call_ceiling_micro_usd"`
+	Reserved     int64  `json:"reserved_micro_usd"`
+	Remaining    int64  `json:"remaining_micro_usd"`
+}
+
+func (s AttemptSpend) Matches(pin string) bool {
+	at, err := time.Parse(time.RFC3339Nano, s.ObservedAt)
+	return err == nil && canonicalTime(at) && IsDigest(pin) && s.LaunchSHA256 == pin && s.Ceiling > 0 &&
+		(s.Reserved == 0 || s.Reserved == s.Ceiling) && s.Remaining >= 0
+}
+
+func ValidSpendQuery(pins []string) bool {
+	if len(pins) == 0 || len(pins) > OperatorPageSize {
+		return false
+	}
+	for i, pin := range pins {
+		if !IsDigest(pin) || slices.Contains(pins[:i], pin) {
+			return false
+		}
+	}
+	return true
 }
