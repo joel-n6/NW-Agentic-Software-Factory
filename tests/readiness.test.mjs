@@ -134,15 +134,24 @@ test("human involvement presets edit only the selected scope and preview without
     element, settingsField: (_, input) => input, Option: function() {}, token: "fixture",
     fetch: async (url, options) => {
       requests.push({url, method: options.method, ...JSON.parse(options.body)});
-      return {ok: true, json: async () => [0, 1].map(() => ({stages: [
-        {stage: "merge", choice: "ask", source: "Installation"}
-      ]}))};
+      return {ok: true, json: async () => [0, 1].map(() => ({
+        sample_pauses: ["merge"], sample_stop: "build",
+        repair_pauses: ["spend", "repair", "spend"], repair_stop: "push",
+        stages: [
+          {stage: "merge", choice: "ask", source: "Repository"},
+          {stage: "build", choice: "block", source: "Installation", preference_changed: true,
+            preference: "automatic", constrained: true}
+        ]
+      }))};
     },
   });
   const repo = {scope: {project_id: "fixture", repository_id: "repo", source_id: "native"}};
   const {panel, draw} = render({repositories: [repo]}, "original");
   draw();
-  const [, , scope, live, , presets, summary, , rows] = panel.children;
+  const [, , scope, live, , presets] = panel.children;
+  const summary = panel.children.find(node => node.className === "involvement-result");
+  const sample = panel.children.find(node => node.className === "involvement-sample");
+  const rows = panel.children.at(-1);
   assert.equal(rows.children.length, 15);
   assert.equal(live.hidden, true);
   const grant = {review: "ask", merge: "block", directory: "docs/guide", submitter: {login: "test"}, review_service: {principal: "reviewer"}};
@@ -153,6 +162,19 @@ test("human involvement presets edit only the selected scope and preview without
   presets.children[1].click();
   await new Promise(resolve => setImmediate(resolve));
   assert.match(summary.textContent, /1 ask/);
+  assert.match(sample.textContent, /Merge → Blocked at Build/);
+  const scenario = panel.children.find(node => node.className === "involvement-scenario");
+  const beforeSwitch = requests.length;
+  scenario.value = "repair";
+  scenario.change();
+  assert.match(sample.textContent, /Reserve funds → Retry or repair → Reserve repair funds → Blocked at Push branch/);
+  assert.equal(requests.length, beforeSwitch);
+  scenario.value = "first";
+  scenario.change();
+  assert.match(sample.textContent, /Merge → Blocked at Build/);
+  const build = rows.querySelector('[data-stage="build"]');
+  assert.match(build.textContent, /Inherit → Automatic/);
+  assert.match(build.textContent, /Effective Block .*Limited by installation/);
   assert.equal(requests.at(-1).config.involvement_preview.merge, "automatic");
   assert.equal(repo.involvement_preview.merge, "ask");
   assert.equal(repo.involvement_preview.release, "block");
@@ -165,6 +187,10 @@ test("human involvement presets edit only the selected scope and preview without
   assert.equal(grant.review, "automatic");
   assert.equal(grant.merge, "block");
   presets.children[3].click();
+  assert.equal(sample.textContent, "");
+  scenario.value = "repair";
+  scenario.change();
+  assert.equal(sample.textContent, "");
   assert.equal(repo.involvement_preview, undefined);
   assert.ok(requests.every(r => r.method === "POST" && r.url === "/api/providers" &&
     r.revision === "original" && r.preview_involvement));
