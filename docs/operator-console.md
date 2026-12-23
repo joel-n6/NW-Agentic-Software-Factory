@@ -469,6 +469,22 @@ Open **Settings → Human involvement** in a console with an owner settings dire
 
 For example, select **Scoped unattended** at installation level and **Review before merge** for one repository. That repository now previews an owner decision at merge. A second repository inherits the installation preference. Setting installation push to **Block** stops both in the model. **Automatic** is unavailable for release, deployment and rollback.
 
+Choose **First attempt passes** or **One repair after a failed check**.
+Both previews follow a low-risk metered change through attestation. Each
+assumes you accept every prompt and stops at the first block. In the repair
+scenario, a rejected first build reaches the repair decision before a second
+reservation. If spending requires approval, expect two funding prompts unless
+an earlier block stops the task. Switching scenarios changes only the preview.
+
+The row totals include all stages, even those the sample never reaches.
+The CLI returns `sample_pauses` and `sample_stop` for the first attempt and
+`repair_pauses` and `repair_stop` for the repair scenario. A second `spend`
+entry means a new reservation. Neither preview reserves money.
+
+A preference edit appears even if an installation limit keeps
+the effective choice unchanged. The saved override can take effect later
+if the installation limit changes.
+
 **Save preferences** saves the entire Settings draft and advances its revision. Review other edits first. Existing revision-bound decisions may need renewal. An older editor must reload. The preview is a hypothetical eligible task. It neither authorizes work nor changes the live Solo requirements. Opening this panel does not send a provider request.
 
 The equivalent read-only command takes the config object used by settings validation and the revision from settings show. Omit the revision for an empty store.
@@ -478,6 +494,28 @@ factory settings involvement --settings "$settings" --revision "$revision" --inp
 ```
 
 The optional `involvement_preview` object on the installation or an individual repository maps stage IDs to `ask`, `automatic` or `block`. Omitted repository entries inherit. Run previews against the same revision to compare results. Use a disposable settings directory for experiments because older binaries may reject the new optional field.
+
+### Inspect saved preferences
+
+Run `factory settings history --settings "$settings"` to read the ten most
+recent saves, newest first. Each entry shows installation and repository
+preferences before and after the save. It identifies the previous policy
+editor where configured. A policy approval digest refers only to the
+authorized policy edit. Saving preview preferences alone grants no permission
+and requires no additional signature.
+
+Back up the entire private settings directory. Each save adds an owner-only
+`settings-history-<revision>.json` file before publishing `providers.json`.
+History follows links from the current revision, so interrupted saves cannot
+appear as committed edits. Records include policy and configuration digests
+and omit connection details, credentials and raw signatures. Keep them
+private. The history supports local inspection and cannot prove integrity
+against an owner who replaces the entire store.
+
+An `older_revision` indicates more retained records beyond the display limit.
+An `unavailable_revision` marks a gap, including saves by older versions.
+A damaged record stops inspection. History never grants authority or restores
+settings automatically.
 
 ### Enrolled service controls
 

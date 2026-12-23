@@ -35,3 +35,24 @@ func TestSettingsInvolvementCLI(t *testing.T) {
 		t.Fatal("stale revision accepted")
 	}
 }
+
+func TestSettingsHistoryCLI(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := providerconfig.Empty()
+	cfg.Involvement = providerconfig.Involvement{"push": "block"}
+	saved, err := providerconfig.Save(t.Context(), dir, "", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := execute(t.Context(), []string{"settings", "history", "--settings", dir}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, ok := got.(providerconfig.SettingsHistory)
+	if !ok || h.Current != saved.Revision || len(h.Entries) != 1 || h.Entries[0].Installation["push"] != "block" {
+		t.Fatal(got)
+	}
+}

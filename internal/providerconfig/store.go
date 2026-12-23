@@ -75,6 +75,16 @@ func SaveWithPolicyApprovals(ctx context.Context, path, expected string, config 
 	if err != nil || len(raw) > maxBytes {
 		return Snapshot{}, ErrInvalid
 	}
+	// Persist the linked history first. A failed snapshot replacement leaves
+	// an unreferenced file, never a committed change in History.
+	next.Revision, err = recordSettings(ctx, root, previous, config, approvals, next.Revision)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	raw, err = json.Marshal(next)
+	if err != nil {
+		return Snapshot{}, err
+	}
 	if err := writePrivate(ctx, root, settingsFile, raw); err != nil {
 		return Snapshot{}, err
 	}
