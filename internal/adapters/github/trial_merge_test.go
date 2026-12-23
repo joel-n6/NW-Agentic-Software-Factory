@@ -21,11 +21,15 @@ func TestTrialMergeReadback(t *testing.T) {
 	const closed = identity + `"state":"closed","merged":true,"merged_at":"2026-01-02T00:00:00Z","merged_by":{"id":2,"type":"Bot"}}`
 	const event = `{"event":"merged","commit_id":"` + newSHA + `","created_at":"2026-01-02T00:00:00Z","actor":{"id":2,"type":"Bot"}}`
 	const timeline = "[" + event + "]"
-	const parents = `{"sha":"` + newSHA + `","parents":[{"sha":"` + baseSHA + `"},{"sha":"` + headSHA + `"}]}`
+	tree := strings.Repeat("d", len(headSHA))
+	content := `"commit":{"tree":{"sha":"` + tree + `"}}`
+	candidate := `{"sha":"` + headSHA + `",` + content + `}`
+	parents := `{"sha":"` + newSHA + `",` + content + `,"parents":[{"sha":"` + baseSHA + `"},{"sha":"` + headSHA + `"}]}`
 	const tip = `{"commit":{"sha":"` + newSHA + `"}}`
 	const prPath = testRepo + "/pulls/10"
 	const eventsPath = testRepo + "/issues/10/timeline?per_page=100"
 	const commitPath = testRepo + "/commits/" + newSHA
+	const headPath = testRepo + "/commits/" + headSHA
 	const branchPath = testRepo + "/branches/joel%2Funattended-69-base"
 	withSHA := func(sha string) string { return strings.TrimSuffix(closed, "}") + `,"merge_commit_sha":"` + sha + `"}` }
 	for _, tc := range []struct{ name, path, body, want string }{
@@ -48,10 +52,17 @@ func TestTrialMergeReadback(t *testing.T) {
 		{"other commit", commitPath, strings.Replace(parents, newSHA, headSHA, 1), "ancestry unconfirmed"},
 		{"wrong parents", commitPath, strings.NewReplacer(baseSHA, headSHA, headSHA, baseSHA).Replace(parents), "ancestry unconfirmed"},
 		{"missing parent", commitPath, strings.Replace(parents, `,{"sha":"`+headSHA+`"}`, "", 1), "ancestry unconfirmed"},
+		{"different merge tree", commitPath, strings.Replace(parents, tree, baseSHA, 1), "tree unconfirmed"},
+		{"missing merge tree", commitPath, strings.Replace(parents, content, `"commit":{}`, 1), "tree unconfirmed"},
+		{"invalid merge tree", commitPath, strings.Replace(parents, tree, "bad", 1), "tree unconfirmed"},
+		{"different candidate tree", headPath, strings.Replace(candidate, tree, baseSHA, 1), "tree unconfirmed"},
+		{"wrong candidate", headPath, strings.Replace(candidate, headSHA, newSHA, 1), "tree unconfirmed"},
+		{"missing candidate tree", headPath, strings.Replace(candidate, content, `"commit":{}`, 1), "tree unconfirmed"},
+		{"unavailable candidate", headPath, "{", "tree unconfirmed"},
 		{"other tip", branchPath, strings.Replace(tip, newSHA, headSHA, 1), "tip differs"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			replies := map[string]string{prPath: closed, eventsPath: timeline, commitPath: parents, branchPath: tip}
+			replies := map[string]string{prPath: closed, eventsPath: timeline, commitPath: parents, headPath: candidate, branchPath: tip}
 			replies[tc.path] = tc.body
 			client := &http.Client{Transport: rateLimitTransport(func(r *http.Request) (*http.Response, error) {
 				path := r.URL.RequestURI()
