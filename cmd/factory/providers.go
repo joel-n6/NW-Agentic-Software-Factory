@@ -12,14 +12,14 @@ import (
 
 func providerCommand(ctx context.Context, args []string, output io.Writer) (any, error) {
 	if len(args) == 0 {
-		return nil, contracts.Reject(contracts.CodeInvalid, "use factory settings <show|validate|check|plan|involvement|save> [options]")
+		return nil, contracts.Reject(contracts.CodeInvalid, "use factory settings <show|history|validate|check|plan|involvement|save> [options]")
 	}
 	action := args[0]
 	flags := flag.NewFlagSet("settings "+action, flag.ContinueOnError)
 	flags.SetOutput(output)
 	var directory, input, expected, id, approvalPath string
 	switch action {
-	case "show":
+	case "show", "history":
 		flags.StringVar(&directory, "settings", "", "Absolute owner-only settings directory")
 	case "validate":
 		flags.StringVar(&input, "input", "", "Factory settings JSON without secret values")
@@ -35,13 +35,16 @@ func providerCommand(ctx context.Context, args []string, output io.Writer) (any,
 			flags.StringVar(&approvalPath, "policy-approvals", "", "JSON array of signatures from previous policy editors")
 		}
 	default:
-		return nil, contracts.Reject(contracts.CodeInvalid, "use factory settings <show|validate|check|plan|involvement|save> [options]")
+		return nil, contracts.Reject(contracts.CodeInvalid, "use factory settings <show|history|validate|check|plan|involvement|save> [options]")
 	}
 	if err := flags.Parse(args[1:]); err != nil {
 		return nil, err
 	}
 	if flags.NArg() != 0 {
 		return nil, contracts.Reject(contracts.CodeInvalid, "unexpected factory settings argument")
+	}
+	if action == "history" {
+		return providerconfig.History(directory)
 	}
 	if action == "show" {
 		return providerconfig.Load(directory)

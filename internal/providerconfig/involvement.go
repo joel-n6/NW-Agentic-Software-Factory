@@ -36,17 +36,25 @@ func restricted(stage string) bool {
 }
 
 type StagePreview struct {
-	Stage        string `json:"stage"`
-	Choice       string `json:"choice"`
-	Source       string `json:"source"`
-	Changed      bool   `json:"changed"`
-	Before       string `json:"before,omitempty"`
-	BeforeSource string `json:"before_source,omitempty"`
+	Preference         string `json:"preference,omitempty"`
+	PreviousPreference string `json:"previous_preference,omitempty"`
+	PreferenceChanged  bool   `json:"preference_changed,omitempty"`
+	Constrained        bool   `json:"constrained,omitempty"`
+	Stage              string `json:"stage"`
+	Choice             string `json:"choice"`
+	Source             string `json:"source"`
+	Changed            bool   `json:"changed"`
+	Before             string `json:"before,omitempty"`
+	BeforeSource       string `json:"before_source,omitempty"`
 }
 
 type InvolvementPreview struct {
-	Scope  *contracts.Scope `json:"scope,omitempty"`
-	Stages []StagePreview   `json:"stages"`
+	RepairPauses []string         `json:"repair_pauses"`
+	RepairStop   string           `json:"repair_stop,omitempty"`
+	SamplePauses []string         `json:"sample_pauses"`
+	SampleStop   string           `json:"sample_stop,omitempty"`
+	Scope        *contracts.Scope `json:"scope,omitempty"`
+	Stages       []StagePreview   `json:"stages"`
 }
 
 func preference(base, repo Involvement, stage string) (string, string) {
@@ -66,6 +74,29 @@ func preference(base, repo Involvement, stage string) (string, string) {
 	return choice, source
 }
 
+// Simulate a metered task through attestation. A rejected first build
+// needs a repair decision and a new reservation before the second build.
+func samplePath(entries []StagePreview, repair bool) ([]string, string) {
+	pauses := []string{}
+	for _, entry := range entries {
+		if restricted(entry.Stage) || (entry.Stage == "repair" && !repair) {
+			continue
+		}
+		switch entry.Choice {
+		case "ask":
+			pauses = append(pauses, entry.Stage)
+		case "block":
+			return pauses, entry.Stage
+		}
+		// The same spending preference applies to both attempts. A block
+		// would already have stopped the sample at the first reservation.
+		if repair && entry.Stage == "repair" && slices.Contains(pauses, "spend") {
+			pauses = append(pauses, "spend")
+		}
+	}
+	return pauses, ""
+}
+
 // PreviewInvolvement compares effective preferences for a hypothetical eligible
 // task. Live evidence, authority and branch rules are deliberately not inferred.
 func PreviewInvolvement(previous Snapshot, next Config) ([]InvolvementPreview, error) {
@@ -78,10 +109,20 @@ func PreviewInvolvement(previous Snapshot, next Config) ([]InvolvementPreview, e
 	}
 	preview := func(scope *contracts.Scope, before, after Involvement) InvolvementPreview {
 		row := InvolvementPreview{Scope: scope}
+		saved, proposed := before, after
+		if scope == nil {
+			saved, proposed = previous.Config.Involvement, next.Involvement
+		}
 		for _, stage := range stages {
 			choice, source := preference(next.Involvement, after, stage)
 			prior, from := preference(previous.Config.Involvement, before, stage)
 			entry := StagePreview{Stage: stage, Choice: choice, Source: source}
+			entry.Preference = proposed[stage]
+			entry.Constrained = entry.Preference != "" && entry.Preference != choice
+			if entry.Preference != saved[stage] {
+				entry.PreferenceChanged = true
+				entry.PreviousPreference = saved[stage]
+			}
 			if choice != prior || from != source {
 				entry.Changed = true
 				entry.Before = prior
@@ -89,6 +130,8 @@ func PreviewInvolvement(previous Snapshot, next Config) ([]InvolvementPreview, e
 			}
 			row.Stages = append(row.Stages, entry)
 		}
+		row.SamplePauses, row.SampleStop = samplePath(row.Stages, false)
+		row.RepairPauses, row.RepairStop = samplePath(row.Stages, true)
 		return row
 	}
 	result := []InvolvementPreview{preview(nil, nil, nil)}
