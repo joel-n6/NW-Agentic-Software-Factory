@@ -146,9 +146,9 @@ func TestColdDraftRepairRestore(t *testing.T) {
 	}
 	submit := []string{"submit", "--enrollment", target.Enrollment, "--receipt", target.Receipt, "--manifest", target.Manifest,
 		"--delivery-config", config, "--criteria", criteriaPath, "--reviewed-inputs-sha256", preview.Criteria.InputsSHA256}
-	stale := criteria
-	stale.BaseRevision = "older"
-	write(t, criteriaPath, stale)
+	staleCriteria := criteria
+	staleCriteria.BaseRevision = "older"
+	write(t, criteriaPath, staleCriteria)
 	reject(t, work, contracts.CodeConflict, installation.Factory, submit...)
 	admissions, err := temporal.QueryWorkflow(ctx, r.WorkflowID, r.RunID, workflows.AdmissionListQuery, "")
 	if err != nil {
