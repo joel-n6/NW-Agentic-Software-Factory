@@ -437,11 +437,19 @@ Open **Settings → Human involvement** in a console with an owner settings dire
 
 For example, select **Scoped unattended** at installation level and **Review before merge** for one repository. That repository now previews an owner decision at merge. A second repository inherits the installation preference. Setting installation push to **Block** stops both in the model. **Automatic** is unavailable for release, deployment and rollback.
 
-The sample follows one low-risk metered change through attestation, assuming
-it needs no repair and you accept each prompt. It lists pauses in order and
-ends at the first block. The row totals include all stages, even those the
-sample never reaches. The CLI returns the same `sample_pauses` and
-`sample_stop`. A preference edit appears even if an installation limit keeps
+Choose **First attempt passes** or **One repair after a failed check**.
+Both previews follow a low-risk metered change through attestation. Each
+assumes you accept every prompt and stops at the first block. In the repair
+scenario, a rejected first build reaches the repair decision before a second
+reservation. If spending requires approval, expect two funding prompts unless
+an earlier block stops the task. Switching scenarios changes only the preview.
+
+The row totals include all stages, even those the sample never reaches.
+The CLI returns `sample_pauses` and `sample_stop` for the first attempt and
+`repair_pauses` and `repair_stop` for the repair scenario. A second `spend`
+entry means a new reservation. Neither preview reserves money.
+
+A preference edit appears even if an installation limit keeps
 the effective choice unchanged. The saved override can take effect later
 if the installation limit changes.
 

@@ -2432,6 +2432,28 @@ function involvementPanel(draft, revision) {
   const rows = element("div");
   const summary = element("p", "involvement-result");
   const sample = element("p", "involvement-sample");
+  sample.setAttribute("role", "status");
+  const scenario = element("select", "involvement-scenario");
+  scenario.append(new Option("First attempt passes", "first"), new Option("One repair after a failed check", "repair"));
+  let sampleData;
+  function showSample() {
+    sample.textContent = "";
+    if (!sampleData) return;
+    const repair = scenario.value === "repair";
+    const pauses = repair ? sampleData.repair_pauses : sampleData.sample_pauses;
+    const stop = repair ? sampleData.repair_stop : sampleData.sample_stop;
+    if (!Array.isArray(pauses)) {
+      sample.textContent = "Preview unavailable for this scenario.";
+      return;
+    }
+    const steps = pauses.map((key, index) => {
+      if (key === "spend" && index !== pauses.indexOf("spend")) return "Reserve repair funds";
+      return labels[key];
+    });
+    if (stop) steps.push("Blocked at " + labels[stop]);
+    sample.textContent = (steps.length ? steps.join(" → ") : "No simulated pauses.") + " Live checks still apply.";
+  }
+  scenario.addEventListener("change", showSample);
   summary.setAttribute("role", "status");
   const target = () => targets[selector.selectedIndex];
   const restricted = key => ["release", "deploy", "rollback"].includes(key);
@@ -2439,7 +2461,8 @@ function involvementPanel(draft, revision) {
   async function preview() {
     const current = ++version;
     summary.textContent = "Checking preferences…";
-    sample.textContent = "";
+    sampleData = null;
+    showSample();
     rows.querySelectorAll("output").forEach(out => out.textContent = "");
     try {
       const response = await fetch("/api/providers", {
@@ -2449,7 +2472,7 @@ function involvementPanel(draft, revision) {
       if (!response.ok) throw new Error(response.status === 409 ? "Reload Settings to see the latest revision." : "Check the draft settings and try again.");
       const result = await response.json();
       if (current !== version) return;
-      const {stages, sample_pauses: pauses, sample_stop: stop} = result[selector.selectedIndex];
+      const {stages} = result[selector.selectedIndex];
       const fallback = target() === draft ? "Default" : "Inherit";
       for (const stage of stages) {
         const output = rows.querySelector('[data-stage="' + stage.stage + '"]');
@@ -2462,11 +2485,8 @@ function involvementPanel(draft, revision) {
         output.dataset.choice = stage.choice;
       }
       const count = choice => stages.filter(s => s.choice === choice).length;
-      const steps = pauses.map(key => labels[key]);
-      if (stop) steps.push("Blocked at " + labels[stop]);
-      sample.textContent = "First attempt on a metered task through attestation. " +
-        (steps.length ? "Pauses and stops in order — " + steps.join(" → ") : "No simulated pauses.") +
-        " Live checks still apply.";
+      sampleData = result[selector.selectedIndex];
+      showSample();
       summary.textContent = count("ask") + " ask  ·  " + count("automatic") + " automatic  ·  " + count("block") + " blocked";
     } catch (error) {
       if (current === version) summary.textContent = error.message;
@@ -2533,7 +2553,8 @@ function involvementPanel(draft, revision) {
   }
   selector.addEventListener("change", draw);
   panel.append(top, element("p", "", "All seven checks remain mandatory. Saving updates the full settings revision."),
-    settingsField("Scope", selector), live, element("h4", "", "Simulate a low-risk change"), presets, summary, sample,
+    settingsField("Scope", selector), live, element("h4", "", "Simulate a low-risk change"), presets, summary,
+    settingsField("Metered task through attestation", scenario), sample,
     element("p", "", "Repository choices cannot relax installation limits. Release, deployment and rollback require separate authority."), rows);
   return {panel, draw};
 }

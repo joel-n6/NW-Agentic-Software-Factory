@@ -49,6 +49,8 @@ type StagePreview struct {
 }
 
 type InvolvementPreview struct {
+	RepairPauses []string         `json:"repair_pauses"`
+	RepairStop   string           `json:"repair_stop,omitempty"`
 	SamplePauses []string         `json:"sample_pauses"`
 	SampleStop   string           `json:"sample_stop,omitempty"`
 	Scope        *contracts.Scope `json:"scope,omitempty"`
@@ -72,6 +74,29 @@ func preference(base, repo Involvement, stage string) (string, string) {
 	return choice, source
 }
 
+// Simulate a metered task through attestation. A rejected first build
+// needs a repair decision and a new reservation before the second build.
+func samplePath(entries []StagePreview, repair bool) ([]string, string) {
+	pauses := []string{}
+	for _, entry := range entries {
+		if restricted(entry.Stage) || (entry.Stage == "repair" && !repair) {
+			continue
+		}
+		switch entry.Choice {
+		case "ask":
+			pauses = append(pauses, entry.Stage)
+		case "block":
+			return pauses, entry.Stage
+		}
+		// The same spending preference applies to both attempts. A block
+		// would already have stopped the sample at the first reservation.
+		if repair && entry.Stage == "repair" && slices.Contains(pauses, "spend") {
+			pauses = append(pauses, "spend")
+		}
+	}
+	return pauses, ""
+}
+
 // PreviewInvolvement compares effective preferences for a hypothetical eligible
 // task. Live evidence, authority and branch rules are deliberately not inferred.
 func PreviewInvolvement(previous Snapshot, next Config) ([]InvolvementPreview, error) {
@@ -83,7 +108,7 @@ func PreviewInvolvement(previous Snapshot, next Config) ([]InvolvementPreview, e
 		old[repo.Scope] = repo.Involvement
 	}
 	preview := func(scope *contracts.Scope, before, after Involvement) InvolvementPreview {
-		row := InvolvementPreview{Scope: scope, SamplePauses: []string{}}
+		row := InvolvementPreview{Scope: scope}
 		saved, proposed := before, after
 		if scope == nil {
 			saved, proposed = previous.Config.Involvement, next.Involvement
@@ -98,16 +123,6 @@ func PreviewInvolvement(previous Snapshot, next Config) ([]InvolvementPreview, e
 				entry.PreferenceChanged = true
 				entry.PreviousPreference = saved[stage]
 			}
-			// One low-risk metered change succeeds on its first attempt.
-			// Assume each prompt is accepted. Publication is a separate decision.
-			if row.SampleStop == "" && stage != "repair" && !restricted(stage) {
-				switch choice {
-				case "ask":
-					row.SamplePauses = append(row.SamplePauses, stage)
-				case "block":
-					row.SampleStop = stage
-				}
-			}
 			if choice != prior || from != source {
 				entry.Changed = true
 				entry.Before = prior
@@ -115,6 +130,8 @@ func PreviewInvolvement(previous Snapshot, next Config) ([]InvolvementPreview, e
 			}
 			row.Stages = append(row.Stages, entry)
 		}
+		row.SamplePauses, row.SampleStop = samplePath(row.Stages, false)
+		row.RepairPauses, row.RepairStop = samplePath(row.Stages, true)
 		return row
 	}
 	result := []InvolvementPreview{preview(nil, nil, nil)}
