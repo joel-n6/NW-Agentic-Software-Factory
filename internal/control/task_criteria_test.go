@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/providerconfig"
 )
 
 func checkCriteria(t *testing.T, source contracts.Enrollment, cfg ClampDeliveryConfig, m contracts.Manifest) {
@@ -49,7 +50,7 @@ func checkCriteria(t *testing.T, source contracts.Enrollment, cfg ClampDeliveryC
 	}
 	hold := func(c TaskCriteria, want ...string) {
 		got := preview(c)
-		if got.State != "criteria_hold" || got.NextDecision != "resolve_criteria_before_submission" || !reflect.DeepEqual(got.Criteria.Gaps, want) {
+		if got.Criteria.InputsSHA256 != "" || got.State != "criteria_hold" || got.NextDecision != "resolve_criteria_before_submission" || !reflect.DeepEqual(got.Criteria.Gaps, want) {
 			t.Fatalf("expected %v, got %+v", want, got)
 		}
 	}
@@ -84,9 +85,57 @@ func checkCriteria(t *testing.T, source contracts.Enrollment, cfg ClampDeliveryC
 		}
 		c.SourceURI = uri
 		got := preview(c)
+		pin := got.Criteria.InputsSHA256
+		if !contracts.IsDigest(pin) {
+			t.Fatal("missing review pin")
+		}
+		for range 2 {
+			if err := RecheckTaskCriteria(t.Context(), e, cfg, m, c, pin); err != nil {
+				t.Fatal(err)
+			}
+		}
+		changed := m
+		changed.SubmissionID = "another-submission"
+		if _, err := InspectTaskCriteria(t.Context(), e, cfg, changed, c); err != nil {
+			t.Fatal(err)
+		}
+		if err := RecheckTaskCriteria(t.Context(), e, cfg, changed, c, pin); err == nil {
+			t.Fatal("accepted changed manifest")
+		}
+		gap := c
+		gap.Boundaries = nil
+		if err := RecheckTaskCriteria(t.Context(), e, cfg, m, gap, pin); err == nil {
+			t.Fatal("accepted incomplete checklist")
+		}
+		if err := RecheckTaskCriteria(t.Context(), e, cfg, m, c, got.Criteria.SHA256); err == nil {
+			t.Fatal("checklist digest alone accepted")
+		}
 		if got.State != before.State || len(got.Criteria.Gaps) != 0 || !reflect.DeepEqual(got.Criteria, preview(c).Criteria) {
 			t.Fatalf("unexpected corrected preview %+v", got)
 		}
+	}
+	cfg.ProviderSettingsRoot = clampPrivateRoot(t)
+	settings := providerconfig.Empty()
+	settings.Connections = []providerconfig.Connection{
+		{ID: "first", RouteID: providerconfig.SyntheticRoute, Enabled: true},
+		{ID: "second", RouteID: providerconfig.SyntheticRoute, Enabled: true},
+	}
+	settings.Repositories = []providerconfig.Repository{{Scope: e.Scope, Allowed: []string{"first", "second"}, Selection: "first"}}
+	saved, err := providerconfig.Save(t.Context(), cfg.ProviderSettingsRoot, "", settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e = bind()
+	pin := preview(c).Criteria.InputsSHA256
+	if err := RecheckTaskCriteria(t.Context(), e, cfg, m, c, pin); err != nil {
+		t.Fatal(err)
+	}
+	settings.Repositories[0].Selection = "second"
+	if _, err := providerconfig.Save(t.Context(), cfg.ProviderSettingsRoot, saved.Revision, settings); err != nil {
+		t.Fatal(err)
+	}
+	if preview(c).Criteria.InputsSHA256 == pin || RecheckTaskCriteria(t.Context(), e, cfg, m, c, pin) == nil {
+		t.Fatal("accepted changed provider selection")
 	}
 	if files, err := os.ReadDir(cfg.PlansRoot); err != nil || len(files) != 0 {
 		t.Fatal("unexpected plan")

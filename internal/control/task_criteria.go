@@ -28,9 +28,10 @@ type BoundaryCriterion struct {
 }
 
 type CriteriaReport struct {
-	SHA256     string   `json:"criteria_sha256"`
-	TaskSHA256 string   `json:"task_sha256"`
-	Gaps       []string `json:"gaps"`
+	InputsSHA256 string   `json:"inputs_sha256,omitempty"`
+	SHA256       string   `json:"criteria_sha256"`
+	TaskSHA256   string   `json:"task_sha256"`
+	Gaps         []string `json:"gaps"`
 }
 
 // InspectTaskCriteria compares reviewed public lines and private case numbers.
@@ -100,6 +101,35 @@ func InspectTaskCriteria(ctx context.Context, e contracts.Enrollment, cfg ClampD
 	if len(report.Gaps) > 0 {
 		out.State = "criteria_hold"
 		out.NextDecision = "resolve_criteria_before_submission"
+		return out, nil
+	}
+	// The enrollment binds the delivery config, public instructions, route
+	// and private check. Pin the complete manifest as well as the checklist.
+	provider, err := prepareProviderSelection(cfg.ProviderSettingsRoot, e.Scope, cfg.Native)
+	if err != nil {
+		return DeliveryPreRun{}, err
+	}
+	report.InputsSHA256, err = contracts.Digest(struct {
+		Enrollment contracts.Enrollment         `json:"enrollment"`
+		Manifest   string                       `json:"manifest_sha256"`
+		Checklist  string                       `json:"criteria_sha256"`
+		Provider   *contracts.ProviderSelection `json:"provider,omitempty"`
+	}{e, out.ManifestSHA256, report.SHA256, provider})
+	if err != nil {
+		return DeliveryPreRun{}, err
 	}
 	return out, nil
+}
+
+// RecheckTaskCriteria validates the same in-memory enrollment and manifest
+// passed to Submit. A matching digest grants no authority to launch work.
+func RecheckTaskCriteria(ctx context.Context, e contracts.Enrollment, cfg ClampDeliveryConfig, m contracts.Manifest, c TaskCriteria, reviewed string) error {
+	out, err := InspectTaskCriteria(ctx, e, cfg, m, c)
+	if err != nil {
+		return err
+	}
+	if !contracts.IsDigest(reviewed) || len(out.Criteria.Gaps) != 0 || out.Criteria.InputsSHA256 != reviewed {
+		return contracts.Reject(contracts.CodeConflict, "task criteria incomplete or reviewed inputs changed; repeat pre-run")
+	}
+	return ctx.Err()
 }

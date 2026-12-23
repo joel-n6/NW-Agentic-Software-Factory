@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/github"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/lima"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/control"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/evidence"
@@ -55,20 +56,34 @@ func TestColdDraftRepairRestore(t *testing.T) {
 
 	root := filepath.Join(work, "candidates")
 	const base = "def clamp_percent(value):\n    return value\n"
-	instructions := "Clamp the percentage to the specified range. "
+	const behavior = "Clamp the percentage to the specified range."
+	const rule = "Cap values above 100 at 100."
+	instructions := behavior + "\n" + rule + "\n"
 	instructions += strings.Repeat("x", contracts.MaxPublicTaskInstructions-len(instructions))
-	task := contracts.PublicFileTask{SchemaVersion: contracts.Version, File: contracts.CheckFixturePath,
-		Instructions: instructions, PreimageSHA256: contracts.SHA256([]byte(base)), CheckSHA256: contracts.SHA256([]byte("synthetic check"))}
-	cfg := control.ClampDeliveryConfig{CandidateRoot: root, Task: &task}
-	cfgDigest, err := contracts.Digest(cfg)
+	check := contracts.PythonCLICheck{SchemaVersion: contracts.Version, File: contracts.CheckFixturePath,
+		Cases: []contracts.PythonCLICase{{Stdin: "101\n", ExpectedStdout: "100\n"}}}
+	checkDigest, err := check.Digest()
 	if err != nil {
 		t.Fatal(err)
 	}
+	task := contracts.PublicFileTask{SchemaVersion: contracts.Version, File: contracts.CheckFixturePath,
+		Instructions: instructions, PreimageSHA256: contracts.SHA256([]byte(base)), CheckSHA256: checkDigest}
+	cfg := control.ClampDeliveryConfig{SchemaVersion: contracts.Version, CandidateRoot: root, Task: &task}
+	cfg.Native.PublicTaskGateway = true
+	cfg.Native.NativeProfileSHA256 = lima.PublicTaskNativeProfileSHA256()
+	cfg.Verifier.PythonCheck = &check
 	taskDigest, err := contracts.Digest(task)
 	if err != nil {
 		t.Fatal(err)
 	}
 	target := prepareRestoreDeliveryWith(t, work, installation.Factory, ports.grpc, false, func(e *contracts.Enrollment, _ *contracts.Manifest) {
+		cfg.SourceEnrollment = *e
+		cfg.SourceEnrollment.Delivery = nil
+		cfg.SourceEnrollment.TaskQueue = contracts.ExpectedTaskQueue(e.EvidenceRoot)
+		cfgDigest, err := contracts.Digest(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
 		e.Delivery.File, e.Delivery.TaskSHA256, e.Delivery.ConfigSHA256 = task.File, taskDigest, cfgDigest
 		e.TaskQueue = contracts.ExpectedDeliveryTaskQueue(e.EvidenceRoot, e.Scope, *e.Delivery)
 	})
@@ -120,8 +135,35 @@ func TestColdDraftRepairRestore(t *testing.T) {
 		return err
 	}
 	owner := startOwner()
-	a := decode[contracts.Admission](t, command(t, work, installation.Factory, "submit", "--enrollment", target.Enrollment,
-		"--receipt", target.Receipt, "--manifest", target.Manifest))
+	criteriaPath := filepath.Join(work, "criteria.json")
+	criteria := control.TaskCriteria{SchemaVersion: contracts.Version, Scope: e.Scope, TaskID: m.TaskID, SourceURI: m.SourceURI,
+		BaseRevision: m.BaseRevision, File: task.File, Route: "synthetic-public-file-responses", CheckSHA256: checkDigest, Behavior: behavior,
+		Boundaries: []control.BoundaryCriterion{{Rule: rule, Case: 1}}}
+	write(t, criteriaPath, criteria)
+	preview := decode[control.DeliveryPreRun](t, command(t, work, installation.Factory, "delivery", "pre-run", "--manifest", target.Manifest, "--enrollment", target.Enrollment, "--delivery-config", config, "--criteria", criteriaPath))
+	if preview.Criteria == nil || !contracts.IsDigest(preview.Criteria.InputsSHA256) {
+		t.Fatal("missing checked input digest")
+	}
+	submit := []string{"submit", "--enrollment", target.Enrollment, "--receipt", target.Receipt, "--manifest", target.Manifest,
+		"--delivery-config", config, "--criteria", criteriaPath, "--reviewed-inputs-sha256", preview.Criteria.InputsSHA256}
+	stale := criteria
+	stale.BaseRevision = "older"
+	write(t, criteriaPath, stale)
+	reject(t, work, contracts.CodeConflict, installation.Factory, submit...)
+	admissions, err := temporal.QueryWorkflow(ctx, r.WorkflowID, r.RunID, workflows.AdmissionListQuery, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var beforeSubmit workflows.AdmissionListResult
+	if err := admissions.Get(&beforeSubmit); err != nil || len(beforeSubmit.Items) != 0 || beforeSubmit.NextAfter != "" {
+		t.Fatalf("expected no admissions after stale submission, got %+v, error %v", beforeSubmit, err)
+	}
+	write(t, criteriaPath, criteria)
+	a := decode[contracts.Admission](t, command(t, work, installation.Factory, submit...))
+	again := decode[contracts.Admission](t, command(t, work, installation.Factory, submit...))
+	if a.Run.RunID == "" || a.Run != again.Run {
+		t.Fatal("checked retry did not recover the admitted run")
+	}
 	if err := review(wait(a.Run, "WAITING_DECISION"), "approve-original", contracts.DeliveryApprove); err != nil {
 		t.Fatal(err)
 	}

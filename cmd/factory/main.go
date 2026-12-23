@@ -372,6 +372,7 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 	var enrollmentFile, receiptFile, manifestFile, checkpointFile, candidateRoot string
 	var contextConfigFile, contextRequestFile, draftTargetFile string
 	var draftReviews bool
+	var criteriaFile, criteriaConfig, reviewedInputs string
 	switch command {
 	case "context":
 		flags.StringVar(&contextConfigFile, "config", "", "Operator-reviewed role, Git pins, source paths, and read grants JSON")
@@ -387,6 +388,11 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 	case "doctor":
 		flags.StringVar(&enrollmentFile, "enrollment", "", "Path to the enrollment JSON")
 	case "validate", "enroll", "submit", "status", "cancel", "reconcile", "evidence", "restore-check", "draft-feedback":
+		if command == "submit" {
+			flags.StringVar(&criteriaFile, "criteria", "", "Owner checklist used for the reviewed pre-run")
+			flags.StringVar(&criteriaConfig, "delivery-config", "", "Delivery config for the reviewed checklist")
+			flags.StringVar(&reviewedInputs, "reviewed-inputs-sha256", "", "Independent criteria.inputs_sha256 from the reviewed pre-run")
+		}
 		if command == "draft-feedback" {
 			flags.StringVar(&draftTargetFile, "target", "", "Operator-reviewed existing draft and check identity JSON")
 			flags.BoolVar(&draftReviews, "reviews", false, "Also observe public reviews for the verified draft candidate")
@@ -417,6 +423,19 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 	}
 	if flags.NArg() != 0 {
 		return nil, contracts.Reject(contracts.CodeInvalid, "unexpected positional arguments")
+	}
+	if command == "submit" {
+		// Even an explicitly empty flag opts into the check.
+		requested := false
+		flags.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "criteria", "delivery-config", "reviewed-inputs-sha256":
+				requested = true
+			}
+		})
+		if requested && (criteriaFile == "" || criteriaConfig == "" || !contracts.IsDigest(reviewedInputs)) {
+			return nil, contracts.Reject(contracts.CodeInvalid, "checked submission requires --criteria, --delivery-config and --reviewed-inputs-sha256 together")
+		}
 	}
 	if command == "context" {
 		if contextConfigFile == "" || contextRequestFile == "" {
@@ -528,6 +547,19 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 		}
 		return draftFeedback(ctx, enrollment, confirmed, draftTargetFile, draftReviews)
 	case "submit":
+		if criteriaFile != "" {
+			var cfg control.ClampDeliveryConfig
+			var criteria control.TaskCriteria
+			if err := jsoninput.Load(criteriaConfig, &cfg); err != nil {
+				return nil, err
+			}
+			if err := jsoninput.Load(criteriaFile, &criteria); err != nil {
+				return nil, err
+			}
+			if err := control.RecheckTaskCriteria(ctx, enrollment, cfg, manifest, criteria, reviewedInputs); err != nil {
+				return nil, err
+			}
+		}
 		return controller.Submit(ctx, receipt, manifest)
 	case "status":
 		return controller.Status(ctx, receipt, manifest)

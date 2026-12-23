@@ -124,6 +124,24 @@ It reads the pinned blob and cannot guarantee that a branch has stayed
 current. Review and bind changed inputs again. Submission and dispatch
 keep their own checks and never accept the checklist as authority.
 
+For a checked submission, keep `criteria.inputs_sha256` privately from
+the gap-free preview you reviewed. It covers the enrollment and its delivery
+configuration, manifest, checklist and any configured provider selection.
+Use that value for `reviewed_inputs_sha256`. Never take it from the task author.
+
+```sh
+factory submit --enrollment "$enrollment" --manifest "$manifest" --receipt "$receipt" \
+  --delivery-config "$config" --criteria owner-checklist.json \
+  --reviewed-inputs-sha256 "$reviewed_inputs_sha256"
+```
+
+Supply all three checklist options together or omit them for ordinary submission.
+If the reviewed inputs change, the checked command stops before admission.
+Check the status of any prior submission before repeating the preview. An
+identical retry within the submission window returns the same run. Use a new
+submission ID for changed work and review its preview again. The owner still
+controls launch and spending. Dispatch checks remain in force.
+
 ## Exercise the reviewed synthetic fixture
 
 Follow the [worker setup](worker-fixture.md) through native doctor readback. Build the factory and worker from the same revision. The commands below create a disposable fixture, give its request a five-minute window and inspect the facts the host would evaluate. Inspection never schedules a launch.
