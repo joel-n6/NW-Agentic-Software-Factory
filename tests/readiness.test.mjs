@@ -210,6 +210,7 @@ test("human involvement presets edit only the selected scope and preview without
 test("review inbox restores pending decisions once and refuses conflicting snapshots", () => {
   const js = readFileSync(new URL("../internal/dashboard/web/console.js", import.meta.url), "utf8");
   const pending = {state: "waiting-for-input", task_id: "task", submission_id: "same",
+    deadline: new Date(Date.now() + 3600000).toISOString(),
     question_sha256: "question", candidate_revision: "revision", run: {workflow_id: "wf", run_id: "child"}};
   const source = {id: 1, scope: {project_id: "project", repository_id: "repo", source_id: "source"}, runs: [pending]};
   const duplicate = structuredClone(source);
@@ -224,7 +225,7 @@ test("review inbox restores pending decisions once and refuses conflicting snaps
   function refresh(selected) {
     const render = runInNewContext(js.slice(js.indexOf("function decisionQueue("), js.indexOf("function renderSettings(")) +
       "\nrenderReviews", {session, byID: id => nodes[id], showDetail: item => {inspected = item;},
-      repoContext: item => item.scope.repository_id, taskLabel: String, status: String,
+      repoContext: item => item.scope.repository_id, taskLabel: String, status: String, formattedDate: String,
       empty: title => title, element: (tag, cls, text) => ({text, children: [],
         append(...items) {this.children.push(...items);}, addEventListener(event, callback) {this[event] = callback;}})});
     render(selected.flatMap(source => source.runs.map(run => ({source, run}))), true, false);
@@ -262,9 +263,23 @@ test("review inbox restores pending decisions once and refuses conflicting snaps
   refresh([other]);
   refresh([other]);
   assert.equal(notices.length, 3);
+  const decision = other.runs[0];
+  decision.question_sha256 = "later-question";
+  for (const [deadline, label] of [["2000-01-01T00:00:00Z", "Decision window expired"],
+      ["", "Decision deadline unconfirmed"], ["invalid", "Decision deadline unconfirmed"]]) {
+    decision.deadline = deadline;
+    const [held] = refresh([other]);
+    assert.equal(notices.length, 3);
+    assert.ok(held.children[0].children.at(-1).text.includes(label));
+    assert.equal(held.children[1].text, "Inspect clarification");
+  }
+  decision.deadline = pending.deadline;
+  refresh([other]);
+  refresh([other]);
+  assert.equal(notices.length, 4);
   delete session.notified;
   refresh([other]);
-  assert.equal(notices.length, 3);
+  assert.equal(notices.length, 4);
 });
 
 test("a pending detail loses action guidance on expiry, stale evidence or failed readback", () => {

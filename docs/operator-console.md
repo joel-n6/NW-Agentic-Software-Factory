@@ -32,7 +32,7 @@ The console binds to an ephemeral IPv4 loopback port. The terminal prints a sepa
 
 **Review queue** shows one card per pending run in the loaded history. Look at the enrollment identifier to distinguish separate enrollments of the same repository. Duplicate connections to one enrollment share a card. Conflicting records block inspection from that card until the connections agree.
 
-The console rebuilds the queue from operator records on reconnect. A screen reader announces newly observed decisions while connected. Repeated refreshes and repository filters do not repeat the alert. The initial list loads silently. If history is incomplete, load additional runs to check older decisions. The console keeps alert identities only in memory for the current session. It sends no external notifications and cannot authorize work by displaying a card.
+The console rebuilds the queue from operator records on reconnect. A screen reader announces newly observed decisions while connected. Repeated refreshes and repository filters do not repeat the alert. The initial list loads silently. At each refresh the queue labels expired or unconfirmed deadlines and keeps those records available for inspection without announcing a new decision. If history is incomplete, load additional runs to check older decisions. The console keeps alert identities only in memory for the current session. It sends no external notifications and cannot authorize work by displaying a card.
 
 An open decision loses its action list when its deadline expires or a refresh can no longer confirm the same enrollment, run and evidence. You can still inspect the earlier record. Refresh and reopen the current run to see its actions. The console never extends a deadline or resumes work automatically.
 

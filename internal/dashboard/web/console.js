@@ -318,15 +318,21 @@ function decisionQueue(items) {
   return [...groups.values()].filter(entry => entry.pending);
 }
 
+function decisionHold(run, now) {
+  const deadline = Date.parse(run.deadline);
+  if (!Number.isFinite(deadline)) return "Decision deadline unconfirmed";
+  return deadline <= now ? "Decision window expired" : "";
+}
+
 // The queue itself is the durable notification. Seed silently on reconnect
 // and announce arrivals once per console session, even across partial reads.
-function announceDecisions(all) {
+function announceDecisions(all, now) {
   if (!session.data || session.error) return;
   const initial = !session.notified;
   session.notified ??= new Set();
   let arrivals = 0;
   for (const {key, run, conflict, sources} of all) {
-    if (conflict || sources.every(source => source.error)) continue;
+    if (conflict || sources.every(source => source.error) || decisionHold(run, now)) continue;
     const decision = JSON.stringify([key, run.state, run.request_sha256, run.candidate_revision,
       run.evidence_sha256, run.question_sha256]);
     if (session.notified.has(decision)) continue;
@@ -341,7 +347,8 @@ function announceDecisions(all) {
 function renderReviews(items, ready, incomplete) {
   const all = decisionQueue((session.data?.sources || []).flatMap(source =>
     source.runs.map(run => ({source, run}))));
-  announceDecisions(all);
+  const now = Date.now();
+  announceDecisions(all, now);
   const selected = new Set(items.map(item => item.source));
   const queue = all.map(entry => ({...entry, source: entry.sources.find(source => selected.has(source))}))
     .filter(entry => entry.source)
@@ -368,7 +375,7 @@ function renderReviews(items, ready, incomplete) {
     const revision = run.candidate_revision || run.request_sha256;
     const details = ["Owner", revision && (run.candidate_revision ? "Candidate " : "Request ") + revision.slice(0, 12)];
     if (item.source.enrollment_id) details.push("Enrollment " + item.source.enrollment_id.slice(0, 12));
-    if (run.deadline) details.push("Deadline " + formattedDate(run.deadline));
+    details.push(decisionHold(run, now) || "Deadline " + formattedDate(run.deadline));
     summary.append(element("p", "", details.filter(Boolean).join(" · ")));
     const button = element("button", "button secondary", "Inspect " + kind);
     button.type = "button";
@@ -2308,10 +2315,12 @@ function watchDecision(source, run, signal, hold) {
   function check() {
     clearTimeout(timer);
     if (signal.aborted) return stop();
-    const remaining = deadline - Date.now();
-    if (!Number.isFinite(remaining) || remaining <= 0) {
+    const now = Date.now();
+    const remaining = deadline - now;
+    const reason = decisionHold(run, now);
+    if (reason) {
       stop();
-      hold(Number.isFinite(remaining) ? "Decision window expired" : "Decision deadline unconfirmed");
+      hold(reason);
       return;
     }
     const sources = session.data?.sources || [];
@@ -2386,7 +2395,7 @@ function showDetail({run, source}, repair = null) {
     ["Project", source.scope?.project_id], ["Repository", repoLabel(source)], ["Task ID", run.task_id],
     ["Task source", source.scope?.source_id],
     ["Submission", run.submission_id], ["Child run ID", run.run?.run_id], ["Workflow ID", run.run?.workflow_id],
-    ["Submitted", formattedDate(run.issued_at)], ["Decision or run deadline", run.deadline && formattedDate(run.deadline)],
+    ["Submitted", formattedDate(run.issued_at)], ["Decision or run deadline", run.deadline && (Number.isFinite(Date.parse(run.deadline)) ? formattedDate(run.deadline) : "Unconfirmed")],
     ["Request digest", run.request_sha256],
   ];
   const list = element("dl");
