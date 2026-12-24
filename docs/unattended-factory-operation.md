@@ -250,6 +250,23 @@ configuration. Keep the original private job directory intact. Supply its
 previously enrolled queue digest and the full candidate commit from the
 independent handoff. Never derive those values from the job during readback.
 
+For a historical run, detach the disposable clone at the full base commit
+recorded at enrollment. The original #40 base predates this checker. If the
+file is absent, copy only the checker from a separately reviewed factory
+checkout. Keep the original runner, queue, verifier and test inputs intact.
+Run these commands from the disposable clone with a trusted absolute path
+in `reviewed_factory` and the independently recorded commit in `base`.
+
+```sh
+git switch --detach "$base" &&
+  test "$(git rev-parse HEAD)" = "$base" &&
+  test ! -e scripts/check-trial-proposal.py &&
+  cp -n "$reviewed_factory/scripts/check-trial-proposal.py" scripts/
+```
+
+Stop if setup fails. The added checker stays untracked. Never copy scripts
+from the candidate. Run the appropriate command below in that clone.
+
 ```sh
 python3 -I scripts/check-trial-proposal.py --job "$job" --pin "$queue_pin" --candidate "$candidate"
 ```
