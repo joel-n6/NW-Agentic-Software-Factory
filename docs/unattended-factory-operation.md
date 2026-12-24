@@ -291,7 +291,9 @@ It requires one direct child of the enrolled base and exactly the approved
 test file with its original mode. It checks the worker records against the
 job and restored blob, repeats each retained proposal in the pinned offline
 containers, then checks the inputs again. A syntax rejection has no retained
-proposal to replay. Keep the original evidence if any check fails.
+proposal to replay. A `cancel` marker stops the next proposal or verifier
+launch. An already running container may finish. The final evidence check
+still rejects a cancelled job. Keep the original evidence if any check fails.
 
 `candidate_reproduced` means the recorded result is reproducible with the
 same verifier. Attempts and duration are worker reports. Subscription credit

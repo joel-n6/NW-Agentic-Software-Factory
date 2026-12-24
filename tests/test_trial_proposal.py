@@ -122,9 +122,38 @@ class ProposalReadbackTest(unittest.TestCase):
             self.inspect()
         self.replay.assert_not_called()
 
+    def test_cancel_before_next_sandbox_launch(self):
+        self.build()
+        launches = []
+        verify = WORKER["build"].__globals__["verify"]
+
+        def sandbox(root, proposal, mutation, *, guard=None):
+            if guard:
+                guard()
+            launches.append(mutation)
+            (self.job / "cancel").touch()
+            return mutation is None
+
+        with patch.dict(WORKER, verify=verify), patch.dict(verify.__globals__, sandbox=sandbox):
+            with self.assertRaisesRegex(ValueError, "cancelled"):
+                self.inspect()
+        self.assertEqual(launches, [None])
+
+    def test_cancel_between_retained_proposals(self):
+        self.build(WORKER["render"](self.before, "save(True)"))
+
+        def cancel(*args, **kwargs):
+            (self.job / "cancel").touch()
+            return "failed"
+
+        self.replay.side_effect = cancel
+        with self.assertRaisesRegex(ValueError, "cancelled"):
+            self.inspect()
+        self.replay.assert_called_once()
+
     def test_cancel_or_replacement_during_readback(self):
         self.build()
-        self.replay.side_effect = lambda *_: (self.job / "cancel").touch()
+        self.replay.side_effect = lambda *_, **kwargs: (self.job / "cancel").touch()
         with self.assertRaisesRegex(ValueError, "cancelled"):
             self.inspect()
         (self.job / "cancel").unlink()
@@ -182,7 +211,7 @@ class ProposalReadbackTest(unittest.TestCase):
         self.assertEqual(receipt["enrollment_sha256"], enrollment)
         self.assertEqual(receipt["state"], "candidate_reproduced")
         self.assertNotIn(str(self.repo), json.dumps(receipt))
-        self.replay.side_effect = lambda *_: self.replace_result()
+        self.replay.side_effect = lambda *_, **kwargs: self.replace_result()
         with self.assertRaises(ValueError):
             CHECK["verify"](*args)
 

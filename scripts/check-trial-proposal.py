@@ -173,10 +173,15 @@ def verify(directory, uid, pin, revision, enrollment=None, result=None):
         check_result(directory, receipt, enrollment, result)
         return replay, receipt
 
+    def check_cancelled():
+        require(not os.path.lexists(directory / "cancel"), "proposal replay cancelled")
+
     evidence = checked_snapshot()
     replay, receipt = evidence
     for data, outcome in replay:
-        require((WORKER["verify"](ROOT, data) or "passed") == outcome, "verifier outcome changed")
+        check_cancelled()
+        observed = WORKER["verify"](ROOT, data, guard=check_cancelled)
+        require((observed or "passed") == outcome, "verifier outcome changed")
     require(checked_snapshot() == evidence, "evidence changed during verification")
     return dict(receipt, replayed_proposals=len(replay), state="candidate_reproduced")
 
