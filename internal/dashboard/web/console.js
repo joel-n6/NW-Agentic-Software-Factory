@@ -276,7 +276,7 @@ async function loadHistory(source) {
     const response = await fetch("/api/work?" + query, {headers: {Authorization: "Bearer " + token}, cache: "no-store"});
     if (!response.ok) throw new Error((await response.text()).trim() || "Run history is unavailable.");
     const page = await response.json();
-    if (page.id !== source.id || ["project_id", "repository_id", "source_id"].some(key => page.scope?.[key] !== source.scope?.[key]) ||
+    if (page.id !== source.id || page.enrollment_id !== source.enrollment_id || ["project_id", "repository_id", "source_id"].some(key => page.scope?.[key] !== source.scope?.[key]) ||
         (page.continuation && page.continuation.enrollment !== cursor.enrollment)) {
       throw new Error("The enrollment changed. Refresh the run list before continuing.");
     }
@@ -297,19 +297,87 @@ async function loadHistory(source) {
   }
 }
 
+// Rebuild the inbox from the operator's durable records on each refresh.
+// Repeated socket views must agree before we offer a decision for inspection.
+function decisionQueue(items) {
+  const groups = new Map();
+  for (const {source, run} of items) {
+    const scope = source.scope;
+    const key = JSON.stringify([source.enrollment_id, scope?.project_id, scope?.repository_id, scope?.source_id,
+      run.submission_id, run.run?.workflow_id, run.run?.run_id]);
+    const pending = run.state === "waiting-for-review" || run.state === "waiting-for-input";
+    const previous = groups.get(key);
+    if (!previous) {
+      groups.set(key, {key, sources: [source], run, pending, conflict: false});
+    } else {
+      previous.sources.push(source);
+      previous.pending ||= pending;
+      previous.conflict ||= JSON.stringify(previous.run) !== JSON.stringify(run);
+    }
+  }
+  return [...groups.values()].filter(entry => entry.pending);
+}
+
+function decisionHold(run, now) {
+  const deadline = Date.parse(run.deadline);
+  if (!Number.isFinite(deadline)) return "Decision deadline unconfirmed";
+  return deadline <= now ? "Decision window expired" : "";
+}
+
+// The queue itself is the durable notification. Seed silently on reconnect
+// and announce arrivals once per console session, even across partial reads.
+function announceDecisions(all, now) {
+  if (!session.data || session.error) return;
+  const initial = !session.notified;
+  session.notified ??= new Set();
+  let arrivals = 0;
+  for (const {key, run, conflict, sources} of all) {
+    if (conflict || sources.every(source => source.error) || decisionHold(run, now)) continue;
+    const decision = JSON.stringify([key, run.state, run.request_sha256, run.candidate_revision,
+      run.evidence_sha256, run.question_sha256]);
+    if (session.notified.has(decision)) continue;
+    session.notified.add(decision);
+    arrivals++;
+  }
+  if (initial || !arrivals) return;
+  const message = arrivals === 1 ? "One new owner decision" : arrivals + " new owner decisions";
+  byID("announcement").replaceChildren(message + " in the review queue.");
+}
+
 function renderReviews(items, ready, incomplete) {
-  const queue = items.filter(({run}) => run.state === "waiting-for-review");
-  const total = (session.data?.sources || []).reduce((count, source) =>
-    count + source.runs.filter((run) => run.state === "waiting-for-review").length, 0);
+  const all = decisionQueue((session.data?.sources || []).flatMap(source =>
+    source.runs.map(run => ({source, run}))));
+  const now = Date.now();
+  announceDecisions(all, now);
+  const selected = new Set(items.map(item => item.source));
+  const queue = all.map(entry => ({...entry, source: entry.sources.find(source => selected.has(source))}))
+    .filter(entry => entry.source)
+    .sort((a, b) => Date.parse(b.run.issued_at) - Date.parse(a.run.issued_at));
+  const total = all.length;
   byID("review-count").hidden = !total;
   byID("review-count").textContent = total;
   byID("review-list").replaceChildren(...queue.map((item) => {
     const card = element("article", "card review-row");
     const summary = element("div");
+    if (item.conflict) {
+      summary.append(element("h2", "", "Conflicting run records"),
+        element("span", "subtle", repoContext(item.source) + " · " + item.run.submission_id),
+        element("p", "", "Refresh the repository connections before acting on this run."));
+      card.append(summary);
+      return card;
+    }
+    const {run} = item;
     summary.append(status(item.run.state), element("h2", "", taskLabel(item.run.task_id)),
       element("span", "subtle", repoContext(item.source) + " · " + item.run.submission_id),
       element("p", "", item.run.reason));
-    const button = element("button", "button secondary", "Inspect candidate");
+    const kind = run.state === "waiting-for-review" ? "candidate" :
+      run.question_sha256 ? "clarification" : "input";
+    const revision = run.candidate_revision || run.request_sha256;
+    const details = ["Owner", revision && (run.candidate_revision ? "Candidate " : "Request ") + revision.slice(0, 12)];
+    if (item.source.enrollment_id) details.push("Enrollment " + item.source.enrollment_id.slice(0, 12));
+    details.push(decisionHold(run, now) || "Deadline " + formattedDate(run.deadline));
+    summary.append(element("p", "", details.filter(Boolean).join(" · ")));
+    const button = element("button", "button secondary", "Inspect " + kind);
     button.type = "button";
     button.addEventListener("click", () => showDetail(item));
     card.append(summary, button);
@@ -318,8 +386,8 @@ function renderReviews(items, ready, incomplete) {
   if (!queue.length) {
     const card = element("div", "card");
     card.append(ready && !incomplete
-      ? empty("No candidates awaiting review", "This scope has no reported candidates waiting for a decision.")
-      : empty("No candidates in the available readback", "Refresh to check for updates from the selected repositories."));
+      ? empty("No pending decisions", "This scope has no reported requests for input or review.")
+      : empty("No decisions in the available readback", "Refresh to check for updates from the selected repositories."));
     byID("review-list").append(card);
   }
 }
@@ -419,19 +487,36 @@ function releaseReviewControl(proposal, open = false) {
       const states = {check_succeeded: "Passed", check_failed: "Failed", pending: "Pending",
         missing: "Missing", inconclusive: "Skipped or neutral", unconfirmed: "Unconfirmed",
         ambiguous: "Multiple runs", timed_out: "Timed out", action_required: "Action required"};
+      const reviewRows = [["Code review", report.code, report.code_required],
+        ["Security review", report.security, report.security_required]];
+      if (report.solo_policy) reviewRows.push(["Factory Review Policy", report.solo_policy, report.policy === "required"]);
+      let summary = report.state === "reviews_passed"
+        ? (report.solo_policy ? "All three review checks passed" : "Both review checks passed")
+        : "Review evidence incomplete";
+      if (open && report.solo_policy && report.ci?.length === 4) {
+        for (const result of report.ci) reviewRows.push([result.expected.name, result, true]);
+        const passed = reviewRows.filter(([, result]) => result.state === "check_succeeded").length;
+        summary = passed + " of 7 checks passed";
+        if (report.state !== "reviews_passed") summary = "Review evidence incomplete · " + passed + " individual passes";
+      } else if (open && report.solo_policy) {
+        summary += " · CI requirements unconfirmed";
+      }
       output.replaceChildren(
-        element("strong", "", report.state === "reviews_passed" ? (report.solo_policy ? "All three review checks passed" : "Both review checks passed") : "Review evidence incomplete"),
+        element("strong", "", summary),
         element("p", "", "Reviewed PR head " + report.head_sha),
       );
       if (open) output.append(element("p", "", report.policy === "required" ? "GitHub requires both reviews on an up-to-date branch and resolved conversations."
           : "Hold merge · " + protectionGuidance(report.policy || "unconfirmed")));
-      const reviewRows = [["Code review", report.code], ["Security review", report.security]];
-      if (report.solo_policy) reviewRows.push(["Factory Review Policy", report.solo_policy]);
-      for (const [label, result] of reviewRows) {
+      const rank = ([, result]) => {
+        if (["check_failed", "timed_out", "action_required"].includes(result.state)) return 0;
+        if (result.state === "inconclusive") return 1;
+        return result.state === "check_succeeded" ? 3 : 2;
+      };
+      reviewRows.sort((a, b) => rank(a) - rank(b));
+      for (const [label, result, required] of reviewRows) {
         const row = element("div", "release-preview");
         row.append(element("strong", "", label + " · " + (states[result.state] || "Unconfirmed")),
           element("p", "", result.expected.name + " · GitHub App " + result.expected.app_id));
-        const required = result === report.solo_policy ? report.policy === "required" : result === report.code ? report.code_required : report.security_required;
         if (open) row.append(element("p", "", required ? "Required by GitHub" : "GitHub requirement not confirmed"));
         if (result.check?.completed_at) row.append(element("p", "", "Completed " + formattedDate(result.check.completed_at)));
         if (result.evidence) {
@@ -1995,6 +2080,35 @@ const reviewDecisions = {
   owner_approved_handoff_unconfirmed: "Owner approved · handoff unconfirmed",
 };
 
+function checkEvidenceReference(check) {
+  const digest = check.evidence_sha256;
+  if (typeof digest !== "string" || !/^[a-f0-9]{64}$/.test(digest)) return null;
+  const reference = element("details", "check-reference");
+  reference.append(element("summary", "", "Evidence digest"), element("code", "", digest));
+  return reference;
+}
+
+function matchesReviewSnapshot(run, report, previous) {
+  if (report.candidate_revision !== run.candidate_revision) return false;
+  const diff = report.diff;
+  if (diff.access === "review-source" || diff.access === "retained-handoff") {
+    if (!/^[a-f0-9]{64}$/.test(diff.review_evidence_sha256)) return false;
+    if (run.original_bundle_sha256) {
+      // The redacted original handoff carries the bundle and artifact digests,
+      // but no review digest. Pin both and bind the diff to the first report.
+      if (diff.access !== "retained-handoff" || diff.bundle_sha256 !== run.original_bundle_sha256) return false;
+    } else if (diff.review_evidence_sha256 !== run.evidence_sha256) return false;
+    if (diff.access === "retained-handoff" && (!run.artifact_sha256 ||
+        report.handoff_evidence_sha256 !== run.artifact_sha256)) return false;
+  }
+  // An open review can become a retained handoff on the same Git commit.
+  // Never put a new proof under an earlier decision or attempt.
+  return !previous || (previous.attempt === report.attempt && previous.decision === report.decision &&
+    previous.diff.access === diff.access && previous.diff.file === diff.file &&
+    previous.diff.bundle_sha256 === diff.bundle_sha256 &&
+    previous.diff.review_evidence_sha256 === diff.review_evidence_sha256);
+}
+
 function candidateReview(run, source, signal) {
   const panel = element("section", "review-evidence");
   panel.setAttribute("aria-label", "Reviewer report");
@@ -2007,7 +2121,8 @@ function candidateReview(run, source, signal) {
   const results = element("div", "evidence-results");
   panel.append(heading, feedback, results);
 
-  async function read(evidence) {
+  async function read(previous) {
+    const evidence = previous?.diff.review_evidence_sha256;
     const query = new URLSearchParams({source: source.id, request: run.request_sha256, run: run.run.run_id,
       candidate: run.candidate_revision || ""});
     if (evidence) query.set("evidence", evidence);
@@ -2018,7 +2133,11 @@ function candidateReview(run, source, signal) {
       throw new Error((await response.text()).trim());
     }
     if (!response.ok) throw new Error("The local console could not read the report.");
-    return response.json();
+    const report = await response.json();
+    if (!matchesReviewSnapshot(run, report, previous)) {
+      throw new Error("The review changed. Refresh the run list and reopen this candidate.");
+    }
+    return report;
   }
 
   load.addEventListener("click", async () => {
@@ -2038,6 +2157,8 @@ function candidateReview(run, source, signal) {
         const summary = element("div", "evidence-check-title");
         summary.append(element("strong", "", check.name), element("span", "badge " + tone, label));
         row.append(summary, element("p", "", check.detail));
+        const reference = checkEvidenceReference(check);
+        if (reference) row.append(reference);
         checks.append(row);
       }
       results.append(checks);
@@ -2068,7 +2189,7 @@ function candidateReview(run, source, signal) {
         open.disabled = true;
         message.textContent = "Rechecking source access…";
         try {
-          const sourceReport = await read(report.diff.review_evidence_sha256);
+          const sourceReport = await read(report);
           if (signal.aborted || !diff.isConnected) return;
           if (!sourceReport.unified_diff) throw new Error("The exact diff is unavailable.");
           const lines = document.createDocumentFragment();
@@ -2246,6 +2367,46 @@ function evidenceDownload(run, source, signal) {
   return actions;
 }
 
+// A detail dialog may outlive its queue entry. A later read or clock change
+// can withdraw suggestions, but only reopening a current row can restore them.
+function watchDecision(source, run, signal, hold) {
+  if (session.data?.mode === "demo" || !["waiting-for-review", "waiting-for-input"].includes(run.state)) return;
+  const deadline = Date.parse(run.deadline);
+  const expected = JSON.stringify(run);
+  let timer;
+  function stop() {
+    clearTimeout(timer);
+    document.removeEventListener("visibilitychange", check);
+    if (session.recheckDecision === check) session.recheckDecision = null;
+  }
+  function check() {
+    clearTimeout(timer);
+    if (signal.aborted) return stop();
+    const now = Date.now();
+    const remaining = deadline - now;
+    const reason = decisionHold(run, now);
+    if (reason) {
+      stop();
+      hold(reason);
+      return;
+    }
+    const sources = session.data?.sources || [];
+    const current = decisionQueue(sources.flatMap(item => item.runs.map(row => ({source: item, run: row}))))
+      .find(entry => entry.sources.some(item => item.id === source.id && !item.error &&
+        item.enrollment_id === source.enrollment_id) && JSON.stringify(entry.run) === expected);
+    if (session.error || !source.enrollment_id || !current || current.conflict) {
+      stop();
+      hold("Decision no longer confirmed");
+      return;
+    }
+    timer = setTimeout(check, Math.min(remaining, 60000));
+  }
+  session.recheckDecision = check;
+  signal.addEventListener("abort", stop, {once: true});
+  document.addEventListener("visibilitychange", check);
+  check();
+}
+
 function originalHandoff(run, source, signal) {
   const prior = run.original_handoff;
   const section = element("section", "review-evidence");
@@ -2273,10 +2434,12 @@ function originalHandoff(run, source, signal) {
       const evidence = await readRunEvidence(original, source, signal);
       if (!evidence || signal.aborted) return;
       const report = evidence.report;
-      if (report.kind !== "delivery" || report.original_run || !report.delivery?.candidate_revision) {
+      if (report.kind !== "delivery" || report.original_run || !report.delivery?.candidate_revision ||
+          !/^[a-f0-9]{64}$/.test(report.delivery.recorded_bundle_sha256)) {
         throw new Error("The retained record could not confirm the original handoff.");
       }
       showDetail({source, run: {...original, state: "handed-off", candidate_revision: report.delivery.candidate_revision,
+        original_bundle_sha256: report.delivery.recorded_bundle_sha256,
         reason: "The owner socket verified the retained handoff."}}, {run, source});
     } catch (error) {
       if (!signal.aborted) feedback.textContent = error.message;
@@ -2319,7 +2482,7 @@ function showDetail({run, source}, repair = null) {
     ["Project", source.scope?.project_id], ["Repository", repoLabel(source)], ["Task ID", run.task_id],
     ["Task source", source.scope?.source_id],
     ["Submission", run.submission_id], ["Child run ID", run.run?.run_id], ["Workflow ID", run.run?.workflow_id],
-    ["Submitted", formattedDate(run.issued_at)], ["Decision or run deadline", run.deadline && formattedDate(run.deadline)],
+    ["Submitted", formattedDate(run.issued_at)], ["Decision or run deadline", run.deadline && (Number.isFinite(Date.parse(run.deadline)) ? formattedDate(run.deadline) : "Unconfirmed")],
     ["Request digest", run.request_sha256],
     ...attemptSpendFields(run),
   ];
@@ -2362,8 +2525,15 @@ function showDetail({run, source}, repair = null) {
   if (run.permitted_next_actions?.length) {
     const tags = element("div", "action-tags");
     tags.append(...run.permitted_next_actions.map((action) => element("span", "", taskLabel(action))));
-    content.append(element("h3", "", "Permitted actions at last readback"), tags,
-      element("p", "", "Use the factory CLI with the original manifest and child run ID for an operator action."));
+    const title = element("h3", "", "Permitted actions at last readback");
+    const help = element("p", "", "Use the factory CLI with the original manifest and child run ID for an operator action.");
+    help.setAttribute("role", "status");
+    content.append(title, tags, help);
+    watchDecision(source, run, detailRequest.signal, reason => {
+      title.textContent = reason;
+      tags.remove();
+      help.textContent = "Refresh the run list and reopen this decision before acting. The evidence shown is historical.";
+    });
   }
   if (evidence.length) {
     const refs = element("dl", "evidence-list");
@@ -2403,6 +2573,7 @@ byID("detail").addEventListener("close", () => {
 byID("close-detail").addEventListener("click", () => byID("detail").close());
 
 function render() {
+  session.recheckDecision?.();
   const attention = [];
   const sources = session.data?.sources || [];
   const scopedSources = selectedSources();
@@ -2454,7 +2625,7 @@ async function refresh() {
     byID("history-feedback").textContent = "";
     session.refreshed = new Date();
     session.error = "";
-    byID("announcement").textContent = "Run list refreshed.";
+    if (byID("announcement").textContent) byID("announcement").textContent = "";
     return true;
   } catch (error) {
     session.error = error instanceof TypeError ? "Could not reach the local console. Check its terminal." : error.message;

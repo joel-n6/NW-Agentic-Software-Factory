@@ -28,9 +28,21 @@ Refresh on demand or enable visible-tab auto-refresh in **Settings**. Auto-refre
 
 The console binds to an ephemeral IPv4 loopback port. The terminal prints a separate random access code. The console clears the code field after submission and keeps the authenticated bearer in page memory for authorization headers. Enter the code again after reloading the page. Keep the terminal output private. Stop the process with Ctrl+C to end access. The private work API serves the existing read-only operator view. When launched with an owner settings directory, the same-origin Settings API can save provider metadata against the current revision.
 
+## Track pending decisions
+
+**Review queue** shows one card per pending run in the loaded history. Look at the enrollment identifier to distinguish separate enrollments of the same repository. Duplicate connections to one enrollment share a card. Conflicting records block inspection from that card until the connections agree.
+
+The console rebuilds the queue from operator records on reconnect. A screen reader announces newly observed decisions while connected. Repeated refreshes and repository filters do not repeat the alert. The initial list loads silently. At each refresh the queue labels expired or unconfirmed deadlines and keeps those records available for inspection without announcing a new decision. If history is incomplete, load additional runs to check older decisions. The console keeps alert identities only in memory for the current session. It sends no external notifications and cannot authorize work by displaying a card.
+
+An open decision loses its action list when its deadline expires or a refresh can no longer confirm the same enrollment, run and evidence. You can still inspect the earlier record. Refresh and reopen the current run to see its actions. The console never extends a deadline or resumes work automatically.
+
 ## Read candidate evidence
 
 Open **Review queue**, choose a candidate, and select **Load report**. The report uses the same ranked checks as the [CLI reviewer report](operator.md#read-the-reviewer-report). Each result explains what the factory could confirm. External CI and individual test results are shown as unavailable when the local record lacks that detail. Load the report again to refresh the evidence.
+
+Expand **Evidence digest** beside a check to compare its SHA-256 reference with the CLI report. For example, the owner decision and the verifier result have separate references. A reference identifies the record and does not change the result. Checks without a recorded digest have no disclosure control.
+
+If the candidate, review evidence or retained handoff changes, refresh the run list and reopen the candidate. For **Open original run**, the redacted export supplies the retained artifact and bundle digests. The console matches both, then uses the report’s review digest to request the diff. It checks the attempt, decision and bundle again before displaying source.
 
 Select **View verified diff** to request the source for the exact candidate and review digest. The factory checks that access is still open or that the handoff evidence is still retained. The browser displays the diff as private text. Use the owner CLI for decisions and handoff.
 
@@ -293,6 +305,14 @@ The live Solo route checks both rename paths. It stops on a match, incomplete or
 In **Settings → Releases & reviews → GitHub source**, enable **Solo maintainer**. Pin the human maintainer by login and account ID, the local owner signer, and two distinct review names from one dedicated Review App. The saved field is `release.reviews.solo_maintainer`. Saving settings never edits GitHub.
 
 Require strict checks for **Codex code review**, **Codex Security** and **Factory Review Policy** pinned to the Review App. Preserve all existing CI pins, PRs, stale dismissal, thread resolution, force-push and deletion protections and empty bypass lists. Solo uses zero universal GitHub approvals and no universal last-push approval. For other profiles the original approval preflight remains in effect.
+
+For a ready PR, select **Check pull request reviews** in **Releases & reviews**.
+When the saved Solo reviewers and GitHub rules match the seven factory checks,
+the report includes the four CI results on the same head. Failures and skipped
+checks appear first. Follow **View check on GitHub** for the underlying run.
+A missing, ambiguous or incomplete inventory cannot count as a pass. If the
+PR changes during lookup, refresh before relying on any result. The snapshot
+does not authorize a merge. The controller checks protection again at merge time.
 
 1. For a factory or other contributor's PR, the pinned maintainer reviews the exact head in GitHub. Never push to a candidate you review. Use the publisher for revisions. Fork PRs remain outside this release path.
 2. For the maintainer's own PR, capture an extra clean, read-only Codex review in a fresh session. Store the exact opening criteria in `criteria.txt` without a trailing newline. Begin the user prompt with those bytes and a newline. Review the criteria and report independently. In the [disposition input](github-draft-observation.md) add an `acceptance` object with the second capture's `version`, `provenance_sha256`, `completion_sha256`, `criteria_sha256` and `disposition` (outcome and private notes digest). Supply `--acceptance-artifacts` pointing to that private capture alongside the original code and security evidence for preparation, verification, planning, publication and merge. Stop for any unresolved finding.
