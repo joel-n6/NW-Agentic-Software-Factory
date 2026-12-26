@@ -86,6 +86,62 @@ bundle, and owner approval. GitHub publication has its own evidence and approval
 Zeroshot’s workflow validation informed the choice to show a proposed execution
 before it starts. [Zeroshot workflow validation](https://github.com/the-open-engine/zeroshot/blob/2e297ec4ec49ce6a43ccae15b1a52758dc7567ca/docs/concepts/execution.md)
 
+### Check a public-file task before submitting it
+
+Add `--criteria owner-checklist.json` to the pre-run command with the
+enrollment, delivery configuration and manifest. Leave out the socket,
+run ID and launch inputs. Start with the following example and substitute
+the exact reviewed values, including the full base revision and the private
+check digest.
+
+```json
+{
+  "schema_version": 1,
+  "scope": {"project_id": "example", "repository_id": "demo", "source_id": "direct"},
+  "task_id": "round-hours",
+  "base_revision": "<pinned revision>",
+  "file": "minutes.py",
+  "route": "synthetic-public-file-responses",
+  "check_sha256": "<reviewed digest>",
+  "behavior": "Convert minutes to hours.",
+  "boundaries": [{"rule": "Round partial hours up.", "case": 1}]
+}
+```
+
+For a direct request omit `source_uri` from both records. For a linked
+request copy the exact GitHub issue URL or read-only Beads URI from the
+manifest. The preview never fetches or acts on tracker text. Keep each
+behavior and boundary rule on its own public instruction line. Case numbers
+start at one in the private Python check. Keep expected outputs private.
+
+Review `criteria.gaps` even when the command succeeds. A `criteria_hold`
+means resolve the gaps and repeat before submitting. Compare the returned
+task and checklist digests when repeating a preview. A match confirms
+references and trimmed lines only. Review whether the cases actually test
+the rules. Writes are limited to the private candidate, with publication
+separately approved. This CLI preview creates no run, grant or reservation.
+It reads the pinned blob and cannot guarantee that a branch has stayed
+current. Review and bind changed inputs again. Submission and dispatch
+keep their own checks and never accept the checklist as authority.
+
+For a checked submission, keep `criteria.inputs_sha256` privately from
+the gap-free preview you reviewed. It covers the enrollment and its delivery
+configuration, manifest, checklist and any configured provider selection.
+Use that value for `reviewed_inputs_sha256`. Never take it from the task author.
+
+```sh
+factory submit --enrollment "$enrollment" --manifest "$manifest" --receipt "$receipt" \
+  --delivery-config "$config" --criteria owner-checklist.json \
+  --reviewed-inputs-sha256 "$reviewed_inputs_sha256"
+```
+
+Supply all three checklist options together or omit them for ordinary submission.
+If the reviewed inputs change, the checked command stops before admission.
+Check the status of any prior submission before repeating the preview. An
+identical retry within the submission window returns the same run. Use a new
+submission ID for changed work and review its preview again. The owner still
+controls launch and spending. Dispatch checks remain in force.
+
 ## Exercise the reviewed synthetic fixture
 
 Follow the [worker setup](worker-fixture.md) through native doctor readback. Build the factory and worker from the same revision. The commands below create a disposable fixture, give its request a five-minute window and inspect the facts the host would evaluate. Inspection never schedules a launch.
