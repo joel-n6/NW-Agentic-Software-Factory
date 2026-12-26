@@ -253,6 +253,20 @@ class DeliveryFixture:
         value = {"decision_id": identity or action, "action": action, "run": call["run"],
                  "request_sha256": call["request_sha256"], "candidate_revision": receipt["candidate_revision"],
                  "evidence_sha256": receipt["evidence_sha256"]}
+        if self.check_review_source and not expected_error:
+            # Exercise the operator's file directly. A retry must reuse its exact
+            # submission after the original review window has closed.
+            path = self.work / ("decision-" + action + ".json")
+            if any(row["decision_id"] == value["decision_id"] and row["accepted"] for row in self.decisions):
+                assert json.loads(path.read_bytes()) == {"decision": value, "findings": note}
+            else:
+                self.review_summary(p, "--decision-draft", path)
+                draft = json.loads(path.read_bytes())
+                assert path.stat().st_mode & 0o777 == 0o600
+                assert draft == {"decision": {**value, "decision_id": "", "action": ""}, "findings": ""}
+                draft["decision"].update(decision_id=value["decision_id"], action=action)
+                draft["findings"] = note
+                self.save(path, draft)
         if change_digest:
             value["findings_sha256"] = digest(b"an earlier version of these findings")
         if wrong_candidate:
@@ -260,7 +274,10 @@ class DeliveryFixture:
         if foreign_receipt is not None:
             value["candidate_revision"] = foreign_receipt["candidate_revision"]
             value["evidence_sha256"] = foreign_receipt["evidence_sha256"]
-        review = self.save(self.work / "operator-review.json", {"decision": value, "findings": note})
+        if self.check_review_source and not expected_error:
+            review = path
+        else:
+            review = self.save(self.work / "operator-review.json", {"decision": value, "findings": note})
         args = ("operator", action, "--socket", self.socket, "--manifest", self.manifest,
                 "--run-id", call["run"]["run_id"], "--review", review)
         try:

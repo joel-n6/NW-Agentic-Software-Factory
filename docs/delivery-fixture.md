@@ -344,7 +344,9 @@ the new revision and independently opens the approved Git bundle.
 To exercise the reviewer's source inspection, run the same command with
 `--public-task-review-source`. The fixture compares both returned file
 versions with an independently restored Git bundle before the simulated
-owner approves the repair. It also checks the readback after a daemon
+owner approves the repair. It prepares private unsigned decision drafts for
+the first repair request and final approval, checks their exact fields and
+replays the original repair submission. It also checks the readback after a daemon
 restart and after restoring a deliberately withheld bundle.
 
 To exercise saved Provider Settings with the installed sandboxed builder, run:
