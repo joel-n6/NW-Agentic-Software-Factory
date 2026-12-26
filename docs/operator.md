@@ -57,8 +57,11 @@ The provider's final charge remains unknown. A quote alone cannot establish
 a balance. Refreshing this snapshot cannot authorize a launch or repair.
 
 A rejected verifier stage offers repair only when the retained worker evidence
-confirms a failed test and the decision window and attempt permit it. A
-pre-dispatch fence shows `not_run`. Missing proof shows `unconfirmed`. Inspect
+confirms a failed test and the decision window and attempt permit it.
+When the verifier rejects the last permitted build, the reason explains
+that no builds remain. This includes a funded run limited to one build.
+An expired owner decision alone cannot establish that the limit was reached.
+A pre-dispatch fence shows `not_run`. Missing proof shows `unconfirmed`. Inspect
 the original run with `operator status` below before acting. A builder rejection
 alone cannot identify a specific provider fault. Only the matching plan expiry
 receipt establishes that the plan expired before dispatch.

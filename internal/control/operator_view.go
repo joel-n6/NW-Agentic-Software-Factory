@@ -241,7 +241,14 @@ func qualifyDeliveryView(w *contracts.OperatorWork, d *contracts.DeliveryProgres
 	case contracts.DeliveryVerify:
 		if proof(false) {
 			w.Verification = "failed"
-			if d.State == "WAITING_DECISION" && d.Receipt.FailureReason == "" {
+			// A first rejection can also be followed by an expired owner
+			// decision. Only report exhaustion when the build limit proves it.
+			if d.State == "FAILED" && w.FurtherBuilds != nil && *w.FurtherBuilds == 0 {
+				w.Reason = "the isolated verifier rejected the candidate; no builds remain"
+				if d.Receipt.FailureReason == contracts.PythonStdoutLimit {
+					w.Reason = "candidate stdout exceeded the 256-byte limit; no builds remain"
+				}
+			} else if d.State == "WAITING_DECISION" && d.Receipt.FailureReason == "" {
 				w.Reason = "the isolated behavioral verifier ran and rejected this candidate"
 			}
 			return

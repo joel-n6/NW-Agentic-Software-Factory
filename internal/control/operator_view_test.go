@@ -196,3 +196,32 @@ func TestDeliveryViewRequiresExactPlanExpiryReceipt(t *testing.T) {
 		}
 	}
 }
+
+func TestTerminalVerificationReasonRequiresProofAndNoFurtherBuilds(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		attempt             int
+		funded              bool
+		reason, proof, want string
+	}{
+		{"last build", 2, false, "", "failed", "no builds remain"},
+		{"single funded build", 1, true, "", "failed", "no builds remain"},
+		{"funded stdout", 1, true, contracts.PythonStdoutLimit, "failed", "stdout exceeded"},
+		{"second stdout", 2, false, contracts.PythonStdoutLimit, "failed", "stdout exceeded"},
+		{"expired decision", 1, false, "", "failed", "ended without a successful outcome"},
+		{"unconfirmed", 2, false, contracts.PythonStdoutLimit, "", "receipt unconfirmed"},
+		{"unstarted", 1, true, "", "not_run", "did not launch"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := &contracts.DeliveryProgress{State: "FAILED", Call: contracts.DeliveryCall{Stage: contracts.DeliveryVerify, Attempt: tc.attempt},
+				Receipt: &contracts.DeliveryStageResult{Outcome: contracts.DeliveryRejected, FailureReason: tc.reason}}
+			w := operatorWork(contracts.Manifest{}, contracts.Admission{State: d.State, Delivery: d}, time.Now(), tc.funded)
+			qualifyDeliveryView(&w, d, func(unstarted bool) bool {
+				return !unstarted && tc.proof == "failed" || unstarted && tc.proof == "not_run"
+			})
+			if !strings.Contains(w.Reason, tc.want) || w.State != "failed" || len(w.PermittedNextActions) != 0 {
+				t.Fatalf("wrong terminal guidance: %+v", w)
+			}
+		})
+	}
+}
