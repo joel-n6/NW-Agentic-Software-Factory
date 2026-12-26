@@ -411,7 +411,7 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 			flags.StringVar(&feedback.workflowsDigest, "workflow-pair-sha256", "", "Reviewed SHA-256 of the workflow pair file")
 			flags.StringVar(&feedback.intent, "intent", "", "Original reviewed publication intent for read-only recovery")
 			flags.StringVar(&feedback.digest, "intent-sha256", "", "Reviewed SHA-256 of the intent file")
-			flags.StringVar(&draftTargetFile, "target", "", "Operator-reviewed existing draft and check identity JSON")
+			flags.StringVar(&draftTargetFile, "target", "", "Reviewed target with CI deadline (omit both PR IDs only for intent discovery)")
 			flags.BoolVar(&feedback.reviews, "reviews", false, "Also observe public reviews for the verified draft candidate")
 		}
 		if command == "restore-check" || command == "draft-feedback" {

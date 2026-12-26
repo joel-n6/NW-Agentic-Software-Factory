@@ -135,7 +135,8 @@ func (o draftFeedbackOptions) read(ctx context.Context, e contracts.Enrollment, 
 		if err := github.ValidateHandoffTarget(e, handoff, target); err != nil {
 			return nil, err
 		}
-		if target.DraftNumber == 0 || target.DraftID == 0 {
+		discover := o.intent != "" && o.workflows == "" && target.DraftNumber == 0 && target.DraftID == 0
+		if !discover && (target.DraftNumber == 0 || target.DraftID == 0) {
 			return nil, contracts.Reject(contracts.CodeInvalid, "observation requires the exact existing draft number and ID")
 		}
 		ids = github.DraftIDs{Number: target.DraftNumber, ID: target.DraftID}
@@ -179,6 +180,11 @@ func (o draftFeedbackOptions) read(ctx context.Context, e contracts.Enrollment, 
 	if observed.State != "draft_observed" || observed.ObservedDraft == nil {
 		return report, nil
 	}
+	if targetPath == "" {
+		// Dispatch authority and the operator's CI observation window are independent.
+		report.NextAction = "supply_observation_target"
+		return report, nil
+	}
 	target.DraftNumber, target.DraftID = observed.ObservedDraft.Number, observed.ObservedDraft.ID
 	if o.workflows != "" {
 		workflows, err := github.ObserveDraftWorkflows(ctx, e, target, pair)
@@ -188,7 +194,12 @@ func (o draftFeedbackOptions) read(ctx context.Context, e contracts.Enrollment, 
 		report.Workflows, report.WorkflowPairSHA256 = &workflows, o.workflowsDigest
 	}
 	// Read the current draft again after both earlier workflow observations.
-	feedback, err := github.ObserveFeedback(ctx, e, handoff, target, o.reviews)
+	var feedback github.Feedback
+	if report.Workflows != nil {
+		feedback, err = github.ObserveWorkflowFeedback(ctx, e, handoff, target, *report.Workflows)
+	} else {
+		feedback, err = github.ObserveFeedback(ctx, e, handoff, target, o.reviews)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -235,7 +246,8 @@ func describeCorrection(e contracts.Enrollment, a contracts.Admission, installed
 		return out
 	}
 	switch f.State {
-	case "check_succeeded", "check_failed", "pending", "check_missing", "protection_wait":
+	case "check_succeeded", "check_failed", "pending", "check_missing", "protection_wait",
+		"check_setup_failure", "stale_check", "check_cancelled", "timed_out", "action_required", "inconclusive":
 	default:
 		return out
 	}

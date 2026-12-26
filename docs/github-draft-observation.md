@@ -146,7 +146,7 @@ Omit both reader flags for anonymous public reads.
 ```sh
 factory draft-feedback --enrollment "$enrollment" --receipt "$receipt" \
   --manifest "$manifest" --checkpoint "$checkpoint" \
-  --candidate-root "$candidate_root" --reviews \
+  --candidate-root "$candidate_root" --reviews --target "$reviewed_target" \
   --intent "$reviewed_intent" --intent-sha256 "$intent_sha256" \
   --read-gh "$reviewed_gh" --read-gh-sha256 "$gh_sha256"
 ```
@@ -172,9 +172,12 @@ Verify and review the new child independently. Use a fresh branch and
 separate branch and draft approvals. GitHub can mark an ancestor merged
 without a review of the successor.
 
-If you retained the exact PR number and numeric ID, also supply
-`--target "$reviewed_target"` to skip discovery. Only those IDs and the
-observation deadline may differ from the intent. An expired dispatch window
+Prepare the reviewed target from the original intent's target. Set a separate
+UTC deadline for observing checks. Leave both PR IDs unset to discover the
+draft, or supply both the exact PR number and numeric ID to skip discovery.
+Only those IDs and the observation deadline may differ from the intent.
+Without a target, a confirmed lookup returns `supply_observation_target`
+and stops before reading checks or reviews. An expired dispatch window
 does not prevent readback. A new observation deadline cannot renew approval.
 This path cannot establish push token revocation, grant a repair, or prove
 merge eligibility. Check those separately.
@@ -868,8 +871,10 @@ factory draft-feedback --enrollment "$enrollment" --receipt "$receipt" \
 This option includes reviews. After the original draft is confirmed,
 compare `workflows.push.run.head_sha` with
 `workflows.pull_request.run.head_sha`. GitHub can test a generated merge
-commit for the PR. The observer checks that association against the open
-PR. A historical workflow receipt never substitutes for a current check.
+commit for the PR. The observer verifies the tested revision against the
+open PR before and after reading current checks. Reviews remain tied to
+the candidate. A cancelled or stale check does not erase a confirmed
+change request. A historical workflow receipt never substitutes for a current check.
 Missing or changed evidence requires inspection, even if both earlier runs
 passed.
 

@@ -216,6 +216,10 @@ func TestDraftFeedbackCLI(t *testing.T) {
 		pin := save()
 		base := args[: len(args)-2 : len(args)-2]
 		recovery := append(base, "--intent", path, "--intent-sha256", pin, "--reviews")
+		lookup := filepath.Join(work, "discovery.json")
+		discover := intent.Target
+		discover.Deadline = draft.Deadline
+		write(t, lookup, discover)
 		for _, tc := range []struct {
 			mode, next         string
 			retained, feedback bool
@@ -223,13 +227,17 @@ func TestDraftFeedbackCLI(t *testing.T) {
 			{"lost", "reconcile_original_intent", false, false},
 			{"wrong_marker", "reconcile_original_intent", false, false},
 			{"moved", "reconcile_original_intent", false, false},
+			{"discovery_only", "supply_observation_target", false, false},
 			{"missing", "inspect_check_configuration", false, true},
+			{"success_with_review", "inspect_review_changes", false, true},
 			{"success_with_review", "inspect_review_changes", true, true},
 		} {
 			mode.Store(tc.mode)
 			argv := recovery
 			if tc.retained {
 				argv = append(argv, "--target", plan)
+			} else if tc.feedback {
+				argv = append(argv, "--target", lookup)
 			}
 			before, reads := inventory.Load(), reviewRequests.Load()
 			out := decode[struct {
@@ -248,6 +256,9 @@ func TestDraftFeedbackCLI(t *testing.T) {
 			}](t, command(t, work, fixtureCLI, argv...))
 			if out.Run != saved.Run || out.Handoff != saved.Artifact.SHA256 || out.IntentSHA256 != pin || out.Reconciliation.Target != intent.Target || out.Next != tc.next || (out.Feedback != nil) != tc.feedback || tc.retained != (inventory.Load() == before) {
 				t.Fatalf("bad %s recovery: %+v", tc.mode, out)
+			}
+			if tc.feedback && out.Feedback.Observation.Target != draft {
+				t.Fatal("lost observation deadline or discovered identity")
 			}
 			signal := "draft_unconfirmed"
 			switch tc.mode {

@@ -32,6 +32,13 @@ func TestCorrectionStatus(t *testing.T) {
 	check(verify, "no_confirmed_correction_signal")
 	f.Observation.Reviews.Exact[0].CommitSHA = "new"
 	check(verify, "inspect_exact_change_request")
+	for _, state := range []string{"check_setup_failure", "stale_check", "check_cancelled", "timed_out", "action_required", "inconclusive"} {
+		f.State = state
+		f.Observation.Reviews.State = "conflicting_reviews"
+		check(verify, "resolve_conflicting_reviews")
+		f.Observation.Reviews.State = "changes_requested"
+		check(verify, "inspect_exact_change_request")
+	}
 	f.Observation.Target.HeadSHA = "other"
 	check(verify, "draft_unconfirmed")
 	f.Observation.Target.HeadSHA = "new"
