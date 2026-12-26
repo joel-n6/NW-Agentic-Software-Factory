@@ -389,7 +389,7 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 	var installRoot, installDaemon string
 	var enrollmentFile, receiptFile, manifestFile, checkpointFile, candidateRoot string
 	var contextConfigFile, contextRequestFile, draftTargetFile string
-	var draftReviews bool
+	var feedback draftFeedbackOptions
 	switch command {
 	case "context":
 		flags.StringVar(&contextConfigFile, "config", "", "Operator-reviewed role, Git pins, source paths, and read grants JSON")
@@ -406,8 +406,13 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 		flags.StringVar(&enrollmentFile, "enrollment", "", "Path to the enrollment JSON")
 	case "validate", "enroll", "submit", "status", "cancel", "reconcile", "evidence", "restore-check", "draft-feedback":
 		if command == "draft-feedback" {
-			flags.StringVar(&draftTargetFile, "target", "", "Operator-reviewed existing draft and check identity JSON")
-			flags.BoolVar(&draftReviews, "reviews", false, "Also observe public reviews for the verified draft candidate")
+			feedback.reads = reviewReadFlags(flags)
+			flags.StringVar(&feedback.workflows, "workflow-pair", "", "File with reviewed push and pull_request run pins")
+			flags.StringVar(&feedback.workflowsDigest, "workflow-pair-sha256", "", "Reviewed SHA-256 of the workflow pair file")
+			flags.StringVar(&feedback.intent, "intent", "", "Original reviewed publication intent for read-only recovery")
+			flags.StringVar(&feedback.digest, "intent-sha256", "", "Reviewed SHA-256 of the intent file")
+			flags.StringVar(&draftTargetFile, "target", "", "Reviewed target with CI deadline (omit both PR IDs only for intent discovery)")
+			flags.BoolVar(&feedback.reviews, "reviews", false, "Also observe public reviews for the verified draft candidate")
 		}
 		if command == "restore-check" || command == "draft-feedback" {
 			flags.StringVar(&checkpointFile, "checkpoint", "", "Saved successful status from an independent recovery record")
@@ -496,8 +501,8 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 			return nil, err
 		}
 	case "restore-check", "draft-feedback":
-		if command == "draft-feedback" && (!manifest.DeliverCandidate || draftTargetFile == "" || checkpointFile == "") {
-			return nil, contracts.Reject(contracts.CodeInvalid, "draft feedback requires a completed delivery, --target and --checkpoint")
+		if command == "draft-feedback" && (!manifest.DeliverCandidate || (draftTargetFile == "" && feedback.intent == "") || (feedback.intent == "") != (feedback.digest == "") || checkpointFile == "") {
+			return nil, contracts.Reject(contracts.CodeInvalid, "draft feedback requires a completed delivery, --checkpoint and a target or pinned intent")
 		}
 		if err := control.ValidateRestoreRoute(enrollment, manifest, candidateRoot); err != nil {
 			return nil, err
@@ -544,7 +549,7 @@ func execute(ctx context.Context, args []string, help io.Writer) (any, error) {
 		if err != nil || command == "restore-check" {
 			return confirmed, err
 		}
-		return draftFeedback(ctx, enrollment, confirmed, draftTargetFile, draftReviews)
+		return feedback.read(ctx, enrollment, confirmed, receipt.InstallationID != "", draftTargetFile)
 	case "submit":
 		return controller.Submit(ctx, receipt, manifest)
 	case "status":

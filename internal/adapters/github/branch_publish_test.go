@@ -256,6 +256,30 @@ func TestCreateBranchDispatchAndReadback(t *testing.T) {
 				t.Fatalf("unexpected outcome %+v (mint=%d reserve=%d push=%d revoke=%d)",
 					got, mints.Load(), reservations.Load(), pushes.Load(), revocations.Load())
 			}
+			wire, marshalErr := json.Marshal(got)
+			var saved BranchCreation
+			if marshalErr != nil || json.Unmarshal(wire, &saved) != nil {
+				t.Fatal("branch receipt round trip failed")
+			}
+			status, readErr := saved.PushTokenStatus(target, app, observedTime.Add(-time.Minute), observedTime)
+			switch {
+			case tc.state == "branch_observed":
+				if readErr != nil || status != "revoked" {
+					t.Fatalf("expected recorded revocation, got %q %v", status, readErr)
+				}
+			case tc.revokeLost && tc.pushes == 1:
+				if readErr != nil || status != "unconfirmed" {
+					t.Fatalf("expected cleanup hold, got %q %v", status, readErr)
+				}
+				after, expiryErr := saved.PushTokenStatus(target, app, observedTime.Add(-time.Minute), *saved.AppScope.ExpiresAt)
+				if expiryErr != nil || after != "expired" {
+					t.Fatal("missing token expiry readback")
+				}
+			default:
+				if readErr == nil {
+					t.Fatalf("incomplete push yielded status %q", status)
+				}
+			}
 			if tc.reservations != 0 {
 				wantObservation := "branch_not_observed"
 				if tc.visible {

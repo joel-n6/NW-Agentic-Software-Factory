@@ -21,10 +21,27 @@ type Feedback struct {
 // ObserveFeedback associates an existing draft with a handoff already verified
 // against local delivery history, approval, and retained Git bundle.
 func ObserveFeedback(ctx context.Context, e contracts.Enrollment, handoff contracts.Admission, target Target, reviews bool) (Feedback, error) {
+	return observeCurrentFeedback(ctx, e, handoff, target, reviews, target.HeadSHA)
+}
+
+// ObserveWorkflowFeedback rechecks the tested revision without changing the
+// candidate identity used by the handoff, review inventory or repair path.
+func ObserveWorkflowFeedback(ctx context.Context, e contracts.Enrollment, handoff contracts.Admission, target Target, pair DraftWorkflowReport) (Feedback, error) {
+	tested := target.HeadSHA
+	if pair.Pull.Run != nil {
+		if pair.Pull.Target != target || pair.Pull.Workflow.Event != "pull_request" {
+			return Feedback{}, contracts.Reject(contracts.CodeConflict, "workflow differs from feedback target")
+		}
+		tested = pair.Pull.Run.HeadSHA
+	}
+	return observeCurrentFeedback(ctx, e, handoff, target, true, tested)
+}
+
+func observeCurrentFeedback(ctx context.Context, e contracts.Enrollment, handoff contracts.Admission, target Target, reviews bool, tested string) (Feedback, error) {
 	return observeFeedback(ctx, e, handoff, target, func(ctx context.Context, e contracts.Enrollment, target Target) (Observation, error) {
 		client := anonymousClient()
 		defer client.CloseIdleConnections()
-		return observeDraft(ctx, e, target, client, apiOrigin, time.Now, reviews)
+		return observeDraftAt(ctx, e, target, client, apiOrigin, time.Now, reviews, tested)
 	})
 }
 

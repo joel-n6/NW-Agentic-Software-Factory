@@ -135,14 +135,61 @@ A final full annotation page needs corroboration from the selected run's
 reported annotation count. The controller rejects incomplete inventories.
 [GitHub check run annotations](https://docs.github.com/en/rest/checks/runs#list-check-run-annotations)
 
+### Recover feedback after a lost draft response
+
+Use the original intent and its independently retained file digest. The command
+checks the local handoff and repair parent first, then looks for one matching
+pull request. It verifies the bot, marker and refs before reading checks.
+For signed-in public reads, supply both pins for the reviewed native GitHub CLI.
+Omit both reader flags for anonymous public reads.
+
+```sh
+factory draft-feedback --enrollment "$enrollment" --receipt "$receipt" \
+  --manifest "$manifest" --checkpoint "$checkpoint" \
+  --candidate-root "$candidate_root" --reviews --target "$reviewed_target" \
+  --intent "$reviewed_intent" --intent-sha256 "$intent_sha256" \
+  --read-gh "$reviewed_gh" --read-gh-sha256 "$gh_sha256"
+```
+
+Read `reconciliation` first. If the exact open draft cannot be confirmed,
+`feedback` is absent and `next_action` stays at `reconcile_original_intent`.
+Do not resend a write on the strength of an empty lookup. When confirmed,
+`feedback.observation` contains the subsequent check and review readback.
+Its state can change after reconciliation. Inspect both records.
+
+The `correction` section separates the handoff's build limit from current
+feedback. A second local build or a published correction consumes the last
+build. A funded single-dispatch task has no correction. For an installed
+first-build public task, `verify_remaining_slot_with_controller` means
+another child may already have claimed the slot. Check the original run
+before preparing a [draft repair](operator.md#repair-a-published-draft).
+
+Inspect an exact change request against the current draft. A failed check
+alone cannot authorize changes. The controller must confirm the dedicated
+code check and matching file annotation or revalidate the selected review.
+A successor identifies the original run, candidate and handoff digest.
+Verify and review the new child independently. Use a fresh branch and
+separate branch and draft approvals. GitHub can mark an ancestor merged
+without a review of the successor.
+
+Prepare the reviewed target from the original intent's target. Set a separate
+UTC deadline for observing checks. Leave both PR IDs unset to discover the
+draft, or supply both the exact PR number and numeric ID to skip discovery.
+Only those IDs and the observation deadline may differ from the intent.
+Without a target, a confirmed lookup returns `supply_observation_target`
+and stops before reading checks or reviews. An expired dispatch window
+does not prevent readback. A new observation deadline cannot renew approval.
+This path cannot establish push token revocation, grant a repair, or prove
+merge eligibility. Check those separately.
+
 ### Read the draft's review feedback
 
 Add `--reviews` to `draft-feedback` to include `observation.reviews` when the
 draft and both branch tips still match the reviewed target after the read.
 The observer reads
 the public review list twice within the same 15-second window. Each list can
-span four pages of 50 reviews, and the whole command makes at most 18
-anonymous GETs. Unavailable, changing, or incomplete review data returns
+span four pages of 50 reviews, and the feedback phase makes at most 18
+GETs. Intent recovery and signed-in repository confirmation use additional reads. Unavailable, changing, or incomplete review data returns
 `unconfirmed` with no exact review entries. CI and review remain independent
 observations. A full page without a recognized continuation also leaves the
 inventory unconfirmed.
@@ -554,6 +601,40 @@ factory branch-preflight --enrollment "$enrollment" --receipt "$receipt" \
 
 The preflight restores the exact handoff and reports its evidence digest, object format and proposed target. It checks the current public base, workflow, candidate namespace and protective rules using the same verifier as branch creation. The App fields identify the reviewed installation. Verify effective permissions and bypass separately before approving a write.
 
+After a factory push, inspect the original approval and the file saved
+from `branch-create`. Use their independently retained digests. This mode
+performs public reads and checks the installed journal. It never asks the
+App for a token, reserves an attempt or sends a write.
+
+```sh
+factory branch-preflight --enrollment "$enrollment" --receipt "$receipt" \
+  --manifest "$manifest" --checkpoint "$checkpoint" --candidate-root "$candidate_root" \
+  --intent "$reviewed_intent" --intent-sha256 "$intent_sha256" --installation "$app_installation" \
+  --staged-by factory --push-approval "$push_approval" --push-approval-sha256 "$push_approval_sha256" \
+  --push-receipt branch-creation.json --push-receipt-sha256 "$push_receipt_sha256" \
+  --read-gh "$reviewed_gh" --read-gh-sha256 "$gh_sha256"
+```
+
+For a branch staged independently by the operator, use `--staged-by operator`
+and omit all four push file options. This path refuses a recorded factory
+push. Either mode refuses an existing draft reservation. Use
+`draft-feedback` with the original draft intent to recover a prior attempt.
+Both preflight modes support the reviewed GitHub CLI for signed-in reads.
+Omitting both reader flags uses the anonymous quota.
+
+Inspect the exact base and head in `branch` and the separate `push_token`
+status. If the revocation reply was lost, wait for the recorded token
+expiry and rerun the inspection. An expired approval alone says nothing
+about token cleanup. A lost Git acknowledgment still requires reconciliation
+even if the public ref matches. The checks rely on the independently
+retained receipt and installation journal. They cannot establish external
+custody of the ref.
+
+Only `review_fresh_draft_approval` directs the operator to consider a new
+draft approval. Review the current rules and App permissions again. Use
+a new draft deadline and separate approval. Inspection leaves the original
+deadline unchanged and grants no authority.
+
 Check the anonymous GitHub REST quota before issuing a short write approval.
 From the publication host, use an unauthenticated `GET /rate_limit` and
 inspect `resources.core.remaining` and `resources.core.reset`. The publisher
@@ -766,6 +847,48 @@ factory draft-workflow --enrollment "$enrollment" --target "$push_target" \
 factory draft-workflow --enrollment "$enrollment" --target "$draft_target" \
   --workflow-run "$pr_run" > pr-receipt.json
 ```
+
+For one report while the disposable PR is still a draft, combine the
+two reviewed workflow inputs. Keep the original draft intent and use a
+target carrying both retained PR IDs and the current observation deadline.
+
+```sh
+jq -n --slurpfile push "$push_run" --slurpfile pr "$pr_run" \
+  '{push: $push[0], pull_request: $pr[0]}' > workflow-pair.json
+```
+
+Review the event, run ID, attempt, workflow and runner for each entry. Pin
+the reviewed bytes independently before reading the report.
+
+```sh
+factory draft-feedback --enrollment "$enrollment" --receipt "$receipt" \
+  --manifest "$manifest" --checkpoint "$checkpoint" --candidate-root "$candidate_root" \
+  --intent "$reviewed_intent" --intent-sha256 "$intent_sha256" --target "$draft_target" \
+  --workflow-pair workflow-pair.json --workflow-pair-sha256 "$pair_sha256" \
+  --read-gh "$reviewed_gh" --read-gh-sha256 "$gh_sha256"
+```
+
+This option includes reviews. After the original draft is confirmed,
+compare `workflows.push.run.head_sha` with
+`workflows.pull_request.run.head_sha`. GitHub can test a generated merge
+commit for the PR. The observer verifies the tested revision against the
+open PR before and after reading current checks. Reviews remain tied to
+the candidate. A cancelled or stale check does not erase a confirmed
+change request. A historical workflow receipt never substitutes for a current check.
+Missing or changed evidence requires inspection, even if both earlier runs
+passed.
+
+When a workflow was pending, check the latest draft observation before
+waiting. A failed, stale or cancelled check, a deployment hold, or a review
+that needs attention can change the next step. A first check can still appear
+while the PR workflow is pending and the deadline is open. Inspect a
+missing PR check if it disappeared, only the push is pending, or the
+deadline has elapsed. These instructions never authorize a retry or a merge.
+
+`workflows.base_rulesets` reports visible approval and check requirements.
+It cannot establish classic protection, bypass rights or which approvals
+GitHub counts. Confirm remaining requirements in GitHub before any separate
+merge. Neither observation nor merge authorizes a release or task closure.
 
 Check the `state` in each receipt. Only `success` means that the workflow,
 the selected job and its check all succeeded. The command also returns receipts

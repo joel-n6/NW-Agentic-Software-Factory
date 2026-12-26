@@ -301,3 +301,44 @@ func openDraftJournalFile(root *os.Root, name string, flags int) (*os.File, erro
 	}
 	return file, nil
 }
+
+// CheckStagedBranch checks the local publication journal without reserving a
+// write. An operator-staged branch must have no factory push reservation.
+func (i *Installation) CheckStagedBranch(ctx context.Context, e contracts.Enrollment, namespaceID string, repositoryID uint64, head, pushDigest string) error {
+	if i == nil || i.ID == "" {
+		return unavailableOwnership()
+	}
+	if err := e.Validate(time.Now().UTC()); err != nil {
+		return err
+	}
+	if repositoryID == 0 || !validDraftBranch(head) || (pushDigest != "" && !contracts.IsDigest(pushDigest)) {
+		return contracts.Reject(contracts.CodeInvalid, "invalid staged branch identity")
+	}
+	owner, err := i.measureOwner(ctx, e, namespaceID)
+	if err != nil {
+		return err
+	}
+	return i.withRegistry(ctx, func(root *os.Root, _ *os.File, state ownershipRegistry) error {
+		owned, err := state.matchesOwner(owner)
+		if err != nil {
+			return err
+		}
+		if !owned {
+			return unavailableOwnership()
+		}
+		journal, witness, err := loadDraftJournal(root, i.ID)
+		if err != nil {
+			return err
+		}
+		defer witness.Close()
+		key := publicationAttemptKey{repositoryID, head}
+		if _, found := findPublicationAttempt(journal.DraftAttempts, key); found {
+			return contracts.Reject(contracts.CodeConflict, "draft already reserved; reconcile the original draft")
+		}
+		push, found := findPublicationAttempt(journal.BranchAttempts, key)
+		if found != (pushDigest != "") || found && (push.EnrollmentSHA256 != owner.EnrollmentDigest || push.ApprovalSHA256 != pushDigest) {
+			return contracts.Reject(contracts.CodeConflict, "staged branch does not match the installed push record; reconcile the original branch")
+		}
+		return ctx.Err()
+	})
+}

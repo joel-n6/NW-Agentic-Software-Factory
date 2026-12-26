@@ -364,3 +364,29 @@ func newDraftReservationFixture(t *testing.T, prefeature bool) (*Installation, c
 	}
 	return i, owners[0], owners[1]
 }
+
+func TestStagedBranchJournal(t *testing.T) {
+	i, a, b := newDraftReservationFixture(t, false)
+	const head = "factory-fixture/staged"
+	pin := contracts.SHA256([]byte("original approval"))
+	check := func(e contracts.Enrollment, digest string) error {
+		return i.CheckStagedBranch(t.Context(), e, "test-namespace", 55, head, digest)
+	}
+	if err := check(a, ""); err != nil {
+		t.Fatal(err)
+	}
+	expectCode(t, check(a, pin), contracts.CodeConflict)
+	if err := i.ReserveBranch(t.Context(), a, "test-namespace", 55, "main", head, pin); err != nil {
+		t.Fatal(err)
+	}
+	expectCode(t, check(a, ""), contracts.CodeConflict)
+	expectCode(t, check(b, pin), contracts.CodeConflict)
+	expectCode(t, check(a, contracts.SHA256([]byte("other"))), contracts.CodeConflict)
+	if err := check(a, pin); err != nil {
+		t.Fatal(err)
+	}
+	if err := i.ReserveDraft(t.Context(), a, "test-namespace", 55, "main", head, contracts.SHA256([]byte("draft"))); err != nil {
+		t.Fatal(err)
+	}
+	expectCode(t, check(a, pin), contracts.CodeConflict)
+}

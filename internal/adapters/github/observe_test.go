@@ -112,6 +112,7 @@ type testReply struct {
 }
 
 type wireScenario struct {
+	tested                                   string
 	firstPR, finalPR, repo, baseRef, headRef string
 	suiteCount                               int
 	pages                                    []testReply
@@ -134,6 +135,10 @@ func simulate(t *testing.T, e contracts.Enrollment, target Target, steps wireSce
 	}
 	if steps.headRef == "" {
 		steps.headRef = headSHA
+	}
+	tested := steps.tested
+	if tested == "" {
+		tested = headSHA
 	}
 	var prs, reviewReads int
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -175,9 +180,9 @@ func simulate(t *testing.T, e contracts.Enrollment, target Target, steps wireSce
 				w.WriteHeader(reply.code)
 			}
 			fmt.Fprint(w, strings.ReplaceAll(reply.body, "DRAFT_ORIGIN", "http://"+r.Host+testRepo+"/pulls/3"))
-		case testRepo + "/commits/" + headSHA + "/check-suites":
+		case testRepo + "/commits/" + tested + "/check-suites":
 			fmt.Fprintf(w, `{"total_count":%d,"check_suites":[]}`, steps.suiteCount)
-		case testRepo + "/commits/" + headSHA + "/check-runs":
+		case testRepo + "/commits/" + tested + "/check-runs":
 			q := r.URL.Query()
 			index, _ := strconv.Atoi(q.Get("page"))
 			if q.Get("filter") != "all" || q.Get("app_id") != "20" || q.Get("check_name") != "review / build" ||
@@ -210,7 +215,7 @@ func simulate(t *testing.T, e contracts.Enrollment, target Target, steps wireSce
 	defer s.Close()
 	client := s.Client()
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return observeDraft(t.Context(), e, target, client, s.URL, func() time.Time { return now }, steps.reviews != nil)
+	return observeDraftAt(t.Context(), e, target, client, s.URL, func() time.Time { return now }, steps.reviews != nil, tested)
 }
 
 func checks(total int, list ...string) string {
@@ -313,5 +318,31 @@ func TestObserveRefusesForeignEnrollmentAndUnsupportedForkBeforeRequests(t *test
 	got, err := observeDraft(t.Context(), e, plan, nil, apiOrigin, time.Now, false)
 	if err != nil || got.State != "unsupported" || got.Reason != "fork_head" || got.APIRequests != 0 {
 		t.Fatalf("unexpected fork result %+v %v", got, err)
+	}
+}
+
+func TestObserveGeneratedRevisionRechecksMerge(t *testing.T) {
+	e, plan := inputs(t)
+	pr := strings.Replace(wirePR(), "{", `{"merge_commit_sha":"`+newSHA+`",`, 1)
+	run := wireCheck(7, 20, "completed", "success", `"2026-12-02T11:59:00Z"`, wirePR())
+	steps := wireScenario{tested: newSHA, firstPR: pr, suiteCount: 1, pages: []testReply{{body: checks(1, strings.Replace(run, headSHA, newSHA, 1))}}}
+	got, err := simulate(t, e, plan, steps, observedTime)
+	if err != nil || got.State != "check_succeeded" || got.Target != plan || got.Check == nil || got.Check.HeadSHA != newSHA {
+		t.Fatalf("generated revision: %+v %v", got, err)
+	}
+	steps.pages[0].body = checks(1, run)
+	got, err = simulate(t, e, plan, steps, observedTime)
+	if err != nil || got.Reason != "check_head_not_exact" || got.Check != nil {
+		t.Fatalf("wrong check: %+v %v", got, err)
+	}
+	steps.finalPR = wirePR()
+	got, err = simulate(t, e, plan, steps, observedTime)
+	if err != nil || got.Reason != "draft_test_revision_changed" || got.Check != nil {
+		t.Fatalf("changed merge: %+v %v", got, err)
+	}
+	steps.firstPR = wirePR()
+	got, err = simulate(t, e, plan, steps, observedTime)
+	if err != nil || got.Reason != "draft_test_revision_changed" || got.APIRequests != 2 {
+		t.Fatalf("unknown merge: %+v %v", got, err)
 	}
 }
