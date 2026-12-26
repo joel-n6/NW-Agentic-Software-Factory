@@ -287,6 +287,16 @@ func workflowGuidance(w github.DraftWorkflowReport, f github.Feedback) string {
 					f.State == "check_missing" && f.Observation.Reason == "expected_check_not_observed_on_head"
 				if awaitingFirstCheck || f.State == "pending" ||
 					(f.State == "check_succeeded" && f.NextAction == "inspect_current_review") {
+					if reviews := f.Observation.Reviews; reviews != nil {
+						switch reviews.State {
+						case "changes_requested":
+							return "inspect_review_changes"
+						case "conflicting_reviews":
+							return "inspect_conflicting_reviews"
+						case "unconfirmed":
+							return "inspect_current_review"
+						}
+					}
 					return "wait_for_workflow"
 				}
 				return f.NextAction

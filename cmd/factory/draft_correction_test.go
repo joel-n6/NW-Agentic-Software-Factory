@@ -146,3 +146,19 @@ func TestPendingWorkflowAndMissingCurrentCheck(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestPendingWorkflowWithCurrentReviews(t *testing.T) {
+	w := github.DraftWorkflowReport{Push: github.WorkflowObservation{State: "success"}, Pull: github.WorkflowObservation{State: "pending"}}
+	for _, state := range []string{"pending", "check_missing"} {
+		for review, want := range map[string]string{"changes_requested": "inspect_review_changes", "conflicting_reviews": "inspect_conflicting_reviews", "unconfirmed": "inspect_current_review", "no_exact_review": "wait_for_workflow"} {
+			f := github.Feedback{State: state, NextAction: "wait_for_check", Observation: github.Observation{Reviews: &github.Reviews{State: review}}}
+			if state == "check_missing" {
+				f.NextAction = "inspect_check_configuration"
+				f.Observation.Reason = "expected_check_not_observed_on_head"
+			}
+			if got := workflowGuidance(w, f); got != want {
+				t.Errorf("%s with %s: got %s, want %s", state, review, got, want)
+			}
+		}
+	}
+}
