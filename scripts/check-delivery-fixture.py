@@ -52,7 +52,7 @@ class DeliveryFixture:
     overflow_candidate = 'import sys\n\nsys.stdout.write("x" * 257)\n'
 
     def __init__(self, repo, work, cfg, port, save, run, *, public_task=False, output_limit=False,
-                 review_source=False, object_format="sha1", provider_settings=False):
+                 review_source=False, object_format="sha1", provider_settings=False, owner_revision=False):
         if object_format not in ("sha1", "sha256"):
             raise ValueError("delivery fixture requires SHA-1 or SHA-256")
         self.repo = repo
@@ -68,6 +68,7 @@ class DeliveryFixture:
         self.clarification = None
         self.statuses = []
         self.output_limit = output_limit
+        self.owner_revision = owner_revision
         self.check_review_source = review_source
         self.check_provider_settings = provider_settings
         self.funded = bool(cfg.get("funded_public_task_gateway"))
@@ -415,6 +416,7 @@ class DeliveryFixture:
         note = checkout / "fixture-local-note.txt"
         note.write_text("Retain this local edit during historical lookup.\n", encoding="utf-8")
         try:
+            self.refuse_repair_preview(failed)
             assert self.review_summary(failed) == report
             assert note.read_text(encoding="utf-8") == "Retain this local edit during historical lookup.\n"
             assert self.git("-C", checkout, "rev-parse", "HEAD").decode().strip() == self.base
@@ -432,12 +434,13 @@ class DeliveryFixture:
         held = path.with_name("held-verifier-receipt")
         path.rename(held)
         try:
+            self.refuse_repair_preview(failed, "missing_lineage")
             unknown = self.review_summary(failed)["checks"][0]
             assert unknown["name"] == first["name"] and unknown["status"] == "unconfirmed"
         finally:
             held.rename(path)
         assert self.review_summary(failed) == report
-        return {"with_receipt": first["status"], "with_checkout_moved_and_dirty": first["status"],
+        return {"repair_held_on_moved_checkout_and_missing_proof": True, "with_receipt": first["status"], "with_checkout_moved_and_dirty": first["status"],
                 "without_receipt": unknown["status"], "verification_sha256": first["evidence_sha256"]}
 
     def inspect_pending_review_source(self, progress, failed):
@@ -719,6 +722,39 @@ class DeliveryFixture:
         assert snapshot == json.loads(self.run(self.bin, "settings", "show", "--settings", self.settings))
         return snapshot["revision"]
 
+    def repair_preview_args(self):
+        return (self.bin, "delivery", "repair-preview", "--enrollment", self.enrollment,
+                "--delivery-config", self.config, "--manifest", self.manifest,
+                "--socket", self.socket, "--run-id", self.admitted["run"]["run_id"],
+                "--evidence-sha256")
+
+    def refuse_repair_preview(self, progress, expected_code="conflict"):
+        try:
+            self.run(*self.repair_preview_args(), progress["receipt"]["evidence_sha256"])
+        except subprocess.CalledProcessError as error:
+            assert json.loads(error.stderr.splitlines()[-1])["code"] == expected_code
+        else:
+            raise AssertionError("offered repair without current candidate and proof")
+
+    def preview_repair(self, progress, read_pool):
+        receipt = progress["receipt"]
+        before = self.review_observations(read_pool)
+        args = self.repair_preview_args()
+        try:
+            self.run(*args, digest(b"stale evidence"))
+        except subprocess.CalledProcessError as error:
+            assert json.loads(error.stderr.splitlines()[-1])["code"] == "conflict"
+        else:
+            raise AssertionError("stale repair preview accepted")
+        preview = json.loads(self.run(*args, receipt["evidence_sha256"]))
+        assert preview["candidate_revision"] == receipt["candidate_revision"]
+        assert preview["instructions"] == self.public_task["task"]["instructions"]
+        expected = ("The owner requested a revision of the previous candidate." if self.owner_revision
+                    else "Verification rejected the previous candidate.")
+        assert preview["builder_message"] == expected
+        assert self.review_observations(read_pool) == before
+        return preview
+
     def prepare_attempt(self, profile, *extra):
         args = (self.bin, "delivery", "prepare-attempt", "--enrollment", self.enrollment,
                 "--delivery-config", self.config, "--manifest", self.manifest,
@@ -750,6 +786,9 @@ class DeliveryFixture:
 
     def launch(self, profile, progress, prompt, request, grant, worker_config, ref_file):
         if self.public_task:
+            if progress["call"]["attempt"] == 2:
+                assert self.repair_preview["prompt_sha256"] == digest(prompt.encode())
+                assert self.repair_preview["prior_sha256"] == request["public_task"]["repair"]["prior_sha256"]
             grant_file = self.save(profile / "grant.json", grant)
             bad_grant = self.save(profile / "wrong-grant.json", {**grant, "binding": {
                 **grant["binding"], "request_sha256": digest(b"foreign request"),
@@ -864,9 +903,34 @@ class DeliveryFixture:
         assert base64.b64decode(candidate["artifact"], validate=True) == self.overflow_candidate.encode()
         return {"worker": receipt, "operator_work": item}
 
+    def owner_revision_trial(self, builder, read_pool):
+        self.first_builder = builder(self.start())
+        first = self.await_status("WAITING_DECISION", "review-input", 1)
+        assert first["receipt"]["outcome"] == "accepted"
+        self.statuses.append(first)
+        self.repair_preview = self.preview_repair(first, read_pool)
+        self.decide(first, "request-changes", note="Private fixture note: simplify double negation.")
+        second_builder = builder(self.await_status("WAITING_PLAN", "build", 2))
+        second = self.await_status("WAITING_DECISION", "review-input", 2)
+        assert second["receipt"]["outcome"] == "accepted"
+        for key in ("candidate_revision", "verification_sha256"):
+            assert first["receipt"]["review_input"][key] != second["receipt"]["review_input"][key]
+        self.statuses.append(second)
+        self.refuse_repair_preview(second)
+        self.decide(second, "request-changes", expected_error=True, identity="third-build",
+                    note="Synthetic negative test: the shared allowance is exhausted.")
+        assert self.await_status("WAITING_DECISION", "review-input", 2) == second
+        report = self.finish(second, read_pool())
+        report["repair_preview"] = {"prompt_sha256": self.repair_preview["prompt_sha256"],
+                                    "matches_dispatch": True, "stale_refused": True,
+                                    "owner_revision": True, "third_build_refused": True}
+        return [self.first_builder, second_builder], report
+
     def exercise(self, builder, read_pool, guest):
         self.guest = guest
         try:
+            if self.owner_revision:
+                return self.owner_revision_trial(builder, read_pool)
             if self.funded:
                 pending = self.start()
                 assert pending["state"] == "WAITING_PLAN"
@@ -902,6 +966,8 @@ class DeliveryFixture:
             assert self.await_status("WAITING_DECISION", "verify", 1) == failed
             if overflow:
                 assert self.confirm_output_limit(failed) == overflow
+            if self.public_task:
+                self.repair_preview = self.preview_repair(failed, read_pool)
             self.decide(failed, "request-changes",
                         note=self.repair_note)
             results.append(builder(self.await_status("WAITING_PLAN" if self.public_task else "RUNNING", "build", 2)))
@@ -942,6 +1008,9 @@ class DeliveryFixture:
                 assert repaired["request_digest"] != overflow["worker"]["request_digest"]
                 overflow["repaired_worker"] = repaired
             report = self.finish(review, read_pool())
+            if self.public_task:
+                report["repair_preview"] = {"prompt_sha256": self.repair_preview["prompt_sha256"],
+                                            "matches_dispatch": True, "stale_refused": True}
             if overflow:
                 report["stdout_limit_repair"] = overflow
             if self.check_review_source:

@@ -18,7 +18,7 @@ import (
 
 func deliveryPlanCommand(ctx context.Context, args []string, help io.Writer) (any, error) {
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" {
-		fmt.Fprintln(help, "Usage: factory delivery <pre-run|prepare-task|prepare-attempt> [options]")
+		fmt.Fprintln(help, "Usage: factory delivery <pre-run|repair-preview|prepare-task|prepare-attempt> [options]")
 		return nil, flag.ErrHelp
 	}
 	if args[0] == "prepare-task" {
@@ -27,10 +27,11 @@ func deliveryPlanCommand(ctx context.Context, args []string, help io.Writer) (an
 	if args[0] == "pre-run" {
 		return preRunCommand(ctx, args[1:], help)
 	}
-	if args[0] != "prepare-attempt" {
+	preview := args[0] == "repair-preview"
+	if !preview && args[0] != "prepare-attempt" {
 		return nil, contracts.Reject(contracts.CodeInvalid, "unknown delivery operation")
 	}
-	flags := flag.NewFlagSet("prepare-attempt", flag.ContinueOnError)
+	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	flags.Usage = func() {}
 	var enrollment, config, manifest, socket, runID, grantFile string
@@ -40,11 +41,16 @@ func deliveryPlanCommand(ctx context.Context, args []string, help io.Writer) (an
 	flags.StringVar(&manifest, "manifest", "", "Exact admitted task manifest JSON")
 	flags.StringVar(&socket, "socket", "", "Absolute owner-only operator socket")
 	flags.StringVar(&runID, "run-id", "", "Exact child run ID")
-	flags.StringVar(&input.Config, "profile-template", "", "Reviewed synthetic native profile template JSON")
-	flags.StringVar(&input.ContextRequest, "context-request", "", "Reviewed synthetic context selection JSON")
-	flags.StringVar(&input.ProfileRoot, "profile-root", "", "Existing private directory for per-attempt native profiles")
-	flags.StringVar(&input.SubjectBundle, "subject-bundle", "", "Reviewed synthetic runtime Git bundle")
-	flags.StringVar(&grantFile, "grant", "", "Reviewed launch grant JSON; supply to install the plan")
+	var evidence string
+	if preview {
+		flags.StringVar(&evidence, "evidence-sha256", "", "Pending decision evidence digest from operator list")
+	} else {
+		flags.StringVar(&input.Config, "profile-template", "", "Reviewed synthetic native profile template JSON")
+		flags.StringVar(&input.ContextRequest, "context-request", "", "Reviewed synthetic context selection JSON")
+		flags.StringVar(&input.ProfileRoot, "profile-root", "", "Existing private directory for per-attempt native profiles")
+		flags.StringVar(&input.SubjectBundle, "subject-bundle", "", "Reviewed synthetic runtime Git bundle")
+		flags.StringVar(&grantFile, "grant", "", "Reviewed launch grant JSON; supply to install the plan")
+	}
 	if err := flags.Parse(args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			flags.SetOutput(help)
@@ -54,7 +60,10 @@ func deliveryPlanCommand(ctx context.Context, args []string, help io.Writer) (an
 		return nil, contracts.Reject(contracts.CodeInvalid, err.Error())
 	}
 	if flags.NArg() != 0 || enrollment == "" || config == "" || manifest == "" || socket == "" || runID == "" ||
-		input.Config == "" || input.ContextRequest == "" || input.ProfileRoot == "" || input.SubjectBundle == "" {
+		preview && !contracts.IsDigest(evidence) || !preview && (input.Config == "" || input.ContextRequest == "" || input.ProfileRoot == "" || input.SubjectBundle == "") {
+		if preview {
+			return nil, contracts.Reject(contracts.CodeInvalid, "repair-preview requires enrollment, delivery config, manifest, socket, run ID and decision evidence digest")
+		}
 		return nil, contracts.Reject(contracts.CodeInvalid, "prepare-attempt requires the enrollment, delivery config, manifest, owner socket, exact run and reviewed profile inputs")
 	}
 	e, err := control.LoadEnrollment(enrollment)
@@ -81,6 +90,14 @@ func deliveryPlanCommand(ctx context.Context, args []string, help io.Writer) (an
 	})
 	if err != nil {
 		return nil, err
+	}
+	if preview {
+		if a.Run.RunID != runID {
+			return nil, contracts.Reject(contracts.CodeConflict, "owner returned a different run")
+		}
+		return control.InspectRepair(ctx, e, cfg, m, a, evidence, func(ctx context.Context, after string) (contracts.OperatorWorkPage, error) {
+			return operator.List(ctx, socket, after)
+		})
 	}
 	return control.PrepareDeliveryPlan(ctx, e, cfg, a, input, grant)
 }
