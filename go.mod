@@ -3,12 +3,12 @@ module github.com/joel-n6/NW-Agentic-Software-Factory
 go 1.27.5
 
 require (
-	github.com/open-policy-agent/opa v1.23.1
-	go.temporal.io/api v1.64.5
+	github.com/open-policy-agent/opa v1.23.3
+	go.temporal.io/api v1.64.6
 	go.temporal.io/sdk v1.53.0
 	golang.org/x/sys v0.51.0
 	golang.org/x/time v0.16.0
-	google.golang.org/grpc v1.85.1
+	google.golang.org/grpc v1.86.0
 	google.golang.org/protobuf v1.36.12
 )
 
