@@ -143,3 +143,32 @@ func createBranch(ctx context.Context, e contracts.Enrollment, intent DraftInten
 	}
 	return out, nil
 }
+
+// PushTokenStatus inspects a retained receipt against an independently verified push approval.
+// Never infer cleanup from the public ref or the approval deadline. A lost
+// revocation reply can only be retired at the recorded token expiry.
+func (receipt BranchCreation) PushTokenStatus(t Target, app AppInstallationTarget, approvedAt, now time.Time) (string, error) {
+	scope, push, obs := receipt.AppScope, receipt.GitPush, receipt.Observation
+	if receipt.SchemaVersion != contracts.Version || receipt.DispatchStatus != "attempted" ||
+		scope == nil || scope.SchemaVersion != contracts.Version || scope.Target != t || scope.Installation != app ||
+		scope.Effect != "push" || scope.Permission != "contents:write" || scope.MintStatus != "issued" ||
+		scope.ExpiresAt == nil || !scope.ExpiresAt.After(approvedAt) || scope.ExpiresAt.After(scope.ObservedAt.Add(61*time.Minute)) ||
+		scope.ObservedAt.Before(approvedAt) || scope.ObservedAt.After(now) ||
+		push == nil || !push.ProcessStarted || push.State != "new_ref_acknowledged" || push.Reason != "git_reported_new_ref" ||
+		obs == nil || obs.SchemaVersion != contracts.Version || obs.Target != t || obs.State != "branch_observed" || obs.Reason != "exact_candidate_branch_observed" ||
+		obs.ObservedAt.Before(scope.ObservedAt) || obs.ObservedAt.After(now) || obs.Branches == nil ||
+		obs.Branches.Base.State != "matches_intent" || obs.Branches.Base.SHA != t.BaseSHA ||
+		obs.Branches.Head.State != "matches_intent" || obs.Branches.Head.SHA != t.HeadSHA {
+		return "", contracts.Reject(contracts.CodeConflict, "push receipt does not confirm the original push and both exact refs; reconcile the branch")
+	}
+	if receipt.State == "branch_observed" && receipt.Reason == obs.Reason && scope.State == "verified" && scope.Reason == "app_scope_verified_and_revoked" && scope.RevocationStatus == "revoked" {
+		return "revoked", nil
+	}
+	if receipt.State == "unconfirmed" && receipt.Reason == "token_revocation_unconfirmed" && scope.State == "unconfirmed" && scope.Reason == receipt.Reason && scope.RevocationStatus == "unconfirmed" {
+		if now.Before(*scope.ExpiresAt) {
+			return "unconfirmed", nil
+		}
+		return "expired", nil
+	}
+	return "", contracts.Reject(contracts.CodeConflict, "inconsistent push or cleanup status; reconcile the original operation")
+}
