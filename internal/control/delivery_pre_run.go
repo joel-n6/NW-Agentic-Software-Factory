@@ -18,6 +18,7 @@ import (
 // DeliveryPreRun projects the enrolled delivery controls and optional owner
 // status. It grants no authority and makes no claim of a live runner or balance.
 type DeliveryPreRun struct {
+	Criteria          *CriteriaReport   `json:"criteria,omitempty"`
 	SchemaVersion     int               `json:"schema_version"`
 	Scope             contracts.Scope   `json:"scope"`
 	TaskID            string            `json:"task_id"`

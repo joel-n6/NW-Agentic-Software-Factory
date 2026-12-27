@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/github"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/lima"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/control"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/evidence"
@@ -56,20 +57,34 @@ func TestColdDraftRepairRestore(t *testing.T) {
 
 	root := filepath.Join(work, "candidates")
 	const base = "def clamp_percent(value):\n    return value\n"
-	instructions := "Clamp the percentage to the specified range. "
+	const behavior = "Clamp the percentage to the specified range."
+	const rule = "Cap values above 100 at 100."
+	instructions := behavior + "\n" + rule + "\n"
 	instructions += strings.Repeat("x", contracts.MaxPublicTaskInstructions-len(instructions))
-	task := contracts.PublicFileTask{SchemaVersion: contracts.Version, File: contracts.CheckFixturePath,
-		Instructions: instructions, PreimageSHA256: contracts.SHA256([]byte(base)), CheckSHA256: contracts.SHA256([]byte("synthetic check"))}
-	cfg := control.ClampDeliveryConfig{CandidateRoot: root, Task: &task}
-	cfgDigest, err := contracts.Digest(cfg)
+	check := contracts.PythonCLICheck{SchemaVersion: contracts.Version, File: contracts.CheckFixturePath,
+		Cases: []contracts.PythonCLICase{{Stdin: "101\n", ExpectedStdout: "100\n"}}}
+	checkDigest, err := check.Digest()
 	if err != nil {
 		t.Fatal(err)
 	}
+	task := contracts.PublicFileTask{SchemaVersion: contracts.Version, File: contracts.CheckFixturePath,
+		Instructions: instructions, PreimageSHA256: contracts.SHA256([]byte(base)), CheckSHA256: checkDigest}
+	cfg := control.ClampDeliveryConfig{SchemaVersion: contracts.Version, CandidateRoot: root, Task: &task}
+	cfg.Native.PublicTaskGateway = true
+	cfg.Native.NativeProfileSHA256 = lima.PublicTaskNativeProfileSHA256()
+	cfg.Verifier.PythonCheck = &check
 	taskDigest, err := contracts.Digest(task)
 	if err != nil {
 		t.Fatal(err)
 	}
 	target := prepareRestoreDeliveryWith(t, work, installation.Factory, ports.grpc, false, func(e *contracts.Enrollment, _ *contracts.Manifest) {
+		cfg.SourceEnrollment = *e
+		cfg.SourceEnrollment.Delivery = nil
+		cfg.SourceEnrollment.TaskQueue = contracts.ExpectedTaskQueue(e.EvidenceRoot)
+		cfgDigest, err := contracts.Digest(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
 		e.Delivery.File, e.Delivery.TaskSHA256, e.Delivery.ConfigSHA256 = task.File, taskDigest, cfgDigest
 		e.TaskQueue = contracts.ExpectedDeliveryTaskQueue(e.EvidenceRoot, e.Scope, *e.Delivery)
 	})
@@ -121,8 +136,70 @@ func TestColdDraftRepairRestore(t *testing.T) {
 		return err
 	}
 	owner := startOwner()
-	a := decode[contracts.Admission](t, command(t, work, installation.Factory, "submit", "--enrollment", target.Enrollment,
-		"--receipt", target.Receipt, "--manifest", target.Manifest))
+	criteriaPath := filepath.Join(work, "criteria.json")
+	criteria := control.TaskCriteria{SchemaVersion: contracts.Version, Scope: e.Scope, TaskID: m.TaskID, SourceURI: m.SourceURI,
+		BaseRevision: m.BaseRevision, File: task.File, Route: "synthetic-public-file-responses", CheckSHA256: checkDigest, Behavior: behavior,
+		Boundaries: []control.BoundaryCriterion{{Rule: rule, Case: 1}}}
+	inspect := func(input control.TaskCriteria) control.DeliveryPreRun {
+		t.Helper()
+		write(t, criteriaPath, input)
+		return decode[control.DeliveryPreRun](t, command(t, work, installation.Factory, "delivery", "pre-run",
+			"--manifest", target.Manifest, "--enrollment", target.Enrollment, "--delivery-config", config, "--criteria", criteriaPath))
+	}
+	missing, staleCriteria := criteria, criteria
+	missing.Boundaries = nil
+	staleCriteria.BaseRevision = "older"
+	probes := []struct {
+		input control.TaskCriteria
+		gap   string
+	}{
+		{missing, "boundary_rules"},
+		{missing, "boundary_rules"},
+		{staleCriteria, "base_revision"},
+	}
+	gaps := make(map[string]int)
+	for _, probe := range probes {
+		held := inspect(probe.input)
+		if held.State != "criteria_hold" || held.Criteria == nil || held.Criteria.InputsSHA256 != "" ||
+			!reflect.DeepEqual(held.Criteria.Gaps, []string{probe.gap}) {
+			t.Fatalf("expected only %s and no reviewed input digest", probe.gap)
+		}
+		gaps[held.Criteria.Gaps[0]]++
+	}
+	t.Logf("Before submission: %d distinct gaps, %d repeated, counts %v", len(gaps), len(probes)-len(gaps), gaps)
+	preview := inspect(criteria)
+	if preview.Criteria == nil || len(preview.Criteria.Gaps) != 0 || !contracts.IsDigest(preview.Criteria.InputsSHA256) {
+		t.Fatal("corrected checklist did not yield gap-free reviewed inputs")
+	}
+	submit := []string{"submit", "--enrollment", target.Enrollment, "--receipt", target.Receipt, "--manifest", target.Manifest,
+		"--delivery-config", config, "--criteria", criteriaPath, "--reviewed-inputs-sha256", preview.Criteria.InputsSHA256}
+	changedManifest, changedChecklist := m, criteria
+	changedManifest.SourceURI = "https://github.com/example/project/issues/56"
+	changedChecklist.SourceURI = changedManifest.SourceURI
+	write(t, target.Manifest, changedManifest)
+	alternate := inspect(changedChecklist)
+	if alternate.Criteria == nil || len(alternate.Criteria.Gaps) != 0 || !contracts.IsDigest(alternate.Criteria.InputsSHA256) || alternate.Criteria.InputsSHA256 == preview.Criteria.InputsSHA256 {
+		t.Fatal("new reference not independently reviewable")
+	}
+	reject(t, work, contracts.CodeConflict, installation.Factory, submit...)
+	t.Log("changed tracker and matching checklist rejected with original reviewed digest")
+	write(t, target.Manifest, m)
+	write(t, criteriaPath, staleCriteria)
+	reject(t, work, contracts.CodeConflict, installation.Factory, submit...)
+	admissions, err := temporal.QueryWorkflow(ctx, r.WorkflowID, r.RunID, workflows.AdmissionListQuery, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var beforeSubmit workflows.AdmissionListResult
+	if err := admissions.Get(&beforeSubmit); err != nil || len(beforeSubmit.Items) != 0 || beforeSubmit.NextAfter != "" {
+		t.Fatalf("expected no admissions after stale submission, got %+v, error %v", beforeSubmit, err)
+	}
+	write(t, criteriaPath, criteria)
+	a := decode[contracts.Admission](t, command(t, work, installation.Factory, submit...))
+	again := decode[contracts.Admission](t, command(t, work, installation.Factory, submit...))
+	if a.Run.RunID == "" || a.Run != again.Run {
+		t.Fatal("checked retry did not recover the admitted run")
+	}
 	if err := review(wait(a.Run, "WAITING_DECISION"), "approve-original", contracts.DeliveryApprove); err != nil {
 		t.Fatal(err)
 	}
@@ -623,6 +700,8 @@ func coldDraftFixtureDaemon(t *testing.T, repo, work string) string {
 func buildStarts(t *testing.T, history *historypb.History) int {
 	t.Helper()
 	started := 0
+	var firstCheck time.Time
+	var checkedCall string
 	for _, event := range history.Events {
 		a := event.GetActivityTaskScheduledEventAttributes()
 		if a == nil || a.ActivityType.GetName() != workflows.DeliveryActivity {
@@ -632,7 +711,27 @@ func buildStarts(t *testing.T, history *historypb.History) int {
 		if err := converter.GetDefaultDataConverter().FromPayloads(a.Input, &step); err != nil {
 			t.Fatal(err)
 		}
-		if step.Call.Stage == contracts.DeliveryBuild && step.Action == contracts.DeliveryStart {
+		if step.Call.Stage != contracts.DeliveryBuild {
+			continue
+		}
+		switch step.Action {
+		case contracts.DeliveryCheckPlan:
+			if firstCheck.IsZero() {
+				firstCheck = event.EventTime.AsTime()
+				var err error
+				checkedCall, err = contracts.Digest(step.Call)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+		case contracts.DeliveryStart:
+			// The synthetic runner uses the call digest as its approved plan.
+			digest, err := contracts.Digest(step.Call)
+			when := event.EventTime.AsTime()
+			if err != nil || firstCheck.IsZero() || when.Before(firstCheck) || digest != checkedCall || step.PlanSHA256 != checkedCall {
+				t.Fatal("build start did not follow the first plan check for this exact call")
+			}
+			t.Logf("Attempt %d: first scheduled plan check to scheduled build start %s", step.Call.Attempt, when.Sub(firstCheck))
 			started++
 		}
 	}

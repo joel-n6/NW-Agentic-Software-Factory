@@ -14,6 +14,7 @@ import (
 )
 
 type preRunFiles struct {
+	criteria     string // CLI only, never a dashboard file reference
 	Enrollment   string `json:"enrollment"`
 	Config       string `json:"delivery_config"`
 	Prepared     string `json:"prepared_attempt,omitempty"`
@@ -28,6 +29,7 @@ func preRunCommand(ctx context.Context, args []string, help io.Writer) (control.
 	enrollment := flags.String("enrollment", "", "Exact enrolled delivery configuration JSON")
 	config := flags.String("delivery-config", "", "Independently reviewed private delivery configuration JSON")
 	manifest := flags.String("manifest", "", "Exact candidate delivery task manifest JSON")
+	criteria := flags.String("criteria", "", "Owner checklist for a public task before submission")
 	socket := flags.String("socket", "", "Absolute owner-only operator socket for an existing run")
 	runID := flags.String("run-id", "", "Exact child run ID for the existing run")
 	prepared := flags.String("prepared-attempt", "", "Private JSON output of prepare-attempt without a grant")
@@ -46,11 +48,14 @@ func preRunCommand(ctx context.Context, args []string, help io.Writer) (control.
 		(*budget == "") != (*budgetDigest == "") || *budget != "" && !contracts.IsDigest(*budgetDigest) {
 		return control.DeliveryPreRun{}, contracts.Reject(contracts.CodeInvalid, "pre-run requires an enrollment, delivery config and manifest; supply a socket and run ID together, and a reviewed spend enrollment and digest only for that run")
 	}
+	if *criteria != "" && *socket != "" {
+		return control.DeliveryPreRun{}, contracts.Reject(contracts.CodeInvalid, "criteria can only be checked before submission")
+	}
 	m, err := control.LoadManifest(*manifest)
 	if err != nil {
 		return control.DeliveryPreRun{}, err
 	}
-	return readPreRun(ctx, preRunFiles{Enrollment: *enrollment, Config: *config, Prepared: *prepared,
+	return readPreRun(ctx, preRunFiles{criteria: *criteria, Enrollment: *enrollment, Config: *config, Prepared: *prepared,
 		Budget: *budget, BudgetDigest: *budgetDigest}, m, *socket, *runID)
 }
 
@@ -62,6 +67,13 @@ func readPreRun(ctx context.Context, files preRunFiles, m contracts.Manifest, so
 	var cfg control.ClampDeliveryConfig
 	if err := jsoninput.Load(files.Config, &cfg); err != nil {
 		return control.DeliveryPreRun{}, err
+	}
+	if files.criteria != "" {
+		var criteria control.TaskCriteria
+		if err := jsoninput.Load(files.criteria, &criteria); err != nil {
+			return control.DeliveryPreRun{}, err
+		}
+		return control.InspectTaskCriteria(ctx, e, cfg, m, criteria)
 	}
 	var a *contracts.Admission
 	var readStatus func(context.Context) (contracts.Admission, error)

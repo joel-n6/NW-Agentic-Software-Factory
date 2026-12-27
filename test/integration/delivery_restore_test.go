@@ -258,11 +258,20 @@ func completeRestoreDelivery(t *testing.T, ctx context.Context, work, binary str
 	admitted := decode[contracts.Admission](t, command(t, work, binary, args("submit")...))
 	receipt := read[contracts.EnrollmentReceipt](t, target.Receipt)
 	var waiting, saved contracts.Admission
+	expectedRequest, digestErr := contracts.Digest(manifest)
+	if digestErr != nil || admitted.RequestDigest != expectedRequest {
+		t.Fatal("admission digest mismatch")
+	}
+	var question contracts.ClarificationQuestion
 	if manifest.RequireClarification {
 		until(t, ctx, 20*time.Second, "exact clarification to become available", func() bool {
 			waiting = decode[contracts.Admission](t, command(t, work, binary, args("status")...))
 			return waiting.State == "WAITING_CLARIFICATION" && waiting.Delivery != nil && waiting.Delivery.Question != nil
 		})
+		question = *waiting.Delivery.Question
+		if question.Run != admitted.Run || question.RequestSHA256 != expectedRequest || question.Attempt != 1 || question.ConfigSHA256 != enrollment.Delivery.ConfigSHA256 {
+			t.Fatal("question context mismatch")
+		}
 		notes := restoreClarificationAnswer
 		if _, err := owner.SubmitClarification(ctx, receipt, manifest, waiting.Run.RunID, uint32(os.Geteuid()), contracts.OperatorClarification{
 			Reply: contracts.ClarificationReply{ID: "cold-test-reply", Action: contracts.ContinueCandidate,
@@ -285,6 +294,11 @@ func completeRestoreDelivery(t *testing.T, ctx context.Context, work, binary str
 		captureDeliveryReplay(t, "pending-delivery", pendingHistory)
 	}
 	review := waiting.Delivery.Receipt
+	if manifest.RequireClarification {
+		if waiting.Run != question.Run || waiting.RequestDigest != expectedRequest || waiting.Delivery.Call.Attempt != question.Attempt || review.Candidate != question.Candidate || review.EvidenceSHA256 != question.ReviewSHA256 {
+			t.Fatal("clarification changed pending review")
+		}
+	}
 	if _, err := owner.SubmitOperatorReview(ctx, receipt, manifest, waiting.Run.RunID, uint32(os.Geteuid()), contracts.OperatorReview{
 		Findings: restoreReviewFindings, Decision: contracts.DeliveryDecision{
 			ID: "synthetic-review", Action: contracts.DeliveryApprove, Run: waiting.Run,
@@ -306,6 +320,14 @@ func completeRestoreDelivery(t *testing.T, ctx context.Context, work, binary str
 		t.Fatal(err)
 	}
 	reviewInput := saved.Delivery.Receipt.Review
+	after, digestErr := contracts.Digest(read[contracts.Manifest](t, target.Manifest))
+	if digestErr != nil || after != expectedRequest || saved.RequestDigest != expectedRequest {
+		t.Fatal("changed admitted task")
+	}
+	if manifest.RequireClarification && (reviewInput.CandidateRevision != question.Candidate || len(saved.Delivery.Clarifications) != 1) {
+		t.Fatal("changed candidate or clarification count")
+	}
+	t.Logf("exact request and handoff verified, clarification=%v", manifest.RequireClarification)
 	if redacted.EvidenceSHA256 != saved.Artifact.SHA256 || redacted.Delivery == nil ||
 		redacted.Delivery.CandidateRevision != reviewInput.CandidateRevision ||
 		redacted.Delivery.RecordedVerificationSHA256 != reviewInput.VerificationSHA256 ||

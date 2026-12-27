@@ -925,7 +925,9 @@ def exercise(work, config, guest, port, auth_port, route_hash, pool_dir, pool, s
         state["replacement"] = "import sys\n\nvalue = int(sys.stdin.read())\nprint(abs(value) % 10)\n"
     elif public_task and not reviewed_preview:
         first_attempt = delivery and progress["call"]["attempt"] == 1
-        if first_attempt and delivery.output_limit:
+        if first_attempt and delivery.owner_revision:
+            state["replacement"] = "import sys\n\nminutes = int(sys.stdin.read())\nprint(-(-minutes // 60))\n"
+        elif first_attempt and delivery.output_limit:
             state["replacement"] = delivery.overflow_candidate
         else:
             offset = 58 if first_attempt else 59
@@ -1354,7 +1356,9 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
           linux_gateway=None, custodian_home=None, delivery_check=False, paired_delivery=None, installed=False,
           postgres=None, public_task=False, public_task_model=None, wait_for_plan=False, recovery_programs=None,
           verified_distribution=None, public_task_output_limit=False, review_source=False, funded_public_task=False,
-          delivery_object_format="sha1", provider_settings=False):
+          delivery_object_format="sha1", provider_settings=False, owner_revision=False):
+    require(not owner_revision or (__debug__ and public_task and delivery_check and not
+                                   (paired_delivery or funded_public_task or public_task_output_limit or review_source)))
     require(delivery_object_format in ("sha1", "sha256"))
     require(delivery_object_format == "sha1" or (installed and public_task and delivery_check and not paired_delivery))
     require(not funded_public_task or __debug__, "funded delivery fixture requires Python assertions")
@@ -1617,6 +1621,8 @@ def check(lima_home, gateway_binary, recovery_check=False, text_only=False, proj
                             delivery_report["installed_ownership"] = True
                     else:
                         task_flags = {"public_task": True, "output_limit": public_task_output_limit} if public_task else {}
+                        if owner_revision:
+                            task_flags["owner_revision"] = True
                         if review_source:
                             task_flags["review_source"] = True
                         flow = delivery_probe["DeliveryFixture"](REPO, work, config, workflow_port, save, run,
@@ -1738,14 +1744,14 @@ if __name__ == "__main__":
             archive, archive_digest = delivery_options.verified_distribution
             distribution = (Path(archive), archive_digest)
         option = option[:1]
-    public_modes = ("--public-task", "--public-task-delivery", "--public-task-luna", "--public-task-luna-delivery",
+    public_modes = ("--public-task-owner-delivery", "--public-task", "--public-task-delivery", "--public-task-luna", "--public-task-luna-delivery",
                     "--public-task-plan-wait", "--public-task-output-limit-delivery", "--public-task-review-source")
     if (len(sys.argv) < 3 or len(option) not in (1, 2, 3) or
             (len(option) == 3 and option[0] != "--reviewed-routed-gateway") or
             (len(option) == 2 and option[0] not in ("--preview-public-clamp", "--reviewed-linux-gateway", "--paired-delivery", "--installed-paired-delivery")) or
             (option[0] in ("--paired-delivery", "--installed-paired-delivery") and (len(option) != 2 or option[1] not in ("shared", "separate"))) or
             (len(option) == 1 and option[0] not in ("", "--recovery", "--text-only", "--reviewed-provider", "--delivery", *public_modes))):
-        raise SystemExit("Usage: python3 -I scripts/check-supervised-gateway.py ABS_LIMA_HOME ABS_AGENTGATEWAY [--recovery|--text-only|--reviewed-provider|--delivery|--public-task|--public-task-delivery [--object-format sha1|sha256] [--verified-distribution ARCHIVE VERIFIED_SHA256]|--public-task-output-limit-delivery|--public-task-luna|--public-task-luna-delivery|--public-task-plan-wait|--public-task-review-source|--paired-delivery shared|separate|--installed-paired-delivery shared|separate|--preview-public-clamp ABS_EXPORT|--reviewed-linux-gateway ABS_LINUX_BIN|--reviewed-routed-gateway ABS_LINUX_BIN ABS_GATEWAY_HOME]")
+        raise SystemExit("Usage: python3 -I scripts/check-supervised-gateway.py ABS_LIMA_HOME ABS_AGENTGATEWAY [--recovery|--text-only|--reviewed-provider|--delivery|--public-task|--public-task-delivery [--object-format sha1|sha256] [--verified-distribution ARCHIVE VERIFIED_SHA256]|--public-task-owner-delivery|--public-task-output-limit-delivery|--public-task-luna|--public-task-luna-delivery|--public-task-plan-wait|--public-task-review-source|--paired-delivery shared|separate|--installed-paired-delivery shared|separate|--preview-public-clamp ABS_EXPORT|--reviewed-linux-gateway ABS_LINUX_BIN|--reviewed-routed-gateway ABS_LINUX_BIN ABS_GATEWAY_HOME]")
     fixture_args = tuple(map(Path, sys.argv[1:3]))
     if option[0] == "--preview-public-clamp":
         receipt = check(*fixture_args, text_only=True, projected_sha="preview", preview_export=option[1])
@@ -1772,6 +1778,7 @@ if __name__ == "__main__":
         receipt = check(*fixture_args, text_only=True, public_task=True, delivery_check=delivery,
                         installed=delivery, public_task_model=model, wait_for_plan=option[0] == "--public-task-plan-wait",
                         verified_distribution=distribution,
+                        owner_revision=option[0] == "--public-task-owner-delivery",
                         public_task_output_limit=option[0] == "--public-task-output-limit-delivery",
                         review_source=review_source, delivery_object_format=delivery_object_format,
                         provider_settings=provider_settings)
