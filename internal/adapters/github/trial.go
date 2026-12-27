@@ -239,6 +239,25 @@ type trialOpenReply struct {
 	Body  string `json:"body"`
 }
 
+// Require the same plain document that independent acceptance expects.
+// OpenTrial must enforce this even when called without CheckAdmission.
+func (t TrialPublisher) trialSource(ctx context.Context, p *probe, task TrialTask) (string, string, error) {
+	base := t.Target.Pull.Base
+	tree, err := trialTree(ctx, p, t.root(), base)
+	if err != nil {
+		return "", "", err
+	}
+	entry := tree[task.File]
+	if entry.Type != "blob" || entry.Mode != "100644" {
+		return "", "", hostedHold("expected a regular non-executable trial document")
+	}
+	before, blob, err := trialBlob(ctx, p, t.root(), task.File, base)
+	if err != nil || entry.SHA != blob || !strings.HasSuffix(before, "\n") || strings.Contains(before, task.Paragraph) {
+		return "", "", hostedHold("unexpected trial source")
+	}
+	return before, blob, nil
+}
+
 // OpenTrial creates a fresh ref, one documentation commit and a ready PR.
 // Never repeat a write. Only a lost PR reply can be recovered by exact readback.
 func (t TrialPublisher) OpenTrial(ctx context.Context) (TrialOpenResult, error) {
@@ -251,9 +270,9 @@ func (t TrialPublisher) OpenTrial(ctx context.Context) (TrialOpenResult, error) 
 		return empty, err
 	}
 	a := t.Target
-	before, blob, err := trialBlob(ctx, p, t.root(), task.File, a.Pull.Base)
-	if err != nil || !strings.HasSuffix(before, "\n") || strings.Contains(before, task.Paragraph) {
-		return empty, hostedHold("unexpected trial input")
+	before, blob, err := t.trialSource(ctx, p, task)
+	if err != nil {
+		return empty, err
 	}
 	ref := "refs/heads/" + t.branch()
 	var created struct {
@@ -474,13 +493,8 @@ func (t TrialPublisher) CheckAdmission(ctx context.Context) error {
 		return err
 	}
 	a := t.Target
-	tree, err := trialTree(ctx, p, t.root(), a.Pull.Base)
-	if err != nil {
+	if _, _, err = t.trialSource(ctx, p, task); err != nil {
 		return err
-	}
-	before, blob, err := trialBlob(ctx, p, t.root(), task.File, a.Pull.Base)
-	if err != nil || tree[task.File].SHA != blob || !strings.HasSuffix(before, "\n") || strings.Contains(before, task.Paragraph) {
-		return hostedHold("unexpected trial source")
 	}
 	for _, permission := range []string{"contents", "pull_requests"} {
 		if err = t.Guard(ctx); err != nil {

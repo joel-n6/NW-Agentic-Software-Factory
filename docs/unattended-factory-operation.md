@@ -86,6 +86,12 @@ The opt-in `factoryd --unattended-trial` entry point is for [the M7 trial](https
 
 #### Reconcile a lost GitHub response
 
+At admission and again before branch creation, the publisher checks the
+document at the approved base. The Git tree must identify a regular,
+non-executable file (mode `100644`) with the same blob ID as the file
+readback. A missing mode, unexpected type or mismatch stops the attempt
+before the publisher requests a credential for that step.
+
 The isolated trial publisher saves a private `intent-<operation>.json` before
 each write. The journal rejects a write before consuming its slot if the
 repository, issue, criteria digest, publisher App, candidate branch or base
