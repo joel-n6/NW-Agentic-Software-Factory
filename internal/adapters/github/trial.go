@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -18,7 +19,34 @@ import (
 const TrialBase = "joel/unattended-69-base"
 const TrialFile = "docs/trials/unattended.md"
 
+// TrialWriteScope is fixed at admission, before the PR or its head exists.
+type TrialWriteScope struct {
+	Repository contracts.PublicGitHubRepository `json:"repository"`
+	Issue      uint64                           `json:"issue,string"`
+	Criteria   string                           `json:"criteria_sha256"`
+	Publisher  uint64                           `json:"publisher_app_id,string"`
+	Branch     string                           `json:"branch"`
+	Base       string                           `json:"base"`
+}
+
+func (t TrialPublisher) WriteScope() TrialWriteScope {
+	a := t.Target
+	return TrialWriteScope{Repository: a.Repository, Issue: a.Issue, Criteria: a.Criteria,
+		Publisher: t.Installation.AppID, Branch: t.branch(), Base: a.Pull.Base}
+}
+
+// TrialWriteIntent records the exact request that may have reached GitHub.
+// It contains no request body, credentials or assertion of success.
+type TrialWriteIntent struct {
+	Operation string `json:"operation"`
+	TrialWriteScope
+	Head          string `json:"head,omitempty"`
+	PullNumber    uint64 `json:"pull_number,string,omitempty"`
+	RequestSHA256 string `json:"request_sha256"`
+}
+
 type TrialPublisher struct {
+	Reserve      func(TrialWriteIntent) error
 	Evidence     string
 	decision     string
 	Target       DelegatedTarget
@@ -31,7 +59,11 @@ func (t TrialPublisher) root() string {
 	return "/repos/" + t.Target.Repository.Owner + "/" + t.Target.Repository.Name
 }
 func (t TrialPublisher) branch() string {
-	return fmt.Sprintf("joel/unattended-69-candidate-%d", t.Target.Issue)
+	return trialBranch(t.Target.Issue)
+}
+
+func trialBranch(issue uint64) string {
+	return fmt.Sprintf("joel/unattended-69-candidate-%d", issue)
 }
 
 func (t TrialPublisher) preflight(ctx context.Context, p *probe) (TrialTask, error) {
@@ -63,11 +95,14 @@ func (t TrialPublisher) preflight(ctx context.Context, p *probe) (TrialTask, err
 	return task, nil
 }
 
-func (t TrialPublisher) write(ctx context.Context, p *probe, permission, method, path string, body any, status int, out any) error {
+var errPullReplyLost = errors.New("trial PR response unavailable")
+var errMergeReplyLost = errors.New("trial merge response unavailable")
+
+func (t TrialPublisher) write(ctx context.Context, p *probe, permission, method, path string, body map[string]string, status int, out any) error {
 	if _, err := t.preflight(ctx, p); err != nil {
 		return err
 	}
-	raw, err := json.Marshal(body)
+	raw, err := json.Marshal(body, json.Deterministic(true))
 	if err != nil {
 		return err
 	}
@@ -100,20 +135,78 @@ func (t TrialPublisher) write(ctx context.Context, p *probe, permission, method,
 					return err
 				}
 			}
-			return t.guardedWrite(op, expires, func() error {
-				if _, _, why := api.request(op, method, t.root()+path, bearer, string(raw), status, out); why != "" {
-					return hostedHold("publication uncertain, reconcile before another attempt")
-				}
-				return nil
+			return t.writeOnce(op, expires, path, body["body"], raw, func() error {
+				_, code, why := api.request(op, method, t.root()+path, bearer, string(raw), status, out)
+				return t.trialResponse(method, path, code, why)
 			})
 		})
-	if err != nil {
+	return trialWriteOutcome(observed, err)
+}
+
+func (t TrialPublisher) trialResponse(method, path string, code int, why string) error {
+	if why == "" {
+		return nil
+	}
+	if code == 0 && why == "request_unavailable" {
+		switch {
+		case method == http.MethodPost && path == "/pulls":
+			return errPullReplyLost
+		case method == http.MethodPut && path == fmt.Sprintf("/pulls/%d/merge", t.Target.Pull.PullNumber):
+			return errMergeReplyLost
+		}
+	}
+	return hostedHold("publication uncertain, reconcile before another attempt")
+}
+
+func trialWriteOutcome(observed AppScopeObservation, err error) error {
+	if err != nil && err != errMergeReplyLost && err != errPullReplyLost {
 		return err
 	}
 	if observed.State != "verified" || observed.RevocationStatus != "revoked" {
 		return hostedHold("publisher scope or revocation unconfirmed")
 	}
-	return nil
+	return err
+}
+
+// Derive a fixed journal key from the endpoint. An interrupted or denied
+// write consumes the slot. Never retry from an intent alone.
+func (t TrialPublisher) writeOnce(ctx context.Context, expires time.Time, path, comment string, raw []byte, send func() error) error {
+	a := t.Target
+	var operation string
+	switch path {
+	case "/git/refs":
+		operation = "branch"
+	case "/contents/" + TrialFile:
+		operation = "commit"
+	case "/pulls":
+		if !revision.MatchString(a.Pull.Head) || a.Pull.Head == a.Pull.Base {
+			return hostedHold("missing trial candidate")
+		}
+		operation = "pull"
+	case fmt.Sprintf("/issues/%d/comments", a.Pull.PullNumber):
+		switch comment {
+		case codeRequest:
+			operation = "request-code"
+		case securityRequest:
+			operation = "request-security"
+		default:
+			return hostedHold("unknown trial review request")
+		}
+	case fmt.Sprintf("/pulls/%d/merge", a.Pull.PullNumber):
+		operation = "merge"
+	default:
+		return hostedHold("unknown trial write")
+	}
+	if t.Reserve == nil {
+		return hostedHold("trial journal unavailable")
+	}
+	intent := TrialWriteIntent{Operation: operation, TrialWriteScope: t.WriteScope(), Head: a.Pull.Head,
+		PullNumber: a.Pull.PullNumber, RequestSHA256: contracts.SHA256(raw)}
+	if err := t.Reserve(intent); err != nil {
+		return err
+	}
+	// The journal sync can outlive the publisher or the admitted revision.
+	return t.guardedWrite(ctx, expires, send)
 }
 
 // Preflight reads can outlive a settings revision. Check again immediately
@@ -134,10 +227,22 @@ func (t TrialPublisher) guardedWrite(ctx context.Context, expires time.Time, wri
 	return write()
 }
 
+// TrialOpenResult distinguishes a direct creation receipt from an independently recovered PR.
+type TrialOpenResult struct {
+	Pull       contracts.ReviewPullIdentity
+	Reconciled bool
+}
+
+type trialOpenReply struct {
+	humanMergePull
+	Title string `json:"title"`
+	Body  string `json:"body"`
+}
+
 // OpenTrial creates a fresh ref, one documentation commit and a ready PR.
-// A pre-existing ref or any uncertain response stops the run without a retry.
-func (t TrialPublisher) OpenTrial(ctx context.Context) (contracts.ReviewPullIdentity, error) {
-	var empty contracts.ReviewPullIdentity
+// Never repeat a write. Only a lost PR reply can be recovered by exact readback.
+func (t TrialPublisher) OpenTrial(ctx context.Context) (TrialOpenResult, error) {
+	var empty TrialOpenResult
 	client := anonymousClient()
 	defer client.CloseIdleConnections()
 	p := &probe{client: client, origin: apiOrigin}
@@ -176,45 +281,97 @@ func (t TrialPublisher) OpenTrial(ctx context.Context) (contracts.ReviewPullIden
 		return empty, hostedHold("trial commit uncertain")
 	}
 	request := map[string]string{"base": a.Branch, "head": t.branch(), "title": fmt.Sprintf("Verify unattended documentation change for #%d", a.Issue), "body": fmt.Sprintf("Isolated qualification for #%d. Please verify the requested paragraph and the protected checks.", a.Issue)}
-	var pr humanMergePull
-	if err = t.write(ctx, p, "pull_requests", http.MethodPost, "/pulls", request, 201, &pr); err != nil {
-		return empty, err
-	}
-	id := contracts.ReviewPullIdentity{Scope: a.Pull.Scope, PullNumber: pr.Number, PullID: pr.ID, Base: a.Pull.Base, Head: c.SHA}
-	if id.Validate() != nil || !matchesOpenReviewPull(pr.pull, a.Repository, a.Branch, id) || pr.Head.Ref != t.branch() || pr.Author.ID != a.PublisherBotID || pr.Author.Type != "Bot" {
-		return empty, hostedHold("unexpected published trial")
-	}
-	return id, nil
+	var pr trialOpenReply
+	t.Target.Pull.Head = c.SHA
+	err = t.write(ctx, p, "pull_requests", http.MethodPost, "/pulls", request, 201, &pr)
+	return t.finishTrialOpen(ctx, p, request, pr, err)
 }
 
-func (t TrialPublisher) MergeTrial(ctx context.Context, digest string) (string, error) {
+func (t TrialPublisher) finishTrialOpen(ctx context.Context, p *probe, request map[string]string, pr trialOpenReply, err error) (TrialOpenResult, error) {
+	var empty TrialOpenResult
+	a := t.Target
+	lost := err == errPullReplyLost
+	if err != nil && !lost {
+		return empty, err
+	}
+	id := a.Pull
+	if lost {
+		// A list filtered by base or state could hide another PR for this branch.
+		// Recover only an unambiguous identity, then inspect it independently.
+		if pr != (trialOpenReply{}) {
+			return empty, hostedHold("ambiguous trial PR response")
+		}
+		ids, _, reason := findDraft(ctx, p, t.root(), Target{Owner: a.Repository.Owner, HeadBranch: t.branch()})
+		if reason != "" {
+			return empty, hostedHold("trial PR inventory unconfirmed")
+		}
+		id.PullNumber, id.PullID = ids.Number, ids.ID
+		if h, why := p.get(ctx, fmt.Sprintf("%s/pulls/%d", t.root(), ids.Number), &pr); why != "" || len(h.Values("Link")) != 0 {
+			return empty, hostedHold("trial PR unavailable")
+		}
+	} else {
+		id.PullNumber, id.PullID = pr.Number, pr.ID
+	}
+	if id.Validate() != nil || !matchesOpenReviewPull(pr.pull, a.Repository, a.Branch, id) ||
+		pr.Head.Ref != t.branch() || pr.Author.ID != a.PublisherBotID || pr.Author.Type != "Bot" ||
+		pr.Title != request["title"] || pr.Body != request["body"] {
+		return empty, hostedHold("unexpected published trial")
+	}
+	return TrialOpenResult{Pull: id, Reconciled: lost}, nil
+}
+
+type trialMergeReply struct {
+	Merged *bool  `json:"merged"`
+	SHA    string `json:"sha"`
+}
+
+// TrialMergeResult describes a verified remote outcome, including whether
+// the controller had to recover the merge revision from read-only evidence.
+type TrialMergeResult struct {
+	Revision   string
+	Reconciled bool
+}
+
+func (t TrialPublisher) MergeTrial(ctx context.Context, digest string) (TrialMergeResult, error) {
 	a := t.Target
 	if !contracts.IsDigest(t.Evidence) || !contracts.IsDigest(digest) || a.Pull.Validate() != nil {
-		return "", hostedHold("missing decision")
+		return TrialMergeResult{}, hostedHold("missing decision")
 	}
 	client := anonymousClient()
 	defer client.CloseIdleConnections()
 	p := &probe{client: client, origin: apiOrigin}
 	if _, err := t.preflight(ctx, p); err != nil {
-		return "", err
+		return TrialMergeResult{}, err
 	}
 	t.decision = digest
-	var reply struct {
-		Merged *bool  `json:"merged"`
-		SHA    string `json:"sha"`
-	}
+	var reply trialMergeReply
 	path := fmt.Sprintf("/pulls/%d", a.Pull.PullNumber)
 	err := t.write(ctx, p, "contents", http.MethodPut, path+"/merge", map[string]string{"sha": a.Pull.Head, "merge_method": "merge"}, 200, &reply)
-	if err != nil || reply.Merged == nil || !*reply.Merged || !revision.MatchString(reply.SHA) {
-		return "", hostedHold("merge unconfirmed")
+	return t.finishTrialMerge(ctx, p, reply, err)
+}
+
+func (t TrialPublisher) finishTrialMerge(ctx context.Context, p *probe, reply trialMergeReply, err error) (TrialMergeResult, error) {
+	lost := err == errMergeReplyLost
+	if !lost && (err != nil || reply.Merged == nil || !*reply.Merged || !revision.MatchString(reply.SHA)) {
+		return TrialMergeResult{}, hostedHold("merge unconfirmed")
 	}
-	return t.confirmTrialMerge(ctx, p, reply.SHA)
+	if lost && (reply.Merged != nil || reply.SHA != "") {
+		return TrialMergeResult{}, hostedHold("ambiguous merge response")
+	}
+	confirmed, err := t.confirmTrialMerge(ctx, p, reply.SHA)
+	if err != nil {
+		return TrialMergeResult{}, err
+	}
+	return TrialMergeResult{Revision: confirmed, Reconciled: lost}, nil
 }
 
 // confirmTrialMerge only reads. An uncertain result must never replay the PUT.
 func (t TrialPublisher) confirmTrialMerge(ctx context.Context, p *probe, merged string) (string, error) {
 	a := t.Target
-	if !revision.MatchString(merged) || merged == a.Pull.Base || merged == a.Pull.Head {
+	valid := func(sha string) bool {
+		return len(sha) == len(a.Pull.Head) && revision.MatchString(sha) && sha != a.Pull.Base && sha != a.Pull.Head
+	}
+	if merged != "" && !valid(merged) {
 		return "", hostedHold("invalid trial merge revision")
 	}
 	var pr humanMergePull
@@ -230,7 +387,7 @@ func (t TrialPublisher) confirmTrialMerge(ctx context.Context, p *probe, merged 
 	}
 	if pr.State != "closed" || pr.Merged == nil || !*pr.Merged || pr.MergedAt == nil || pr.MergedAt.IsZero() ||
 		pr.MergedBy.ID != a.PublisherBotID || pr.MergedBy.Type != "Bot" ||
-		(pr.MergeCommit != "" && pr.MergeCommit != merged) {
+		(merged != "" && pr.MergeCommit != "" && pr.MergeCommit != merged) {
 		return "", hostedHold("merged PR outcome differs")
 	}
 
@@ -251,6 +408,17 @@ func (t TrialPublisher) confirmTrialMerge(ctx context.Context, p *probe, merged 
 		if event.Event != "merged" {
 			continue
 		}
+		// Only a lost transport reply leaves the expected revision empty.
+		// Never use a timeline value in a path before checking its format.
+		if merged == "" {
+			if !valid(event.Commit) {
+				return "", hostedHold("merge event differs")
+			}
+			if pr.MergeCommit != "" && pr.MergeCommit != event.Commit {
+				return "", hostedHold("merged PR outcome differs")
+			}
+			merged = event.Commit
+		}
 		if found || event.Commit != merged || event.Actor.ID != a.PublisherBotID || event.Actor.Type != "Bot" || !event.Created.Equal(*pr.MergedAt) {
 			return "", hostedHold("merge event differs")
 		}
@@ -260,10 +428,26 @@ func (t TrialPublisher) confirmTrialMerge(ctx context.Context, p *probe, merged 
 		return "", hostedHold("merge event missing")
 	}
 
-	var commit stagedGitCommit
+	// The repository commits endpoint nests the tree under commit, unlike
+	// the Git database endpoint. Both reads use the existing reader scope.
+	type trialCommit struct {
+		SHA     string            `json:"sha"`
+		Parents []stagedGitObject `json:"parents"`
+		Commit  struct {
+			Tree stagedGitObject `json:"tree"`
+		} `json:"commit"`
+	}
+	var commit, candidate trialCommit
 	if _, why := p.get(ctx, t.root()+"/commits/"+merged, &commit); why != "" || commit.SHA != merged ||
 		len(commit.Parents) != 2 || commit.Parents[0].SHA != a.Pull.Base || commit.Parents[1].SHA != a.Pull.Head {
 		return "", hostedHold("trial merge ancestry unconfirmed")
+	}
+	if !commit.Commit.Tree.validFor(merged) {
+		return "", hostedHold("trial merge tree unconfirmed")
+	}
+	if _, why := p.get(ctx, t.root()+"/commits/"+a.Pull.Head, &candidate); why != "" ||
+		candidate.SHA != a.Pull.Head || !candidate.Commit.Tree.validFor(a.Pull.Head) || candidate.Commit.Tree != commit.Commit.Tree {
+		return "", hostedHold("trial merge tree unconfirmed")
 	}
 	var tip struct {
 		Commit struct {
