@@ -112,6 +112,7 @@ func (t TrialPublisher) write(ctx context.Context, p *probe, permission, method,
 	if err != nil {
 		return err
 	}
+	var skipped bool
 	observed, err := withVerifiedRepositoryApp(ctx, target, t.Installation, "push", permission, token, p.client, p.origin, apiVersion, time.Now, a.PublisherBotID,
 		func(op context.Context, api *appScopeHTTP, bearer string, expires time.Time) error {
 			if _, err := t.preflight(op, p); err != nil {
@@ -124,6 +125,15 @@ func (t TrialPublisher) write(ctx context.Context, p *probe, permission, method,
 				var pr humanMergePull
 				if _, why := p.get(op, fmt.Sprintf("%s/pulls/%d", t.root(), a.Pull.PullNumber), &pr); why != "" || !matchesOpenReviewPull(pr.pull, a.Repository, a.Branch, a.Pull) || pr.Head.Ref != t.branch() || pr.Author.ID != a.PublisherBotID || pr.Author.Type != "Bot" {
 					return hostedHold("review request target changed")
+				}
+				// The Connector may have responded during credential preflight.
+				next, done, err := t.readReviewRequest(op, p)
+				if err != nil {
+					return err
+				}
+				if done || next != body["body"] {
+					skipped = true
+					return nil
 				}
 			}
 			if strings.HasSuffix(path, "/merge") {
@@ -140,7 +150,13 @@ func (t TrialPublisher) write(ctx context.Context, p *probe, permission, method,
 				return t.trialResponse(method, path, code, why)
 			})
 		})
-	return trialWriteOutcome(observed, err)
+	if err := trialWriteOutcome(observed, err); err != nil {
+		return err
+	}
+	if skipped {
+		return errReviewMoved
+	}
+	return nil
 }
 
 func (t TrialPublisher) trialResponse(method, path string, code int, why string) error {
