@@ -8,6 +8,11 @@ than working by hand.
 [Proposed ADR-0019](adr/0019-pin-manual-comparison-inputs.md) records the
 preregistration and historical compatibility decision.
 
+The [offline repair study](repair-prompt-study.md) compares two prompts.
+The [repair evidence study](repair-evidence-study.md) tests whether a
+decision can use evidence from a different stage. Neither contributes
+manual or factory handoffs to these results.
+
 ## Results recorded so far
 
 Two paid factory tasks have a published outcome. One manual run was recorded
