@@ -921,6 +921,13 @@ let signInView = null;
 // shows its reminder without waiting on a status refresh, which may be slow
 // or failing.
 let recheckFileCheck = null;
+// The attempts whose acknowledgement is in flight. They belong to the page,
+// not to one row: **I checked** stays disabled for them through a later read
+// or a redraw, so one acknowledgement cannot be sent twice.
+const acknowledgingFileChecks = new Set();
+// Bounds each file-check request and its reply, so a stalled one cannot hold
+// back a queued recheck or leave **I checked** disabled.
+const fileCheckTimeout = 10000;
 const claudeFallback = "If Claude Code cannot write to the Keychain, it can save its tokens unencrypted in .credentials.json. " +
   "After signing in, check that ~/.claude/.credentials.json, or the file under CLAUDE_CONFIG_DIR, does not exist.";
 // The server keeps a file check for each Claude sign-in it started, so the
@@ -945,9 +952,6 @@ function credentialCheck(account) {
   let reading = false;
   let queued = false;
   let timer = 0;
-  // The attempt whose acknowledgement is in flight: **I checked** stays
-  // disabled for it, so a read replying meanwhile cannot send it twice.
-  let acknowledging = "";
   recheckFileCheck = () => void read();
   // The last check this page read, shown with **I checked** disabled
   // until a reply for this row confirms the sign-in ended.
@@ -990,7 +994,8 @@ function credentialCheck(account) {
     showCached();
     let state = null;
     try {
-      const response = await fetch("/api/providers/sign-in-file-check", {headers: {Authorization: "Bearer " + token}, cache: "no-store"});
+      const response = await fetch("/api/providers/sign-in-file-check", {headers: {Authorization: "Bearer " + token}, cache: "no-store",
+        signal: AbortSignal.timeout(fileCheckTimeout)});
       if (response.ok) state = await response.json();
     } catch {
       // Ask again below.
@@ -1009,14 +1014,16 @@ function credentialCheck(account) {
       attempt = state.attempt;
       check.dataset.attempt = attempt;
       check.hidden = false;
-      done.disabled = !state.ended || state.attempt === acknowledging;
+      done.disabled = !state.ended || acknowledgingFileChecks.has(state.attempt);
       done.title = state.ended ? "" : "Available when the sign-in ends";
       note.textContent = "A " + account.provider + " sign-in was started. " + claudeFallback.split(". ")[1] +
         (state.ended ? "" : " Check once the sign-in ends.");
       if (state.ended) {
         // A page that was not following the sign-in, for example after a
-        // reload, shows its outcome once it ends.
-        if (sawRunning && signInView && !signInAttempts.has(account.id)) void signInView.refresh();
+        // reload, shows its outcome once it ends. One whose end the page has
+        // already recorded was reported with its own status refresh.
+        if (sawRunning && signInView && !signInAttempts.has(account.id) &&
+          Number(state.attempt) > Number(endedAttempts.get(account.id) ?? 0)) void signInView.refresh();
         return false;
       }
       sawRunning = true;
@@ -1028,11 +1035,14 @@ function credentialCheck(account) {
     // The reply acknowledges only the attempt sent: a recheck may show a
     // newer sign-in's reminder on this row while the request runs.
     const submitted = attempt;
-    acknowledging = submitted;
+    acknowledgingFileChecks.add(submitted);
+    let acknowledged = false;
     try {
       const response = await fetch("/api/providers/sign-in-file-check", {method: "POST", cache: "no-store",
+        signal: AbortSignal.timeout(fileCheckTimeout),
         headers: {Authorization: "Bearer " + token, "X-Factory-Connect-Attempt": submitted}});
       if (response.status === 204) {
+        acknowledged = true;
         fileCheckAcknowledged = Math.max(fileCheckAcknowledged, Number(submitted));
         if (lastFileCheck?.attempt === submitted) lastFileCheck = null;
         // This row, and any row drawn while this request ran, may show the
@@ -1041,12 +1051,14 @@ function credentialCheck(account) {
           if (shown.dataset.attempt === submitted) shown.hidden = true;
         }
       }
-      else void read();
     } catch {
-      void read();
+      // Read again below.
     } finally {
-      if (acknowledging === submitted) acknowledging = "";
+      acknowledgingFileChecks.delete(submitted);
     }
+    // The row may have been redrawn while this request ran, so the current
+    // row reads again and makes **I checked** available.
+    if (!acknowledged) recheckFileCheck();
   });
   // Start once the row holding this reminder is on the page.
   window.setTimeout(read, 0);
