@@ -39,6 +39,7 @@ type taskReviewSummary struct {
 }
 
 type taskReviewCheck struct {
+	OwnerAction             string `json:"owner_action,omitempty"`
 	Name                    string `json:"name"`
 	Status                  string `json:"status"`
 	RequiredForLocalHandoff bool   `json:"required_for_local_handoff,omitempty"`
@@ -160,6 +161,9 @@ func readReviewSummary(ctx context.Context, socket string, request operator.Requ
 	} else if admission.State == "WAITING_DECISION" && verifierEvidenceReady && repairEvidenceReady && clarificationEvidenceReady {
 		out.Decision = "awaiting_owner_review"
 	}
+	// Only annotate actions after rechecking retained evidence. An owner
+	// receipt identifies a decision, never a count of human prompts.
+	out.markOwnerActions(request.RetainedHandoff, clarificationEvidenceReady)
 	if !includeSource {
 		return out, nil
 	}
@@ -169,6 +173,25 @@ func readReviewSummary(ctx context.Context, socket string, request operator.Requ
 	}
 	out.UnifiedDiffSHA256 = contracts.SHA256([]byte(out.UnifiedDiff))
 	return out, nil
+}
+
+func (s *taskReviewSummary) markOwnerActions(retained, clarificationReady bool) {
+	for i := range s.Checks {
+		check := &s.Checks[i]
+		if check.Status != "passed" || !contracts.IsDigest(check.EvidenceSHA256) {
+			continue
+		}
+		switch check.Name {
+		case ownerDecisionCheck:
+			if retained && s.Decision == "local_handoff_recorded" {
+				check.OwnerAction = "approve_handoff"
+			}
+		case ownerClarificationCheck:
+			if retained || (s.RecordedState == "WAITING_DECISION" && clarificationReady) {
+				check.OwnerAction = "answer_clarification"
+			}
+		}
+	}
 }
 
 func summarizeReview(manifest contracts.Manifest, admission contracts.Admission) taskReviewSummary {

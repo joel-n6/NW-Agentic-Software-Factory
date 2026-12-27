@@ -237,7 +237,7 @@ func TestOperatorReviewSummaryReadsMatchingOwnerEvidence(t *testing.T) {
 	}
 	got = taskReviewSummary{}
 	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil || got.Decision != "local_handoff_recorded" ||
-		got.Diff.Access != "retained-handoff" || got.UnifiedDiff == "" || got.HandoffEvidenceSHA256 != retained.Artifact.SHA256 {
+		checkInReview(got, ownerDecisionCheck).OwnerAction != "approve_handoff" || got.Diff.Access != "retained-handoff" || got.UnifiedDiff == "" || got.HandoffEvidenceSHA256 != retained.Artifact.SHA256 {
 		t.Fatalf("completed handoff did not verify retained source: %+v %v", got, err)
 	}
 	expired.Store(true) // The same source RPC refuses an unavailable retained bundle.
@@ -248,7 +248,7 @@ func TestOperatorReviewSummaryReadsMatchingOwnerEvidence(t *testing.T) {
 	}
 	got = taskReviewSummary{}
 	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil || got.Decision != "local_handoff_recorded" ||
-		got.Diff.Access != "unavailable" || got.Checks[0].Name != "Retained handoff" || got.Checks[0].Status != "unconfirmed" || got.UnifiedDiff != "" {
+		checkInReview(got, ownerDecisionCheck).OwnerAction != "" || got.Diff.Access != "unavailable" || got.Checks[0].Name != "Retained handoff" || got.Checks[0].Status != "unconfirmed" || got.UnifiedDiff != "" {
 		t.Fatalf("summary advertised an unavailable retained bundle: %+v %v", got, err)
 	}
 
