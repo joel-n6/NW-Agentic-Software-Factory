@@ -37,6 +37,13 @@ class DocumentationChecks(unittest.TestCase):
         checker.check_backlog()
         checker.check_adrs()
 
+    def test_published_issue_keys_remain_in_the_backlog(self):
+        # The plan and backlog once agreed because both omitted F32–F38.
+        # Preserve the published keys without constraining future numbering.
+        data = json.loads((checker.DOCS / "backlog.json").read_text())
+        published = {f"F{n:02d}" for n in range(1, 46)}
+        self.assertEqual(published.difference(issue["key"] for issue in data["issues"]), set())
+
     def test_cycle_is_rejected(self):
         self.change_backlog(lambda data: data["issues"][0]["dependsOn"].append("F02"))
         with self.assertRaisesRegex(ValueError, "cycle"):

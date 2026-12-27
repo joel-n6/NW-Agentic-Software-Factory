@@ -59,7 +59,12 @@
         "F18",
         "F09",
         "F11",
-        "F27"
+        "F27",
+        "F32",
+        "F33",
+        "F34",
+        "F35",
+        "F36"
       ]
     },
     {
@@ -94,7 +99,9 @@
         "F16",
         "F17",
         "F25",
-        "F29"
+        "F29",
+        "F37",
+        "F38"
       ]
     },
     {
@@ -689,6 +696,125 @@
       ],
       "milestone": "M6",
       "description": "Evaluate Backstage-compatible Git descriptors and optional relation queries for cited repository and ownership context on a reviewed project. Keep query identities and access mapped to the enrolled sources.\n\nAcceptance criteria\n\n- Compare reconstruction and search with the native baseline. Every permitted result has provenance and freshness, and a denied or stale source has a distinct status.\n- Owner metadata cannot grant access. Backstage installs and qualifies independently of Linear, research tooling and the core."
+    },
+    {
+      "key": "F32",
+      "title": "Explain stopped runs and show the next permitted action",
+      "priority": "high",
+      "dependsOn": [
+        "F11"
+      ],
+      "scope": "Extend the existing operator run view and CLI with the last confirmed stage, the cause of a stop, the evidence available and the next permitted action for the exact attempt.",
+      "acceptance": [
+        "Show the repository, run, attempt, candidate when available, deadline and remaining builds. Distinguish the one-call ceiling, reservations, known budget remaining and unknown spend. Never infer a balance from a quote.",
+        "Distinguish a confirmed test failure, launch or provider failure, pending check, missing receipt, expired plan, clarification wait, finalization and confirmed handoff. Show the current hold reason and how to inspect the original operation.",
+        "Replay each case across restart in two disposable repositories with colliding task IDs. Show a repair only for eligible evidence. A required reply resumes the same candidate for a separate review. Unknown launches and handoffs stay on hold pending reconciliation.",
+        "Verify that reading or refreshing status starts no worker, changes no reservation and grants no authority. Measure time to identify the correct action and count incorrect repair offers."
+      ],
+      "milestone": "M4",
+      "description": "Extend the existing operator run view and CLI with the last confirmed stage, the cause of a stop, the evidence available and the next permitted action for the exact attempt.\n\nAcceptance criteria\n\n- Show the repository, run, attempt, candidate when available, deadline and remaining builds. Distinguish the one-call ceiling, reservations, known budget remaining and unknown spend. Never infer a balance from a quote.\n- Distinguish a confirmed test failure, launch or provider failure, pending check, missing receipt, expired plan, clarification wait, finalization and confirmed handoff. Show the current hold reason and how to inspect the original operation.\n- Replay each case across restart in two disposable repositories with colliding task IDs. Show a repair only for eligible evidence. A required reply resumes the same candidate for a separate review. Unknown launches and handoffs stay on hold pending reconciliation.\n- Verify that reading or refreshing status starts no worker, changes no reservation and grants no authority. Measure time to identify the correct action and count incorrect repair offers."
+    },
+    {
+      "key": "F33",
+      "title": "Prepare an unsigned owner decision from the reviewed candidate",
+      "priority": "high",
+      "dependsOn": [
+        "F18"
+      ],
+      "scope": "Add an owner CLI option that prepares a private, unsigned decision draft from the current reviewer report. Keep findings and submission under explicit owner control.",
+      "acceptance": [
+        "Fill the exact child workflow and run IDs, manifest digest, candidate revision and evidence digest from one verified review. Leave the decision and findings blank. Require a fresh decision ID for a distinct submission.",
+        "Keep the report read-only. Preparing or opening a draft cannot approve, request changes or dispatch a worker. Keep private source and findings out of redacted exports.",
+        "Recheck the current decision window, owner, scope, clarification and evidence at submission. Refuse incomplete, expired, superseded, cross-repository or damaged inputs. Preserve idempotent replay of an identical accepted decision.",
+        "Exercise approval and eligible requests for changes on disposable tasks. Compare copied fields, active review minutes and stale submissions with the manual procedure."
+      ],
+      "milestone": "M4",
+      "description": "Add an owner CLI option that prepares a private, unsigned decision draft from the current reviewer report. Keep findings and submission under explicit owner control.\n\nAcceptance criteria\n\n- Fill the exact child workflow and run IDs, manifest digest, candidate revision and evidence digest from one verified review. Leave the decision and findings blank. Require a fresh decision ID for a distinct submission.\n- Keep the report read-only. Preparing or opening a draft cannot approve, request changes or dispatch a worker. Keep private source and findings out of redacted exports.\n- Recheck the current decision window, owner, scope, clarification and evidence at submission. Refuse incomplete, expired, superseded, cross-repository or damaged inputs. Preserve idempotent replay of an identical accepted decision.\n- Exercise approval and eligible requests for changes on disposable tasks. Compare copied fields, active review minutes and stale submissions with the manual procedure."
+    },
+    {
+      "key": "F34",
+      "title": "Preview the repair request and the remaining build allowance",
+      "priority": "normal",
+      "dependsOn": [
+        "F32"
+      ],
+      "scope": "Show the owner what an eligible repair would send to the builder before they spend the final build. Use the existing request preparation logic and preserve the current payload.",
+      "acceptance": [
+        "Show the approved public instructions, file identity, prior revision and exact fixed reason for verifier rejection or owner revision. Make file content available only through authorized private inspection. Exclude private cases, diagnostics and review notes.",
+        "Show the shared two-build limit for eligible public-file tasks, the effect of spending the last build and the absence of a paid repair on single-dispatch tasks. Distinguish same-candidate clarification from repair and changed scope from either.",
+        "Compare a preview with the actual synthetic request. A stale candidate, missing evidence or exhausted allowance must block the action. Previewing cannot reserve a slot or funds. Require a fresh plan, grant and applicable spending approval at dispatch.",
+        "Exercise local failure, owner feedback after passing checks and a draft correction. Verify a repeated file ends the attempt, a new commit gets fresh verification and review, and no path starts a third build."
+      ],
+      "milestone": "M4",
+      "description": "Show the owner what an eligible repair would send to the builder before they spend the final build. Use the existing request preparation logic and preserve the current payload.\n\nAcceptance criteria\n\n- Show the approved public instructions, file identity, prior revision and exact fixed reason for verifier rejection or owner revision. Make file content available only through authorized private inspection. Exclude private cases, diagnostics and review notes.\n- Show the shared two-build limit for eligible public-file tasks, the effect of spending the last build and the absence of a paid repair on single-dispatch tasks. Distinguish same-candidate clarification from repair and changed scope from either.\n- Compare a preview with the actual synthetic request. A stale candidate, missing evidence or exhausted allowance must block the action. Previewing cannot reserve a slot or funds. Require a fresh plan, grant and applicable spending approval at dispatch.\n- Exercise local failure, owner feedback after passing checks and a draft correction. Verify a repeated file ends the attempt, a new commit gets fresh verification and review, and no path starts a third build."
+    },
+    {
+      "key": "F35",
+      "title": "Guide operators from verified handoff through GitHub review",
+      "priority": "high",
+      "dependsOn": [
+        "F09"
+      ],
+      "scope": "Bring publication status, evidence and the next permitted step together in one ordered view. Keep local completion independent of GitHub and keep every external write separately authorized.",
+      "acceptance": [
+        "Start from a confirmed handoff. Show target preflight, approved push or validated operator-staged branch, exact branch readback and any required push token expiry or revocation before a separate fresh draft approval. Reuse stable fields only.",
+        "Show the verified PR identity, head and tested revision, push and PR receipts while open, current checks, reviews and outstanding branch requirements. Distinguish pending, stale, failed and unconfirmed results. Human merge remains separate from release and task closure.",
+        "Identify qualifying feedback and any remaining correction. Preserve the original handoff and require a new child, fresh verification, review, branch and approvals for the successor. An ancestor marked merged cannot prove approval of the correction.",
+        "Use disposable or simulated targets to test lost responses, moved refs, missing checks and an expired approval. Read back the original intent without resending a write. Record handoff-to-draft time, CI wait, unresolved actions and duplicate writes separately."
+      ],
+      "milestone": "M4",
+      "description": "Bring publication status, evidence and the next permitted step together in one ordered view. Keep local completion independent of GitHub and keep every external write separately authorized.\n\nAcceptance criteria\n\n- Start from a confirmed handoff. Show target preflight, approved push or validated operator-staged branch, exact branch readback and any required push token expiry or revocation before a separate fresh draft approval. Reuse stable fields only.\n- Show the verified PR identity, head and tested revision, push and PR receipts while open, current checks, reviews and outstanding branch requirements. Distinguish pending, stale, failed and unconfirmed results. Human merge remains separate from release and task closure.\n- Identify qualifying feedback and any remaining correction. Preserve the original handoff and require a new child, fresh verification, review, branch and approvals for the successor. An ancestor marked merged cannot prove approval of the correction.\n- Use disposable or simulated targets to test lost responses, moved refs, missing checks and an expired approval. Read back the original intent without resending a write. Record handoff-to-draft time, CI wait, unresolved actions and duplicate writes separately."
+    },
+    {
+      "key": "F36",
+      "title": "Catch incomplete task criteria before submission",
+      "priority": "normal",
+      "dependsOn": [
+        "F11"
+      ],
+      "scope": "Extend the pre-run workflow with a reusable task checklist. Let an operator resolve gaps and prepare stable inputs before submitting one reviewed manifest.",
+      "acceptance": [
+        "Support a direct request and optional GitHub issue or read-only Beads reference. Preserve source traceability. No tracker is required and no source text can submit work.",
+        "Check the enrolled repository, base, allowed file, intended behavior, boundary cases, trusted checks, route and permitted writes. Flag missing criteria for human resolution. Keep private expectations separate from builder inputs.",
+        "Exercise a missing rounding rule, a stale base and a corrected preview. Recheck mutable facts at submission and dispatch. A preview cannot start a run, claim a task, approve a launch or reserve spend.",
+        "Demonstrate that changed scope requires fresh reviewed admission, an identical in-window retry recovers the original run and clarification leaves the admitted task unchanged. Count gaps caught before submission, repeated gaps and time waiting for the plan."
+      ],
+      "milestone": "M4",
+      "description": "Extend the pre-run workflow with a reusable task checklist. Let an operator resolve gaps and prepare stable inputs before submitting one reviewed manifest.\n\nAcceptance criteria\n\n- Support a direct request and optional GitHub issue or read-only Beads reference. Preserve source traceability. No tracker is required and no source text can submit work.\n- Check the enrolled repository, base, allowed file, intended behavior, boundary cases, trusted checks, route and permitted writes. Flag missing criteria for human resolution. Keep private expectations separate from builder inputs.\n- Exercise a missing rounding rule, a stale base and a corrected preview. Recheck mutable facts at submission and dispatch. A preview cannot start a run, claim a task, approve a launch or reserve spend.\n- Demonstrate that changed scope requires fresh reviewed admission, an identical in-window retry recovers the original run and clarification leaves the admitted task unchanged. Count gaps caught before submission, repeated gaps and time waiting for the plan."
+    },
+    {
+      "key": "F37",
+      "title": "Compare fixed repair reasons with owner-written corrections",
+      "priority": "low",
+      "dependsOn": [
+        "F34"
+      ],
+      "scope": "Run a disposable, offline comparison of the current local repair prompt and a separately reviewed public correction. Keep this experiment outside the installed delivery contract.",
+      "acceptance": [
+        "Freeze matched public tasks, including an off-by-one error found after passing checks. Hold initial candidates, acceptance checks, route settings and the two-build limit constant. Separate owner-requested repairs from verifier rejections.",
+        "Require explicit owner review of a short in-scope correction. Reject changed scope and stale candidates. Inspect both requests for private case values, raw logs, review notes and untrusted external comments.",
+        "Report unchanged proposals, second failures, verified handoffs, active operator minutes and unobserved costs by arm. Scripted replies can demonstrate wiring only. State uncertainty and record whether further study is warranted.",
+        "Leave the production prompt, spending policy and grants unchanged. Refer any proposed contract change through the ADR process and a separate implementation issue before rollout."
+      ],
+      "milestone": "M6",
+      "description": "Run a disposable, offline comparison of the current local repair prompt and a separately reviewed public correction. Keep this experiment outside the installed delivery contract.\n\nAcceptance criteria\n\n- Freeze matched public tasks, including an off-by-one error found after passing checks. Hold initial candidates, acceptance checks, route settings and the two-build limit constant. Separate owner-requested repairs from verifier rejections.\n- Require explicit owner review of a short in-scope correction. Reject changed scope and stale candidates. Inspect both requests for private case values, raw logs, review notes and untrusted external comments.\n- Report unchanged proposals, second failures, verified handoffs, active operator minutes and unobserved costs by arm. Scripted replies can demonstrate wiring only. State uncertainty and record whether further study is warranted.\n- Leave the production prompt, spending policy and grants unchanged. Refer any proposed contract change through the ADR process and a separate implementation issue before rollout."
+    },
+    {
+      "key": "F38",
+      "title": "Turn recurring delivery failures into reviewed regression cases",
+      "priority": "low",
+      "dependsOn": [
+        "F32"
+      ],
+      "scope": "Use redacted outcomes and the existing comparison protocol to identify a recurring failure, propose one focused improvement and measure it on matched disposable tasks.",
+      "acceptance": [
+        "Group failures by confirmed stage and reason without exporting task text, source, private paths, diagnostics or review notes. Retain all first attempts and unknown results. Separate synthetic and live evidence by revision and route.",
+        "Report counts and denominators for first-build handoffs and successful repairs. Separate queue, plan, review and CI wait from active effort. Track preflight gaps, stale decisions, duplicate writes and unresolved effects. Keep reservations, estimated usage and billed cost distinct.",
+        "Turn one repeated pattern into a proposed regression test, task template, skill or runbook change for maintainer review. Keep active checks and pinned inputs immutable. Never publish findings or modify instructions automatically.",
+        "Compare one reviewed change at a time using the existing recorder where applicable. Record benefits, regressions or an inconclusive result. No additional telemetry service or completed research tooling evaluation is required."
+      ],
+      "milestone": "M6",
+      "description": "Use redacted outcomes and the existing comparison protocol to identify a recurring failure, propose one focused improvement and measure it on matched disposable tasks.\n\nAcceptance criteria\n\n- Group failures by confirmed stage and reason without exporting task text, source, private paths, diagnostics or review notes. Retain all first attempts and unknown results. Separate synthetic and live evidence by revision and route.\n- Report counts and denominators for first-build handoffs and successful repairs. Separate queue, plan, review and CI wait from active effort. Track preflight gaps, stale decisions, duplicate writes and unresolved effects. Keep reservations, estimated usage and billed cost distinct.\n- Turn one repeated pattern into a proposed regression test, task template, skill or runbook change for maintainer review. Keep active checks and pinned inputs immutable. Never publish findings or modify instructions automatically.\n- Compare one reviewed change at a time using the existing recorder where applicable. Record benefits, regressions or an inconclusive result. No additional telemetry service or completed research tooling evaluation is required."
     },
     {
       "key": "F39",

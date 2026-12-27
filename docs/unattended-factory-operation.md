@@ -51,6 +51,23 @@ The [Settings preview](operator-console.md#human-involvement-preview) models the
 
 The delegated design was accepted under [ADR-0032](adr/0032-unattended-operation.md). Never convert a saved preview into a grant during upgrade. A live implementation needs an independently authorized enrollment, durable history, revocation before effects and separate service qualification. Existing Solo and F27 runs still require their current human decisions.
 
+#### Where the time went
+
+On [#107](https://github.com/joel-n6/NW-Agentic-Software-Factory/pull/107), the four required CI checks finished in eight minutes. The longest interval came **after** [independent approval](https://github.com/joel-n6/NW-Agentic-Software-Factory/pull/107#pullrequestreview-6434506083). GitHub recorded 19 hours, 53 minutes and 19 seconds between that approval and the [first review App check](https://github.com/joel-n6/NW-Agentic-Software-Factory/runs/157202813212). The PR merged 36 seconds after the [last check](https://github.com/joel-n6/NW-Agentic-Software-Factory/runs/157203396765). The next trial should timestamp when the evidence becomes usable, when the decision is signed and when publication starts. GitHub alone cannot separate those waits or measure active operator time.
+
+Each row splits PR opening through merge into consecutive intervals in hours, minutes and seconds. The review App columns use check completion times. Hosted review comments can appear earlier. A dash means the isolated trial had no human approval event.
+
+| PR and reviewed head | Open to last CI | CI to approval | Approval or CI to first App check | First to last App check | Last check to merge | Total |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| [#62](https://github.com/joel-n6/NW-Agentic-Software-Factory/pull/62/checks) `b910ebf` | 0:08:37 | 0:15:58 | 0:06:51 | 0:01:02 | 0:00:25 | 0:32:53 |
+| [#107](https://github.com/joel-n6/NW-Agentic-Software-Factory/pull/107/checks) `d663307` | 0:07:59 | 0:44:05 | 19:53:19 | 0:01:00 | 0:00:36 | 20:46:59 |
+| [#80](https://github.com/joel-n6/NW-Agentic-Software-Factory/pull/80/checks) `984d4b5` | 0:07:07 | — | 0:01:47 | 0:00:59 | 0:00:57 | 0:10:50 |
+| [#83](https://github.com/joel-n6/NW-Agentic-Software-Factory/pull/83/checks) `5588004` | 0:07:54 | — | 0:01:08 | 0:01:09 | 0:01:06 | 0:11:17 |
+
+All four merged heads had seven successful checks from the expected Apps before merge. [#74](https://github.com/joel-n6/NW-Agentic-Software-Factory/pull/74/checks) and [#77](https://github.com/joel-n6/NW-Agentic-Software-Factory/pull/77/checks) closed unmerged with four CI passes and no review App checks. All 18 pull request workflow runs across the six PRs were first attempts.
+
+**None establishes zero interventions.** The two main-branch changes required human approval. The isolated runs changed documentation, and #80 stopped during post-merge verification. The tasks differ, so these times cannot establish a speedup. Total interventions, subscription consumption and actual charges remain unknown. [#69](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/69) still needs equivalent tasks, coverage across all operators and a complete measurement from trusted submission through verified merge.
+
 ### Delegated review pilot · 2026-12-16
 
 [ADR-0032](adr/0032-unattended-operation.md) is accepted. The source now includes a separate [review service](../cmd/factory-review-service/main.go). The installed alpha still uses the original approval path. No release or live grant is implied.
