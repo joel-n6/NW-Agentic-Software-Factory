@@ -122,6 +122,7 @@ test("funding defaults are suggestions, scopes stay independent and warnings inc
 test("human involvement presets edit only the selected scope and preview without saving", async () => {
   const source = readFileSync(new URL("../internal/dashboard/web/console.js", import.meta.url), "utf8");
   const requests = [];
+  let transform = rows => rows;
   const element = (tag, className, textContent) => ({
     tag, className, textContent, selectedIndex: 0, dataset: {}, children: [],
     append(...nodes) { this.children.push(...nodes); },
@@ -134,25 +135,33 @@ test("human involvement presets edit only the selected scope and preview without
     element, settingsField: (_, input) => input, Option: function() {}, token: "fixture",
     fetch: async (url, options) => {
       requests.push({url, method: options.method, ...JSON.parse(options.body)});
-      return {ok: true, json: async () => [0, 1].map(() => ({
+      const scopes = [undefined, ...requests.at(-1).config.repositories.map(r => r.scope)];
+      return {ok: true, json: async () => transform(scopes.map(scope => ({
+        scope,
         sample_pauses: ["merge"], sample_stop: "build",
+        sample_budget: {ceiling_cents: 125, rule: "Repository / day"},
+        sample_writes: ["push", "draft", "ready", "request_reviews", "review", "merge"], repair_writes: [],
         repair_pauses: ["spend", "repair", "spend"], repair_stop: "push",
         stages: [
           {stage: "merge", choice: "ask", source: "Repository"},
           {stage: "build", choice: "block", source: "Installation", preference_changed: true,
             preference: "automatic", constrained: true}
         ]
-      }))};
+      })))};
     },
   });
   const repo = {scope: {project_id: "fixture", repository_id: "repo", source_id: "native"}};
-  const {panel, draw} = render({repositories: [repo]}, "original");
+  const peer = {...repo.scope, source_id: "peer"};
+  const {panel, draw} = render({repositories: [repo, {scope: peer}]}, "original",
+    {lifetime_micro_usd: 10000000, reserved_micro_usd: 1200001});
+  const writes = panel.children.find(node => node.className === "involvement-writes");
+  const funding = panel.children.find(node => node.className === "involvement-funding");
   draw();
   const [, , scope, live, , presets] = panel.children;
   const summary = panel.children.find(node => node.className === "involvement-result");
   const sample = panel.children.find(node => node.className === "involvement-sample");
   const rows = panel.children.at(-1);
-  assert.equal(rows.children.length, 15);
+  assert.equal(rows.children.length, 16);
   assert.equal(live.hidden, true);
   const grant = {review: "ask", merge: "block", directory: "docs/guide", submitter: {login: "test"}, review_service: {principal: "reviewer"}};
   repo.release = {review_delegation: grant};
@@ -164,10 +173,14 @@ test("human involvement presets edit only the selected scope and preview without
   assert.match(summary.textContent, /1 ask/);
   assert.match(sample.textContent, /Merge → Blocked at Build/);
   const scenario = panel.children.find(node => node.className === "involvement-scenario");
+  assert.match(writes.textContent, /Push branch → Open draft → Mark ready → Request Codex reviews → Publish review checks → Merge/);
+  assert.ok(funding.textContent.includes("$1.25 · Repository / day"));
+  assert.ok(funding.textContent.includes("$8.799999"));
   const beforeSwitch = requests.length;
   scenario.value = "repair";
   scenario.change();
   assert.match(sample.textContent, /Reserve funds → Retry or repair → Reserve repair funds → Blocked at Push branch/);
+  assert.match(writes.textContent, /None$/);
   assert.equal(requests.length, beforeSwitch);
   scenario.value = "first";
   scenario.change();
@@ -179,6 +192,9 @@ test("human involvement presets edit only the selected scope and preview without
   assert.equal(repo.involvement_preview.merge, "ask");
   assert.equal(repo.involvement_preview.release, "block");
   assert.equal(repo.involvement_preview.push, "automatic");
+  assert.equal(repo.involvement_preview.ready, "automatic");
+  assert.equal(repo.involvement_preview.request_reviews, "automatic");
+  assert.equal(grant.request_reviews, undefined);
   assert.equal(live.hidden, false);
   assert.equal(grant.review, "ask");
   const reviewChoice = live.children[3];
@@ -187,11 +203,44 @@ test("human involvement presets edit only the selected scope and preview without
   assert.equal(grant.review, "automatic");
   assert.equal(grant.merge, "block");
   presets.children[3].click();
+  assert.equal(funding.textContent, "");
+  assert.equal(writes.textContent, "");
   assert.equal(sample.textContent, "");
   scenario.value = "repair";
   scenario.change();
   assert.equal(sample.textContent, "");
   assert.equal(repo.involvement_preview, undefined);
+  // A second checkout can have the same project and repository IDs.
+  transform = ([base, selected, other]) => [
+    base, {...other, sample_budget: {ceiling_cents: 900, rule: "Peer"}}, selected,
+  ];
+  draw();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(funding.textContent, /\$1\.25/);
+  for (const key of ["source_id", "project_id", "repository_id"]) {
+    transform = ([base, selected]) => [base, {...selected, scope: {...repo.scope, [key]: "other"}}];
+    draw();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.match(summary.textContent, /scope/i);
+    assert.equal(funding.textContent + writes.textContent + sample.textContent, "");
+  }
+  transform = ([base, selected]) => [base, selected, selected];
+  draw();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(summary.textContent, /scope/i);
+  assert.equal(funding.textContent + writes.textContent + sample.textContent, "");
+  scope.selectedIndex = 0;
+  transform = ([base, selected]) => [selected, selected];
+  draw();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(summary.textContent, /scope/i);
+  assert.equal(funding.textContent + writes.textContent + sample.textContent, "");
+  transform = rows => rows;
+  const offline = render({repositories: []}, "original");
+  offline.draw();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(offline.panel.children.find(node => node.className === "involvement-funding").textContent,
+    /Broker balance unavailable/);
   assert.ok(requests.every(r => r.method === "POST" && r.url === "/api/providers" &&
     r.revision === "original" && r.preview_involvement));
 });

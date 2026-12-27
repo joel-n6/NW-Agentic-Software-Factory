@@ -10,7 +10,7 @@ import (
 // Involvement is a draft preference. It cannot authorize an effect.
 type Involvement map[string]string
 
-var stages = [...]string{"intake", "plan", "spend", "repair", "handoff", "push", "draft", "ready", "review", "merge", "build", "attest", "release", "deploy", "rollback"}
+var stages = [...]string{"intake", "plan", "spend", "repair", "handoff", "push", "draft", "ready", "request_reviews", "review", "merge", "build", "attest", "release", "deploy", "rollback"}
 
 func (p Involvement) valid() bool {
 	count := 0
@@ -48,7 +48,50 @@ type StagePreview struct {
 	BeforeSource       string `json:"before_source,omitempty"`
 }
 
+// SampleBudget is an upper bound for a new metered OpenAI task. It
+// deliberately excludes live balances, quotes and execution authority.
+type SampleBudget struct {
+	Ceiling     int64  `json:"ceiling_cents"`
+	Rule        string `json:"rule"`
+	RepairBlock string `json:"repair_block,omitempty"`
+}
+
+func sampleBudget(b *contracts.BudgetPolicy, scope *contracts.Scope) *SampleBudget {
+	if b == nil {
+		return nil
+	}
+	var result SampleBudget
+	apply := func(source string, limits contracts.BudgetLimits) {
+		for _, cap := range []struct {
+			name  string
+			cents int64
+		}{
+			{"task", limits.Task}, {"day", limits.Daily}, {"month", limits.Monthly},
+		} {
+			if result.Rule == "" || cap.cents < result.Ceiling {
+				result.Ceiling, result.Rule = cap.cents, source+" / "+cap.name
+			}
+		}
+		if limits.Repairs == 0 && result.RepairBlock == "" {
+			result.RepairBlock = source
+		}
+	}
+	apply("Installation", b.Installation)
+	if provider, ok := b.Providers["openai"]; ok {
+		apply("OpenAI", provider)
+	}
+	for _, repo := range b.Repositories {
+		if scope != nil && repo.Scope == *scope {
+			apply("Repository", repo.Limits)
+		}
+	}
+	return &result
+}
+
 type InvolvementPreview struct {
+	Budget       *SampleBudget    `json:"sample_budget,omitempty"`
+	SampleWrites []string         `json:"sample_writes"`
+	RepairWrites []string         `json:"repair_writes"`
 	RepairPauses []string         `json:"repair_pauses"`
 	RepairStop   string           `json:"repair_stop,omitempty"`
 	SamplePauses []string         `json:"sample_pauses"`
@@ -76,17 +119,26 @@ func preference(base, repo Involvement, stage string) (string, string) {
 
 // Simulate a metered task through attestation. A rejected first build
 // needs a repair decision and a new reservation before the second build.
-func samplePath(entries []StagePreview, repair bool) ([]string, string) {
+func samplePath(entries []StagePreview, repair bool, budget *SampleBudget) ([]string, string, []string) {
+	writes := []string{}
 	pauses := []string{}
 	for _, entry := range entries {
 		if restricted(entry.Stage) || (entry.Stage == "repair" && !repair) {
 			continue
 		}
+		if budget != nil && ((entry.Stage == "spend" && budget.Ceiling == 0) ||
+			(entry.Stage == "repair" && budget.RepairBlock != "")) {
+			return pauses, entry.Stage, writes
+		}
 		switch entry.Choice {
 		case "ask":
 			pauses = append(pauses, entry.Stage)
 		case "block":
-			return pauses, entry.Stage
+			return pauses, entry.Stage, writes
+		}
+		switch entry.Stage {
+		case "push", "draft", "ready", "request_reviews", "review", "merge":
+			writes = append(writes, entry.Stage)
 		}
 		// The same spending preference applies to both attempts. A block
 		// would already have stopped the sample at the first reservation.
@@ -94,7 +146,7 @@ func samplePath(entries []StagePreview, repair bool) ([]string, string) {
 			pauses = append(pauses, "spend")
 		}
 	}
-	return pauses, ""
+	return pauses, "", writes
 }
 
 // PreviewInvolvement compares effective preferences for a hypothetical eligible
@@ -108,7 +160,7 @@ func PreviewInvolvement(previous Snapshot, next Config) ([]InvolvementPreview, e
 		old[repo.Scope] = repo.Involvement
 	}
 	preview := func(scope *contracts.Scope, before, after Involvement) InvolvementPreview {
-		row := InvolvementPreview{Scope: scope}
+		row := InvolvementPreview{Scope: scope, Budget: sampleBudget(next.Budget, scope)}
 		saved, proposed := before, after
 		if scope == nil {
 			saved, proposed = previous.Config.Involvement, next.Involvement
@@ -130,8 +182,8 @@ func PreviewInvolvement(previous Snapshot, next Config) ([]InvolvementPreview, e
 			}
 			row.Stages = append(row.Stages, entry)
 		}
-		row.SamplePauses, row.SampleStop = samplePath(row.Stages, false)
-		row.RepairPauses, row.RepairStop = samplePath(row.Stages, true)
+		row.SamplePauses, row.SampleStop, row.SampleWrites = samplePath(row.Stages, false, row.Budget)
+		row.RepairPauses, row.RepairStop, row.RepairWrites = samplePath(row.Stages, true, row.Budget)
 		return row
 	}
 	result := []InvolvementPreview{preview(nil, nil, nil)}

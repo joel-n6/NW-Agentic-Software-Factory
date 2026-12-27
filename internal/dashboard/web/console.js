@@ -1920,7 +1920,7 @@ function drawProviderEditor(target, view) {
   };
   funding.panel.addEventListener("input", e => { if (e.target.matches("input")) changed(); });
   funding.panel.addEventListener("click", e => { if (e.target.closest("button[type=button]")) changed(); });
-  const involvement = involvementPanel(draft, settings.revision);
+  const involvement = involvementPanel(draft, settings.revision, view.budget_status);
   settingsTabs(target, form, [["Connections", connections], ["Subscriptions", subscriptions],
     ["Funding & budget", funding.panel], ["Releases & reviews", releases], ["Human involvement", involvement.panel]], index => {
       if (index === 4) involvement.draw();
@@ -2506,11 +2506,12 @@ window.setInterval(() => { if (refreshSwitch.checked && !document.hidden && !ses
 byID("refresh").addEventListener("click", refresh);
 render();
 
-function involvementPanel(draft, revision) {
+function involvementPanel(draft, revision, broker) {
   const panel = element("section", "involvement");
   const labels = {
     intake: "Accept task", plan: "Plan work", spend: "Reserve funds", repair: "Retry or repair",
-    handoff: "Hand off candidate", push: "Push branch", draft: "Open draft", ready: "Request reviews",
+    handoff: "Hand off candidate", push: "Push branch", draft: "Open draft", ready: "Mark ready",
+    request_reviews: "Request Codex reviews",
     review: "Record review decisions", merge: "Merge", build: "Build", attest: "Attest",
     release: "Publish release", deploy: "Deploy", rollback: "Roll back"
   };
@@ -2530,9 +2531,15 @@ function involvementPanel(draft, revision) {
   sample.setAttribute("role", "status");
   const scenario = element("select", "involvement-scenario");
   scenario.append(new Option("First attempt passes", "first"), new Option("One repair after a failed check", "repair"));
+  const funding = element("p", "involvement-funding");
+  const writes = element("p", "involvement-writes");
+  const writeLabels = {push: "Push branch", draft: "Open draft", ready: "Mark ready",
+    request_reviews: "Request Codex reviews", review: "Publish review checks", merge: "Merge"};
   let sampleData;
   function showSample() {
     sample.textContent = "";
+    funding.textContent = "";
+    writes.textContent = "";
     if (!sampleData) return;
     const repair = scenario.value === "repair";
     const pauses = repair ? sampleData.repair_pauses : sampleData.sample_pauses;
@@ -2545,7 +2552,22 @@ function involvementPanel(draft, revision) {
       if (key === "spend" && index !== pauses.indexOf("spend")) return "Reserve repair funds";
       return labels[key];
     });
-    if (stop) steps.push("Blocked at " + labels[stop]);
+    const budget = sampleData.sample_budget;
+    const repairLimit = repair && stop === "repair" && budget?.repair_block;
+    if (stop) steps.push("Blocked at " + labels[stop] + (repairLimit ? " · " + repairLimit + " allows no repairs" : ""));
+    const ceiling = budget ? "Draft ceiling $" + (budget.ceiling_cents / 100).toFixed(2) + " · " + budget.rule
+      : "No draft ceiling configured";
+    const lifetime = broker?.lifetime_micro_usd;
+    const reserved = broker?.reserved_micro_usd;
+    const remaining = Number.isSafeInteger(lifetime) && Number.isSafeInteger(reserved) &&
+      reserved >= 0 && lifetime >= reserved
+      ? "Broker lifetime remaining at load $" + ((lifetime - reserved) / 1e6).toFixed(6)
+      : "Broker balance unavailable";
+    funding.textContent = ceiling + ". " + remaining + ". Actual task allowance requires a live check.";
+    const reached = repair ? sampleData.repair_writes : sampleData.sample_writes;
+    writes.textContent = Array.isArray(reached) && reached.every(key => Object.hasOwn(writeLabels, key))
+      ? "Simulated GitHub writes · " + (reached.map(key => writeLabels[key]).join(" → ") || "None")
+      : "GitHub write preview unavailable.";
     sample.textContent = (steps.length ? steps.join(" → ") : "No simulated pauses.") + " Live checks still apply.";
   }
   scenario.addEventListener("change", showSample);
@@ -2558,7 +2580,10 @@ function involvementPanel(draft, revision) {
     summary.textContent = "Checking preferences…";
     sampleData = null;
     showSample();
-    rows.querySelectorAll("output").forEach(out => out.textContent = "");
+    rows.querySelectorAll("output").forEach(out => {
+      out.textContent = "";
+      delete out.dataset.choice;
+    });
     try {
       const response = await fetch("/api/providers", {
         method: "POST", headers: {Authorization: "Bearer " + token, "Content-Type": "application/json"},
@@ -2567,8 +2592,17 @@ function involvementPanel(draft, revision) {
       if (!response.ok) throw new Error(response.status === 409 ? "Reload Settings to see the latest revision." : "Check the draft settings and try again.");
       const result = await response.json();
       if (current !== version) return;
-      const {stages} = result[selector.selectedIndex];
-      const fallback = target() === draft ? "Default" : "Inherit";
+      const selected = target();
+      const matches = result.filter(row => {
+        if (selected === draft) return row.scope === undefined;
+        return row.scope?.project_id === selected.scope.project_id &&
+          row.scope.repository_id === selected.scope.repository_id &&
+          row.scope.source_id === selected.scope.source_id;
+      });
+      if (matches.length !== 1) throw new Error("Preview unavailable for this scope. Reload Settings.");
+      const [previewRow] = matches;
+      const {stages} = previewRow;
+      const fallback = selected === draft ? "Default" : "Inherit";
       for (const stage of stages) {
         const output = rows.querySelector('[data-stage="' + stage.stage + '"]');
         const before = stage.changed ? choices[stage.before] + " · " + stage.before_source + " → " : "";
@@ -2580,7 +2614,7 @@ function involvementPanel(draft, revision) {
         output.dataset.choice = stage.choice;
       }
       const count = choice => stages.filter(s => s.choice === choice).length;
-      sampleData = result[selector.selectedIndex];
+      sampleData = previewRow;
       showSample();
       summary.textContent = count("ask") + " ask  ·  " + count("automatic") + " automatic  ·  " + count("block") + " blocked";
     } catch (error) {
@@ -2649,7 +2683,7 @@ function involvementPanel(draft, revision) {
   selector.addEventListener("change", draw);
   panel.append(top, element("p", "", "All seven checks remain mandatory. Saving updates the full settings revision."),
     settingsField("Scope", selector), live, element("h4", "", "Simulate a low-risk change"), presets, summary,
-    settingsField("Metered task through attestation", scenario), sample,
+    settingsField("Metered OpenAI task through attestation", scenario), sample, funding, writes,
     element("p", "", "Repository choices cannot relax installation limits. Release, deployment and rollback require separate authority."), rows);
   return {panel, draw};
 }
