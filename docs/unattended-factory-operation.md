@@ -81,8 +81,51 @@ The opt-in `factoryd --unattended-trial` entry point is for [the M7 trial](https
 1. Before admission, independently review the controller, observer, review service and evidence reader. Use an isolated service store and separate System Keychain identities. Scope each App key to its intended signed executable. Keep the publisher out of Checks and the review App out of Contents writes. The three RSA public key pins are SHA-256 digests of PKCS#1 DER. Missing access must stop execution without prompting.
 2. The existing editor signs a change adding `isolated_trial` to the delegation. Bind the exact base revision of `joel/unattended-69-base`, trusted issue number and body digest, and publisher installation. Both delegated choices must be automatic. Pin the resulting settings revision, scope, helper hashes and publisher signer in `controller.json`. All three processes require the same reader binding. Only the supervised path uses a CLI pin. These files contain no private keys.
 3. The controller writes a private journal before creating a fresh branch. The publisher applies one plain paragraph from the issue to `docs/trials/unattended.md` and opens a ready PR. This deterministic exercise uses no paid model or repository execution. The independent acceptance executable fetches the issue and both complete trees and verifies the exact blob change, modes, PR origin and extent before signing.
-4. The controller waits up to 45 minutes for automated hosted reviews and CI. The review service independently verifies the observer signature, hosted evidence, settings and checks before publishing. The publisher rechecks evidence and all seven required checks before requesting a protected merge for the exact head. After GitHub accepts the merge, the publisher checks the PR identity and requires one matching merge event in the complete PR timeline. The event must identify the publisher, merge time and returned commit. GitHub can omit `merge_commit_sha` on the PR. A conflicting value stops verification. The commit must have the approved base and head as its two parents in that order, and the protected branch must point to it. No administrative merge or rule change is available.
-5. A hold or uncertain write requires reconciliation against the private journal and GitHub. A repeated invocation cannot automatically replay a started trial. Preserve the journal and count any manual recovery as an intervention.
+4. The controller waits up to 45 minutes for automated hosted reviews and CI. The review service independently verifies the observer signature, hosted evidence, settings and checks before publishing. The publisher rechecks evidence and all seven required checks before requesting a protected merge for the exact head. After GitHub accepts the merge, the publisher checks the PR identity and requires one matching merge event in the complete PR timeline. The event must identify the publisher, merge time and returned commit. GitHub can omit `merge_commit_sha` on the PR. A conflicting value stops verification. The commit must have the approved base and head as its two parents in that order. The publisher compares the Git tree of the merge with the tree of the exact reviewed head, then confirms the protected branch points to the merge. A missing or different tree leaves the result unconfirmed. Reconcile the existing merge without resending it. No administrative merge or rule change is available.
+5. A hold or uncertain write requires reconciliation against the private journal and GitHub. The controller synchronizes the parent directory of the single-use journal before publishing. Even an empty trial directory consumes the issue. Preserve the journal, inspect the remote state before deciding on a fresh trial and count any manual recovery as an intervention.
+
+#### Reconcile a lost GitHub response
+
+The isolated trial publisher saves a private `intent-<operation>.json` before
+each write. The journal rejects a write before consuming its slot if the
+repository, issue, criteria digest, publisher App, candidate branch or base
+differs from the original admission. Each file includes these fields.
+It also includes the head and PR
+number once known and the digest of the exact request body. The body and
+credentials stay out of the record.
+
+An intent means the request **may** have reached GitHub. Even the last
+policy check can stop the write after the record is saved. Use authenticated
+reads to compare the latest intent with GitHub before deciding what happened.
+
+| Operation | Inspect |
+| --- | --- |
+| `branch`, `commit` | Candidate ref, original base and single child with the requested file change |
+| `pull` | Open and closed PRs from that branch with the recorded head, protected base and publisher identity |
+| `request-code`, `request-security` | PR timeline and the corresponding request on that head |
+| `merge` | Merge event, ordered parents, reviewed tree and protected tip as described above |
+
+If GitHub drops the response to PR creation, the running controller first
+requires confirmed publisher scope and token revocation. The independent
+reader lists all PR states for the exact enrolled candidate branch. The
+controller requires one result in a complete listing. It reads that PR and
+checks both IDs, the authoring bot, both repositories, branches and revisions,
+the title and body, and the open, ready state. It records `pull-reconciled.json`
+before `opened.json` and continues through independent acceptance and all
+seven checks. An older reader that lacks this lookup leaves the run on hold.
+The controller never resends the creation request.
+
+If the merge request loses its transport response, the running controller
+makes one read-only reconciliation pass after confirming publisher scope
+and token revocation. It takes the revision from the single matching merge
+event and verifies the PR, ordered parents, reviewed tree and protected tip.
+It records `merge-reconciled.json` before `merged.json` on success. HTTP errors,
+malformed replies and unconfirmed token cleanup remain on hold. A process
+restart still requires inspection of the existing journal.
+
+Missing, incomplete or conflicting evidence leaves the operation on hold.
+Keep the journal intact. Neither a failed read nor an intent authorizes
+another write. Older trial journals can lack these files.
 
 #### Startup holds
 

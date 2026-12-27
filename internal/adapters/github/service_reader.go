@@ -132,6 +132,8 @@ func (b ReaderBinding) allows(path string) bool {
 	}
 	issue := strconv.FormatUint(b.Issue, 10)
 	switch p {
+	case pullsForHead(b.Repository.Owner, trialBranch(b.Issue)):
+		return true
 	case "", "/issues/" + issue, "/branches/" + url.PathEscape(TrialBase), "/rules/branches/" + url.PathEscape(TrialBase) + "?per_page=100", "/git/ref/heads/joel/unattended-69-candidate-" + issue:
 		return true
 	}

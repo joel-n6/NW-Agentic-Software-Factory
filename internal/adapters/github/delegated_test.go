@@ -53,6 +53,11 @@ func TestDelegatedSevenRequiredChecks(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := range runs {
+		missing := append([]checkRun(nil), runs[:i]...)
+		missing = append(missing, runs[i+1:]...)
+		if _, err := delegatedCI(target, missing); err == nil {
+			t.Fatal("accepted missing result", runs[i].Name)
+		}
 		bad := append([]checkRun(nil), runs...)
 		bad[i].Conclusion = "skipped"
 		if _, err := delegatedCI(target, bad); err == nil {

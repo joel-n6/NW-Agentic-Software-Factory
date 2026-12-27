@@ -236,12 +236,14 @@ type pullIdentity struct {
 	Number uint64 `json:"number"`
 }
 
+func pullsForHead(owner, branch string) string {
+	query := url.Values{"state": {"all"}, "head": {owner + ":" + branch}, "per_page": {strconv.Itoa(pageSize)}}
+	return "/pulls?" + query.Encode()
+}
+
 func findDraft(ctx context.Context, requests *probe, root string, target Target) (DraftIDs, string, string) {
-	query := url.Values{
-		"state": {"all"}, "head": {target.Owner + ":" + target.HeadBranch}, "per_page": {strconv.Itoa(pageSize)},
-	}
 	var list *[]pullIdentity
-	header, reason := requests.get(ctx, root+"/pulls?"+query.Encode(), &list)
+	header, reason := requests.get(ctx, root+pullsForHead(target.Owner, target.HeadBranch), &list)
 	if reason != "" {
 		return DraftIDs{}, "unconfirmed", "draft_list_" + reason
 	}

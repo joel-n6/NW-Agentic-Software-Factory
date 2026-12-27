@@ -254,39 +254,33 @@ func runEnrolledTrial(parent context.Context, output io.Writer, checkOnly bool, 
 	if err = guard(ctx); err != nil {
 		return err
 	}
-	if err = os.Mkdir(dir, 0700); err != nil {
-		if errors.Is(err, os.ErrExist) {
-			preAdmission = false
-		}
-		return errors.New("existing trial or unavailable journal, reconcile before proceeding")
+	journal, err := startTrialJournal(dir, pub.WriteScope(), output)
+	if err != nil {
+		// Once the directory exists, even an incomplete journal consumes
+		// the issue. Never present a second pre-admission hold.
+		_, statErr := os.Lstat(dir)
+		preAdmission = errors.Is(statErr, os.ErrNotExist)
+		return err
 	}
 	preAdmission = false
-	path := func(key string) string { return filepath.Join(dir, key+".json") }
-	record := func(key string, value any) error {
-		f, e := os.OpenFile(path(key), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-		if e != nil {
-			return e
-		}
-		enc := json.NewEncoder(f).Encode(value)
-		if err := errors.Join(enc, f.Sync(), f.Close()); err != nil {
-			return err
-		}
-		folder, err := os.Open(dir)
-		if err != nil {
-			return err
-		}
-		defer folder.Close()
-		if err = folder.Sync(); err != nil {
-			return err
-		}
-		return json.NewEncoder(output).Encode(map[string]any{"stage": key, "at": time.Now().UTC(), "issue": g.Issue})
-	}
+	path, record := journal.path, journal.record
+	pub.Reserve = journal.reserveWrite
 	var a providerconfig.SignedAcceptance
 	var request providerconfig.AcceptanceRequest
 	if err = record("admitted", map[string]any{"issue": g.Issue, "base": g.Base, "revision": s.Revision, "at": time.Now().UTC(), "paid_requests": 0}); err != nil {
 		return err
 	}
-	stages := trialStages{guard: guard, open: pub.OpenTrial, record: record,
+	stages := trialStages{guard: guard, record: record,
+		open: func(ctx context.Context) (contracts.ReviewPullIdentity, error) {
+			result, err := pub.OpenTrial(ctx)
+			if err == nil && result.Reconciled {
+				err = record("pull-reconciled", result.Pull)
+			}
+			if err != nil {
+				return contracts.ReviewPullIdentity{}, err
+			}
+			return result.Pull, nil
+		},
 		observe: func(ctx context.Context, id contracts.ReviewPullIdentity) error {
 			pub.Target.Pull = id
 			request = providerconfig.AcceptanceRequest{Revision: s.Revision, Pull: id, Issue: g.Issue, Criteria: g.Criteria}
@@ -362,7 +356,18 @@ func runEnrolledTrial(parent context.Context, output io.Writer, checkOnly bool, 
 			}
 			return nil
 		},
-		merge: func(ctx context.Context, digest string) (string, error) { return pub.MergeTrial(ctx, digest) },
+		merge: func(ctx context.Context, digest string) (string, error) {
+			result, err := pub.MergeTrial(ctx, digest)
+			if err != nil {
+				return "", err
+			}
+			if result.Reconciled {
+				if err := record("merge-reconciled", result.Revision); err != nil {
+					return "", err
+				}
+			}
+			return result.Revision, nil
+		},
 	}
 	if err = stages.run(ctx); err != nil {
 		_ = record("held", map[string]any{"at": time.Now().UTC(), "state": "reconciliation_required"})
@@ -390,4 +395,58 @@ func checkTrialSigners(g providerconfig.TrialGrant69, reviewID uint64, publisher
 		return errors.New("review App signing unavailable before admission")
 	}
 	return nil
+}
+
+// The directory is a single-use claim, including after an abrupt exit
+// before the first receipt or before a hold could be recorded.
+type trialJournal struct {
+	dir    string
+	scope  github.TrialWriteScope
+	output io.Writer
+}
+
+func startTrialJournal(dir string, scope github.TrialWriteScope, output io.Writer) (trialJournal, error) {
+	if err := os.Mkdir(dir, 0700); err != nil {
+		return trialJournal{}, errors.New("existing trial or unavailable journal, reconcile before proceeding")
+	}
+	// Make the claim durable before any external write, even if the
+	// process stops before the first journal entry.
+	if err := syncDirectory(filepath.Dir(dir)); err != nil {
+		return trialJournal{}, err
+	}
+	return trialJournal{dir, scope, output}, nil
+}
+
+func (j trialJournal) path(key string) string { return filepath.Join(j.dir, key+".json") }
+
+func (j trialJournal) reserveWrite(intent github.TrialWriteIntent) error {
+	if intent.TrialWriteScope != j.scope {
+		return errors.New("trial write scope differs from journal")
+	}
+	switch intent.Operation {
+	case "branch", "commit", "pull", "request-code", "request-security", "merge":
+		return j.record("intent-"+intent.Operation, intent)
+	default:
+		return errors.New("unsupported trial operation")
+	}
+}
+
+func (j trialJournal) record(key string, value any) error {
+	f, e := os.OpenFile(j.path(key), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if e != nil {
+		return e
+	}
+	enc := json.NewEncoder(f).Encode(value)
+	if err := errors.Join(enc, f.Sync(), f.Close()); err != nil {
+		return err
+	}
+	folder, err := os.Open(j.dir)
+	if err != nil {
+		return err
+	}
+	defer folder.Close()
+	if err = folder.Sync(); err != nil {
+		return err
+	}
+	return json.NewEncoder(j.output).Encode(map[string]any{"stage": key, "at": time.Now().UTC(), "issue": j.scope.Issue})
 }
