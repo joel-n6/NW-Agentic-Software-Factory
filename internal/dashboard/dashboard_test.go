@@ -1115,6 +1115,10 @@ func TestInvolvementPreviewIsReadOnly(t *testing.T) {
 	router := handler(newSubscriptionPrompts(t.Context()), host, "fixture-session", nil, false, dir, nil, EvidenceSource{}, PreviewSource{})
 	config := providerconfig.Empty()
 	config.Involvement = providerconfig.Involvement{"push": "automatic"}
+	config.Budget = &contracts.BudgetPolicy{
+		Installation: contracts.BudgetLimits{Task: 80, Daily: 100, Monthly: 150, Warning: 75},
+		Providers:    map[string]contracts.BudgetLimits{}, Repositories: []contracts.RepositoryBudget{},
+	}
 	for _, tc := range []struct {
 		method, rev string
 		code        int

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/providerconfig"
 	"io"
 	"os"
@@ -16,7 +17,11 @@ func TestSettingsInvolvementCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 	config := providerconfig.Empty()
-	config.Involvement = providerconfig.Involvement{"push": "automatic"}
+	config.Involvement = providerconfig.Involvement{"push": "automatic", "ready": "automatic", "request_reviews": "ask"}
+	config.Budget = &contracts.BudgetPolicy{
+		Installation: contracts.BudgetLimits{Task: 80, Daily: 100, Monthly: 150, Warning: 75},
+		Providers:    map[string]contracts.BudgetLimits{}, Repositories: []contracts.RepositoryBudget{},
+	}
 	raw, err := json.Marshal(config)
 	if err != nil {
 		t.Fatal(err)
@@ -42,7 +47,7 @@ func TestSettingsHistoryCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := providerconfig.Empty()
-	cfg.Involvement = providerconfig.Involvement{"push": "block"}
+	cfg.Involvement = providerconfig.Involvement{"push": "block", "ready": "automatic", "request_reviews": "block"}
 	saved, err := providerconfig.Save(t.Context(), dir, "", cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -52,7 +57,7 @@ func TestSettingsHistoryCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 	h, ok := got.(providerconfig.SettingsHistory)
-	if !ok || h.Current != saved.Revision || len(h.Entries) != 1 || h.Entries[0].Installation["push"] != "block" {
+	if !ok || h.Current != saved.Revision || len(h.Entries) != 1 || !reflect.DeepEqual(h.Entries[0].Installation, cfg.Involvement) {
 		t.Fatal(got)
 	}
 }

@@ -2,11 +2,24 @@ package providerconfig
 
 import (
 	"errors"
-	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 	"os"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 )
+
+func previewStage(t *testing.T, row InvolvementPreview, name string) StagePreview {
+	t.Helper()
+	for _, stage := range row.Stages {
+		if stage.Stage == name {
+			return stage
+		}
+	}
+	t.Fatalf("missing preview stage %s", name)
+	return StagePreview{}
+}
 
 func TestInvolvementPreview(t *testing.T) {
 	dir := t.TempDir()
@@ -18,7 +31,7 @@ func TestInvolvementPreview(t *testing.T) {
 		c.Repositories = append(c.Repositories, Repository{Scope: contracts.Scope{ProjectID: "demo", RepositoryID: id, SourceID: "native"}, Allowed: []string{}})
 	}
 	p, err := PreviewInvolvement(Snapshot{}, c)
-	if err != nil || len(p) != 3 || len(p[0].Stages) != 15 {
+	if err != nil || len(p) != 3 || len(p[0].Stages) != 16 {
 		t.Fatal(p, err)
 	}
 	for _, s := range p[0].Stages {
@@ -40,7 +53,7 @@ func TestInvolvementPreview(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p[1].Stages[5].Choice != "ask" || p[2].Stages[5].Choice != "automatic" || p[1].Stages[9].Choice != "block" || p[1].Stages[3].Choice != "ask" {
+	if previewStage(t, p[1], "push").Choice != "ask" || previewStage(t, p[2], "push").Choice != "automatic" || previewStage(t, p[1], "merge").Choice != "block" || previewStage(t, p[1], "repair").Choice != "ask" {
 		t.Fatal(p)
 	}
 	if _, err = Save(t.Context(), dir, "", Empty()); !errors.Is(err, ErrConflict) {
@@ -129,7 +142,7 @@ func TestSamplePausesAndConstrainedPreferenceDiff(t *testing.T) {
 	if strings.Join(rows[1].SamplePauses, ",") != "intake" || rows[1].SampleStop != "push" {
 		t.Fatal(rows[1])
 	}
-	merge := rows[1].Stages[9]
+	merge := previewStage(t, rows[1], "merge")
 	if !merge.Constrained || merge.Changed || !merge.PreferenceChanged || merge.PreviousPreference != "" || merge.Preference != "automatic" || merge.Choice != "ask" {
 		t.Fatal(merge)
 	}
@@ -137,7 +150,7 @@ func TestSamplePausesAndConstrainedPreferenceDiff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cleared := reset[1].Stages[9]
+	cleared := previewStage(t, reset[1], "merge")
 	if !cleared.PreferenceChanged || cleared.PreviousPreference != "automatic" || cleared.Preference != "" || cleared.Constrained || cleared.Changed {
 		t.Fatal(cleared)
 	}
@@ -176,5 +189,78 @@ func TestMeteredRepairPreview(t *testing.T) {
 	rows, err := PreviewInvolvement(Snapshot{}, c)
 	if err != nil || strings.Join(rows[0].RepairPauses, ",") != "spend,spend" {
 		t.Fatal(rows, err)
+	}
+}
+
+func TestSampleBudgetAndReachableWrites(t *testing.T) {
+	c := Empty()
+	a := contracts.Scope{ProjectID: "factory", RepositoryID: "a", SourceID: "local"}
+	b := a
+	b.SourceID = "other"
+	c.Repositories = []Repository{{Scope: a, Allowed: []string{}}, {Scope: b, Allowed: []string{}, Involvement: Involvement{"ready": "block"}}}
+	c.Involvement = Involvement{"intake": "automatic", "plan": "automatic"}
+	install := contracts.BudgetLimits{Monthly: 10000, Daily: 1500, Task: 300, Warning: 75, Repairs: 1}
+	provider, repo := install, install
+	provider.Daily = 120
+	repo.Monthly, repo.Repairs = 90, 0
+	c.Budget = &contracts.BudgetPolicy{Installation: install, Providers: map[string]contracts.BudgetLimits{"openai": provider}, Repositories: []contracts.RepositoryBudget{{Scope: a, Limits: repo}}}
+	preview := func() []InvolvementPreview {
+		t.Helper()
+		rows, err := PreviewInvolvement(Snapshot{}, c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rows
+	}
+	rows := preview()
+	if *rows[1].Budget != (SampleBudget{90, "Repository / month", "Repository"}) || rows[1].RepairStop != "repair" || strings.Join(rows[1].RepairPauses, ",") != "spend" || rows[1].RepairWrites == nil || len(rows[1].RepairWrites) != 0 || strings.Join(rows[1].SampleWrites, ",") != "push,draft,ready,request_reviews,review,merge" {
+		t.Fatal(rows[1])
+	}
+	if *rows[2].Budget != (SampleBudget{120, "OpenAI / day", ""}) || rows[2].RepairStop != "ready" || strings.Join(rows[2].RepairWrites, ",") != "push,draft" || *rows[0].Budget != *rows[2].Budget {
+		t.Fatal(rows[2])
+	}
+	c.Budget.Installation.Task = 0
+	for _, row := range preview() {
+		if row.SampleStop != "spend" || row.RepairStop != "spend" || row.Budget.Rule != "Installation / task" || len(row.SamplePauses)+len(row.RepairPauses)+len(row.SampleWrites)+len(row.RepairWrites) != 0 {
+			t.Fatal(row)
+		}
+	}
+	c.Involvement["plan"] = "block"
+	if row := preview()[1]; row.RepairStop != "plan" {
+		t.Fatal(row)
+	}
+	c.Budget = nil
+	if row := preview()[0]; row.Budget != nil || row.SampleStop != "plan" {
+		t.Fatal(row)
+	}
+}
+
+func TestReadyAndReviewRequestAreSeparate(t *testing.T) {
+	c := Empty()
+	c.Involvement = Involvement{"ready": "automatic", "review": "automatic"}
+	repo := Repository{Scope: contracts.Scope{ProjectID: "demo", RepositoryID: "repo", SourceID: "native"}, Allowed: []string{}}
+	c.Repositories = []Repository{repo}
+	rows, err := PreviewInvolvement(Snapshot{}, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(rows[1].SamplePauses, "request_reviews") || slices.Contains(rows[1].SamplePauses, "ready") {
+		t.Fatal("an older readiness preference must not select automatic review requests", rows[1].SamplePauses)
+	}
+	c.Involvement["request_reviews"] = "automatic"
+	c.Repositories[0].Involvement = Involvement{"request_reviews": "block"}
+	rows, err = PreviewInvolvement(Snapshot{}, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rows[1].SampleStop != "request_reviews" || rows[1].RepairStop != "request_reviews" ||
+		strings.Join(rows[1].SampleWrites, ",") != "push,draft,ready" || !slices.Equal(rows[1].RepairWrites, rows[1].SampleWrites) {
+		t.Fatal("a blocked request must stop both paths after readiness", rows[1])
+	}
+	c.Involvement["request_reviews"] = "block"
+	c.Repositories[0].Involvement["request_reviews"] = "automatic"
+	rows, err = PreviewInvolvement(Snapshot{}, c)
+	if err != nil || rows[1].SampleStop != "request_reviews" {
+		t.Fatal("repository relaxed installation block", err)
 	}
 }

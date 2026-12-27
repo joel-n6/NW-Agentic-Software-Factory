@@ -469,6 +469,10 @@ Open **Settings → Human involvement** in a console with an owner settings dire
 
 For example, select **Scoped unattended** at installation level and **Review before merge** for one repository. That repository now previews an owner decision at merge. A second repository inherits the installation preference. Setting installation push to **Block** stops both in the model. **Automatic** is unavailable for release, deployment and rollback.
 
+The console matches the selected project, repository and source before
+displaying the sample. If the response has no unique match, the console
+clears the sample and asks you to reload Settings.
+
 Choose **First attempt passes** or **One repair after a failed check**.
 Both previews follow a low-risk metered change through attestation. Each
 assumes you accept every prompt and stops at the first block. In the repair
@@ -480,6 +484,29 @@ The row totals include all stages, even those the sample never reaches.
 The CLI returns `sample_pauses` and `sample_stop` for the first attempt and
 `repair_pauses` and `repair_stop` for the repair scenario. A second `spend`
 entry means a new reservation. Neither preview reserves money.
+
+The sample uses the metered OpenAI route. The CLI field `sample_budget`
+shows the lowest draft task, daily or monthly ceiling across the installation,
+OpenAI and the selected repository. A zero ceiling stops the sample at funding.
+A zero repair allowance stops the repair scenario before its second reservation.
+Without a budget policy the simulation uses stage preferences alone.
+The console separately shows the broker’s unreserved lifetime amount when
+Settings loaded, if known. Reload to refresh it. A task still needs a quote,
+current scoped usage and an authorized reservation.
+
+`sample_writes` and `repair_writes` list the GitHub steps reached in order
+before the first block. Check the corresponding stage rows for the effective
+choice and its source. These lists describe a simulation and grant no writes.
+
+The sample separates **Mark ready** (`ready`), **Request Codex reviews**
+(`request_reviews`) and **Record review decisions** (`review`). A draft can
+be ready without the publisher posting review requests. Blocking requests
+stops the sample before check publication or merge. Existing installations
+without a request preference default to **Ask** for that step. Repository
+overrides can narrow the installation choice. The simulation leaves the
+signed service grant and GitHub review triggers unchanged. Older builds
+reject the new preference key. Test with a separate settings directory and
+keep a compatible settings backup for rollback.
 
 A preference edit appears even if an installation limit keeps
 the effective choice unchanged. The saved override can take effect later
