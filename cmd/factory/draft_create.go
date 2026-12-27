@@ -26,7 +26,11 @@ func createPublicationCommand(ctx context.Context, command string, args []string
 	intentPath := flags.String("intent", "", "Path to the reviewed draft intent")
 	var approvalPath, approvalSHA, intentSHA, appPath string
 	var signerEnabled bool
+	var staged stageOptions
+	var reads *reviewReads
 	if preview {
+		reads = reviewReadFlags(flags)
+		staged.flags(flags)
 		flags.StringVar(&intentSHA, "intent-sha256", "", "Exact reviewed SHA-256 of the proposed intent")
 		flags.StringVar(&appPath, "installation", "", "Path to the reviewed GitHub App installation pins")
 	} else {
@@ -51,6 +55,9 @@ func createPublicationCommand(ctx context.Context, command string, args []string
 	var approval control.PublicationApproval
 	var app github.AppInstallationTarget
 	if preview {
+		if err := staged.validate(); err != nil {
+			return nil, err
+		}
 		if appPath == "" || !contracts.IsDigest(intentSHA) {
 			return nil, contracts.Reject(contracts.CodeInvalid, "branch preflight requires --intent-sha256 and --installation")
 		}
@@ -119,6 +126,16 @@ func createPublicationCommand(ctx context.Context, command string, args []string
 		var result any
 		err := controller.WithReviewedHandoff(ctx, receipt, manifest, checkpoint, *candidateRoot, func(ctx context.Context, dir, format string) error {
 			if preview {
+				t := intent.Target
+				ctx, cleanup, err := reads.open(ctx, contracts.PublicGitHubRepository{Owner: t.Owner, Name: t.Repository, ID: t.RepositoryID})
+				if err != nil {
+					return err
+				}
+				defer cleanup()
+				if staged.by != "" {
+					result, err = staged.inspect(ctx, installed, enrollment, receipt, checkpoint, intent, app, intentSHA)
+					return err
+				}
 				observation, err := github.ObserveBranchPreflight(ctx, enrollment, intent, app, format)
 				if err != nil {
 					return err

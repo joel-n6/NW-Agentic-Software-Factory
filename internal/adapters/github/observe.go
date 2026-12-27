@@ -323,7 +323,14 @@ func (t Target) matchPull(p pull, draftDisposition bool) string {
 }
 
 func observeDraft(ctx context.Context, e contracts.Enrollment, t Target, client *http.Client, origin string,
-	now func() time.Time, includeReviews bool) (out Observation, err error) {
+	now func() time.Time, includeReviews bool) (Observation, error) {
+	return observeDraftAt(ctx, e, t, client, origin, now, includeReviews, t.HeadSHA)
+}
+
+// Keep reviews and refs bound to the candidate. A generated test revision
+// must still be the open draft's merge commit on both sides of the read.
+func observeDraftAt(ctx context.Context, e contracts.Enrollment, t Target, client *http.Client, origin string,
+	now func() time.Time, includeReviews bool, tested string) (out Observation, err error) {
 	if err := t.validate(e); err != nil {
 		return out, err
 	}
@@ -357,7 +364,10 @@ func observeDraft(ctx context.Context, e contracts.Enrollment, t Target, client 
 		return out, nil
 	}
 	readDraft := func() bool {
-		var pr pull
+		var pr struct {
+			pull
+			MergeCommitSHA string `json:"merge_commit_sha"`
+		}
 		if _, why := requests.get(ctx, prPath, &pr); why != "" {
 			set("unconfirmed", why)
 			return false
@@ -367,8 +377,12 @@ func observeDraft(ctx context.Context, e contracts.Enrollment, t Target, client 
 			set("unconfirmed", "draft_state_unconfirmed")
 			return false
 		}
-		if why := t.matchPull(pr, true); why != "" {
+		if why := t.matchPull(pr.pull, true); why != "" {
 			set("blocked", why)
+			return false
+		}
+		if tested != t.HeadSHA && (!revision.MatchString(tested) || len(tested) != len(t.HeadSHA) || pr.MergeCommitSHA != tested) {
+			set("blocked", "draft_test_revision_changed")
 			return false
 		}
 		return true
@@ -376,7 +390,7 @@ func observeDraft(ctx context.Context, e contracts.Enrollment, t Target, client 
 	if !readDraft() {
 		return out, nil
 	}
-	candidates, pages, state, reason := readDraftChecks(ctx, &requests, repoPath, t)
+	candidates, pages, state, reason := readChecksAt(ctx, &requests, repoPath, t, tested)
 	out.CheckPages = pages
 	if reason != "" && !includeReviews {
 		set(state, reason)
@@ -428,7 +442,7 @@ func observeDraft(ctx context.Context, e contracts.Enrollment, t Target, client 
 			set("timed_out", "deadline_without_expected_check")
 		}
 	case 1:
-		out.Check, state, reason = evaluateCheck(t, candidates[0], now())
+		out.Check, state, reason = evaluateCheckAt(t, candidates[0], tested, now())
 		set(state, reason)
 	default:
 		set("ambiguous", "multiple_runs_for_expected_check")

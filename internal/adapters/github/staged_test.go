@@ -268,3 +268,37 @@ func stagedPage(reply testReply) testReply {
 	reply.link = `<https://example.invalid/next>; rel="next"`
 	return reply
 }
+
+func TestInspectStagedBranch(t *testing.T) {
+	e, intent := stagedTestIntent(t)
+	app := AppInstallationTarget{SchemaVersion: contracts.Version, AppID: 87, InstallationID: 88, AccountID: 142}
+	intent.Target.Deadline = observedTime.Add(-time.Minute)
+	for _, moved := range []bool{false, true} {
+		replies := stagedTestReplies()
+		var reads atomic.Int32
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != "GET" || r.Header.Get("Authorization") != "" {
+				t.Error("unexpected write or credential")
+			}
+			reply, ok := replies[r.URL.RequestURI()]
+			if !ok {
+				t.Errorf("unexpected request %s", r.URL.Path)
+				http.NotFound(w, r)
+				return
+			}
+			if r.URL.RequestURI() == fixtureExactHead && reads.Add(1) == 2 && moved {
+				reply.body = strings.ReplaceAll(reply.body, headSHA, newSHA)
+			}
+			fmt.Fprint(w, reply.body)
+		}))
+		out, err := inspectStagedBranch(t.Context(), e, intent, app, srv.Client(), srv.URL, func() time.Time { return observedTime })
+		srv.Close()
+		want := "branch_observed"
+		if moved {
+			want = "blocked"
+		}
+		if err != nil || out.State != want || out.Target != intent.Target || reads.Load() != 2 {
+			t.Fatalf("moved=%t state=%s reads=%d err=%v", moved, out.State, reads.Load(), err)
+		}
+	}
+}

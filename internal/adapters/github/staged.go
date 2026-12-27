@@ -409,3 +409,31 @@ func checkStagedWorkflow(ctx context.Context, requests *probe, root, commit, par
 	checked[githubTree] = true
 	return nil
 }
+
+// InspectStagedBranch verifies public facts for an existing branch. The read
+// window is local to this inspection and never changes the approved intent.
+func InspectStagedBranch(ctx context.Context, e contracts.Enrollment, intent DraftIntent, app AppInstallationTarget) (BranchPushObservation, error) {
+	client := anonymousClient()
+	defer client.CloseIdleConnections()
+	return inspectStagedBranch(ctx, e, intent, app, client, apiOrigin, time.Now)
+}
+
+func inspectStagedBranch(ctx context.Context, e contracts.Enrollment, intent DraftIntent, app AppInstallationTarget, client *http.Client, origin string, now func() time.Time) (BranchPushObservation, error) {
+	if app.SchemaVersion != contracts.Version || app.AppID == 0 || app.InstallationID == 0 || app.AccountID == 0 {
+		return BranchPushObservation{}, contracts.Reject(contracts.CodeInvalid, "staged branch requires reviewed installation pins")
+	}
+	original := intent.Target
+	started := now().UTC()
+	deadline := started.Add(timeout)
+	if deadline.After(e.ExpiresAt) {
+		deadline = e.ExpiresAt
+	}
+	ctx, cancel := context.WithTimeout(ctx, deadline.Sub(started))
+	defer cancel()
+	intent.Target.Deadline = deadline
+	if err := verifyStagedDraft(ctx, e, intent, client, origin, now); err != nil {
+		return BranchPushObservation{}, err
+	}
+	// Check the account and both mutable refs again after reading the workflow.
+	return observeBranchPush(ctx, e, original, app, client, origin, now)
+}
