@@ -277,7 +277,16 @@ func TestReviewSummaryKeepsClarificationBoundToItsCandidate(t *testing.T) {
 		RecordSHA256: strings.Repeat("8", 64)}
 	admission.State, admission.Delivery.State = "WAITING_DECISION", "WAITING_DECISION"
 	admission.Delivery.Clarifications = []contracts.ClarificationReceipt{reply}
-	accepted := checkInReview(summarizeReview(manifest, admission), ownerClarificationCheck)
+	summary := summarizeReview(manifest, admission)
+	summary.markOwnerActions(false, false)
+	if checkInReview(summary, ownerClarificationCheck).OwnerAction != "" {
+		t.Fatal("attributed a reply without retained evidence")
+	}
+	summary.markOwnerActions(false, true)
+	accepted := checkInReview(summary, ownerClarificationCheck)
+	if accepted.OwnerAction != "answer_clarification" || checkInReview(summary, ownerDecisionCheck).OwnerAction != "" {
+		t.Fatal("clarification must remain separate from approval")
+	}
 	if accepted.Status != "passed" || accepted.EvidenceSHA256 != reply.RecordSHA256 {
 		t.Fatalf("accepted owner clarification missing from its candidate: %+v", accepted)
 	}

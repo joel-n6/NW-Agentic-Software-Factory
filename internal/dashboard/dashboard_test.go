@@ -71,6 +71,24 @@ func TestBrowserSessionAuthorization(t *testing.T) {
 	}
 }
 
+func TestInboxEnrollmentAcrossSocketsAndRestarts(t *testing.T) {
+	scope := *demoSnapshot(time.Now()).Sources[0].Scope
+	read := func(id int, epoch string) source {
+		return readSource(t.Context(), id, "disposable", func(context.Context, string, string) (contracts.OperatorWorkPage, error) {
+			return contracts.OperatorWorkPage{SchemaVersion: contracts.Version, Scope: scope, EpochID: epoch, Items: []contracts.OperatorWork{}}, nil
+		}, historyCursor{})
+	}
+	first := read(1, "original-epoch")
+	if first.EnrollmentID == "" || first.EnrollmentID != read(2, "original-epoch").EnrollmentID ||
+		first.EnrollmentID == read(1, "next-epoch").EnrollmentID {
+		t.Fatal("inbox identity must follow the enrollment across socket changes")
+	}
+	body, err := json.Marshal(first)
+	if err != nil || bytes.Contains(body, []byte("original-epoch")) {
+		t.Fatal("raw epoch escaped the operator view")
+	}
+}
+
 func TestReadSourceReportsUnavailableAndDoesNotMixEnrollments(t *testing.T) {
 	unavailable := readSource(t.Context(), 1, "disposable", func(context.Context, string, string) (contracts.OperatorWorkPage, error) {
 		return contracts.OperatorWorkPage{}, errors.New("private path")

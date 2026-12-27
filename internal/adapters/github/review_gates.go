@@ -32,6 +32,9 @@ type ReviewGateResult struct {
 }
 
 type ReviewGateReport struct {
+	// CI is a display-only snapshot. It cannot authorize a merge.
+	CI []ReviewGateResult `json:"ci,omitempty"`
+
 	SoloPolicy       *ReviewGateResult `json:"solo_policy,omitempty"`
 	CodeRequired     *bool             `json:"code_required,omitempty"`
 	SecurityRequired *bool             `json:"security_required,omitempty"`
@@ -128,6 +131,12 @@ func readOpenReviews(ctx context.Context, t ReviewGateTarget, p *probe, now func
 	defer func() { out.ObservedAt = now().UTC() }()
 	hold := func(reason string) {
 		out.Reason = reason
+		out.Policy = "unconfirmed"
+		out.CodeRequired, out.SecurityRequired, out.CI = nil, nil, nil
+		if t.Solo {
+			out.enableSolo()
+			out.SoloPolicy.State, out.SoloPolicy.Reason = "unconfirmed", reason
+		}
 		out.Code = ReviewGateResult{Expected: t.Code, State: "unconfirmed", Reason: reason}
 		out.Security = ReviewGateResult{Expected: t.Security, State: "unconfirmed", Reason: reason}
 	}
@@ -172,7 +181,10 @@ func readOpenReviews(ctx context.Context, t ReviewGateTarget, p *probe, now func
 			return evaluateCheck(pr, run, now())
 		})
 	})
-	out.observeReviewRules(ctx, p, repoPath, pr.BaseBranch, strategy)
+	seven := out.observeReviewRules(ctx, p, repoPath, pr.BaseBranch, strategy)
+	if readyOnly && strategy == "" && seven {
+		out.CI = observeFactoryCI(ctx, p, repoPath, t, now)
+	}
 	if why := readPull(); why != "" {
 		hold(why)
 		return out, nil
@@ -199,11 +211,11 @@ func readOpenReviews(ctx context.Context, t ReviewGateTarget, p *probe, now func
 
 // Check the active rules independently of check outcomes. Full merge
 // protection (including human approvals and bypass) remains a separate gate.
-func (out *ReviewGateReport) observeReviewRules(ctx context.Context, p *probe, root, branch, strategy string) {
+func (out *ReviewGateReport) observeReviewRules(ctx context.Context, p *probe, root, branch, strategy string) bool {
 	rules, err := stagedBranchRules[mergeProtectionRule](ctx, p, root, branch)
 	if err != nil {
 		out.Policy = "review_rules_unconfirmed"
-		return
+		return false
 	}
 	var protection MergeProtectionObservation
 	summarizeMergeProtection(&protection, rules, strategy, contracts.ReviewProfiles{
@@ -211,13 +223,13 @@ func (out *ReviewGateReport) observeReviewRules(ctx context.Context, p *probe, r
 	})
 	if out.SoloPolicy != nil && protection.State != "rules_observed" {
 		out.Policy = "solo_rules_unconfirmed"
-		return
+		return false
 	}
 	for _, reason := range protection.Reasons {
 		switch reason {
 		case "configured_merge_method_disallowed", "rule_provenance_unconfirmed", "pull_request_rule_incomplete", "required_check_rule_incomplete":
 			out.Policy = reason
-			return
+			return false
 		}
 	}
 	out.CodeRequired, out.SecurityRequired = &protection.PinnedCodeReview, &protection.PinnedSecurity
@@ -227,9 +239,12 @@ func (out *ReviewGateReport) observeReviewRules(ctx context.Context, p *probe, r
 		case "review_thread_resolution_missing", "up_to_date_checks_missing",
 			"pinned_code_review_check_missing_or_conflicting", "pinned_security_review_check_missing_or_conflicting":
 			out.Policy = reason
-			return
+			return false
 		}
 	}
+	return delegatedRules(rules, contracts.ReviewProfiles{
+		Solo: out.SoloPolicy != nil, Code: out.Code.Expected, Security: out.Security.Expected,
+	})
 }
 
 func (out *ReviewGateReport) readChecks(read func(ReviewCheck) ReviewGateResult) {

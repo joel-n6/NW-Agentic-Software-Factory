@@ -41,6 +41,7 @@ type snapshot struct {
 }
 
 type source struct {
+	EnrollmentID string                   `json:"enrollment_id,omitempty"`
 	ID           int                      `json:"id"`
 	Scope        *contracts.Scope         `json:"scope,omitempty"`
 	Runs         []contracts.OperatorWork `json:"runs"`
@@ -307,6 +308,9 @@ func readSource(ctx context.Context, id int, path string, list listWork, cursor 
 		if expected != "" && fingerprint != expected {
 			return source{ID: id, Runs: []contracts.OperatorWork{}, Error: "The enrollment changed during refresh. Try again."}
 		}
+		// The same enrollment can be visible over multiple sockets. The
+		// pagination cursor remains bound to one socket, the inbox does not.
+		out.EnrollmentID = contracts.SHA256([]byte(fmt.Sprintf("inbox\x00%s\x00%s\x00%s\x00%s", page.Scope.ProjectID, page.Scope.RepositoryID, page.Scope.SourceID, page.EpochID)))
 		out.Scope, expected = &page.Scope, fingerprint
 		out.Runs = append(out.Runs, page.Items...)
 		after = page.NextAfter
