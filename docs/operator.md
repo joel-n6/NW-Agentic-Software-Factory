@@ -430,3 +430,28 @@ FACTORY_DISPOSABLE_NOTICE=1 /fixture/check -test.v -test.run '^TestDisposableNot
 Expect a verified empty inbox at first, then a synthetic hold. A missing
 service, mismatched scope or changed revision must prevent acknowledgment.
 The hold and its eventual receipt must survive separate listener restarts.
+
+### Control an active delegated publication
+
+In a disposable installation, the optional `run_controls` boolean in
+`controller.json` requires the same pinned notice binding described above.
+Changing the file invalidates its previous installation digest. The default
+is off. The trial controller opens `notice-run/run.sock` only after independent
+acceptance and a signed service decision. The socket closes with that process.
+This scope covers the three review check writes and merge. Earlier branch
+creation, PR creation and review requests precede this control window.
+
+Both peers verify kernel user IDs. Any process running as the configured
+operator can exercise these controls. A read returns the pull identity,
+target digest, sequence, expiry, state and whether a write is outstanding.
+Pause prevents the next reservation. Stop and deny end the path. An admitted
+write may still complete. Resume requires a pause without an unresolved write
+and retains the original deadline. Each write requires fresh evidence and the
+merge still requires all seven checks. Repeating an identical operator request
+returns its historical receipt. Read again for current status.
+
+The service retains the decision journal in the private trial directory.
+A lost write response or an interrupted process requires reconciliation.
+Do not replay the issue. The startup inbox acknowledges delivery only.
+The live control interface is under development and has no installation or
+macOS pre-login qualification yet.

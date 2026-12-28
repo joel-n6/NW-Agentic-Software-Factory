@@ -17,12 +17,14 @@ import (
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/appsign"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/jsoninput"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/operator"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/providerconfig"
 )
 
 const reviewHome = "/Library/Application Support/NW Agentic Software Factory/Review Service"
 
 type trialController struct {
+	RunControls  bool            `json:"run_controls,omitempty"`
 	Scope        contracts.Scope `json:"scope"`
 	Revision     string          `json:"settings_revision"`
 	CLI          string          `json:"github_cli"`
@@ -214,6 +216,21 @@ func runEnrolledTrial(parent context.Context, output io.Writer, checkOnly bool, 
 		return providerconfig.ErrDenied
 	}
 	guard := trialRevisionGuard(home, s.Revision)
+	var binding operator.NoticeBinding
+	if c.RunControls {
+		binding, err = trialBinding(home, c)
+		if err != nil {
+			return err
+		}
+		original := guard
+		guard = func(ctx context.Context) error {
+			current, e := trialBinding(home, c)
+			if e != nil || current != binding {
+				return errRunHold
+			}
+			return original(ctx)
+		}
+	}
 	ctx, cancel := context.WithTimeout(parent, 45*time.Minute)
 	defer cancel()
 	ctx, cleanup, err := g.OpenReader(ctx, *p.GitHub, c.CLI, c.CLIHash)
@@ -270,6 +287,16 @@ func runEnrolledTrial(parent context.Context, output io.Writer, checkOnly bool, 
 	if err = record("admitted", map[string]any{"issue": g.Issue, "base": g.Base, "revision": s.Revision, "at": time.Now().UTC(), "paid_requests": 0}); err != nil {
 		return err
 	}
+	var controls runControls
+	var stopControl func() error
+	defer func() {
+		if stopControl != nil {
+			runErr = errors.Join(runErr, stopControl())
+		}
+		if controls.root != nil {
+			controls.root.Close()
+		}
+	}()
 	stages := trialStages{guard: guard, record: record,
 		open: func(ctx context.Context) (contracts.ReviewPullIdentity, error) {
 			result, err := pub.OpenTrial(ctx)
@@ -330,7 +357,41 @@ func runEnrolledTrial(parent context.Context, output io.Writer, checkOnly bool, 
 				return "", err
 			}
 			pub.Evidence = proof
-			return contracts.Digest(decision.Statement)
+			digest, e := contracts.Digest(decision.Statement)
+			if e != nil || !c.RunControls {
+				return digest, e
+			}
+			deadline, ok := ctx.Deadline()
+			grant, e := contracts.Digest(*g)
+			if !ok || e != nil || guard(ctx) != nil {
+				return "", errRunHold
+			}
+			target := runTarget{Pull: request.Pull, Installation: binding.Installation, Run: digest, Policy: decision.Statement.Grant, Grant: grant, Evidence: proof, Operator: binding.OperatorUID, Expires: deadline.UTC()}
+			controls.root, e = privateInstallRoot(dir)
+			if e != nil || initializeRunRecord(controls.root, target) != nil {
+				return "", errRunHold
+			}
+			controls.target = target
+			controls.revalidate = func(ctx context.Context, t runTarget) error {
+				if t != target || !decision.ValidFor(s, a, proof) {
+					return errRunHold
+				}
+				return guard(ctx)
+			}
+			ep, e := operator.OpenNoticeEndpoint()
+			if e != nil || ep.Binding() != binding {
+				return "", errRunHold
+			}
+			stopControl, e = ep.StartRunControl(ctx, func(requestCtx context.Context, uid uint32, q operator.RunCommand) (operator.RunView, error) {
+				if checkNoticeController(home, binding) != nil {
+					return operator.RunView{}, errRunHold
+				}
+				return controls.handleCommand(requestCtx, uid, q)
+			}, cancel)
+			if e != nil {
+				return "", errRunHold
+			}
+			return digest, nil
 		},
 		publish: func(ctx context.Context, role string) error {
 			var result github.ReviewCheckPublication
@@ -368,6 +429,15 @@ func runEnrolledTrial(parent context.Context, output io.Writer, checkOnly bool, 
 			}
 			return result.Revision, nil
 		},
+	}
+	if c.RunControls {
+		stages.controlPublication(&controls, func(ctx context.Context) error {
+			current, e := github.ObserveDelegatedReview(ctx, pub.Target)
+			if e != nil || current != pub.Evidence {
+				return errRunHold
+			}
+			return nil
+		})
 	}
 	if err = stages.run(ctx); err != nil {
 		_ = record("held", map[string]any{"at": time.Now().UTC(), "state": "reconciliation_required"})
