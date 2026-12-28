@@ -40,7 +40,7 @@ type RunView struct {
 	Pending  bool                         `json:"pending"`
 }
 
-func (v RunView) validFor(b NoticeBinding, q RunCommand) bool {
+func (v RunView) ValidFor(b NoticeBinding, q RunCommand) bool {
 	if v.Pull.Scope != b.Scope || v.Pull.Validate() != nil || !contracts.IsDigest(v.Target) || v.Sequence < 0 || v.Expires.IsZero() || v.Expires.Location() != time.UTC {
 		return false
 	}
@@ -100,7 +100,7 @@ func (e NoticeEndpoint) ControlRun(ctx context.Context, q RunCommand) (RunView, 
 	req := runRequest{digest, q}
 	hash, err := contracts.Digest(req)
 	var response runReply
-	if err != nil || writeNoticeFrame(c, req) != nil || readNoticeFrame(c, &response) != nil || response.Request != hash || !response.View.validFor(e.binding, q) || !e.current() {
+	if err != nil || writeNoticeFrame(c, req) != nil || readNoticeFrame(c, &response) != nil || response.Request != hash || !response.View.ValidFor(e.binding, q) || !e.current() {
 		return zero, errNotice
 	}
 	return response.View, nil
@@ -118,7 +118,7 @@ func (b NoticeBinding) runFrame(ctx context.Context, c *net.UnixConn, digest str
 		return errNotice
 	}
 	v, err := handler(ctx, b.OperatorUID, req.Command)
-	if err != nil || !v.validFor(b, req.Command) {
+	if err != nil || !v.ValidFor(b, req.Command) {
 		return errNotice
 	}
 	return writeNoticeFrame(c, runReply{hash, v})

@@ -2785,6 +2785,111 @@ function startupNoticeControl() {
 
 const startupNotice = startupNoticeControl();
 
+function runControls() {
+  const panel = byID("run-control");
+  const feedback = byID("run-control-feedback");
+  const cancel = byID("cancel-run-action");
+  const buttons = [...panel.querySelectorAll("[data-run-action]")];
+  const labels = {pause: "Pause", resume: "Resume", deny: "Deny request", stop: "Stop run"};
+  let current = null;
+  let confirm = "";
+  let busy = false;
+  let expiryTimer;
+
+  function render() {
+    clearTimeout(expiryTimer);
+    panel.hidden = !current;
+    if (!current) return;
+    const {pull, state, pending, expires} = current;
+    const remaining = Date.parse(expires) - Date.now();
+    const expired = !Number.isFinite(remaining) || remaining <= 0;
+    if (state === "paused" && !expired) {
+      expiryTimer = setTimeout(render, Math.min(remaining, 2147483647));
+    }
+    byID("run-control-detail").textContent = pull.scope.repository_id + " · PR #" + pull.pull_number +
+      " · " + pull.head_sha.slice(0, 12) + " · Expires " + formattedDate(expires);
+    byID("run-control-state").textContent = state.charAt(0).toUpperCase() + state.slice(1) +
+      (state === "paused" && expired ? " · Run expired. Refresh to check the final status." : "") +
+      (pending ? " · A write is in progress and may still finish." : "");
+    cancel.hidden = !confirm;
+    for (const button of buttons) {
+      const action = button.dataset.runAction;
+      button.hidden = !["running", "paused"].includes(state) || (confirm && confirm !== action) ||
+        (action === "pause" && state !== "running") || (action === "resume" && state !== "paused");
+      button.disabled = busy || (action === "resume" && (pending || expired));
+      button.textContent = confirm === action ? "Confirm " + labels[action].toLowerCase() : labels[action];
+    }
+  }
+
+  async function request(command) {
+    const options = {headers: {Authorization: "Bearer " + token}, cache: "no-store", signal: AbortSignal.timeout(5000)};
+    if (command) {
+      options.method = "POST";
+      options.headers["Content-Type"] = "application/json";
+      options.body = JSON.stringify(command);
+    }
+    const result = await fetch("/api/run-control", options);
+    if (!result.ok) throw new Error("Unavailable");
+    return result.json();
+  }
+
+  async function refresh(action) {
+    if (!token || busy) return;
+    busy = true;
+    render();
+    try {
+      if (action && current) {
+        const requestID = Array.from(crypto.getRandomValues(new Uint8Array(32)), n => n.toString(16).padStart(2, "0")).join("");
+        const receipt = await request({action, request: requestID, target: current.target, sequence: current.sequence});
+        if (receipt.target !== current.target || receipt.sequence !== current.sequence + 1) throw new Error("Stale");
+        feedback.textContent = labels[action] + " recorded.";
+        current = receipt;
+        if (["denied", "stopped"].includes(receipt.state)) return;
+      }
+      const update = await request();
+      if (current?.state !== update?.state || current?.target !== update?.target || current?.sequence !== update?.sequence) {
+        confirm = "";
+        feedback.textContent = "";
+      }
+      current = update;
+    } catch {
+      confirm = "";
+      if (current) {
+        feedback.textContent = "Run status unconfirmed. Refresh before acting.";
+        current = {...current, state: "unavailable"};
+      }
+    } finally {
+      busy = false;
+      render();
+    }
+  }
+
+  for (const button of buttons) {
+    button.addEventListener("click", () => {
+      if (busy || button.disabled || button.hidden || !current) return;
+      const action = button.dataset.runAction;
+      // A suspended tab may receive a click before its timer runs.
+      if (action === "resume" && !(Date.parse(current.expires) > Date.now())) {
+        render();
+        return;
+      }
+      if (["deny", "stop"].includes(action) && confirm !== action) {
+        confirm = action;
+        feedback.textContent = "This ends the run permanently. Completed work stays recorded.";
+        render();
+        return;
+      }
+      confirm = "";
+      void refresh(action);
+    });
+  }
+  cancel.addEventListener("click", () => { confirm = ""; feedback.textContent = ""; render(); });
+  return {refresh};
+}
+
+const activeRun = runControls();
+
+
 async function refresh() {
   if (session.busy || session.historyLoading) return;
   if (!token) {
@@ -2813,7 +2918,7 @@ async function refresh() {
     session.busy = false;
     byID("refresh").disabled = false;
     render();
-    if (session.data) void startupNotice.refresh();
+    if (session.data) { void startupNotice.refresh(); void activeRun.refresh(); }
   }
 }
 const accessForm = byID("console-access-form");

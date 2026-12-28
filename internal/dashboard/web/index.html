@@ -60,6 +60,19 @@
         <div class="main-inner">
           <div id="announcement" class="sr-only" role="status" aria-live="polite"></div>
           <div id="notice" class="notice" hidden></div>
+          <section class="notice startup-notice" id="run-control" aria-labelledby="run-control-title" hidden>
+            <h2 id="run-control-title">Review and merge</h2>
+            <p id="run-control-detail"></p>
+            <p id="run-control-state"></p>
+            <div id="run-actions">
+              <button class="button secondary" type="button" data-run-action="pause">Pause</button>
+              <button class="button secondary" type="button" data-run-action="resume">Resume</button>
+              <button class="button secondary" type="button" data-run-action="stop">Stop run</button>
+              <button class="button secondary" type="button" data-run-action="deny">Deny request</button>
+              <button class="button secondary" type="button" id="cancel-run-action" hidden>Cancel</button>
+            </div>
+            <p role="status" id="run-control-feedback"></p>
+          </section>
           <section id="startup-notice" class="notice startup-notice" aria-labelledby="startup-notice-title" hidden>
             <h2 id="startup-notice-title">Unattended startup</h2>
             <div id="startup-notice-details" hidden>

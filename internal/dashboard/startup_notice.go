@@ -17,6 +17,7 @@ import (
 // StartupNoticeSource binds notice readback and acknowledgment to one enrolled revision.
 type StartupNoticeSource struct {
 	Binding operator.NoticeBinding
+	Control func(context.Context, operator.RunCommand) (operator.RunView, error)
 	Lookup  func(ctx context.Context, id string) (operator.NoticeView, error)
 }
 

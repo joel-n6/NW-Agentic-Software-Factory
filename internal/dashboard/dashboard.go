@@ -64,7 +64,7 @@ func Serve(ctx context.Context, sockets []string, demo bool, settings string, ev
 
 // ServeWithStartupNotice also exposes the scoped startup notice from a local controller service.
 func ServeWithStartupNotice(ctx context.Context, sockets []string, demo bool, settings string, evidence EvidenceSource, preview PreviewSource, notice StartupNoticeSource, output io.Writer) error {
-	if notice.Lookup != nil && (demo || !notice.Binding.Valid()) {
+	if (notice.Control != nil && notice.Lookup == nil) || notice.Lookup != nil && (demo || !notice.Binding.Valid()) {
 		return errors.New("use a valid live startup notice source")
 	}
 	if (demo && len(sockets) > 0) || (!demo && len(sockets) == 0 && settings == "" && notice.Lookup == nil) || len(sockets) > maxSockets {
@@ -152,10 +152,11 @@ func handlerWithStartupNotice(prompts *subscriptionPrompts, host, token string, 
 		openAI, openAIAction := openAIPrompts[r.URL.Path]
 		providerConnect := openAIAction || signIn != nil || checkFile
 		providerEdit := r.URL.Path == "/api/providers" && (r.Method == http.MethodPut || r.Method == http.MethodPost)
-		startupNotice := r.URL.Path == "/api/startup-notice"
-		if r.Method != http.MethodGet && !providerEdit && !((startupNotice || providerConnect) && r.Method == http.MethodPost) {
+		runControl := r.URL.Path == "/api/run-control"
+		controllerRequest := r.URL.Path == "/api/startup-notice" || runControl
+		if r.Method != http.MethodGet && !providerEdit && !((controllerRequest || providerConnect) && r.Method == http.MethodPost) {
 			w.Header().Set("Allow", http.MethodGet)
-			if startupNotice {
+			if controllerRequest {
 				w.Header().Set("Allow", "GET, POST")
 			}
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -163,14 +164,18 @@ func handlerWithStartupNotice(prompts *subscriptionPrompts, host, token string, 
 		}
 		evidenceRead := r.URL.Path == "/api/work/review" || r.URL.Path == "/api/work/preview" || r.URL.Path == "/api/work/export"
 		if r.URL.Path == "/api/work" || r.URL.Path == "/api/providers" || r.URL.Path == "/api/providers/readiness" ||
-			r.URL.Path == "/api/providers/subscriptions" || providerConnect || evidenceRead || startupNotice ||
+			r.URL.Path == "/api/providers/subscriptions" || providerConnect || evidenceRead || controllerRequest ||
 			r.URL.Path == "/api/releases/reviews" || r.URL.Path == "/api/releases/build" || r.URL.Path == "/api/releases/publication" || r.URL.Path == "/api/releases/merge-protection" {
 			if len(r.Header.Values("Authorization")) != 1 ||
 				subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+token)) != 1 {
 				http.Error(w, "Connect using the access code printed by factory gui.", http.StatusUnauthorized)
 				return
 			}
-			if startupNotice {
+			if controllerRequest {
+				if runControl {
+					notice.serveRunControl(w, r, host)
+					return
+				}
 				notice.serve(w, r, host)
 				return
 			}

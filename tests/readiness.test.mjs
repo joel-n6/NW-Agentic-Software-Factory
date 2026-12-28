@@ -765,3 +765,73 @@ test("startup notice is announced once and acknowledgment binds to its displayed
   assert.match(announcements.at(-1), /Could not verify/);
   assert.doesNotMatch(nodes.get("startup-notice-reason").textContent, /private diagnostic/);
 });
+
+test("run controls hold on disconnect, cancel a terminal decision and submit the displayed version once", async () => {
+  const source = readFileSync(new URL("../internal/dashboard/web/console.js", import.meta.url), "utf8");
+  const nodes = new Map();
+  const node = id => {
+    if (!nodes.has(id)) nodes.set(id, {addEventListener(_, fn) { this.click = fn; }});
+    return nodes.get(id);
+  };
+  const actions = ["pause", "resume", "stop", "deny"].map(action => {
+    const button = node(action);
+    button.dataset = {action, runAction: action};
+    return button;
+  });
+  node("run-control").querySelectorAll = () => actions;
+  const view = {target: "a".repeat(64), sequence: 8, state: "paused", pending: true,
+    expires: "2099-12-31T23:59:59Z", pull: {scope: {repository_id: "fixture"}, pull_number: "1", head_sha: "b".repeat(40)}};
+  let now = Date.parse(view.expires) - 1000;
+  let timer;
+  let available = true;
+  const posts = [];
+  const panel = runInNewContext(source.slice(source.indexOf("function runControls("),
+    source.indexOf("const activeRun = runControls()")) + "\nrunControls()", {
+    Date: {parse: Date.parse, now: () => now},
+    setTimeout(fn, delay) { timer = {fn, delay}; return timer; },
+    clearTimeout(id) { if (id === timer) timer = undefined; },
+    token: "fixture", AbortSignal, byID: node, formattedDate: () => "Later",
+    crypto: {getRandomValues: bytes => bytes.fill(9)},
+    fetch: async (_, options) => {
+      if (options.method === "POST") {
+        posts.push(JSON.parse(options.body));
+        available = false;
+      }
+      return {ok: available, json: async () => ({...view})};
+    },
+  });
+  await panel.refresh();
+  assert.equal(node("resume").disabled, true);
+  node("stop").click();
+  node("cancel-run-action").click();
+  assert.equal(posts.length, 0);
+  view.pending = false;
+  await panel.refresh();
+  assert.equal(node("resume").disabled, false);
+  now += 1000;
+  node("resume").click(); // A background tab may delay the expiry timer.
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(posts.length, 0);
+  assert.equal(node("resume").disabled, true);
+  assert.match(node("run-control-state").textContent, /Run expired/);
+
+  view.expires = new Date(now + 5000).toISOString();
+  view.target = "c".repeat(64);
+  await panel.refresh();
+  assert.equal(timer.delay, 5000);
+  now += 5000;
+  timer.fn();
+  assert.equal(node("resume").disabled, true);
+  assert.equal(posts.length, 0);
+
+  view.expires = new Date(now + 10000).toISOString();
+  view.target = "d".repeat(64);
+  await panel.refresh();
+  node("resume").click();
+  node("resume").click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(posts, [{target: view.target, sequence: 8, action: "resume", request: "09".repeat(32)}]);
+  assert.ok(actions.every(button => button.hidden));
+  await panel.refresh();
+  assert.equal(posts.length, 1);
+});

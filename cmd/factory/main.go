@@ -96,6 +96,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		flags := flag.NewFlagSet("gui", flag.ContinueOnError)
 		flags.SetOutput(stderr)
 		demo := flags.Bool("demo", false, "Use synthetic sample runs")
+		controls := flags.Bool("run-controls", false, "Enable owner controls during an enrolled trial publication")
 		notices := flags.Bool("startup-notices", false, "Show notices from the installed unattended service")
 		var settings string
 		flags.StringVar(&settings, "settings", "", "Absolute owner-only factory settings directory")
@@ -136,6 +137,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		var notice dashboard.StartupNoticeSource
+		if *controls && !*notices {
+			fmt.Fprintln(stderr, "Run controls require --startup-notices.")
+			return 1
+		}
 		if *notices {
 			if *demo {
 				fmt.Fprintln(stderr, "Startup notices require a live console.")
@@ -147,6 +152,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 				return 1
 			}
 			notice = dashboard.StartupNoticeSource{Binding: endpoint.Binding(), Lookup: endpoint.Lookup}
+			if *controls {
+				notice.Control = endpoint.ControlRun
+			}
 		}
 		if err := dashboard.ServeWithStartupNotice(ctx, sockets, *demo, settings, reader, preview, notice, stdout); err != nil {
 			fmt.Fprintln(stderr, err)
