@@ -60,6 +60,16 @@
         <div class="main-inner">
           <div id="announcement" class="sr-only" role="status" aria-live="polite"></div>
           <div id="notice" class="notice" hidden></div>
+          <section id="startup-notice" class="notice startup-notice" aria-labelledby="startup-notice-title" hidden>
+            <h2 id="startup-notice-title">Unattended startup</h2>
+            <div id="startup-notice-details" hidden>
+              <p id="startup-notice-reason"></p>
+              <p id="startup-notice-context"></p>
+              <p>Only the owner can acknowledge this notice. Work stays on hold.</p>
+              <button type="button" id="startup-notice-ack" class="button secondary">Acknowledge notice</button>
+            </div>
+          </section>
+          <p id="startup-notice-feedback" class="startup-notice-feedback" role="status"></p>
           <section id="overview" aria-labelledby="overview-title">
             <div class="page-heading heading-row">
               <div>

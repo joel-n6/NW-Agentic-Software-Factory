@@ -1,4 +1,4 @@
-// Package dashboard serves the optional, read-only factory operator console.
+// Package dashboard serves the optional local factory operator console.
 package dashboard
 
 import (
@@ -59,8 +59,16 @@ type listWork func(context.Context, string, string) (contracts.OperatorWorkPage,
 // Serve binds a short-lived browser session to an ephemeral IPv4 loopback port.
 // The terminal prints the URL and a separate access code for the browser.
 func Serve(ctx context.Context, sockets []string, demo bool, settings string, evidence EvidenceSource, preview PreviewSource, output io.Writer) error {
-	if (demo && len(sockets) > 0) || (!demo && len(sockets) == 0 && settings == "") || len(sockets) > maxSockets {
-		return errors.New("use --demo, --settings, or supply one to eight operator sockets")
+	return ServeWithStartupNotice(ctx, sockets, demo, settings, evidence, preview, StartupNoticeSource{}, output)
+}
+
+// ServeWithStartupNotice also exposes the scoped startup notice from a local controller service.
+func ServeWithStartupNotice(ctx context.Context, sockets []string, demo bool, settings string, evidence EvidenceSource, preview PreviewSource, notice StartupNoticeSource, output io.Writer) error {
+	if notice.Lookup != nil && (demo || !notice.Binding.Valid()) {
+		return errors.New("use a valid live startup notice source")
+	}
+	if (demo && len(sockets) > 0) || (!demo && len(sockets) == 0 && settings == "" && notice.Lookup == nil) || len(sockets) > maxSockets {
+		return errors.New("use --demo, --settings, a startup notice source, or one to eight operator sockets")
 	}
 	if settings != "" {
 		if demo {
@@ -91,7 +99,7 @@ func Serve(ctx context.Context, sockets []string, demo bool, settings string, ev
 	prompts := newSubscriptionPrompts(ctx)
 	defer prompts.close()
 	server := &http.Server{
-		Handler:           handler(prompts, host, token, sockets, demo, settings, operator.List, evidence, preview),
+		Handler:           handlerWithStartupNotice(prompts, host, token, sockets, demo, settings, operator.List, evidence, preview, notice),
 		ReadHeaderTimeout: 3 * time.Second,
 		WriteTimeout:      47 * time.Second,
 		IdleTimeout:       8 * time.Second,
@@ -111,6 +119,10 @@ func Serve(ctx context.Context, sockets []string, demo bool, settings string, ev
 }
 
 func handler(prompts *subscriptionPrompts, host, token string, sockets []string, demo bool, settings string, list listWork, evidence EvidenceSource, preview PreviewSource) http.Handler {
+	return handlerWithStartupNotice(prompts, host, token, sockets, demo, settings, list, evidence, preview, StartupNoticeSource{})
+}
+
+func handlerWithStartupNotice(prompts *subscriptionPrompts, host, token string, sockets []string, demo bool, settings string, list listWork, evidence EvidenceSource, preview PreviewSource, notice StartupNoticeSource) http.Handler {
 	inFlight := make(chan struct{}, 1)
 	evidenceInFlight := make(chan struct{}, 1)
 	reviewInFlight := make(chan struct{}, 1)
@@ -140,18 +152,26 @@ func handler(prompts *subscriptionPrompts, host, token string, sockets []string,
 		openAI, openAIAction := openAIPrompts[r.URL.Path]
 		providerConnect := openAIAction || signIn != nil || checkFile
 		providerEdit := r.URL.Path == "/api/providers" && (r.Method == http.MethodPut || r.Method == http.MethodPost)
-		if r.Method != http.MethodGet && !providerEdit && !(providerConnect && r.Method == http.MethodPost) {
+		startupNotice := r.URL.Path == "/api/startup-notice"
+		if r.Method != http.MethodGet && !providerEdit && !((startupNotice || providerConnect) && r.Method == http.MethodPost) {
 			w.Header().Set("Allow", http.MethodGet)
+			if startupNotice {
+				w.Header().Set("Allow", "GET, POST")
+			}
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
 		evidenceRead := r.URL.Path == "/api/work/review" || r.URL.Path == "/api/work/preview" || r.URL.Path == "/api/work/export"
 		if r.URL.Path == "/api/work" || r.URL.Path == "/api/providers" || r.URL.Path == "/api/providers/readiness" ||
-			r.URL.Path == "/api/providers/subscriptions" || providerConnect || evidenceRead ||
+			r.URL.Path == "/api/providers/subscriptions" || providerConnect || evidenceRead || startupNotice ||
 			r.URL.Path == "/api/releases/reviews" || r.URL.Path == "/api/releases/build" || r.URL.Path == "/api/releases/publication" || r.URL.Path == "/api/releases/merge-protection" {
 			if len(r.Header.Values("Authorization")) != 1 ||
 				subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+token)) != 1 {
 				http.Error(w, "Connect using the access code printed by factory gui.", http.StatusUnauthorized)
+				return
+			}
+			if startupNotice {
+				notice.serve(w, r, host)
 				return
 			}
 			if evidenceRead {

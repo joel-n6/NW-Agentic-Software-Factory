@@ -375,8 +375,31 @@ cannot change the grant, start a run or release the hold.
 
 The internal transport verifies both Unix peer identities. The service can
 return a notice ID, timestamp, reason code and delivery status. It rejects
-acknowledgments after a settings change. The service listener, console wiring
-and live pre-login qualification remain pending.
+acknowledgments after a settings change. The listener runs separately from
+the one-shot trial. This is an opt-in
+development path. The installer does not provision it. A locked desktop,
+pre-login access and reboot on macOS remain unqualified.
+
+In a disposable installation the service runs `factoryd --serve-startup-notices`
+and the operator uses [the console](operator-console.md#inspect-a-startup-hold).
+Neither command creates a login job. Both read the same installer-controlled
+binding under `/Library/Application Support/NW Agentic Software Factory`.
+
+| Entry | Required ownership and contents |
+| --- | --- |
+| Installation directory and ancestors | Root-owned directories without group or other write access. The runtime checks Unix modes. Provisioning must separately exclude writable ACLs. |
+| `notice.json` | Root-owned regular file, mode 0640. Use a dedicated group for the service and the operator. |
+| `notice-run` | Service-owned directory, mode 0710, same group. The mode 0620 socket must inherit the same group. Set the service process group accordingly. Both peers check the other account with kernel credentials. |
+| `Review Service` | Service-only directory, mode 0700. The operator never opens the controller journal. |
+
+The JSON object carries `installation` (SHA-256 of the exact private
+`controller.json` bytes), `scope` (the controller's project, repository and
+source IDs), `settings_revision`, `service_uid` and `operator_uid`. The two
+numeric UIDs must be different and nonzero. No secrets go into this file.
+Stop the listener and console before replacing the binding. Both processes
+reject a changed pin. A missing service produces an unavailable state, while
+an authenticated empty inbox displays no notice. The current service supports
+one controller binding at a time.
 
 To exercise the transport with two distinct accounts, use a disposable Linux
 guest with a root test runner. Build the test binary in a directory both
@@ -390,3 +413,20 @@ FACTORY_TEST_DISPOSABLE_UIDS=1 /tmp/factory-operator.test -test.v -test.run '^Te
 
 This test exercises the socket protocol with synthetic notices. Reboot,
 locked-desktop operation and service installation require separate evidence.
+
+For the complete notice delivery test, use a disposable Linux container
+with no network and an empty tmpfs at `/Library`. Compile the matching
+`factory` and `factoryd` commands into `/fixture` alongside the test binary.
+The test runner needs to create the synthetic records, change user and group
+for its children and stop both processes. No other mounted data is required.
+Run the following **only inside that container** after building the binaries
+with `go test -c -tags integration -o /fixture/check ./internal/control`
+and `go build -o /fixture/ ./cmd/factory ./cmd/factoryd` for its platform.
+
+```sh
+FACTORY_DISPOSABLE_NOTICE=1 /fixture/check -test.v -test.run '^TestDisposableNoticeConsole$'
+```
+
+Expect a verified empty inbox at first, then a synthetic hold. A missing
+service, mismatched scope or changed revision must prevent acknowledgment.
+The hold and its eventual receipt must survive separate listener restarts.

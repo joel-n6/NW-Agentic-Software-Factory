@@ -31,14 +31,39 @@ func Bind(ctx context.Context, path string, operation Handler) (*Server, error) 
 
 // BindWithViews adds read-only views subject to the same peer identity checks.
 func BindWithViews(ctx context.Context, path string, operation Handler, views ViewHandlers) (*Server, error) {
-	if (runtime.GOOS != "darwin" && runtime.GOOS != "linux") || operation == nil ||
+	if operation == nil {
+		return nil, errors.New("operator handler required")
+	}
+	s, err := bindLocalSocket(ctx, path, false)
+	if err != nil {
+		return nil, err
+	}
+	owner := uint32(os.Geteuid())
+	s.http = &http.Server{Handler: handle(owner, operation, views), ReadHeaderTimeout: 2 * time.Second,
+		ReadTimeout: 4 * time.Second, WriteTimeout: 11 * time.Second, IdleTimeout: time.Second, MaxHeaderBytes: 4096,
+		BaseContext: func(net.Listener) context.Context { return ctx }, ConnContext: socketPeer}
+	s.http.SetKeepAlivesEnabled(false)
+	return s, nil
+}
+
+// The separate exception endpoint shares inode and crash recovery with the
+// owner socket. Only the exception listener can use the group-searchable parent.
+func bindLocalSocket(ctx context.Context, path string, notice bool) (*Server, error) {
+	dirMode, socketMode := os.FileMode(0700), os.FileMode(0600)
+	if notice {
+		dirMode, socketMode = 0710, 0620
+	}
+	if (runtime.GOOS != "darwin" && runtime.GOOS != "linux") ||
 		!filepath.IsAbs(path) || filepath.Clean(path) != path || filepath.Dir(path) == path {
 		return nil, errors.New("operator socket requires an absolute path on macOS or Linux")
 	}
 	parent := filepath.Dir(path)
 	owner := uint32(os.Geteuid())
 	info, err := os.Lstat(parent)
-	if err != nil || !info.IsDir() || !private(info, owner, 0o700) {
+	if err != nil || !info.IsDir() || !private(info, owner, dirMode) {
+		if notice {
+			return nil, errNotice
+		}
 		return nil, errors.New("operator socket directory must be owner-only mode 0700")
 	}
 	canonical, err := filepath.EvalSymlinks(parent)
@@ -88,17 +113,16 @@ func BindWithViews(ctx context.Context, path string, operation Handler, views Vi
 		return nil, errors.New("cannot verify operator socket inode")
 	}
 	s.file = created
-	if err := dir.Chmod(s.name, 0o600); err != nil {
-		return nil, errors.New("cannot set owner-only operator socket permissions")
+	if notice && created.Sys().(*syscall.Stat_t).Gid != opened.Sys().(*syscall.Stat_t).Gid {
+		return nil, errNotice
+	}
+	if err := dir.Chmod(s.name, socketMode); err != nil {
+		return nil, errors.New("cannot set local socket permissions")
 	}
 	body, err := dir.Lstat(s.name)
-	if err != nil || !os.SameFile(s.file, body) || !private(body, owner, 0o600) {
+	if err != nil || !os.SameFile(s.file, body) || !private(body, owner, socketMode) {
 		return nil, errors.New("operator socket identity or permissions changed")
 	}
-	s.http = &http.Server{Handler: handle(owner, operation, views), ReadHeaderTimeout: 2 * time.Second,
-		ReadTimeout: 4 * time.Second, WriteTimeout: 11 * time.Second, IdleTimeout: time.Second, MaxHeaderBytes: 4096,
-		BaseContext: func(net.Listener) context.Context { return ctx }, ConnContext: socketPeer}
-	s.http.SetKeepAlivesEnabled(false)
 	ok = true
 	return s, nil
 }

@@ -21,6 +21,16 @@ import (
 )
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--serve-startup-notices" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		err := control.ServeStartupNotices(ctx)
+		stop()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "Startup notices unavailable. Check the installed binding and service account.")
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) == 2 && (os.Args[1] == "--unattended-trial" || os.Args[1] == "--check-unattended-trial") {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()

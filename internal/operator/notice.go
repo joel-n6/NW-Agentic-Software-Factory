@@ -18,10 +18,11 @@ import (
 // NoticeBinding comes from the local installation, never the browser.
 // No account IDs, paths or commands are accepted from the wire.
 type NoticeBinding struct {
-	Installation            string
-	Scope                   contracts.Scope
-	Revision                string
-	ServiceUID, OperatorUID uint32
+	Installation string          `json:"installation"`
+	Scope        contracts.Scope `json:"scope"`
+	Revision     string          `json:"settings_revision"`
+	ServiceUID   uint32          `json:"service_uid"`
+	OperatorUID  uint32          `json:"operator_uid"`
 }
 
 type NoticeView struct {
@@ -29,6 +30,7 @@ type NoticeView struct {
 	Reason       string    `json:"reason"`
 	At           time.Time `json:"at"`
 	Acknowledged bool      `json:"acknowledged"`
+	ReadOnly     bool      `json:"read_only"`
 }
 
 type noticeRequest struct {
@@ -40,7 +42,11 @@ type noticeRequest struct {
 type noticeReply struct {
 	Request string     `json:"request"`
 	View    NoticeView `json:"view"`
+	Empty   bool       `json:"empty,omitempty"`
 }
+
+// ErrNoStartupNotice distinguishes a verified empty inbox from loss of service.
+var ErrNoStartupNotice = errors.New("no startup notice recorded")
 
 var errNotice = errors.New("startup notice unavailable")
 
@@ -69,7 +75,14 @@ func (b NoticeBinding) authenticate(c *net.UnixConn, server bool) (string, error
 	return digest, nil
 }
 
-func (v NoticeView) valid(id string) bool {
+// Valid reports whether this installation can bind two distinct local identities.
+func (b NoticeBinding) Valid() bool {
+	_, err := b.digest()
+	return err == nil
+}
+
+// ValidFor checks a read (empty ID) or a receipt of the exact requested notice.
+func (v NoticeView) ValidFor(id string) bool {
 	return contracts.IsDigest(v.ID) && (id == "" || (v.ID == id && v.Acknowledged)) &&
 		(v.Reason == "authority_unconfirmed" || v.Reason == "preflight_unavailable") && !v.At.IsZero() && v.At.Location() == time.UTC
 }
@@ -127,7 +140,10 @@ func serveNoticeFrame(c *net.UnixConn, digest string, lookup func(string) (Notic
 		return errNotice
 	}
 	view, err := lookup(req.ID)
-	if err != nil || !view.valid(req.ID) {
+	if errors.Is(err, ErrNoStartupNotice) && req.Operation == "read" && view == (NoticeView{}) {
+		return writeNoticeFrame(c, noticeReply{Request: hash, Empty: true})
+	}
+	if err != nil || !view.ValidFor(req.ID) {
 		return errNotice
 	}
 	return writeNoticeFrame(c, noticeReply{Request: hash, View: view})
@@ -165,7 +181,13 @@ func exchangeNotice(c *net.UnixConn, digest, id string) (NoticeView, error) {
 	}
 	hash, err := contracts.Digest(req)
 	var response noticeReply
-	if err != nil || writeNoticeFrame(c, req) != nil || readNoticeFrame(c, &response) != nil || response.Request != hash || !response.View.valid(id) {
+	if err != nil || writeNoticeFrame(c, req) != nil || readNoticeFrame(c, &response) != nil || response.Request != hash {
+		return NoticeView{}, errNotice
+	}
+	if response.Empty && id == "" && response.View == (NoticeView{}) {
+		return NoticeView{}, ErrNoStartupNotice
+	}
+	if response.Empty || !response.View.ValidFor(id) {
 		return NoticeView{}, errNotice
 	}
 	return response.View, nil

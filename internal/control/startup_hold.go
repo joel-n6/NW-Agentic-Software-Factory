@@ -97,6 +97,8 @@ type startupNotice struct {
 	Acknowledged bool
 }
 
+var errNoStartupRecord = errors.New("no startup record")
+
 func readStartupNotice(root *os.Root, c trialController) (startupNotice, error) {
 	invalid := providerconfig.ErrInvalid
 	if c.Scope.Validate() != nil || !contracts.IsDigest(c.Revision) {
@@ -106,7 +108,11 @@ func readStartupNotice(root *os.Root, c trialController) (startupNotice, error) 
 	if err != nil {
 		return startupNotice{}, invalid
 	}
-	raw, err := readReleaseFile(root, "startup-"+scope+"-"+c.Revision+".json", 0600, 4096)
+	name := "startup-" + scope + "-" + c.Revision + ".json"
+	if _, err := root.Lstat(name); errors.Is(err, os.ErrNotExist) {
+		return startupNotice{}, errNoStartupRecord
+	}
+	raw, err := readReleaseFile(root, name, 0600, 4096)
 	var h startupHold
 	if err != nil || jsoninput.Decode(raw, &h) != nil || h.At.IsZero() || h.At.Location() != time.UTC ||
 		(h != newStartupHold(c, h.At, nil) && h != newStartupHold(c, h.At, providerconfig.ErrDenied)) {
@@ -117,7 +123,7 @@ func readStartupNotice(root *os.Root, c trialController) (startupNotice, error) 
 		return startupNotice{}, invalid
 	}
 	notice := startupNotice{Hold: h, ID: contracts.SHA256(raw)}
-	name := "seen-startup-" + notice.ID + ".json"
+	name = "seen-startup-" + notice.ID + ".json"
 	if _, err := root.Lstat(name); errors.Is(err, os.ErrNotExist) {
 		return notice, nil
 	}

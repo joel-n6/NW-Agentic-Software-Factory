@@ -677,3 +677,91 @@ test("review queue can page a pending decision beyond the first 32 runs and retu
   view.setView("runs");
   assert.equal(byID("history-more").afterID, "pagination");
 });
+
+test("startup notice is announced once and acknowledgment binds to its displayed revision", async () => {
+  const source = readFileSync(new URL("../internal/dashboard/web/console.js", import.meta.url), "utf8");
+  const calls = [];
+  const nodes = new Map();
+  const announcements = [];
+  const revisions = ["a".repeat(64), "b".repeat(64)];
+  const notice = {id: "c".repeat(64), reason: "authority_unconfirmed", repository: "fixture-repo",
+    revision: revisions[0], at: "2026-12-27T19:00:00Z", acknowledged: false, read_only: false};
+  let body = {notice: null};
+  let available = true;
+  const makeControls = runInNewContext(source.slice(source.indexOf("function startupNoticeControl("),
+    source.indexOf("const startupNotice = startupNoticeControl()")) + "\nstartupNoticeControl", {
+    token: "fixture", AbortSignal, formattedDate: () => "December 27",
+    byID(id) {
+      if (!nodes.has(id)) nodes.set(id, {value: "", hidden: true, disabled: false,
+        addEventListener(event, listener) { this[event] = listener; },
+        set textContent(value) {
+          this.value = value;
+          if (id === "startup-notice-feedback") announcements.push(value);
+        },
+        get textContent() { return this.value; }});
+      return nodes.get(id);
+    },
+    fetch: async (url, options) => {
+      calls.push({url, ...options});
+      return {ok: available, json: async () => body};
+    },
+  });
+  const {refresh} = makeControls();
+  const panel = nodes.get("startup-notice");
+  const ack = nodes.get("startup-notice-ack");
+  await refresh();
+  assert.equal(panel.hidden, true);
+  body = {notice};
+  await refresh();
+  await refresh();
+  assert.equal(panel.hidden, false);
+  assert.match(nodes.get("startup-notice-context").textContent, /fixture-repo · Settings a{12} ·/);
+  assert.equal(nodes.get("startup-notice-context").title, notice.revision);
+  assert.equal(announcements.filter(text => text.includes("new unattended")).length, 1);
+  assert.equal(calls.every(call => call.method === undefined), true);
+  assert.equal(ack.disabled, false);
+
+  available = false;
+  await refresh();
+  assert.equal(panel.hidden, false);
+  assert.equal(ack.disabled, true);
+  assert.match(announcements.at(-1), /Refresh before acknowledging/);
+  await ack.click();
+  assert.equal(calls.some(call => call.method === "POST"), false);
+  available = true;
+  body = {notice: {...notice, read_only: true}};
+  await refresh();
+  await refresh();
+  assert.equal(ack.disabled, true);
+  assert.match(announcements.at(-1), /Read-only/);
+  await ack.click();
+  assert.equal(calls.some(call => call.method === "POST"), false);
+  body = {notice};
+  await refresh();
+  assert.equal(ack.disabled, false);
+  body = {notice: {...notice, acknowledged: true, revision: revisions[1]}};
+  await ack.click();
+  assert.equal(ack.disabled, true);
+  assert.match(announcements.at(-1), /Could not confirm acknowledgment/);
+  const posted = calls.at(-1);
+  assert.equal(posted.url, "/api/startup-notice");
+  assert.equal(posted.method, "POST");
+  assert.equal(posted.headers.Authorization, "Bearer fixture");
+  assert.equal(posted.headers["Content-Type"], "application/json");
+  assert.deepEqual(JSON.parse(posted.body), {id: notice.id, revision: notice.revision, repository: notice.repository});
+
+  body = {notice};
+  await refresh();
+  body = {notice: {...notice, acknowledged: true}};
+  await ack.click();
+  assert.equal(ack.disabled, true);
+  assert.equal(ack.textContent, "Acknowledged");
+  assert.equal(announcements.at(-1), "Startup notice acknowledged.");
+  await ack.click();
+  assert.equal(calls.filter(call => call.method === "POST").length, 2);
+
+  body = {notice: {...notice, reason: "private diagnostic"}};
+  await refresh();
+  assert.match(announcements.at(-1), /Could not verify/);
+  assert.doesNotMatch(nodes.get("startup-notice-reason").textContent, /private diagnostic/);
+});

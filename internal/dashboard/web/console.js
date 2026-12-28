@@ -2660,7 +2660,7 @@ function render() {
   notice.textContent = attention.join(" ");
   const connection = byID("connection");
   const label = session.error ? "Readback unavailable" : demo ? "Demo mode" : unavailable ?
-    (connected ? "Partial readback" : "Disconnected") : connected ? "Live readback" : "Connecting";
+    (connected ? "Partial readback" : "Disconnected") : connected ? "Live readback" : session.data ? "No run sources" : "Connecting";
   connection.dataset.tone = session.error || unavailable ? "warn" : demo ? "demo" : connected ? "good" : "";
   connection.querySelector("b").textContent = label;
   byID("mode-label").textContent = demo ? "Sample workspace" : "Operator access";
@@ -2672,6 +2672,118 @@ function render() {
   renderReviews(values, ready, incomplete);
   renderSettings();
 }
+
+function startupNoticeControl() {
+  const panel = byID("startup-notice");
+  const details = byID("startup-notice-details");
+  const reason = byID("startup-notice-reason");
+  const context = byID("startup-notice-context");
+  const acknowledge = byID("startup-notice-ack");
+  const feedback = byID("startup-notice-feedback");
+  const reasons = {
+    preflight_unavailable: "Startup checks stopped. Check the service and network connection.",
+    authority_unconfirmed: "The factory could not verify permission to start. Check the grant and settings.",
+  };
+  const digest = /^[0-9a-f]{64}$/;
+  const repository = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
+  const announced = new Set();
+  let current = null;
+  let initialized = false;
+  let busy = false;
+  let stale = false;
+
+  function say(message) {
+    if (feedback.textContent !== message) feedback.textContent = message;
+  }
+
+  function render() {
+    panel.hidden = !current;
+    details.hidden = !current;
+    if (!current) return;
+    reason.textContent = reasons[current.reason];
+    context.textContent = current.repository + " · Settings " + current.revision.slice(0, 12) + " · " + formattedDate(current.at);
+    context.title = current.revision;
+    acknowledge.textContent = current.acknowledged ? "Acknowledged" : "Acknowledge notice";
+    acknowledge.disabled = current.acknowledged || current.read_only || stale;
+  }
+
+  function decode(result) {
+    const value = result?.notice;
+    if (value === null) return null;
+    if (!value || typeof value.id !== "string" || !digest.test(value.id) ||
+        typeof value.revision !== "string" || !digest.test(value.revision) ||
+        typeof value.repository !== "string" || !repository.test(value.repository) ||
+        typeof value.reason !== "string" || !Object.hasOwn(reasons, value.reason) ||
+        typeof value.acknowledged !== "boolean" || typeof value.read_only !== "boolean" || typeof value.at !== "string" ||
+        !Number.isFinite(Date.parse(value.at))) {
+      throw new Error("Invalid startup notice");
+    }
+    return value;
+  }
+
+  async function request(expected) {
+    const options = {headers: {Authorization: "Bearer " + token}, cache: "no-store",
+      signal: AbortSignal.timeout(5000)};
+    if (expected) {
+      options.method = "POST";
+      options.headers["Content-Type"] = "application/json";
+      options.body = JSON.stringify({id: expected.id, revision: expected.revision, repository: expected.repository});
+    }
+    const response = await fetch("/api/startup-notice", options);
+    if (!response.ok) throw new Error("Startup notice unavailable");
+    return decode(await response.json());
+  }
+
+  async function refreshNotice() {
+    if (busy || !token) return;
+    busy = true;
+    const recovering = stale || current?.read_only;
+    try {
+      current = await request();
+      stale = false;
+      const isNew = current && !current.acknowledged && !announced.has(current.id);
+      if (current) announced.add(current.id);
+      if (current?.read_only && !current.acknowledged) {
+        say("Read-only notice. The current settings could not be matched to this revision.");
+      } else if (isNew && initialized) say("A new unattended startup notice needs attention.");
+      else if (!current || recovering) say("");
+      initialized = true;
+    } catch {
+      stale = true;
+      say(current ? "Could not verify the displayed startup notice. Refresh before acknowledging." :
+        "Could not read the unattended startup notice. Try Refresh.");
+    } finally {
+      busy = false;
+      render();
+    }
+  }
+
+  acknowledge.addEventListener("click", async () => {
+    if (busy || stale || !current || current.read_only || current.acknowledged || !token) return;
+    const expected = current;
+    busy = true;
+    acknowledge.disabled = true;
+    try {
+      const receipt = await request(expected);
+      if (!receipt?.acknowledged || receipt.id !== expected.id || receipt.repository !== expected.repository ||
+          receipt.revision !== expected.revision || receipt.reason !== expected.reason || receipt.at !== expected.at) {
+        throw new Error("Startup notice changed");
+      }
+      current = receipt;
+      say("Startup notice acknowledged.");
+    } catch {
+      stale = true;
+      say("Could not confirm acknowledgment. Refresh before trying again.");
+    } finally {
+      busy = false;
+      render();
+    }
+  });
+
+  return {refresh: refreshNotice};
+}
+
+const startupNotice = startupNoticeControl();
 
 async function refresh() {
   if (session.busy || session.historyLoading) return;
@@ -2701,6 +2813,7 @@ async function refresh() {
     session.busy = false;
     byID("refresh").disabled = false;
     render();
+    if (session.data) void startupNotice.refresh();
   }
 }
 const accessForm = byID("console-access-form");
