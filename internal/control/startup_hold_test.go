@@ -94,3 +94,118 @@ func TestStartupHoldConcurrentServiceFailures(t *testing.T) {
 		t.Fatal(files, err)
 	}
 }
+
+func TestStartupNotificationAcrossRestart(t *testing.T) {
+	dir, c := startupFixture(t)
+	// The process can die between durable recording and delivery.
+	if err := recordStartupHold(dir, c, brokenStartupWriter{}, providerconfig.ErrDenied); err == nil {
+		t.Fatal("missing delivery failure")
+	}
+	root, err := privateInstallRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	first, err := readStartupNotice(root, c)
+	if err != nil || first.Acknowledged || !contracts.IsDigest(first.ID) || first.Hold.Reason != "authority_unconfirmed" {
+		t.Fatal(first, err)
+	}
+	for _, change := range []string{"revision", "repository"} {
+		other := c
+		if change == "revision" {
+			other.Revision = contracts.SHA256([]byte("other"))
+		} else {
+			other.Scope.RepositoryID = "another"
+		}
+		if err := recordStartupHold(dir, other, &bytes.Buffer{}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := acknowledgeStartupNotice(root, other, first.ID); !errors.Is(err, providerconfig.ErrConflict) {
+			t.Fatal(change, err)
+		}
+		if n, err := readStartupNotice(root, other); err != nil || n.Acknowledged {
+			t.Fatal(change, n, err)
+		}
+	}
+	var group sync.WaitGroup
+	for range 12 {
+		group.Go(func() {
+			if err := acknowledgeStartupNotice(root, c, first.ID); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	group.Wait()
+	reopened, err := privateInstallRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	first.Acknowledged = true
+	if got, err := readStartupNotice(reopened, c); err != nil || got != first {
+		t.Fatal(got, err)
+	}
+	var out bytes.Buffer
+	if err := runEnrolledTrial(t.Context(), &out, false, dir, c); !errors.Is(err, providerconfig.ErrConflict) || out.Len() != 0 {
+		t.Fatal("ack changed admission or repeated delivery", err)
+	}
+	if files, err := os.ReadDir(dir); err != nil || len(files) != 4 {
+		t.Fatal(files, err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "seen-startup-"+first.ID+".json"), []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := acknowledgeStartupNotice(root, c, first.ID); !errors.Is(err, providerconfig.ErrInvalid) {
+		t.Fatal("accepted damaged notification", err)
+	}
+}
+
+type brokenStartupWriter struct{}
+
+func (brokenStartupWriter) Write([]byte) (int, error) { return 0, errors.New("delivery interrupted") }
+
+func TestStartupNotificationRejectsUntrustedText(t *testing.T) {
+	dir, c := startupFixture(t)
+	if err := recordStartupHold(dir, c, &bytes.Buffer{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	root, err := privateInstallRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	notice, err := readStartupNotice(root, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope, err := contracts.Digest(c.Scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "startup-"+scope+"-"+c.Revision+".json")
+	for _, field := range []string{"reason", "action", "mismatch"} {
+		h := notice.Hold
+		switch field {
+		case "reason":
+			h.Reason = "private data"
+		case "action":
+			h.Action = "leaked credentials"
+		case "mismatch":
+			h.Reason = "authority_unconfirmed"
+		}
+		raw, err := json.Marshal(h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, append(raw, '\n'), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := readStartupNotice(root, c); !errors.Is(err, providerconfig.ErrInvalid) || got != (startupNotice{}) {
+			t.Fatal(field, "invalid notice disclosed")
+		}
+		var out bytes.Buffer
+		if err := recordStartupHold(dir, c, &out, nil); !errors.Is(err, providerconfig.ErrInvalid) || out.Len() != 0 {
+			t.Fatal(field, "accepted damaged notice", err)
+		}
+	}
+}

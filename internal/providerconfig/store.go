@@ -309,3 +309,30 @@ func ApplySavedBudget(ctx context.Context, path, revision, brokerRevision string
 	}
 	return broker.Budget(ctx, &contracts.BudgetChange{Revision: brokerRevision, Policy: *saved.Config.Budget})
 }
+
+// GuardNoticeReceipt serializes a local delivery acknowledgment with settings
+// replacement. It does not authorize a run. The callback must only record
+// delivery in the supplied private directory and must not retain the root.
+func GuardNoticeReceipt(ctx context.Context, path, revision string, record func(*os.Root) error) error {
+	if !contracts.IsDigest(revision) || record == nil {
+		return ErrInvalid
+	}
+	root, err := openRoot(path)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	lock, err := lockSettings(ctx, root)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	s, err := load(root)
+	if err != nil || s.Revision != revision {
+		return ErrConflict
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return record(root)
+}

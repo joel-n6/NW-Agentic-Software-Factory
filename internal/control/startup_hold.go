@@ -1,6 +1,7 @@
 package control
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -25,16 +26,21 @@ type startupHold struct {
 	Action   string          `json:"next_action"`
 }
 
-func recordStartupHold(home string, c trialController, output io.Writer, cause error) error {
-	if c.Scope.Validate() != nil || !contracts.IsDigest(c.Revision) {
-		return providerconfig.ErrInvalid
-	}
-	hold := startupHold{Stage: "startup_held", Scope: c.Scope, Revision: c.Revision, At: time.Now().UTC(),
+func newStartupHold(c trialController, at time.Time, cause error) startupHold {
+	hold := startupHold{Stage: "startup_held", Scope: c.Scope, Revision: c.Revision, At: at,
 		Reason: "preflight_unavailable", Action: "Check service identities, connectivity and the original journal before retrying preflight."}
 	if errors.Is(cause, providerconfig.ErrDenied) || errors.Is(cause, providerconfig.ErrConflict) {
 		hold.Reason = "authority_unconfirmed"
 		hold.Action = "Check the current grant and settings revision. Do not reuse a revoked admission."
 	}
+	return hold
+}
+
+func recordStartupHold(home string, c trialController, output io.Writer, cause error) error {
+	if c.Scope.Validate() != nil || !contracts.IsDigest(c.Revision) {
+		return providerconfig.ErrInvalid
+	}
+	hold := newStartupHold(c, time.Now().UTC(), cause)
 	scope, err := contracts.Digest(c.Scope)
 	if err != nil {
 		return err
@@ -45,38 +51,100 @@ func recordStartupHold(home string, c trialController, output io.Writer, cause e
 	}
 	defer root.Close()
 	name := "startup-" + scope + "-" + c.Revision + ".json"
+	created, err := linkStartupRecord(root, name, hold)
+	if err != nil {
+		return err
+	}
+	if !created {
+		_, err := readStartupNotice(root, c)
+		return err
+	}
+	return json.NewEncoder(output).Encode(hold)
+}
+
+// Only the service constructs filenames and values. A concurrent creator
+// must finish syncing the same directory before reporting a durable result.
+func linkStartupRecord(root *os.Root, name string, value any) (bool, error) {
 	var nonce [16]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
-		return err
+		return false, err
 	}
 	tmp := ".startup-" + hex.EncodeToString(nonce[:])
 	file, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer root.Remove(tmp)
-	if err := errors.Join(json.NewEncoder(file).Encode(hold), file.Sync(), file.Close()); err != nil {
-		return err
+	if err := errors.Join(json.NewEncoder(file).Encode(value), file.Sync(), file.Close()); err != nil {
+		return false, err
 	}
 	// Link only complete bytes. Concurrent starts must never replace evidence
 	// or emit a second decision for this same revision.
 	if err := root.Link(tmp, name); err != nil {
 		if !errors.Is(err, os.ErrExist) {
-			return err
+			return false, err
 		}
-		raw, e := readReleaseFile(root, name, 0600, 4096)
-		var existing startupHold
-		if e != nil || jsoninput.Decode(raw, &existing) != nil || existing.Stage != hold.Stage || existing.Scope != c.Scope || existing.Revision != c.Revision || existing.At.IsZero() || existing.Action == "" || existing.Reason == "" {
-			return providerconfig.ErrInvalid
-		}
-		return nil
+		return false, syncReleaseDirectory(root, ".")
 	}
-	dir, err := root.Open(".")
+	return true, syncReleaseDirectory(root, ".")
+}
+
+// A pre-admission notice has no run, candidate or authority to resume.
+// The controller supplies the current binding, never the caller.
+type startupNotice struct {
+	Hold         startupHold
+	ID           string
+	Acknowledged bool
+}
+
+func readStartupNotice(root *os.Root, c trialController) (startupNotice, error) {
+	invalid := providerconfig.ErrInvalid
+	if c.Scope.Validate() != nil || !contracts.IsDigest(c.Revision) {
+		return startupNotice{}, invalid
+	}
+	scope, err := contracts.Digest(c.Scope)
+	if err != nil {
+		return startupNotice{}, invalid
+	}
+	raw, err := readReleaseFile(root, "startup-"+scope+"-"+c.Revision+".json", 0600, 4096)
+	var h startupHold
+	if err != nil || jsoninput.Decode(raw, &h) != nil || h.At.IsZero() || h.At.Location() != time.UTC ||
+		(h != newStartupHold(c, h.At, nil) && h != newStartupHold(c, h.At, providerconfig.ErrDenied)) {
+		return startupNotice{}, invalid
+	}
+	canonical, err := json.Marshal(h)
+	if err != nil || !bytes.Equal(raw, append(canonical, '\n')) {
+		return startupNotice{}, invalid
+	}
+	notice := startupNotice{Hold: h, ID: contracts.SHA256(raw)}
+	name := "seen-startup-" + notice.ID + ".json"
+	if _, err := root.Lstat(name); errors.Is(err, os.ErrNotExist) {
+		return notice, nil
+	}
+	ack, err := readReleaseFile(root, name, 0600, 128)
+	if err != nil || string(ack) != "\""+notice.ID+"\"\n" {
+		return startupNotice{}, invalid
+	}
+	notice.Acknowledged = true
+	return notice, nil
+}
+
+// Invoke only after operator authentication. Receipt of a notification
+// never removes the hold, edits the grant or starts a trial.
+func acknowledgeStartupNotice(root *os.Root, c trialController, id string) error {
+	notice, err := readStartupNotice(root, c)
 	if err != nil {
 		return err
 	}
-	if err := errors.Join(dir.Sync(), dir.Close()); err != nil {
+	if notice.ID != id {
+		return providerconfig.ErrConflict
+	}
+	if _, err := linkStartupRecord(root, "seen-startup-"+notice.ID+".json", notice.ID); err != nil {
 		return err
 	}
-	return json.NewEncoder(output).Encode(hold)
+	current, err := readStartupNotice(root, c)
+	if err != nil || current.ID != id || !current.Acknowledged {
+		return providerconfig.ErrInvalid
+	}
+	return nil
 }
