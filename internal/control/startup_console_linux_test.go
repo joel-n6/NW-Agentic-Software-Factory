@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -128,11 +129,13 @@ func TestDisposableNoticeConsole(t *testing.T) {
 	}
 	token := strings.TrimPrefix(scanner.Text(), "Access code: ")
 	type notice struct {
-		ID           string `json:"id"`
-		Repository   string `json:"repository"`
-		Revision     string `json:"revision"`
-		Acknowledged bool   `json:"acknowledged"`
-		ReadOnly     bool   `json:"read_only"`
+		Trial        *operator.TrialNotice `json:"trial"`
+		Reason       string                `json:"reason"`
+		ID           string                `json:"id"`
+		Repository   string                `json:"repository"`
+		Revision     string                `json:"revision"`
+		Acknowledged bool                  `json:"acknowledged"`
+		ReadOnly     bool                  `json:"read_only"`
 	}
 	call := func(ack *notice, status int) *notice {
 		t.Helper()
@@ -161,6 +164,27 @@ func TestDisposableNoticeConsole(t *testing.T) {
 		}
 		return result.Notice
 	}
+	claim := func(n *notice, want bool) {
+		t.Helper()
+		var body bytes.Buffer
+		must(json.NewEncoder(&body).Encode(map[string]string{"id": n.ID, "repository": n.Repository, "revision": n.Revision}))
+		req, err := http.NewRequestWithContext(ctx, "POST", url+"api/startup-notice/claim", &body)
+		must(err)
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Origin", strings.TrimSuffix(url, "/"))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		must(err)
+		defer resp.Body.Close()
+		var v struct {
+			ID       string
+			Announce bool
+		}
+		must(json.NewDecoder(resp.Body).Decode(&v))
+		if resp.StatusCode != 200 || v.ID != n.ID || v.Announce != want {
+			t.Fatal("unexpected announcement", resp.StatusCode, v)
+		}
+	}
 	if call(nil, 200) != nil {
 		t.Fatal("unexpected notice")
 	}
@@ -172,12 +196,14 @@ func TestDisposableNoticeConsole(t *testing.T) {
 	if n == nil || n.ID != contracts.SHA256(raw) || n.Repository != c.Scope.RepositoryID || n.Revision != c.Revision || n.ReadOnly || n.Acknowledged {
 		t.Fatal("wrong notice")
 	}
+	claim(n, true)
 	stop(daemon)
 	call(nil, 503)
 	daemon = start()
 	if current := call(nil, 200); current == nil || *current != *n {
 		t.Fatal("lost notice after restart")
 	}
+	claim(n, false)
 	stale := *n
 	stale.Repository = "other"
 	call(&stale, 409)
@@ -198,6 +224,46 @@ func TestDisposableNoticeConsole(t *testing.T) {
 	daemon = start()
 	if current := call(nil, 200); current == nil || *current != *n {
 		t.Fatal("lost acknowledgment after restart")
+	}
+	// An interrupted controller releases the admission lock without running
+	// defers. The inbox must recover the pending write, not replay it.
+	child := command(service, "check", "-test.run=^TestInterruptedPublicationChild$")
+	ready, err := child.StdoutPipe()
+	must(err)
+	must(child.Start())
+	signal := bufio.NewScanner(ready)
+	if !signal.Scan() || signal.Text() != "reserved" {
+		t.Fatal("missing child reservation")
+	}
+	if call(nil, 200) != nil {
+		t.Fatal("reported an active publication as interrupted")
+	}
+	must(child.Process.Kill())
+	if child.Wait() == nil {
+		t.Fatal("expected abrupt exit")
+	}
+	stop(daemon)
+	daemon = start()
+	pending := call(nil, 200)
+	if pending == nil || pending.Acknowledged || pending.Reason != "trial_uncertain" || pending.Trial == nil ||
+		pending.Trial.Issue != 60 || pending.Trial.Head != controlDigest("fixture-head") {
+		t.Fatal("lost uncertain publication")
+	}
+	call(n, 503)
+	claim(pending, true)
+	stop(daemon)
+	daemon = start()
+	claim(pending, false)
+	if v := call(nil, 200); v == nil || v.Acknowledged || v.ID != pending.ID {
+		t.Fatal("announcement acknowledged a hold")
+	}
+	if receipt := call(pending, 200); receipt == nil || !receipt.Acknowledged || receipt.ID != pending.ID {
+		t.Fatal("lost receipt")
+	}
+	stop(daemon)
+	daemon = start()
+	if current := call(nil, 200); current == nil || current.Trial == nil || *current.Trial != *pending.Trial || current.ID != pending.ID || !current.Acknowledged {
+		t.Fatal("publication acknowledgment changed after restart")
 	}
 	must(os.Chmod(pin, 0660))
 	call(nil, 503)
@@ -265,4 +331,51 @@ func TestRunSocketChild(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestInterruptedPublicationChild(t *testing.T) {
+	if os.Args[0] != "/fixture/check" || os.Getgid() != 65532 || os.Getuid() != 65533 {
+		t.Skip("disposable child only")
+	}
+	var fs unix.Statfs_t
+	if unix.Statfs("/Library", &fs) != nil || fs.Type != unix.TMPFS_MAGIC {
+		t.Fatal("requires private tmpfs")
+	}
+	ep, err := operator.OpenNoticeEndpoint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := ep.Binding()
+	a := trialAdmission{Issue: 60, Base: controlDigest("fixture-base"), At: time.Now().UTC(), Revision: b.Revision}
+	j := trialJournal{dir: filepath.Join(reviewHome, "trial-8-60"), output: io.Discard}
+	if err := os.Mkdir(j.dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.record("admitted", a); err != nil {
+		t.Fatal(err)
+	}
+	lease, err := indexTrial(reviewHome, b, 8, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Close()
+	root, err := privateInstallRoot(j.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	target := runTarget{Pull: contracts.ReviewPullIdentity{Scope: b.Scope, PullID: 121, PullNumber: 5, Base: a.Base, Head: controlDigest("fixture-head")}, Installation: b.Installation, Run: controlDigest("run"), Policy: b.Revision, Grant: controlDigest("grant"), Evidence: controlDigest("proof"), Operator: b.OperatorUID, Expires: time.Now().UTC().Add(time.Hour)}
+	if err := j.record("opened", target.Pull); err != nil {
+		t.Fatal(err)
+	}
+	if err := initializeRunRecord(root, target); err != nil {
+		t.Fatal(err)
+	}
+	r := runControls{root, target, func(context.Context, runTarget) error { return nil }}
+	err = r.perform(t.Context(), "code", func() error { return nil }, func() (string, error) {
+		_, _ = os.Stdout.WriteString("reserved\n")
+		time.Sleep(10 * time.Second)
+		return "", errRunHold
+	})
+	t.Fatal("child should have exited during the write", err)
 }

@@ -50,7 +50,7 @@ func TestNoticeSeparateUIDs(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				err = b.ServeNotice(conn, func(got string) (NoticeView, error) {
+				err = b.ServeNotice(conn, func(got string, _ bool) (NoticeView, error) {
 					if got != ack {
 						t.Fatal("unexpected delivery")
 					}
@@ -62,7 +62,7 @@ func TestNoticeSeparateUIDs(t *testing.T) {
 			}
 		case b.OperatorUID:
 			for _, ack := range []string{"", id} {
-				v, err := b.Notice(ctx, path, ack)
+				v, err := b.Notice(ctx, path, ack, false)
 				if err != nil || v.ID != id || v.Acknowledged != (ack != "") {
 					t.Fatal(v, err)
 				}

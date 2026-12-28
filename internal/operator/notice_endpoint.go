@@ -73,6 +73,15 @@ func (e NoticeEndpoint) current() bool {
 }
 
 func (e NoticeEndpoint) Lookup(ctx context.Context, id string) (NoticeView, error) {
+	return e.request(ctx, id, false)
+}
+
+func (e NoticeEndpoint) Claim(ctx context.Context, id string) (bool, error) {
+	view, err := e.request(ctx, id, true)
+	return view.Announce, err
+}
+
+func (e NoticeEndpoint) request(ctx context.Context, id string, claim bool) (NoticeView, error) {
 	if !e.current() || os.Geteuid() != int(e.binding.OperatorUID) {
 		return NoticeView{}, errNotice
 	}
@@ -80,13 +89,13 @@ func (e NoticeEndpoint) Lookup(ctx context.Context, id string) (NoticeView, erro
 	if err != nil || info.Mode()&os.ModeSocket == 0 || !private(info, e.binding.ServiceUID, 0620) {
 		return NoticeView{}, errNotice
 	}
-	return e.binding.Notice(ctx, e.socket(), id)
+	return e.binding.Notice(ctx, e.socket(), id, claim)
 }
 
 // Listen serializes the small bounded requests. A failed request is local
 // to its connection. Revocation prevents subsequent lookups, including one
 // whose input was still arriving during a change of installation identity.
-func (e NoticeEndpoint) Listen(ctx context.Context, lookup func(context.Context, string) (NoticeView, error)) (result error) {
+func (e NoticeEndpoint) Listen(ctx context.Context, lookup func(context.Context, string, bool) (NoticeView, error)) (result error) {
 	if lookup == nil || !e.current() || os.Getuid() != int(e.binding.ServiceUID) || os.Geteuid() != os.Getuid() {
 		return errNotice
 	}
@@ -113,13 +122,13 @@ func (e NoticeEndpoint) Listen(ctx context.Context, lookup func(context.Context,
 	return nil
 }
 
-func (e NoticeEndpoint) handle(ctx context.Context, c *net.UnixConn, lookup func(context.Context, string) (NoticeView, error)) {
+func (e NoticeEndpoint) handle(ctx context.Context, c *net.UnixConn, lookup func(context.Context, string, bool) (NoticeView, error)) {
 	request, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	_ = e.binding.ServeNotice(c, func(id string) (NoticeView, error) {
+	_ = e.binding.ServeNotice(c, func(id string, claim bool) (NoticeView, error) {
 		if request.Err() != nil || !e.current() {
 			return NoticeView{}, errNotice
 		}
-		return lookup(request, id)
+		return lookup(request, id, claim)
 	})
 }

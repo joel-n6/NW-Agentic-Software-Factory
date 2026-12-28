@@ -455,3 +455,19 @@ A lost write response or an interrupted process requires reconciliation.
 Do not replay the issue. The startup inbox acknowledges delivery only.
 The live control interface is under development and has no installation or
 macOS pre-login qualification yet.
+
+
+For a controlled trial, the service indexes the admission under the pinned
+installation before the first remote write. An exclusive file lock marks a
+live controller. After exit, the notice service checks the private admission,
+the opened PR if present, and the witnessed decision history if initialized.
+An unresolved write takes precedence over a stop. A recorded merge suppresses
+the exception only when its revision matches the merge effect receipt. A
+missing or inconsistent result requires reconciliation. A damaged journal
+fails closed. Keep the index, trial directory and acknowledgment together
+when backing up the service.
+
+The disposable Linux console test terminates its synthetic child during a
+reserved write, restarts the notice service, acknowledges the recovered
+exception through the GUI and verifies delivery across another restart.
+These fixtures use no GitHub writes, model calls or installed accounts.

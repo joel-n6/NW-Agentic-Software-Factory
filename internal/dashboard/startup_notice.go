@@ -14,8 +14,11 @@ import (
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/operator"
 )
 
+const noticeClaimPath = "/api/startup-notice/claim"
+
 // StartupNoticeSource binds notice readback and acknowledgment to one enrolled revision.
 type StartupNoticeSource struct {
+	Claim   func(context.Context, string) (bool, error)
 	Binding operator.NoticeBinding
 	Control func(context.Context, operator.RunCommand) (operator.RunView, error)
 	Lookup  func(ctx context.Context, id string) (operator.NoticeView, error)
@@ -28,6 +31,7 @@ type startupNoticeKey struct {
 }
 
 type startupNoticeReply struct {
+	Trial *operator.TrialNotice `json:"trial,omitempty"`
 	startupNoticeKey
 	Reason       string    `json:"reason"`
 	At           time.Time `json:"at"`
@@ -45,6 +49,12 @@ func sendStartupNotice(w http.ResponseWriter, notice *startupNoticeReply) {
 func (s StartupNoticeSource) serve(w http.ResponseWriter, r *http.Request, host string) {
 	if r.URL.RawQuery != "" || r.URL.ForceQuery || (r.Method == http.MethodGet && r.Body != nil && r.Body != http.NoBody) {
 		http.Error(w, "Invalid startup notice request.", http.StatusBadRequest)
+		return
+	}
+	claim := r.URL.Path == noticeClaimPath
+	if claim && r.Method != http.MethodPost {
+		w.Header().Set("Allow", "POST")
+		http.Error(w, "POST required.", http.StatusMethodNotAllowed)
 		return
 	}
 	var id string
@@ -66,6 +76,23 @@ func (s StartupNoticeSource) serve(w http.ResponseWriter, r *http.Request, host 
 
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
+	if claim {
+		if s.Claim == nil {
+			http.Error(w, "Announcement unavailable.", http.StatusServiceUnavailable)
+			return
+		}
+		won, err := s.Claim(ctx, id)
+		if err != nil || ctx.Err() != nil {
+			http.Error(w, "Announcement unavailable.", http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(struct {
+			ID       string `json:"id"`
+			Announce bool   `json:"announce"`
+		}{id, won})
+		return
+	}
 	view, err := s.Lookup(ctx, id)
 	if errors.Is(err, operator.ErrNoStartupNotice) && id == "" {
 		sendStartupNotice(w, nil)
@@ -78,6 +105,7 @@ func (s StartupNoticeSource) serve(w http.ResponseWriter, r *http.Request, host 
 	sendStartupNotice(w, &startupNoticeReply{
 		startupNoticeKey: startupNoticeKey{ID: view.ID, Repository: s.Binding.Scope.RepositoryID, Revision: s.Binding.Revision},
 		Reason:           view.Reason,
+		Trial:            view.Trial,
 		At:               view.At,
 		ReadOnly:         view.ReadOnly, Acknowledged: view.Acknowledged,
 	})

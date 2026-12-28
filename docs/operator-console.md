@@ -611,3 +611,23 @@ need confirmation in the panel. A pending write can finish after a stop.
 If a response is lost, refresh to read the recorded state. A disconnected
 panel cannot establish whether a write completed. After the controller exits,
 consult the retained evidence before taking further action.
+
+
+After an interrupted controlled trial, refresh **Publication held**. The
+owner can expand **Retained evidence** for the base, the PR head when known
+and the available record, policy and review digests. The time is the original
+admission time. The count covers operator commands in this trial journal only.
+If a write is uncertain, compare GitHub with the private receipts before
+authorizing new work. Acknowledging the notice records delivery only. A
+stopped process cannot resume or replay a consumed issue.
+
+### One alert per decision
+
+All connected consoles can display the same pending item. When a visible tab
+first displays it, the service records one announcement claim under the pinned
+installation and decision ID. A second tab or a restarted service will still
+show the item without repeating the alert. A hidden tab waits for a visible
+refresh. The claim can only suppress a transient alert. If a connection drops
+after the service records the claim, the alert may be missed. The pending
+item remains available. Only **Acknowledge notice** records owner receipt.
+Neither action changes the grant or resumes work.

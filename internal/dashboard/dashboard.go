@@ -153,7 +153,7 @@ func handlerWithStartupNotice(prompts *subscriptionPrompts, host, token string, 
 		providerConnect := openAIAction || signIn != nil || checkFile
 		providerEdit := r.URL.Path == "/api/providers" && (r.Method == http.MethodPut || r.Method == http.MethodPost)
 		runControl := r.URL.Path == "/api/run-control"
-		controllerRequest := r.URL.Path == "/api/startup-notice" || runControl
+		controllerRequest := r.URL.Path == "/api/startup-notice" || r.URL.Path == noticeClaimPath || runControl
 		if r.Method != http.MethodGet && !providerEdit && !((controllerRequest || providerConnect) && r.Method == http.MethodPost) {
 			w.Header().Set("Allow", http.MethodGet)
 			if controllerRequest {

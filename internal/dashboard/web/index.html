@@ -78,7 +78,12 @@
             <div id="startup-notice-details" hidden>
               <p id="startup-notice-reason"></p>
               <p id="startup-notice-context"></p>
-              <p>Only the owner can acknowledge this notice. Work stays on hold.</p>
+              <p id="notice-owner">Only the owner can acknowledge this notice. Work stays on hold.</p>
+              <details id="notice-record" hidden>
+                <summary>Retained evidence</summary>
+                <p id="notice-revisions"></p>
+                <p id="notice-digests"></p>
+              </details>
               <button type="button" id="startup-notice-ack" class="button secondary">Acknowledge notice</button>
             </div>
           </section>

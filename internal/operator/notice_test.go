@@ -64,7 +64,7 @@ func TestNoticePeerSeparation(t *testing.T) {
 	if _, err := b.authenticate(c, false); err == nil {
 		t.Fatal("same user as operator accepted")
 	}
-	if err := b.ServeNotice(s, func(string) (NoticeView, error) { t.Fatal("unauthorized read"); return NoticeView{}, nil }); err == nil {
+	if err := b.ServeNotice(s, func(string, bool) (NoticeView, error) { t.Fatal("unauthorized read"); return NoticeView{}, nil }); err == nil {
 		t.Fatal("unverified peer")
 	}
 	for _, ids := range [][2]uint32{{1, 1}, {0, 2}, {1, 0}, {1, ^uint32(0)}} {
@@ -87,14 +87,14 @@ func TestNoticeFrames(t *testing.T) {
 		want := NoticeView{ID: id, Reason: "authority_unconfirmed", At: time.Now().UTC(), Acknowledged: ack != ""}
 		go func() {
 			defer s.Close()
-			done <- serveNoticeFrame(s, digest, func(got string) (NoticeView, error) {
+			done <- serveNoticeFrame(s, digest, func(got string, _ bool) (NoticeView, error) {
 				if got != ack {
 					return NoticeView{}, errors.New("wrong notice")
 				}
 				return want, nil
 			})
 		}()
-		view, err := exchangeNotice(c, digest, ack)
+		view, err := exchangeNotice(c, digest, ack, false)
 		if e := <-done; e != nil || err != nil || view != want {
 			t.Fatal(e, err, view)
 		}
@@ -136,7 +136,7 @@ func TestRefuseNoticeBeforeLookup(t *testing.T) {
 		if err := c.CloseWrite(); err != nil {
 			t.Fatal(err)
 		}
-		if err := serveNoticeFrame(s, d, func(string) (NoticeView, error) { t.Fatal("executed invalid request"); return NoticeView{}, nil }); err == nil {
+		if err := serveNoticeFrame(s, d, func(string, bool) (NoticeView, error) { t.Fatal("executed invalid request"); return NoticeView{}, nil }); err == nil {
 			t.Fatal("accepted invalid request")
 		}
 	}
@@ -149,7 +149,7 @@ func TestNoticeRefusesPrivateDetails(t *testing.T) {
 		if err := writeNoticeFrame(c, noticeRequest{Binding: d, Operation: "read"}); err != nil {
 			t.Fatal(err)
 		}
-		if err := serveNoticeFrame(s, d, func(string) (NoticeView, error) {
+		if err := serveNoticeFrame(s, d, func(string, bool) (NoticeView, error) {
 			return NoticeView{Reason: "private", At: time.Now().UTC(), ID: d}, failure
 		}); err != errNotice {
 			t.Fatal(err)
@@ -157,6 +157,30 @@ func TestNoticeRefusesPrivateDetails(t *testing.T) {
 		s.Close()
 		if data, err := io.ReadAll(c); err != nil || len(data) != 0 {
 			t.Fatal("unexpected response", err)
+		}
+	}
+}
+
+func TestRetainedFrameLimits(t *testing.T) {
+	id := strings.Repeat("a", 64)
+	trial := TrialNotice{Issue: ^uint64(0), Pull: ^uint64(0), Base: strings.Repeat("b", 128), Head: strings.Repeat("c", 128), Record: id, Policy: id, Evidence: id, Interventions: 96}
+	v := NoticeView{Trial: &trial, ID: id, At: time.Now().UTC(), Reason: "trial_uncertain", Acknowledged: true}
+	raw, err := json.Marshal(noticeReply{Request: id, View: v})
+	if err != nil || len(raw) > 1024 || !v.ValidFor(id) {
+		t.Fatal(err, len(raw))
+	}
+	for _, edit := range []func(*TrialNotice){
+		func(x *TrialNotice) { x.Head = "../local" },
+		func(x *TrialNotice) { x.Record = "private details" },
+		func(x *TrialNotice) { x.Evidence = "" },
+		func(x *TrialNotice) { x.Interventions = -1 },
+		func(x *TrialNotice) { x.Pull = 0 },
+	} {
+		altered := trial
+		edit(&altered)
+		v.Trial = &altered
+		if v.ValidFor(id) {
+			t.Fatal("invalid retained detail")
 		}
 	}
 }

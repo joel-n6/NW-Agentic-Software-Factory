@@ -284,8 +284,16 @@ func runEnrolledTrial(parent context.Context, output io.Writer, checkOnly bool, 
 	pub.Reserve = journal.reserveWrite
 	var a providerconfig.SignedAcceptance
 	var request providerconfig.AcceptanceRequest
-	if err = record("admitted", map[string]any{"issue": g.Issue, "base": g.Base, "revision": s.Revision, "at": time.Now().UTC(), "paid_requests": 0}); err != nil {
+	admission := trialAdmission{Issue: g.Issue, Base: g.Base, Revision: s.Revision, At: time.Now().UTC()}
+	if err = record("admitted", admission); err != nil {
 		return err
+	}
+	if c.RunControls {
+		lease, e := indexTrial(home, binding, p.GitHub.ID, admission)
+		if e != nil {
+			return e
+		}
+		defer lease.Close()
 	}
 	var controls runControls
 	var stopControl func() error

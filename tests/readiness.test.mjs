@@ -681,6 +681,8 @@ test("review queue can page a pending decision beyond the first 32 runs and retu
 test("startup notice is announced once and acknowledgment binds to its displayed revision", async () => {
   const source = readFileSync(new URL("../internal/dashboard/web/console.js", import.meta.url), "utf8");
   const calls = [];
+  const claims = [];
+  const page = {hidden: true};
   const nodes = new Map();
   const announcements = [];
   const revisions = ["a".repeat(64), "b".repeat(64)];
@@ -690,7 +692,7 @@ test("startup notice is announced once and acknowledgment binds to its displayed
   let available = true;
   const makeControls = runInNewContext(source.slice(source.indexOf("function startupNoticeControl("),
     source.indexOf("const startupNotice = startupNoticeControl()")) + "\nstartupNoticeControl", {
-    token: "fixture", AbortSignal, formattedDate: () => "December 27",
+    document: page, token: "fixture", AbortSignal, formattedDate: () => "December 27",
     byID(id) {
       if (!nodes.has(id)) nodes.set(id, {value: "", hidden: true, disabled: false,
         addEventListener(event, listener) { this[event] = listener; },
@@ -702,6 +704,13 @@ test("startup notice is announced once and acknowledgment binds to its displayed
       return nodes.get(id);
     },
     fetch: async (url, options) => {
+      if (url === "/api/startup-notice/claim") {
+        assert.equal(options.method, "POST");
+        const key = JSON.parse(options.body);
+        const announce = !claims.includes(key.id);
+        claims.push(key.id);
+        return {ok: true, json: async () => ({id: key.id, announce})};
+      }
       calls.push({url, ...options});
       return {ok: available, json: async () => body};
     },
@@ -713,7 +722,11 @@ test("startup notice is announced once and acknowledgment binds to its displayed
   assert.equal(panel.hidden, true);
   body = {notice};
   await refresh();
+  assert.equal(claims.length, 0);
+  page.hidden = false;
   await refresh();
+  await refresh();
+  assert.deepEqual(claims, [notice.id]);
   assert.equal(panel.hidden, false);
   assert.match(nodes.get("startup-notice-context").textContent, /fixture-repo · Settings a{12} ·/);
   assert.equal(nodes.get("startup-notice-context").title, notice.revision);
@@ -764,6 +777,30 @@ test("startup notice is announced once and acknowledgment binds to its displayed
   await refresh();
   assert.match(announcements.at(-1), /Could not verify/);
   assert.doesNotMatch(nodes.get("startup-notice-reason").textContent, /private diagnostic/);
+  const trial = {issue: "7", pull: "31", head: "d".repeat(40), base: "e".repeat(40),
+    record: "f".repeat(64), policy: "0".repeat(64), evidence: "1".repeat(64), interventions: 2};
+  const held = {...notice, id: "8".repeat(64), reason: "trial_uncertain", trial};
+  body = {notice: held};
+  await refresh();
+  await refresh();
+  assert.equal(announcements.filter(text => text.includes("publication needs")).length, 1);
+  assert.match(nodes.get("notice-owner").textContent, /2 recorded operator actions/);
+  assert.match(nodes.get("notice-revisions").textContent, /Head d{40}/);
+  assert.match(nodes.get("notice-digests").textContent, /Policy 0{64}/);
+  body = {notice: {...held, acknowledged: true, trial: {...trial, head: trial.base}}};
+  await ack.click();
+  assert.match(announcements.at(-1), /Could not confirm/);
+  body = {notice: held};
+  await refresh();
+  body = {notice: {...held, acknowledged: true}};
+  await ack.click();
+  assert.equal(announcements.at(-1), "Publication notice acknowledged.");
+  assert.deepEqual(claims, [notice.id, held.id]);
+  body = {notice: held};
+  await makeControls().refresh();
+  assert.equal(announcements.filter(text => text.includes("publication needs")).length, 1);
+  assert.equal(nodes.get("startup-notice-ack").disabled, false);
+
 });
 
 test("run controls hold on disconnect, cancel a terminal decision and submit the displayed version once", async () => {

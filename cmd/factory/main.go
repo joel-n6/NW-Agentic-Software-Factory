@@ -151,7 +151,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 				fmt.Fprintln(stderr, "Startup notices require the installed operator account and binding.")
 				return 1
 			}
-			notice = dashboard.StartupNoticeSource{Binding: endpoint.Binding(), Lookup: endpoint.Lookup}
+			notice = dashboard.StartupNoticeSource{Binding: endpoint.Binding(), Lookup: endpoint.Lookup, Claim: endpoint.Claim}
 			if *controls {
 				notice.Control = endpoint.ControlRun
 			}

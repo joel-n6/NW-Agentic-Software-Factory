@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"time"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
@@ -25,12 +26,27 @@ type NoticeBinding struct {
 	OperatorUID  uint32          `json:"operator_uid"`
 }
 
+type TrialNotice struct {
+	Issue         uint64 `json:"issue,string"`
+	Pull          uint64 `json:"pull,string,omitempty"`
+	Base          string `json:"base"`
+	Head          string `json:"head,omitempty"`
+	Record        string `json:"record"`
+	Policy        string `json:"policy,omitempty"`
+	Evidence      string `json:"evidence,omitempty"`
+	Interventions int    `json:"interventions"`
+}
+
+var noticeRevision = regexp.MustCompile("^[0-9a-f]{1,128}$")
+
 type NoticeView struct {
-	ID           string    `json:"id"`
-	Reason       string    `json:"reason"`
-	At           time.Time `json:"at"`
-	Acknowledged bool      `json:"acknowledged"`
-	ReadOnly     bool      `json:"read_only"`
+	Announce     bool         `json:"announce,omitempty"`
+	Trial        *TrialNotice `json:"trial,omitempty"`
+	ID           string       `json:"id"`
+	Reason       string       `json:"reason"`
+	At           time.Time    `json:"at"`
+	Acknowledged bool         `json:"acknowledged"`
+	ReadOnly     bool         `json:"read_only"`
 }
 
 type noticeRequest struct {
@@ -83,8 +99,27 @@ func (b NoticeBinding) Valid() bool {
 
 // ValidFor checks a read (empty ID) or a receipt of the exact requested notice.
 func (v NoticeView) ValidFor(id string) bool {
-	return contracts.IsDigest(v.ID) && (id == "" || (v.ID == id && v.Acknowledged)) &&
-		(v.Reason == "authority_unconfirmed" || v.Reason == "preflight_unavailable") && !v.At.IsZero() && v.At.Location() == time.UTC
+	if !contracts.IsDigest(v.ID) || id != "" && (v.ID != id || !v.Acknowledged) || v.At.IsZero() || v.At.Location() != time.UTC {
+		return false
+	}
+	t := v.Trial
+	if t == nil {
+		return v.Reason == "authority_unconfirmed" || v.Reason == "preflight_unavailable"
+	}
+	if t.Issue == 0 || !noticeRevision.MatchString(t.Base) || !contracts.IsDigest(t.Record) || t.Interventions < 0 || (t.Pull == 0) != (t.Head == "") || t.Pull != 0 && (!noticeRevision.MatchString(t.Head) || t.Head == t.Base) {
+		return false
+	}
+	if t.Policy == "" && t.Evidence == "" {
+		return v.Reason == "trial_interrupted" && t.Interventions == 0
+	}
+	if t.Pull == 0 || !contracts.IsDigest(t.Policy) || !contracts.IsDigest(t.Evidence) {
+		return false
+	}
+	switch v.Reason {
+	case "trial_paused", "trial_stopped", "trial_denied", "trial_uncertain", "trial_interrupted":
+		return true
+	}
+	return false
 }
 
 // One canonical JSON frame per direction. Require EOF before executing any
@@ -115,9 +150,9 @@ func writeNoticeFrame(c *net.UnixConn, v any) error {
 }
 
 // ServeNotice handles one connection from the dedicated exception socket.
-// The callback reads the enrolled hold or acknowledges its exact digest.
+// The callback separates announcement claims from explicit acknowledgments.
 // Failures close the stream without returning any service error text.
-func (b NoticeBinding) ServeNotice(c *net.UnixConn, lookup func(string) (NoticeView, error)) error {
+func (b NoticeBinding) ServeNotice(c *net.UnixConn, lookup func(string, bool) (NoticeView, error)) error {
 	if c == nil {
 		return errNotice
 	}
@@ -129,29 +164,29 @@ func (b NoticeBinding) ServeNotice(c *net.UnixConn, lookup func(string) (NoticeV
 	return serveNoticeFrame(c, digest, lookup)
 }
 
-func serveNoticeFrame(c *net.UnixConn, digest string, lookup func(string) (NoticeView, error)) error {
+func serveNoticeFrame(c *net.UnixConn, digest string, lookup func(string, bool) (NoticeView, error)) error {
 	var req noticeRequest
 	if readNoticeFrame(c, &req) != nil || req.Binding != digest ||
-		!(req.Operation == "read" && req.ID == "" || req.Operation == "ack" && contracts.IsDigest(req.ID)) {
+		!(req.Operation == "read" && req.ID == "" || (req.Operation == "ack" || req.Operation == "claim") && contracts.IsDigest(req.ID)) {
 		return errNotice
 	}
 	hash, err := contracts.Digest(req)
 	if err != nil {
 		return errNotice
 	}
-	view, err := lookup(req.ID)
+	view, err := lookup(req.ID, req.Operation == "claim")
 	if errors.Is(err, ErrNoStartupNotice) && req.Operation == "read" && view == (NoticeView{}) {
 		return writeNoticeFrame(c, noticeReply{Request: hash, Empty: true})
 	}
-	if err != nil || !view.ValidFor(req.ID) {
+	if err != nil || !req.accepts(view) {
 		return errNotice
 	}
 	return writeNoticeFrame(c, noticeReply{Request: hash, View: view})
 }
 
 // Notice uses only the configured socket. An empty ID reads the current
-// notice. A nonempty ID acknowledges delivery of exactly that notice.
-func (b NoticeBinding) Notice(ctx context.Context, path, id string) (NoticeView, error) {
+// notice. A nonempty ID identifies the exact announcement or acknowledgment.
+func (b NoticeBinding) Notice(ctx context.Context, path, id string, claim bool) (NoticeView, error) {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path || (id != "" && !contracts.IsDigest(id)) {
 		return NoticeView{}, errNotice
 	}
@@ -171,13 +206,19 @@ func (b NoticeBinding) Notice(ctx context.Context, path, id string) (NoticeView,
 	if err != nil || ctx.Err() != nil || c.SetDeadline(deadline) != nil {
 		return NoticeView{}, errNotice
 	}
-	return exchangeNotice(c, digest, id)
+	return exchangeNotice(c, digest, id, claim)
 }
 
-func exchangeNotice(c *net.UnixConn, digest, id string) (NoticeView, error) {
+func exchangeNotice(c *net.UnixConn, digest, id string, claim bool) (NoticeView, error) {
 	req := noticeRequest{Binding: digest, Operation: "read", ID: id}
 	if id != "" {
 		req.Operation = "ack"
+	}
+	if claim {
+		if !contracts.IsDigest(id) {
+			return NoticeView{}, errNotice
+		}
+		req.Operation = "claim"
 	}
 	hash, err := contracts.Digest(req)
 	var response noticeReply
@@ -187,8 +228,15 @@ func exchangeNotice(c *net.UnixConn, digest, id string) (NoticeView, error) {
 	if response.Empty && id == "" && response.View == (NoticeView{}) {
 		return NoticeView{}, ErrNoStartupNotice
 	}
-	if response.Empty || !response.View.ValidFor(id) {
+	if response.Empty || !req.accepts(response.View) {
 		return NoticeView{}, errNotice
 	}
 	return response.View, nil
+}
+
+func (q noticeRequest) accepts(v NoticeView) bool {
+	if q.Operation == "claim" {
+		return v.ValidFor("") && v.ID == q.ID && !v.ReadOnly && !(v.Announce && v.Acknowledged)
+	}
+	return !v.Announce && v.ValidFor(q.ID)
 }

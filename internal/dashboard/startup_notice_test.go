@@ -159,3 +159,64 @@ func TestStartupNoticeMissingAndUnavailable(t *testing.T) {
 		})
 	}
 }
+
+func TestNoticeClaimIsDistinctFromAcknowledgment(t *testing.T) {
+	b := noticeTestBinding()
+	key := startupNoticeKey{ID: contracts.SHA256([]byte("claim")), Repository: b.Scope.RepositoryID, Revision: b.Revision}
+	raw, err := json.Marshal(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	router := noticeTestHandler(t, StartupNoticeSource{
+		Binding: b,
+		Lookup: func(context.Context, string) (operator.NoticeView, error) {
+			t.Fatal("announcement used acknowledgment path")
+			return operator.NoticeView{}, nil
+		},
+		Claim: func(ctx context.Context, id string) (bool, error) {
+			if _, ok := ctx.Deadline(); !ok || id != key.ID {
+				t.Fatal("invalid claim")
+			}
+			calls++
+			return calls == 1, nil
+		},
+	})
+	for _, tc := range []struct {
+		name   string
+		edit   func(*http.Request)
+		status int
+	}{
+		{"no token", func(r *http.Request) { r.Header.Del("Authorization") }, 401},
+		{"wrong origin", func(r *http.Request) { r.Header.Set("Origin", "https://example.invalid") }, 403},
+		{"GET", func(r *http.Request) { r.Method = "GET"; r.Body = http.NoBody }, 405},
+		{"wrong revision", func(r *http.Request) {
+			r.Body = io.NopCloser(strings.NewReader(strings.Replace(string(raw), key.Revision, key.ID, 1)))
+		}, 409},
+		{"winner", nil, 200}, {"second tab", nil, 200},
+	} {
+		r := noticeTestRequest("POST", string(raw))
+		r.URL.Path = noticeClaimPath
+		if tc.edit != nil {
+			tc.edit(r)
+		}
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, r)
+		if w.Code != tc.status {
+			t.Fatal(tc.name, w.Code)
+		}
+		if tc.status != 200 {
+			if calls != 0 {
+				t.Fatal("invalid request consumed notification")
+			}
+			continue
+		}
+		var reply struct {
+			ID       string
+			Announce bool
+		}
+		if json.Unmarshal(w.Body.Bytes(), &reply) != nil || reply.ID != key.ID || reply.Announce != (tc.name == "winner") {
+			t.Fatal(tc.name, reply)
+		}
+	}
+}
