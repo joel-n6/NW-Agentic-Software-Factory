@@ -81,6 +81,19 @@ func TestDisposableNoticeConsole(t *testing.T) {
 		})
 		return cmd
 	}
+	// Exercise both kernel peer checks before the console fixture.
+	server := command(service, "check", "-test.run=^TestRunSocketChild$")
+	must(server.Start())
+	for i := 0; i < 300; i++ {
+		if info, e := os.Lstat(filepath.Join(run, "run.sock")); e == nil && info.Mode().Perm() == 0620 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	client := command(owner, "check", "-test.run=^TestRunSocketChild$")
+	client.Stdout = os.Stderr
+	must(client.Run())
+	must(server.Wait())
 	start := func() *exec.Cmd {
 		t.Helper()
 		daemon := command(service, "factoryd", "--serve-startup-notices")
@@ -190,4 +203,66 @@ func TestDisposableNoticeConsole(t *testing.T) {
 	call(nil, 503)
 	stop(gui)
 	stop(daemon)
+}
+
+// The parent fixture supplies distinct accounts in a networkless container.
+func TestRunSocketChild(t *testing.T) {
+	if os.Args[0] != "/fixture/check" || os.Getgid() != 65532 {
+		t.Skip("disposable child only")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	ep, err := operator.OpenNoticeEndpoint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := ep.Binding()
+	if os.Getuid() == int(b.ServiceUID) {
+		root, err := privateInstallRoot(reviewHome)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer root.Close()
+		target := runTarget{Pull: contracts.ReviewPullIdentity{Scope: b.Scope, PullID: 12, PullNumber: 1, Base: controlDigest("base"), Head: controlDigest("head")}, Installation: b.Installation, Run: controlDigest("run"), Policy: b.Revision, Grant: controlDigest("grant"), Evidence: controlDigest("proof"), Operator: b.OperatorUID, Expires: time.Now().UTC().Add(time.Hour)}
+		if err := initializeRunRecord(root, target); err != nil {
+			t.Fatal(err)
+		}
+		r := runControls{root, target, func(context.Context, runTarget) error { return nil }}
+		finished := make(chan struct{})
+		stop, err := ep.StartRunControl(ctx, func(ctx context.Context, uid uint32, q operator.RunCommand) (operator.RunView, error) {
+			v, err := r.handleCommand(ctx, uid, q)
+			if err == nil && v.State == "stopped" {
+				close(finished)
+			}
+			return v, err
+		}, cancel)
+		if err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-finished:
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		if err := stop(); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	v, err := ep.ControlRun(ctx, operator.RunCommand{})
+	if err != nil || v.State != "running" {
+		t.Fatal(err, v)
+	}
+	for i, action := range []string{"pause", "resume", "stop"} {
+		q := operator.RunCommand{Target: v.Target, Sequence: i, Request: controlDigest(action), Action: action}
+		v, err = ep.ControlRun(ctx, q)
+		if err != nil || v.Sequence != i+1 {
+			t.Fatal(action, err, v)
+		}
+		if i == 0 {
+			if repeat, err := ep.ControlRun(ctx, q); err != nil || repeat != v {
+				t.Fatal(err, repeat)
+			}
+		}
+	}
 }
