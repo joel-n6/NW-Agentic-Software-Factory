@@ -42,3 +42,4 @@ Accepted means the project has chosen a direction, not that the implementation e
 | [0032](0032-unattended-operation.md) | Accepted | Delegate narrowly scoped unattended decisions |
 | [0033](0033-prelogin-app-enrollment.md) | Accepted | Require separate pre-login GitHub identities |
 | [0034](0034-local-test-proposals.md) | Proposed | Qualify local Python test proposals before delegation |
+| [0035](0035-exception-control.md) | Accepted | Resolve unattended exceptions from the local console |

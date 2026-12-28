@@ -364,3 +364,29 @@ If GitHub limits the anonymous feedback reads, the operator command reports its 
 The authority to start the repair lasts up to five minutes and ends sooner if the enrollment expires. If the daemon stops after saving the owner record but before Temporal accepts it, an identical retry can finish admission inside that window. A reserved repair that reaches its start gate after expiry reports a failure with no delivery activity dispatched. An unconfirmed outcome still requires reconciliation. After expiry, inspect the original enrollment and its durable evidence before further action. Preserve the record during reconciliation. Retrying the same files cannot extend the recorded deadline.
 
 Use the returned `run.run_id` with the original manifest to [prepare a fresh builder attempt](delivery-fixture.md) and approve its grant. Inspect the new verification evidence and use `operator review-source` to review the change from the enrolled base. The review identifies the prior draft as `parent_revision`. Complete the new owner decision before handing off the corrected bundle. The original run ID still retrieves the first handoff. To publish the successor, choose a fresh candidate branch and put the verified `parent_revision` in `repair_parent_sha` in both new intents. Obtain a separate approval for each GitHub write.
+
+## Startup notice delivery under development
+
+[ADR-0035](adr/0035-exception-control.md) keeps startup notices separate from
+the owner-only operator socket. The controller records one pre-admission hold
+per scope and settings revision. An interrupted first delivery leaves the
+record available. Acknowledgment records receipt of that exact notice. It
+cannot change the grant, start a run or release the hold.
+
+The internal transport verifies both Unix peer identities. The service can
+return a notice ID, timestamp, reason code and delivery status. It rejects
+acknowledgments after a settings change. The service listener, console wiring
+and live pre-login qualification remain pending.
+
+To exercise the transport with two distinct accounts, use a disposable Linux
+guest with a root test runner. Build the test binary in a directory both
+accounts can traverse. The test uses UIDs 65533 and 65534 and creates a
+temporary socket. It uses no enrolled credentials.
+
+```sh
+go test -c -o /tmp/factory-operator.test ./internal/operator
+FACTORY_TEST_DISPOSABLE_UIDS=1 /tmp/factory-operator.test -test.v -test.run '^TestNoticeSeparateUIDs$'
+```
+
+This test exercises the socket protocol with synthetic notices. Reboot,
+locked-desktop operation and service installation require separate evidence.
