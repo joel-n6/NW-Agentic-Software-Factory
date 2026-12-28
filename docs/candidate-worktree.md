@@ -68,7 +68,7 @@ revision=$(git -C "$worktree" rev-parse --verify 'HEAD^{commit}')
 
 The returned directory contains `candidate.bundle` and `manifest.json`. The manifest identifies the enrollment, launch, base, commit, tree, Git object format, byte count and SHA-256 checksum. The command bounds the bundle at 64 MiB and restores it into an empty Git object database before publishing the two files together. It checks the single advertised HEAD, object integrity, and base ancestry. Repeating the command for a sealed revision reads and verifies that artifact even after the candidate worktree has advanced or been removed.
 
-The bundle includes the history reachable from the selected commit. Keep it in the enrolled access scope. A reviewer can inspect the same code locally without the original checkout or network access. The snapshot command records no test verdict, review decision, draft PR or approval to share the bundle. The delivery workflow tracks those decisions separately. [Delivery milestone](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/40)
+The bundle includes the history reachable from the selected commit. Keep it in the enrolled access scope. A reviewer can inspect the same code locally without the original checkout or network access. The snapshot command records no test verdict, review decision, draft PR or approval to share the bundle. The delivery workflow tracks those decisions separately. [Delivery milestone](https://github.com/joel-n6/NW-Agentic-Software-Factory-sha256/issues/40)
 
 ## Apply one approved builder proposal
 

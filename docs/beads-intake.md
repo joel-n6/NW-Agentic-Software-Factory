@@ -1,6 +1,6 @@
 # Read tasks from Beads and Dolt
 
-The optional `factory-beads` command lists ready, unassigned beads or reads one exact bead from an enrolled source. Its output identifies the project, repository and source. Readiness is a point-in-time observation for operator planning. The adapter has no claim, dispatch, migration or closure operation. [F06](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/13)
+The optional `factory-beads` command lists ready, unassigned beads or reads one exact bead from an enrolled source. Its output identifies the project, repository and source. Readiness is a point-in-time observation for operator planning. The adapter has no claim, dispatch, migration or closure operation. [F06](https://github.com/joel-n6/NW-Agentic-Software-Factory-sha256/issues/13)
 
 ## Qualified profile
 

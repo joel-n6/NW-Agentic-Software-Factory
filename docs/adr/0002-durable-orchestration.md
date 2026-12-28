@@ -28,7 +28,7 @@ See [Temporal durable execution](https://docs.temporal.io/durable-execution), [S
 
 ## Fixture implementation
 
-[F01](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/6) and [F02](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/7) exercise this decision with the pinned Temporal development server and one controller process. The CLI invokes the same control package as the daemon under a trusted local operator; the alpha's authenticated Unix socket and PostgreSQL profile remain F11 work.
+[F01](https://github.com/joel-n6/NW-Agentic-Software-Factory-sha256/issues/6) and [F02](https://github.com/joel-n6/NW-Agentic-Software-Factory-sha256/issues/7) exercise this decision with the pinned Temporal development server and one controller process. The CLI invokes the same control package as the daemon under a trusted local operator; the alpha's authenticated Unix socket and PostgreSQL profile remain F11 work.
 
 One bounded admission workflow holds the native submission ledger for an enrolled project/repository/source epoch. Each admitted task gets its own deterministic child ID. This keeps the deduplication record available after a child closes and provides an existing workflow to address with an Update; submission never uses Update-With-Start. The ledger is limited to 128 unique submissions and a 24-hour issuance window with a verified minimum 72-hour namespace retention. It does not roll over automatically or use Continue-As-New.
 
