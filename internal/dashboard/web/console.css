@@ -315,3 +315,10 @@ ul.release-preview { padding-left: 26px; overflow-wrap: anywhere; }
   .involvement-row { grid-template-columns: 1fr 1fr; }
   .involvement-row output { grid-column: 1 / -1; }
 }
+
+#run-control { background: var(--surface); border-color: var(--border); color: var(--ink); border-left: 3px solid var(--blue); padding: 14px 16px; }
+#run-control-detail { color: var(--muted); }
+#run-control-state { color: var(--blue); font-weight: 600; }
+#run-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+#run-actions [data-run-action="deny"], #run-actions [data-run-action="stop"] { color: var(--red); }
+#run-control-feedback:empty { display: none; }

@@ -598,3 +598,16 @@ For a repository already enrolled under [ADR-0032](adr/0032-unattended-operation
 **Service review** must be Automatic to sign a machine decision. **Merge eligibility** must also be Automatic to publish any of the three checks or report an eligible merge. Ask leaves the decision to a person through the supervised process. Block stops that service operation. No setting lets the service merge or remove required checks.
 
 Review changes under **Releases & reviews → Preview policy approvals**. The previous policy editor authorizes enrollment and policy changes. The review service never uses the editor's key. See the [pilot record and remaining qualification](unattended-factory-operation.md#delegated-review-pilot--2026-12-16).
+
+### Control an active publication
+
+For the [disposable trial](operator.md#control-an-active-delegated-publication),
+use `factory gui --startup-notices --run-controls` under the operator account.
+Startup notices alone cannot control a run. Check the repository, pull number
+and head revision in **Review and merge**. Pause blocks the next write. Resume
+requests continuation under the existing grant. Stop and deny are final and
+need confirmation in the panel. A pending write can finish after a stop.
+
+If a response is lost, refresh to read the recorded state. A disconnected
+panel cannot establish whether a write completed. After the controller exits,
+consult the retained evidence before taking further action.
