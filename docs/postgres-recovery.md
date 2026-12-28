@@ -325,7 +325,7 @@ verify that missing history refuses a replacement.
 
 The [signed macOS evaluation candidate](release-candidate-attestations.md)
 records its source, archive checksum, and dependency inventory. The
-[alpha milestone](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/43)
+[alpha milestone](https://github.com/joel-n6/NW-Agentic-Software-Factory-sha256/issues/43)
 tracks end-to-end support. Recovery after
 losing all local state, upgrading persisted state, or restoring a running
 or uncertain worker remains separate qualification. [Release practices](engineering.md#dependencies-compatibility-and-releases)

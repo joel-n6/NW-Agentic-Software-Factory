@@ -80,4 +80,4 @@ or an upstream that checks the reviewed revision atomically with the
 operation. The loopback result is specific to one cooperating fixed endpoint.
 Runtime issuer revocation, production tool enrollment, harness integration
 and access to real services remain open. Local shell and stdio tools retain
-their own execution policy. Follow [F23](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/66).
+their own execution policy. Follow [F23](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/5).

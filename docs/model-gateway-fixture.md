@@ -52,7 +52,7 @@ Additional local checks showed that a one-request in-memory bucket denied a seco
 
 The hosted check also verifies that a sparse, data-only HTTP 200 stream can report token counts without a returned model in gateway telemetry. The supervised check uses typed Responses events and requires the observed model and token counts independently. Leave missing fields unknown.
 
-Durable per-run spend accounting belongs to the controller's pre-dispatch reservation. The gateway supplies the fail-closed HTTP authorization hook and native transport. Real provider authentication, the provider's output-limit contract, billed usage, native harness compatibility, and deployment of the trusted authorization boundary need separate evidence. Follow [F22](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/28).
+Durable per-run spend accounting belongs to the controller's pre-dispatch reservation. The gateway supplies the fail-closed HTTP authorization hook and native transport. Real provider authentication, the provider's output-limit contract, billed usage, native harness compatibility, and deployment of the trusted authorization boundary need separate evidence. Follow [F22](https://github.com/joel-n6/NW-Agentic-Software-Factory-sha256/issues/28).
 
 ## Exercise the supervised synthetic transport
 
@@ -293,7 +293,7 @@ Run the same check with `--recovery`. A valid managed in-guest launch with its e
 
 This drill covers pre-dispatch cancellation, control loss after an accepted synthetic dispatch, and ordinary process cleanup in the selected runner. Provider credential revocation, detached processes outside the verified cgroups, and persistent restore still require separate evidence.
 
-The public clamp trial records provider access and usage for one local tuple. Shared and production gateway deployment require separate qualification. Follow [F22](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/28).
+The public clamp trial records provider access and usage for one local tuple. Shared and production gateway deployment require separate qualification. Follow [F22](https://github.com/joel-n6/NW-Agentic-Software-Factory-sha256/issues/28).
 
 ## First live gateway result
 
@@ -313,4 +313,4 @@ The factory committed the returned file, ran behavioral checks in a separate con
 
 The owner approved that exact candidate through the authenticated local socket. Temporal recorded a successful handoff on the first attempt. After stopping both guests and restarting the Temporal development store, the operator checked the exact parent and child histories, the completed child's evidence digest, and the artifact bytes. A fresh clone of the handed-off bundle reproduced the reviewed commit. The ordinary `factory evidence` command needed a live polling process at the tested revision. The post-shutdown readback used the server histories directly.
 
-This tuple satisfies the alpha’s live-route prerequisite for the fixed, tools-disabled public projection under ADR-0011. The public release procedure takes a pre-funded pool. The operator supplied the outer budget and one-use authorization for this run. General native requests, tool traffic and additional models need their own live evidence. The standalone alpha and installation-wide adoption have additional gates. Direct access keeps its own qualification. [F22 tracker](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/28) · [Direct qualification](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/29)
+This tuple satisfies the alpha’s live-route prerequisite for the fixed, tools-disabled public projection under ADR-0011. The public release procedure takes a pre-funded pool. The operator supplied the outer budget and one-use authorization for this run. General native requests, tool traffic and additional models need their own live evidence. The standalone alpha and installation-wide adoption have additional gates. Direct access keeps its own qualification. [F22 tracker](https://github.com/joel-n6/NW-Agentic-Software-Factory-sha256/issues/28) · [Direct qualification](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/3)

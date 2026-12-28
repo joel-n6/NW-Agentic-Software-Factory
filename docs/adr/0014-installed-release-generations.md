@@ -6,7 +6,7 @@ Decision authority: Pending maintainer review
 
 ## Context
 
-The installation owns repository claims and Temporal histories that must survive upgrading the factory itself. A two-project rehearsal preserved those records when the executable pair changed. An old CLI could still submit work and an already-running daemon could still complete it. In that layout the readiness check also accepted a mixture of independently valid executables. [Release rehearsal](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/74#issuecomment-7371812371)
+The installation owns repository claims and Temporal histories that must survive upgrading the factory itself. A two-project rehearsal preserved those records when the executable pair changed. An old CLI could still submit work and an already-running daemon could still complete it. In that layout the readiness check also accepted a mixture of independently valid executables. [Release rehearsal](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/6#issuecomment-7646125576)
 
 ## Decision
 
@@ -28,4 +28,4 @@ Older flat installations can keep running their original pair. An in-place conve
 
 ## Evidence and revisit conditions
 
-The [operator procedure](../fixture.md#switch-the-installed-release) describes exact selection, recovery and rollback. Revisit process-lifetime locking if the release must serve new submissions during upgrades, or if more than one host can own an installation. F27 still requires a factory-produced code change, independent human review, a protected merge and activation of the artifact built from that merge. [Factory self-development qualification](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/74)
+The [operator procedure](../fixture.md#switch-the-installed-release) describes exact selection, recovery and rollback. Revisit process-lifetime locking if the release must serve new submissions during upgrades, or if more than one host can own an installation. F27 still requires a factory-produced code change, independent human review, a protected merge and activation of the artifact built from that merge. [Factory self-development qualification](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/6)

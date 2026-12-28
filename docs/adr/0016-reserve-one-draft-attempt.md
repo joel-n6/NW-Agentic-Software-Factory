@@ -12,7 +12,7 @@ disposable public repository. GitHub's create API names the head and base
 branches. The response can disappear after GitHub has created a draft. A
 fresh request from another process or a reenrollment must preserve the
 original attempt's hold. [Worker and publication boundaries](0004-worker-and-publication-boundaries.md)
-· [F09 publication qualification](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/50)
+· [F09 publication qualification](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/4)
 
 ## Decision
 

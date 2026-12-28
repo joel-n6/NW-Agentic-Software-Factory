@@ -18,7 +18,7 @@ status is available. An expired enrollment cannot show a current launch or quote
 If the recorded run has no stage progress, its builder configuration and
 candidate controls are unconfirmed.
 The command reads optional preparation and quote records only while an
-active builder is waiting for its plan. [F11](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/43)
+active builder is waiting for its plan. [F11](https://github.com/joel-n6/NW-Agentic-Software-Factory-sha256/issues/43)
 
 ```sh
 factory delivery pre-run --enrollment "$enrollment" --delivery-config "$delivery_config" \
@@ -203,4 +203,4 @@ PY
 "$worker" status --config "$base" --ref "$lab/ref.json"
 ```
 
-The receipt's `authorization` contains the request, policy, grant, facts and decision digests. A policy denial returns an error. A missing process observation keeps the existing slot occupied until the worker establishes stop proof. The separate [F05 issue](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/20) tracks isolation and enforcement for additional workloads. This fixture authorizes one synthetic turn. It supplies no publication or source-tracker access.
+The receipt's `authorization` contains the request, policy, grant, facts and decision digests. A policy denial returns an error. A missing process observation keeps the existing slot occupied until the worker establishes stop proof. The separate [F05 issue](https://github.com/joel-n6/NW-Agentic-Software-Factory-sha256/issues/20) tracks isolation and enforcement for additional workloads. This fixture authorizes one synthetic turn. It supplies no publication or source-tracker access.

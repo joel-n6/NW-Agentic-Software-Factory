@@ -137,7 +137,7 @@
       "description": "Scaffold one Go module with only the packages the first fixture uses. Pin the Go toolchain and Temporal development setup. Add configuration validation, the first CLI commands, fixture generation for two disposable repositories, and formatting, vet, unit-test, import-boundary, dependency, and license checks. Record development setup measurements as input to the persistent Temporal and PostgreSQL qualification in F11.\n\nAcceptance criteria\n\n- From a clean clone, build the CLI, validate fixture enrollment and start the pinned evaluation environment without an account or external tracker.\n- Generate two disposable Git repositories with colliding local task names and explicit trusted enrollment identities. Exercise the factory repository’s Git object format and treat object IDs as opaque. The repo contains synthetic data and no operator state.\n- CI runs the required Go and documentation checks. Record installation steps, startup and idle resource use for the development Temporal setup.",
       "priority": "high",
       "implementationStatus": "implemented",
-      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/6",
+      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory-sha256/issues/6",
       "evidence": "docs/fixture.md"
     },
     {
@@ -157,7 +157,7 @@
       "description": "Validate and admit a task manifest to Temporal, then run one deterministic fixture worker. Add CLI submit, status and evidence lookup with structured status, attempt IDs, and hashed filesystem artifacts. Use the workflow history for durable coordination without another scheduler or task store. Enforce explicit closed-ID reuse rejection, input-digest conflict detection, and an immutable-identity retry horizon bounded by verified retention. Missing or expired lineage cannot start a replacement without safe reconciliation. Bind project, repository, source instance and local task identity explicitly; demonstrate collision-safe admission across the fixture pair.\n\nAcceptance criteria\n\n- A native task manifest admits and executes exactly one fixture task for a repeated submission identity.\n- Restart preserves the run and terminal result. CLI and filesystem evidence link task, run, attempt and a verifiable checksum.\n- Completed-ID replay returns the matching result or rejects, never repeats the task. A conflicting payload rejects. Expired identity or missing lineage refuses automated restart, including when workflow history is absent.\n- Two enrolled repositories sharing local task IDs admit distinct runs. Scoped retries return only their original run; ambiguous source aliases, conflicting routing and mismatched project/repository identities reject before effects.",
       "priority": "high",
       "implementationStatus": "implemented",
-      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/7",
+      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory-sha256/issues/7",
       "evidence": "docs/fixture.md"
     },
     {
@@ -176,7 +176,7 @@
       "description": "Implement the native supervisor on macOS arm64 with a Lima Linux guest. Exercise a deterministic process and pinned non-interactive Codex CLI against a trusted local synthetic responder. This supplies the worker prerequisite for the independent managed and direct live qualifications.\n\nAcceptance criteria\n\n- Launch and supervise the deterministic process and a keyless Codex turn. Capture structured results, heartbeat, output bounds, exit status, deadlines, cancellation and verified process absence.\n- Pin the exact host, guest, toolchain and harness tuple. The supported fixture separates source and Git metadata, native configuration, homes and caches. It has no host checkout, controller installation or publication credentials.\n- Readiness distinguishes compatibility, setup and credential state. The deterministic and native synthetic paths run without provider credentials or paid inference.",
       "priority": "high",
       "implementationStatus": "implemented_keyless",
-      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/12",
+      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory-sha256/issues/12",
       "evidence": "docs/worker-fixture.md"
     },
     {
@@ -196,7 +196,7 @@
       "description": "Ship builder and reviewer role definitions and resolve factory and enrolled repository SKILL.md packs by trusted Git revision and digest. Assemble bounded context from local Git data and lexical retrieval. Keep the initial task plan operator reviewed. Add optional planning decomposition only when an adoption case needs it.\n\nAcceptance criteria\n\n- Builder and reviewer resolve distinct roles from the trusted profile. Assemble context with cited revisions and stable digests and explicitly return missing, stale and denied sources.\n- Resolve both skill scopes reproducibly. Identity collisions, candidate instruction changes and denied cross-repository reads cannot expand scope. An allowed cross-repository read never grants writes.\n- The context path works without a catalog, graph database or external skill package manager.",
       "priority": "high",
       "implementationStatus": "implemented",
-      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/11",
+      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory-sha256/issues/11",
       "evidence": "docs/context.md"
     },
     {
@@ -216,7 +216,7 @@
       ],
       "description": "Build the thin profile resolver and first native configuration adapter. Record exact harness identity, skill/configuration/policy digests, required versus optional capabilities, and model/MCP route declarations. Materialize settings in an isolated worker home and suppress unreviewed repository/system configuration before launch; do not build a new coding harness.\n\nAcceptance criteria\n\n- A trusted fixture under F03 isolation launches one qualified harness from the reviewed profile and emits an effective configuration/capability receipt. Unknown required settings, conflicts and ambient auto-import reject launch before process start or credential exposure. A fixture startup hook and auto-discovered candidate skill cannot run. F05 qualifies enforcement before untrusted work.\n- The model route declares protocol, transport, auth mode, approved upstream and requested model. The MCP route declares allowed server/tool/schema and resource scope. Route authorization identifies the current attempt/launch, not just a project. Factory policy remains the ceiling across both skill scopes.\n- Profile revision changes affect future launches; prove rollback and rejection of unreviewed target-repository changes. Personal harness installs require explicit opt-in. No gateway service is needed to exercise the fake route.",
       "implementationStatus": "implemented_keyless",
-      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/17",
+      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory-sha256/issues/17",
       "evidence": "docs/native-profiles.md"
     },
     {
@@ -237,7 +237,7 @@
       "description": "Embed OPA in the Go controller. Bind policy decisions to trusted project, repository, role, execution, tool, route and write facts, and enforce the result outside the model. Persist single-host capacity reservations across restarts without an extra service. A selected gateway profile requires its exact routes and refuses fallback. Qualify the core controls with a credential-free fixture. F22 and F30 qualify their actual paid-route credentials and egress boundaries.\n\nAcceptance criteria\n\n- Deny out-of-scope files, tools, egress, credentials, evidence and effect targets through the actual runner and controller. Legitimate work can finish. Workers lack publisher, task mutation and Temporal/storage administration access.\n- Enforce configured local project and host concurrency under racing submissions, bounded execution and retry counts. Hold capacity conservatively for unconfirmed launches. Mark unknown usage honestly and apply the selected budget policy.\n- Test inherited settings, native plugins and local tool discovery, startup hooks, shell egress and candidate writes against the actual enforced profile. Reject disallowed settings before process start or credential exposure. Test selected-route refusal and lack of bypass with a synthetic route; live enforcement requires evidence from the selected route qualification.",
       "priority": "high",
       "implementationStatus": "implemented_keyless",
-      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/20",
+      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory-sha256/issues/20",
       "evidence": "docs/worker-fixture.md"
     },
     {
@@ -255,7 +255,7 @@
       ],
       "description": "Give each actual process launch a durable ID and journal before spawning. Reattach on Activity retry or surface uncertainty. Fence stale attempts and quarantine unresolved launches before reuse. Exercise native admission with no external task source.\n\nAcceptance criteria\n\n- Test lost completion, Activity timeout, late success, detached descendant and unconfirmed stop. A yet-unconfirmed process cannot trigger a replacement launch. Verify or quarantine its stop, artifacts and effect state before reuse.\n- After supervisor or controller restart and a runner partition, refuse stale generation and launch receipts. Hold the affected capacity slot until stop is confirmed. Recovery and cancellation remain bound to the affected workspace and credentials.",
       "implementationStatus": "implemented_keyless",
-      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/23",
+      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory-sha256/issues/23",
       "evidence": "docs/worker-fixture.md"
     },
     {
@@ -264,7 +264,7 @@
       "milestone": "M2",
       "priority": "high",
       "implementationStatus": "implemented",
-      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/47",
+      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory-sha256/issues/47",
       "evidence": "docs/repository-isolation.md",
       "dependsOn": [
         "F02",
@@ -301,7 +301,7 @@
       ],
       "description": "Qualify one live Codex Responses HTTP API-key route on the supervised worker through a pinned, separately scoped open-source model gateway. Start with Agentgateway; assess LiteLLM core if an essential requirement fails. This is the first planned live-route qualification for F11. The credential-free fixture remains standalone.\n\nAcceptance criteria\n\n- Record exact engine, license, harness, model, protocol and auth pins. Preserve native request and stream semantics and independently verify requested and observed model identity, result and route correlation. Separately qualify additional transports, endpoints or subscription modes.\n- Enforce verified project, run, attempt and launch attribution, an exact endpoint and model allowlist, tightly scoped worker auth, separate upstream credentials and deny-by-default egress. Prove that unauthorized methods, paths, models, upstreams and worker overrides fail closed. No direct bypass or silent failover.\n- Durably and atomically reserve a provable worst-case charge against a shared hard cap before each paid dispatch. Pin the approved prices, enabled billable dimensions, request bounds and retry owner. Count confirmed spend and open or unknown reservations across concurrent requests and attempts. Retry only against new proven coverage when another charge is possible. Reconcile ambiguous outcomes without releasing unresolved reserves or reporting zero usage.\n- Fault-test races at the cap, retry and duplicate dispatch, restart, timeout, partial stream, 429, cancellation, outage and unknown usage with a synthetic upstream. Then record an independently verified native result and correlated gateway and upstream evidence for one approved paid experiment, including observed charges or the conservative retained reservation. A passing pilot covers only the exact tuple; F24 separately gates shared operation.",
       "evidence": "docs/model-gateway-fixture.md",
-      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/28",
+      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory-sha256/issues/28",
       "implementationStatus": "in_progress"
     },
     {
@@ -322,7 +322,7 @@
       ],
       "description": "Evaluate the same pinned Agentgateway engine in a separate tool-proxy process with one synthetic read-only Streamable HTTP upstream and a fixed enrolled resource. Use reviewed tool manifests, scoped identities and explicit activation. Consider ContextForge if essential registry or enforcement needs cannot be met.\n\nAcceptance criteria\n\n- Discovery filters and every invocation enforce reviewed server/tool identity, authenticated caller and current role/project policy, including cached discovery. Pin and test client/gateway/upstream protocol versions and schema drift.\n- Reject wrong-audience, expired or revoked credentials and unapproved upstreams. Use separate upstream auth or a supported audience-bound exchange; never generic inbound-token passthrough. Redacted audit binds requests to trusted run/attempt identity; raw tool arguments/results are omitted by default.\n- Try another repository/resource, missing argument and malformed argument. The upstream has a fixed enrolled resource or an independently tested argument-aware boundary. Evaluate native route-level authorization or MCP expression guardrails before building one; recognize HTTP denial and MCP isError results. Tool-name allowlists and private-repo token scope alone cannot authorize a general resource selector.\n- Outage or denial fails closed. Local stdio/native tools remain separately controlled. Gateway-mediated tools cannot publish, merge or close Beads; mutating SaaS capabilities require later dedicated authority and reconciliation qualification. The core fixture needs no gateway.",
       "evidence": "docs/mcp-gateway-fixture.md",
-      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/66",
+      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/5",
       "implementationStatus": "in_progress"
     },
     {
@@ -344,7 +344,7 @@
       ],
       "evidence": "docs/gateway-evaluation.md",
       "description": "Evaluate one pinned direct Codex Responses HTTP API-key tuple independently of F22. Qualify only that direct route on its own reproducible evidence.\n\nAcceptance criteria\n\n- Prove exact harness, transport, model, credential scope, per-launch attribution and direct provider egress enforcement under the supervisor. Verify a native result independently and reconcile cancellation, retry and unknown outcomes.\n- Before paid dispatch, demonstrate enforceable maximum billable request and retry bounds plus hard aggregate admission for the explicitly authorized spend. Unknown usage remains reserved. Separate provider counters, alerts or mediated test results cannot satisfy the direct qualification.\n- Publish the exact tested tuple and limitations. If the direct path cannot enforce the bounds or keep scope, leave it unqualified. A passing F30 qualification can supply the F11 live route.",
-      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/29"
+      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/3"
     },
     {
       "key": "F06",
@@ -360,7 +360,7 @@
       ],
       "description": "Qualify Beads on one pinned Dolt topology selected for the adopter, using disposable stores. Verify readiness, claim semantics, actual endpoint/schema and foreign-write behavior. Record supported read-only and claim modes separately. Treat conditional closure as a separate qualification in F10.\n\nAcceptance criteria\n\n- A reproducible report pins Beads, Dolt, topology and exact supported CLI operations. Preserve the Dolt endpoint, schema and foreign claims. Unsupported conditional claims select read-only intake.\n- Test two stores or project mappings with colliding IDs. Reads and supported ownership changes stay on the admitted source instance and project. Reject duplicate writable owners and direct schema writes.",
       "implementationStatus": "implemented_readonly",
-      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/13",
+      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory-sha256/issues/13",
       "evidence": "docs/beads-intake.md"
     },
     {
@@ -398,7 +398,7 @@
       ],
       "description": "Implement the delivery loop with native admission, bounded builder execution, a separate verifier and reviewer, and exact-commit evidence. Add idempotent candidate-bound clarification and repair through local control. Export a verified Git bundle, and exercise optional draft publication and check feedback through a fixture adapter.\n\nAcceptance criteria\n\n- Independent verification runs target code using trusted check definitions in isolation with no ambient, model provider, publication or tracker credentials. The reviewer receives a read-only snapshot of the same candidate commit. Candidate changes cannot weaken the checks that accept those changes.\n- Test verification and review failures, authenticated local clarification and requested changes, and bounded repair. New commits invalidate affected evidence and receive fresh checks and review. Duplicates, stale input and uncertain launches cannot advance the run.\n- Export a Git bundle containing the candidate commit and verify its commit and base identities against the evidence manifest. Keep handoff, draft, observed merge and external task state distinct.\n- Exercise post-draft failed, missing, stale and approval-pending checks. Distinguish execution setup problems from candidate failures and show the allowed next action. Permit one owner-approved corrective child after an attributable failure or change request on a first-build handoff. Verify the original draft as Git parent, fresh checks and review, duplicate handling and cold recovery of both runs.\n- For a candidate delivery, rank failures and missing results first, distinguish observed skips, and provide the exact reviewed diff and available CI detail.",
       "implementationStatus": "in_progress",
-      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/40",
+      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory-sha256/issues/40",
       "evidence": "docs/delivery-fixture.md"
     },
     {
@@ -445,12 +445,12 @@
       ],
       "description": "Qualify one persistent local installation and document its pinned support matrix, readiness, native task intake, CLI operations, Git bundle handoff, optional draft publishing and recovery. The alpha requires one qualified live route. F22 is the first planned path and F30 can independently meet the same release criterion. No external task source is required. An optional browser console reads enrolled work through the owner socket.\n\nAcceptance criteria\n\n- A new operator installs the pinned artifact, enrolls a disposable public fixture and uses one qualified live route to complete a bounded builder/reviewer task. Verify the exact candidate independently and hand off a verifiable Git bundle. The launch uses scoped credentials and fails closed when its selected route is unavailable. The separate public fake-worker quickstart needs no provider, tracker or GitHub credentials.\n- List queued, running, waiting for input/checks, failed, quarantined and handed-off runs with reason, age or deadline, candidate identity, scoped evidence and permitted next action. Exercise authenticated local clarification, continuation, cancellation, reconciliation and redacted export through an owner-only Unix socket with OS-resolved identity. Verify another local account cannot control the installation.\n- Validate Temporal/PostgreSQL backup, restart, recovery and restore on two disposable repositories. A restore gap or missing admission lineage quarantines affected automated work. Record install steps, resource use and operating effort to test the Temporal choice.\n- Document evidence retention/deletion, enrollment and release support. The standalone alpha has no automatic merge or external task closure. F27 independently gates application adoption.\n- Before dispatch, show the enrolled repository, harness and model, any exact reviewed one-call quote, required checks, allowed writes and the next operator action. Report dispatch readiness as not inspected.",
       "implementationStatus": "implemented",
-      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/43",
+      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory-sha256/issues/43",
       "evidence": "docs/postgres-recovery.md"
     },
     {
       "key": "F27",
-      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/74",
+      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/6",
       "title": "Prove factory self-development before external adoption",
       "milestone": "M4",
       "priority": "high",
@@ -472,7 +472,7 @@
     },
     {
       "key": "F12",
-      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/79",
+      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/7",
       "title": "Qualify a second native harness and provider",
       "milestone": "M5",
       "dependsOn": [
@@ -712,7 +712,8 @@
         "Verify that reading or refreshing status starts no worker, changes no reservation and grants no authority. Measure time to identify the correct action and count incorrect repair offers."
       ],
       "milestone": "M4",
-      "description": "Extend the existing operator run view and CLI with the last confirmed stage, the cause of a stop, the evidence available and the next permitted action for the exact attempt.\n\nAcceptance criteria\n\n- Show the repository, run, attempt, candidate when available, deadline and remaining builds. Distinguish the one-call ceiling, reservations, known budget remaining and unknown spend. Never infer a balance from a quote.\n- Distinguish a confirmed test failure, launch or provider failure, pending check, missing receipt, expired plan, clarification wait, finalization and confirmed handoff. Show the current hold reason and how to inspect the original operation.\n- Replay each case across restart in two disposable repositories with colliding task IDs. Show a repair only for eligible evidence. A required reply resumes the same candidate for a separate review. Unknown launches and handoffs stay on hold pending reconciliation.\n- Verify that reading or refreshing status starts no worker, changes no reservation and grants no authority. Measure time to identify the correct action and count incorrect repair offers."
+      "description": "Extend the existing operator run view and CLI with the last confirmed stage, the cause of a stop, the evidence available and the next permitted action for the exact attempt.\n\nAcceptance criteria\n\n- Show the repository, run, attempt, candidate when available, deadline and remaining builds. Distinguish the one-call ceiling, reservations, known budget remaining and unknown spend. Never infer a balance from a quote.\n- Distinguish a confirmed test failure, launch or provider failure, pending check, missing receipt, expired plan, clarification wait, finalization and confirmed handoff. Show the current hold reason and how to inspect the original operation.\n- Replay each case across restart in two disposable repositories with colliding task IDs. Show a repair only for eligible evidence. A required reply resumes the same candidate for a separate review. Unknown launches and handoffs stay on hold pending reconciliation.\n- Verify that reading or refreshing status starts no worker, changes no reservation and grants no authority. Measure time to identify the correct action and count incorrect repair offers.",
+      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/52"
     },
     {
       "key": "F33",
@@ -729,7 +730,8 @@
         "Exercise approval and eligible requests for changes on disposable tasks. Compare copied fields, active review minutes and stale submissions with the manual procedure."
       ],
       "milestone": "M4",
-      "description": "Add an owner CLI option that prepares a private, unsigned decision draft from the current reviewer report. Keep findings and submission under explicit owner control.\n\nAcceptance criteria\n\n- Fill the exact child workflow and run IDs, manifest digest, candidate revision and evidence digest from one verified review. Leave the decision and findings blank. Require a fresh decision ID for a distinct submission.\n- Keep the report read-only. Preparing or opening a draft cannot approve, request changes or dispatch a worker. Keep private source and findings out of redacted exports.\n- Recheck the current decision window, owner, scope, clarification and evidence at submission. Refuse incomplete, expired, superseded, cross-repository or damaged inputs. Preserve idempotent replay of an identical accepted decision.\n- Exercise approval and eligible requests for changes on disposable tasks. Compare copied fields, active review minutes and stale submissions with the manual procedure."
+      "description": "Add an owner CLI option that prepares a private, unsigned decision draft from the current reviewer report. Keep findings and submission under explicit owner control.\n\nAcceptance criteria\n\n- Fill the exact child workflow and run IDs, manifest digest, candidate revision and evidence digest from one verified review. Leave the decision and findings blank. Require a fresh decision ID for a distinct submission.\n- Keep the report read-only. Preparing or opening a draft cannot approve, request changes or dispatch a worker. Keep private source and findings out of redacted exports.\n- Recheck the current decision window, owner, scope, clarification and evidence at submission. Refuse incomplete, expired, superseded, cross-repository or damaged inputs. Preserve idempotent replay of an identical accepted decision.\n- Exercise approval and eligible requests for changes on disposable tasks. Compare copied fields, active review minutes and stale submissions with the manual procedure.",
+      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/53"
     },
     {
       "key": "F34",
@@ -746,7 +748,8 @@
         "Exercise local failure, owner feedback after passing checks and a draft correction. Verify a repeated file ends the attempt, a new commit gets fresh verification and review, and no path starts a third build."
       ],
       "milestone": "M4",
-      "description": "Show the owner what an eligible repair would send to the builder before they spend the final build. Use the existing request preparation logic and preserve the current payload.\n\nAcceptance criteria\n\n- Show the approved public instructions, file identity, prior revision and exact fixed reason for verifier rejection or owner revision. Make file content available only through authorized private inspection. Exclude private cases, diagnostics and review notes.\n- Show the shared two-build limit for eligible public-file tasks, the effect of spending the last build and the absence of a paid repair on single-dispatch tasks. Distinguish same-candidate clarification from repair and changed scope from either.\n- Compare a preview with the actual synthetic request. A stale candidate, missing evidence or exhausted allowance must block the action. Previewing cannot reserve a slot or funds. Require a fresh plan, grant and applicable spending approval at dispatch.\n- Exercise local failure, owner feedback after passing checks and a draft correction. Verify a repeated file ends the attempt, a new commit gets fresh verification and review, and no path starts a third build."
+      "description": "Show the owner what an eligible repair would send to the builder before they spend the final build. Use the existing request preparation logic and preserve the current payload.\n\nAcceptance criteria\n\n- Show the approved public instructions, file identity, prior revision and exact fixed reason for verifier rejection or owner revision. Make file content available only through authorized private inspection. Exclude private cases, diagnostics and review notes.\n- Show the shared two-build limit for eligible public-file tasks, the effect of spending the last build and the absence of a paid repair on single-dispatch tasks. Distinguish same-candidate clarification from repair and changed scope from either.\n- Compare a preview with the actual synthetic request. A stale candidate, missing evidence or exhausted allowance must block the action. Previewing cannot reserve a slot or funds. Require a fresh plan, grant and applicable spending approval at dispatch.\n- Exercise local failure, owner feedback after passing checks and a draft correction. Verify a repeated file ends the attempt, a new commit gets fresh verification and review, and no path starts a third build.",
+      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/54"
     },
     {
       "key": "F35",
@@ -763,7 +766,8 @@
         "Use disposable or simulated targets to test lost responses, moved refs, missing checks and an expired approval. Read back the original intent without resending a write. Record handoff-to-draft time, CI wait, unresolved actions and duplicate writes separately."
       ],
       "milestone": "M4",
-      "description": "Bring publication status, evidence and the next permitted step together in one ordered view. Keep local completion independent of GitHub and keep every external write separately authorized.\n\nAcceptance criteria\n\n- Start from a confirmed handoff. Show target preflight, approved push or validated operator-staged branch, exact branch readback and any required push token expiry or revocation before a separate fresh draft approval. Reuse stable fields only.\n- Show the verified PR identity, head and tested revision, push and PR receipts while open, current checks, reviews and outstanding branch requirements. Distinguish pending, stale, failed and unconfirmed results. Human merge remains separate from release and task closure.\n- Identify qualifying feedback and any remaining correction. Preserve the original handoff and require a new child, fresh verification, review, branch and approvals for the successor. An ancestor marked merged cannot prove approval of the correction.\n- Use disposable or simulated targets to test lost responses, moved refs, missing checks and an expired approval. Read back the original intent without resending a write. Record handoff-to-draft time, CI wait, unresolved actions and duplicate writes separately."
+      "description": "Bring publication status, evidence and the next permitted step together in one ordered view. Keep local completion independent of GitHub and keep every external write separately authorized.\n\nAcceptance criteria\n\n- Start from a confirmed handoff. Show target preflight, approved push or validated operator-staged branch, exact branch readback and any required push token expiry or revocation before a separate fresh draft approval. Reuse stable fields only.\n- Show the verified PR identity, head and tested revision, push and PR receipts while open, current checks, reviews and outstanding branch requirements. Distinguish pending, stale, failed and unconfirmed results. Human merge remains separate from release and task closure.\n- Identify qualifying feedback and any remaining correction. Preserve the original handoff and require a new child, fresh verification, review, branch and approvals for the successor. An ancestor marked merged cannot prove approval of the correction.\n- Use disposable or simulated targets to test lost responses, moved refs, missing checks and an expired approval. Read back the original intent without resending a write. Record handoff-to-draft time, CI wait, unresolved actions and duplicate writes separately.",
+      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/55"
     },
     {
       "key": "F36",
@@ -780,7 +784,8 @@
         "Demonstrate that changed scope requires fresh reviewed admission, an identical in-window retry recovers the original run and clarification leaves the admitted task unchanged. Count gaps caught before submission, repeated gaps and time waiting for the plan."
       ],
       "milestone": "M4",
-      "description": "Extend the pre-run workflow with a reusable task checklist. Let an operator resolve gaps and prepare stable inputs before submitting one reviewed manifest.\n\nAcceptance criteria\n\n- Support a direct request and optional GitHub issue or read-only Beads reference. Preserve source traceability. No tracker is required and no source text can submit work.\n- Check the enrolled repository, base, allowed file, intended behavior, boundary cases, trusted checks, route and permitted writes. Flag missing criteria for human resolution. Keep private expectations separate from builder inputs.\n- Exercise a missing rounding rule, a stale base and a corrected preview. Recheck mutable facts at submission and dispatch. A preview cannot start a run, claim a task, approve a launch or reserve spend.\n- Demonstrate that changed scope requires fresh reviewed admission, an identical in-window retry recovers the original run and clarification leaves the admitted task unchanged. Count gaps caught before submission, repeated gaps and time waiting for the plan."
+      "description": "Extend the pre-run workflow with a reusable task checklist. Let an operator resolve gaps and prepare stable inputs before submitting one reviewed manifest.\n\nAcceptance criteria\n\n- Support a direct request and optional GitHub issue or read-only Beads reference. Preserve source traceability. No tracker is required and no source text can submit work.\n- Check the enrolled repository, base, allowed file, intended behavior, boundary cases, trusted checks, route and permitted writes. Flag missing criteria for human resolution. Keep private expectations separate from builder inputs.\n- Exercise a missing rounding rule, a stale base and a corrected preview. Recheck mutable facts at submission and dispatch. A preview cannot start a run, claim a task, approve a launch or reserve spend.\n- Demonstrate that changed scope requires fresh reviewed admission, an identical in-window retry recovers the original run and clarification leaves the admitted task unchanged. Count gaps caught before submission, repeated gaps and time waiting for the plan.",
+      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/56"
     },
     {
       "key": "F37",
@@ -797,7 +802,8 @@
         "Leave the production prompt, spending policy and grants unchanged. Refer any proposed contract change through the ADR process and a separate implementation issue before rollout."
       ],
       "milestone": "M6",
-      "description": "Run a disposable, offline comparison of the current local repair prompt and a separately reviewed public correction. Keep this experiment outside the installed delivery contract.\n\nAcceptance criteria\n\n- Freeze matched public tasks, including an off-by-one error found after passing checks. Hold initial candidates, acceptance checks, route settings and the two-build limit constant. Separate owner-requested repairs from verifier rejections.\n- Require explicit owner review of a short in-scope correction. Reject changed scope and stale candidates. Inspect both requests for private case values, raw logs, review notes and untrusted external comments.\n- Report unchanged proposals, second failures, verified handoffs, active operator minutes and unobserved costs by arm. Scripted replies can demonstrate wiring only. State uncertainty and record whether further study is warranted.\n- Leave the production prompt, spending policy and grants unchanged. Refer any proposed contract change through the ADR process and a separate implementation issue before rollout."
+      "description": "Run a disposable, offline comparison of the current local repair prompt and a separately reviewed public correction. Keep this experiment outside the installed delivery contract.\n\nAcceptance criteria\n\n- Freeze matched public tasks, including an off-by-one error found after passing checks. Hold initial candidates, acceptance checks, route settings and the two-build limit constant. Separate owner-requested repairs from verifier rejections.\n- Require explicit owner review of a short in-scope correction. Reject changed scope and stale candidates. Inspect both requests for private case values, raw logs, review notes and untrusted external comments.\n- Report unchanged proposals, second failures, verified handoffs, active operator minutes and unobserved costs by arm. Scripted replies can demonstrate wiring only. State uncertainty and record whether further study is warranted.\n- Leave the production prompt, spending policy and grants unchanged. Refer any proposed contract change through the ADR process and a separate implementation issue before rollout.",
+      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/57"
     },
     {
       "key": "F38",
@@ -814,7 +820,8 @@
         "Compare one reviewed change at a time using the existing recorder where applicable. Record benefits, regressions or an inconclusive result. No additional telemetry service or completed research tooling evaluation is required."
       ],
       "milestone": "M6",
-      "description": "Use redacted outcomes and the existing comparison protocol to identify a recurring failure, propose one focused improvement and measure it on matched disposable tasks.\n\nAcceptance criteria\n\n- Group failures by confirmed stage and reason without exporting task text, source, private paths, diagnostics or review notes. Retain all first attempts and unknown results. Separate synthetic and live evidence by revision and route.\n- Report counts and denominators for first-build handoffs and successful repairs. Separate queue, plan, review and CI wait from active effort. Track preflight gaps, stale decisions, duplicate writes and unresolved effects. Keep reservations, estimated usage and billed cost distinct.\n- Turn one repeated pattern into a proposed regression test, task template, skill or runbook change for maintainer review. Keep active checks and pinned inputs immutable. Never publish findings or modify instructions automatically.\n- Compare one reviewed change at a time using the existing recorder where applicable. Record benefits, regressions or an inconclusive result. No additional telemetry service or completed research tooling evaluation is required."
+      "description": "Use redacted outcomes and the existing comparison protocol to identify a recurring failure, propose one focused improvement and measure it on matched disposable tasks.\n\nAcceptance criteria\n\n- Group failures by confirmed stage and reason without exporting task text, source, private paths, diagnostics or review notes. Retain all first attempts and unknown results. Separate synthetic and live evidence by revision and route.\n- Report counts and denominators for first-build handoffs and successful repairs. Separate queue, plan, review and CI wait from active effort. Track preflight gaps, stale decisions, duplicate writes and unresolved effects. Keep reservations, estimated usage and billed cost distinct.\n- Turn one repeated pattern into a proposed regression test, task template, skill or runbook change for maintainer review. Keep active checks and pinned inputs immutable. Never publish findings or modify instructions automatically.\n- Compare one reviewed change at a time using the existing recorder where applicable. Record benefits, regressions or an inconclusive result. No additional telemetry service or completed research tooling evaluation is required.",
+      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/58"
     },
     {
       "key": "F39",
@@ -830,7 +837,8 @@
         "Keep the current Solo and F27 requirements intact. Document the separate proposed review authority, measurable intervention count and conditions for rollback."
       ],
       "milestone": "M7",
-      "description": "Specify a versioned policy shared by Settings, CLI and controller. Record the intervention baseline from #62. Resolve the independent human requirement in ADR-0030 explicitly before enabling any new mode.\n\nAcceptance criteria\n\n- Existing installations keep their current approvals. An owner can delegate a narrow class of work by repository, trusted submitter, path, operation and risk. Unknown cases stop.\n- Test precedence across installation limits, repository policy and host rules. Pin the policy revision to each run. Revocation takes effect before the next side effect and broader grants require fresh admission.\n- Keep the current Solo and F27 requirements intact. Document the separate proposed review authority, measurable intervention count and conditions for rollback."
+      "description": "Specify a versioned policy shared by Settings, CLI and controller. Record the intervention baseline from #62. Resolve the independent human requirement in ADR-0030 explicitly before enabling any new mode.\n\nAcceptance criteria\n\n- Existing installations keep their current approvals. An owner can delegate a narrow class of work by repository, trusted submitter, path, operation and risk. Unknown cases stop.\n- Test precedence across installation limits, repository policy and host rules. Pin the policy revision to each run. Revocation takes effect before the next side effect and broader grants require fresh admission.\n- Keep the current Solo and F27 requirements intact. Document the separate proposed review authority, measurable intervention count and conditions for rollback.",
+      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/63"
     },
     {
       "key": "F40",
@@ -845,7 +853,8 @@
         "Preview a sample task and every expected pause before saving. Show the policy diff, persist across reboot, reject stale edits and audit changes under the previous policy. Verify GUI and CLI parity."
       ],
       "milestone": "M7",
-      "description": "Extend #8 with a Human involvement page. Let an owner see which stages will interrupt a run and why, without editing configuration files.\n\nAcceptance criteria\n\n- Offer supervised, review before merge and scoped unattended presets with per-stage Ask, Automatic where permitted, or Block controls. Show inherited values and explain locked requirements.\n- Cover intake, plan, spending, repair, handoff, push, PR creation and readiness, review decisions, merge, build and attestation, release and deployment. Keep unsupported actions disabled.\n- Preview a sample task and every expected pause before saving. Show the policy diff, persist across reboot, reject stale edits and audit changes under the previous policy. Verify GUI and CLI parity."
+      "description": "Extend #8 with a Human involvement page. Let an owner see which stages will interrupt a run and why, without editing configuration files.\n\nAcceptance criteria\n\n- Offer supervised, review before merge and scoped unattended presets with per-stage Ask, Automatic where permitted, or Block controls. Show inherited values and explain locked requirements.\n- Cover intake, plan, spending, repair, handoff, push, PR creation and readiness, review decisions, merge, build and attestation, release and deployment. Keep unsupported actions disabled.\n- Preview a sample task and every expected pause before saving. Show the policy diff, persist across reboot, reject stale edits and audit changes under the previous policy. Verify GUI and CLI parity.",
+      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/64"
     },
     {
       "key": "F41",
@@ -860,7 +869,8 @@
         "An unavailable service or revoked grant creates one actionable hold without a prompt loop, duplicate operation or fallback to a broader identity."
       ],
       "milestone": "M7",
-      "description": "Use the installed broker and separate publisher and review identities. Exercise this first in a disposable guest with synthetic data. Coordinate upgrade testing with #38.\n\nAcceptance criteria\n\n- After one-time enrollment, a locked desktop and reboot require no interactive login, Keychain dialog, terminal or personal signature for delegated work. Document unsupported host states.\n- Keep secrets in protected storage and outside agent workspaces. Verify role separation, credential revocation, upgrade and rollback. Never use the human signing identity unattended.\n- An unavailable service or revoked grant creates one actionable hold without a prompt loop, duplicate operation or fallback to a broader identity."
+      "description": "Use the installed broker and separate publisher and review identities. Exercise this first in a disposable guest with synthetic data. Coordinate upgrade testing with #38.\n\nAcceptance criteria\n\n- After one-time enrollment, a locked desktop and reboot require no interactive login, Keychain dialog, terminal or personal signature for delegated work. Document unsupported host states.\n- Keep secrets in protected storage and outside agent workspaces. Verify role separation, credential revocation, upgrade and rollback. Never use the human signing identity unattended.\n- An unavailable service or revoked grant creates one actionable hold without a prompt loop, duplicate operation or fallback to a broader identity.",
+      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/65"
     },
     {
       "key": "F42",
@@ -876,7 +886,8 @@
         "Exercise restart, quota exhaustion, lost responses and one permitted repair. Produce one PR with fresh evidence for the changed commit and no manual transitions on the eligible path."
       ],
       "milestone": "M7",
-      "description": "Use the existing durable workflow for trusted GitHub issue admission, isolated execution, verification, handoff, branch publication, draft creation and review requests. Reuse #54–#56 where applicable.\n\nAcceptance criteria\n\n- Reject unauthorized intake and changed scope. Require testable acceptance criteria. Deduplicate repeated deliveries and reconcile uncertain writes before retrying.\n- Reserve against installation, provider and repository limits before each paid attempt. Respect the original attempt limit. Retain uncertain charges and stop before overspending.\n- Exercise restart, quota exhaustion, lost responses and one permitted repair. Produce one PR with fresh evidence for the changed commit and no manual transitions on the eligible path."
+      "description": "Use the existing durable workflow for trusted GitHub issue admission, isolated execution, verification, handoff, branch publication, draft creation and review requests. Reuse #54–#56 where applicable.\n\nAcceptance criteria\n\n- Reject unauthorized intake and changed scope. Require testable acceptance criteria. Deduplicate repeated deliveries and reconcile uncertain writes before retrying.\n- Reserve against installation, provider and repository limits before each paid attempt. Respect the original attempt limit. Retain uncertain charges and stop before overspending.\n- Exercise restart, quota exhaustion, lost responses and one permitted repair. Produce one PR with fresh evidence for the changed commit and no manual transitions on the eligible path.",
+      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/66"
     },
     {
       "key": "F43",
@@ -892,7 +903,8 @@
         "Test crash recovery between check publications. Retain the human path wherever required. No self-approval, fabricated human signature, admin bypass or rule edits by the run."
       ],
       "milestone": "M7",
-      "description": "Separate the authority to publish evidence from the authority to write code. Qualify a narrowly delegated decision path behind an approved policy. Keep all seven required checks.\n\nAcceptance criteria\n\n- Verify authentic Codex code and security results on the exact head. Require separate acceptance evidence, record machine authority honestly and publish only verified results through the review App.\n- Prove each missing check blocks independently. Stale, withdrawn, ambiguous or conflicting evidence and unresolved findings must hold. Recheck the current head, base, required approvals and policy immediately before protected merge.\n- Test crash recovery between check publications. Retain the human path wherever required. No self-approval, fabricated human signature, admin bypass or rule edits by the run."
+      "description": "Separate the authority to publish evidence from the authority to write code. Qualify a narrowly delegated decision path behind an approved policy. Keep all seven required checks.\n\nAcceptance criteria\n\n- Verify authentic Codex code and security results on the exact head. Require separate acceptance evidence, record machine authority honestly and publish only verified results through the review App.\n- Prove each missing check blocks independently. Stale, withdrawn, ambiguous or conflicting evidence and unresolved findings must hold. Recheck the current head, base, required approvals and policy immediately before protected merge.\n- Test crash recovery between check publications. Retain the human path wherever required. No self-approval, fabricated human signature, admin bypass or rule edits by the run.",
+      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/67"
     },
     {
       "key": "F44",
@@ -907,7 +919,8 @@
         "Rank failed and skipped checks first. Link the diff, tests, reviews, all seven checks, policy version, spend, retries, human interventions and final merge or hold. Redact private data."
       ],
       "milestone": "M7",
-      "description": "Extend the stopped-run and handoff work in #52, #53 and #55. Surface real decisions once and move routine progress into the run history.\n\nAcceptance criteria\n\n- Show one durable exception with the reason, impacted revision, evidence, spend, allowed actions and responsible role. Support pause, stop, deny and safe resume. Revalidate expired execution grants without treating silence as consent.\n- Deliver one notification per decision and preserve the queue across restart. Verify unauthorized and stale responses have no effect.\n- Rank failed and skipped checks first. Link the diff, tests, reviews, all seven checks, policy version, spend, retries, human interventions and final merge or hold. Redact private data."
+      "description": "Extend the stopped-run and handoff work in #52, #53 and #55. Surface real decisions once and move routine progress into the run history.\n\nAcceptance criteria\n\n- Show one durable exception with the reason, impacted revision, evidence, spend, allowed actions and responsible role. Support pause, stop, deny and safe resume. Revalidate expired execution grants without treating silence as consent.\n- Deliver one notification per decision and preserve the queue across restart. Verify unauthorized and stale responses have no effect.\n- Rank failed and skipped checks first. Link the diff, tests, reviews, all seven checks, policy version, spend, retries, human interventions and final merge or hold. Redact private data.",
+      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/68"
     },
     {
       "key": "F45",
@@ -925,7 +938,8 @@
         "Publish redacted evidence, elapsed time, costs and rollback results. Treat any manual rescue as a failed unattended attempt. Keep release, deployment and downstream adoption separate."
       ],
       "milestone": "M7",
-      "description": "Qualify the complete path in a disposable fixture before a narrowly authorized factory change. Keep the existing human-reviewed adoption gate separate.\n\nAcceptance criteria\n\n- Demonstrate supervised and unattended behavior on equivalent inputs. Include reboot, interrupted publication, missing review, changed head, budget exhaustion and emergency stop. Prove recovery without duplicate cost or writes.\n- From trusted submission to protected merge, count every prompt, personal signature, command, manual restart and approval across all operators. Require zero on the eligible run and verify seven passing checks on the merged PR head.\n- Publish redacted evidence, elapsed time, costs and rollback results. Treat any manual rescue as a failed unattended attempt. Keep release, deployment and downstream adoption separate."
+      "description": "Qualify the complete path in a disposable fixture before a narrowly authorized factory change. Keep the existing human-reviewed adoption gate separate.\n\nAcceptance criteria\n\n- Demonstrate supervised and unattended behavior on equivalent inputs. Include reboot, interrupted publication, missing review, changed head, budget exhaustion and emergency stop. Prove recovery without duplicate cost or writes.\n- From trusted submission to protected merge, count every prompt, personal signature, command, manual restart and approval across all operators. Require zero on the eligible run and verify seven passing checks on the merged PR head.\n- Publish redacted evidence, elapsed time, costs and rollback results. Treat any manual rescue as a failed unattended attempt. Keep release, deployment and downstream adoption separate.",
+      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/69"
     }
   ]
 }

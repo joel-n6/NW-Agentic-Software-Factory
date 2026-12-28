@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import re
 import shutil
 import tempfile
 import unittest
@@ -43,6 +44,38 @@ class DocumentationChecks(unittest.TestCase):
         data = json.loads((checker.DOCS / "backlog.json").read_text())
         published = {f"F{n:02d}" for n in range(1, 46)}
         self.assertEqual(published.difference(issue["key"] for issue in data["issues"]), set())
+
+    def test_migrated_issue_references(self):
+        # Issue numbers were reused after migration. Closed history stayed
+        # in the archive, while transferred work received new numbers.
+        data = json.loads((checker.DOCS / "backlog.json").read_text())
+        links = {i["key"]: i.get("githubIssue") for i in data["issues"]}
+        repo = data["project"]["repository"]
+        active = {"F09": 4, "F12": 7, "F23": 5, "F27": 6, "F30": 3}
+        archived = {"F01": 6, "F02": 7, "F03": 12, "F04": 11, "F05": 20,
+                    "F06": 13, "F08": 23, "F11": 43, "F18": 40, "F21": 17,
+                    "F22": 28, "F26": 47}
+        for source, records in [(repo, active), (repo + "-sha256", archived)]:
+            for key, number in records.items():
+                self.assertEqual(links[key], f"{source}/issues/{number}", key)
+
+    def test_feature_links_match_backlog(self):
+        data = json.loads((checker.DOCS / "backlog.json").read_text())
+        links = {issue["key"]: issue.get("githubIssue") for issue in data["issues"]}
+        repo = re.escape(data["project"]["repository"])
+        feature = re.compile(r"\[(F\d\d)\b[^\]]*\]\((" + repo + r"(?:-sha256)?/issues/\d+)(?:#[^)]*)?\)")
+        for path in checker.DOCS.rglob("*.md"):
+            for key, url in feature.findall(path.read_text()):
+                self.assertEqual(links.get(key), url, f"{path.name} references {key}")
+
+    def test_operator_issue_links_match_plan(self):
+        data = json.loads((checker.DOCS / "backlog.json").read_text())
+        plan = (checker.DOCS / "implementation-plan.md").read_text().splitlines()
+        for issue in data["issues"]:
+            key = issue["key"]
+            if 32 <= int(key[1:]) <= 45:
+                row, = (line for line in plan if line.startswith(f"- **{key} —"))
+                self.assertIn(f"({issue['githubIssue']})", row, key)
 
     def test_cycle_is_rejected(self):
         self.change_backlog(lambda data: data["issues"][0]["dependsOn"].append("F02"))
