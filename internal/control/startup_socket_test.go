@@ -37,6 +37,7 @@ func TestStartupNoticeCurrentRevisionOnly(t *testing.T) {
 	if _, err := lookupStartupNotice(t.Context(), dir, b, view.ID); !errors.Is(err, providerconfig.ErrConflict) {
 		t.Fatal(err)
 	}
+	view.ReadOnly = true
 	if historical, err := lookupStartupNotice(t.Context(), dir, b, ""); err != nil || historical != view {
 		t.Fatal(historical, err)
 	}
@@ -49,7 +50,7 @@ func TestStartupNoticeCurrentRevisionOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	v, err := lookupStartupNotice(t.Context(), dir, b, "")
-	if err != nil || v.Acknowledged || v.ID == view.ID {
+	if err != nil || v.ReadOnly || v.Acknowledged || v.ID == view.ID {
 		t.Fatal(v, err)
 	}
 	v.Acknowledged = true

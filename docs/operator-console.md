@@ -28,6 +28,21 @@ Refresh on demand or enable visible-tab auto-refresh in **Settings**. Auto-refre
 
 The console binds to an ephemeral IPv4 loopback port. The terminal prints a separate random access code. The console clears the code field after submission and keeps the authenticated bearer in page memory for authorization headers. Enter the code again after reloading the page. Keep the terminal output private. Stop the process with Ctrl+C to end access. The private work API serves the existing read-only operator view. When launched with an owner settings directory, the same-origin Settings API can save provider metadata against the current revision.
 
+## Inspect a startup hold
+
+In a prepared [startup notice test installation](operator.md#startup-notice-delivery-under-development),
+start the console as the enrolled operator with `factory gui --startup-notices`.
+You can add existing `--socket` and `--settings` arguments. Demo mode cannot
+connect to this service. The notice channel is independent of the run list.
+
+**Unattended startup** shows the affected repository, settings revision prefix,
+time and reason. Choose **Acknowledge notice** to record delivery. The console
+sends the full revision and notice ID. No run has been admitted by this hold
+and no execution permission changes. A stale or unavailable read leaves the
+last notice visible and disables acknowledgment until a successful refresh.
+When the service cannot match the saved settings, the historical notice stays
+read-only. The service retains the original hold across restarts.
+
 ## Track pending decisions
 
 **Review queue** shows one card per pending run in the loaded history. The first batch contains up to 32 runs per connection in submission ID order. Use **Load more** in Review queue or Runs to check the next batch. Both views share the loaded records. Refreshing or reconnecting returns to the first batch. A decision outside that batch can still be pending. At the 256-run browser limit, inspect additional runs with the CLI. Look at the enrollment identifier to distinguish separate enrollments of the same repository. Duplicate connections to one enrollment share a card. Conflicting records block inspection from that card until the connections agree. When two reads report the same spending for the same builder launch, a later observation time alone does not create a conflict. The detail view keeps the original observation time. A changed reservation, ceiling or remaining balance withdraws action guidance until you reopen the current record.

@@ -96,6 +96,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		flags := flag.NewFlagSet("gui", flag.ContinueOnError)
 		flags.SetOutput(stderr)
 		demo := flags.Bool("demo", false, "Use synthetic sample runs")
+		notices := flags.Bool("startup-notices", false, "Show notices from the installed unattended service")
 		var settings string
 		flags.StringVar(&settings, "settings", "", "Absolute owner-only factory settings directory")
 		flags.StringVar(&settings, "provider-settings", "", "Alias for --settings")
@@ -134,7 +135,20 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, err)
 			return 1
 		}
-		if err := dashboard.Serve(ctx, sockets, *demo, settings, reader, preview, stdout); err != nil {
+		var notice dashboard.StartupNoticeSource
+		if *notices {
+			if *demo {
+				fmt.Fprintln(stderr, "Startup notices require a live console.")
+				return 1
+			}
+			endpoint, err := operator.OpenNoticeEndpoint()
+			if err != nil || os.Getuid() != int(endpoint.Binding().OperatorUID) || os.Geteuid() != os.Getuid() {
+				fmt.Fprintln(stderr, "Startup notices require the installed operator account and binding.")
+				return 1
+			}
+			notice = dashboard.StartupNoticeSource{Binding: endpoint.Binding(), Lookup: endpoint.Lookup}
+		}
+		if err := dashboard.ServeWithStartupNotice(ctx, sockets, *demo, settings, reader, preview, notice, stdout); err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
 		}

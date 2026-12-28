@@ -153,6 +153,12 @@ tbody tr:hover { background: #f9faff; }
 .page-footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 7px; margin: 20px 0 4px; color: var(--muted); font-size: 11px; }
 .notice { background: #fff5e3; color: #754a11; border: 1px solid #f0deb7; border-radius: 8px; margin-bottom: 13px; padding: 10px 12px; font-size: 13px; line-height: 1.5; }
 
+.startup-notice h2 { font-size: 15px; margin: 0 0 4px; }
+.startup-notice p { margin: 4px 0; overflow-wrap: anywhere; }
+.startup-notice button { margin-top: 6px; }
+.startup-notice-feedback { color: var(--muted); font-size: 13px; line-height: 1.5; margin: 0 0 13px; }
+.startup-notice-feedback:empty { margin: 0; }
+
 dialog { position: fixed; margin: 0 0 0 auto; inset: 0 0 0 auto; width: min(490px, 100vw); max-width: 100vw; height: 100%; max-height: none; border: 0; padding: 0; background: white; color: var(--ink); box-shadow: -10px 0 40px #16254133; }
 dialog:has(.review-evidence) { width: min(620px, 100vw); }
 dialog::backdrop { background: #141e3559; }
