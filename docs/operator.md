@@ -415,7 +415,13 @@ This test exercises the socket protocol with synthetic notices. Reboot,
 locked-desktop operation and service installation require separate evidence.
 
 For the complete notice delivery test, use a disposable Linux container
-with no network and an empty tmpfs at `/Library`. Compile the matching
+with no network and an empty, root-owned tmpfs at `/Library`. With Docker,
+pass `--network none --tmpfs /Library:mode=0755`. The default tmpfs mode
+can be `1777`, which lets other users write to the directory. The console
+rejects that directory and reports `startup notice unavailable`. Set the
+mount mode only in the disposable container.
+
+Compile the matching
 `factory` and `factoryd` commands into `/fixture` alongside the test binary.
 The test runner needs to create the synthetic records, change user and group
 for its children and stop both processes. No other mounted data is required.
