@@ -20,16 +20,67 @@ var errRepairJournal = errors.New("repair requires the original admitted draft a
 // The ready-PR and draft paths share intent-pull.json. An uncertain write
 // consumes the same slot as a confirmed write, regardless of which path ran.
 type repairDraftIntent struct {
-	Intent     github.TrialWriteIntent `json:"intent"`
-	Enrollment string                  `json:"enrollment_sha256"`
-	Run        contracts.RunRef        `json:"original_run"`
-	Handoff    string                  `json:"handoff_sha256"`
+	Publisher  github.AppInstallationTarget `json:"publisher"`
+	Intent     github.TrialWriteIntent      `json:"intent"`
+	Enrollment string                       `json:"enrollment_sha256"`
+	Run        contracts.RunRef             `json:"original_run"`
+	Handoff    string                       `json:"handoff_sha256"`
+}
+
+// Persist the observed outcome only after the publisher has finished cleanup.
+// A matching remote draft alone cannot demonstrate that its token was revoked.
+type repairDispatch struct {
+	IntentSHA256 string                     `json:"intent_sha256"`
+	App          github.AppScopeObservation `json:"app"`
+}
+
+func (d repairDispatch) confirms(want repairDraftIntent, scope contracts.Scope, admitted, now time.Time) bool {
+	pin, err := contracts.Digest(want)
+	a, i := d.App, want.Intent
+	t := a.Target
+	return err == nil && pin == d.IntentSHA256 && a.SchemaVersion == contracts.Version &&
+		a.Installation == want.Publisher && a.Installation.SchemaVersion == contracts.Version && a.Installation.InstallationID != 0 && a.Installation.AccountID != 0 && a.Installation.AppID != 0 && a.Installation.AppID == i.Publisher &&
+		a.Effect == "draft" && a.Permission == "pull_requests:write" && a.State == "verified" && a.MintStatus == "issued" && a.RevocationStatus == "revoked" &&
+		!a.ObservedAt.Before(admitted) && !a.ObservedAt.After(now) && a.ObservedAt.Before(t.Deadline) && a.ExpiresAt != nil && a.ObservedAt.Before(*a.ExpiresAt) &&
+		t.SchemaVersion == contracts.Version && t.Scope == scope && t.EnrollmentSHA256 == want.Enrollment &&
+		t.RepositoryID == i.Repository.ID && t.HeadRepositoryID == i.Repository.ID && t.Owner == i.Repository.Owner && t.Repository == i.Repository.Name &&
+		t.BaseBranch == github.TrialBase && t.BaseSHA == i.Base && t.HeadBranch == i.Branch && t.HeadSHA == i.Head && t.DraftID == 0 && t.DraftNumber == 0
+}
+
+// recordRepairDispatch is called only after the App operation returns.
+// Even if the response was lost, the dispatch must have finished cleanup
+// within the original grant. Never overwrite an earlier disposition.
+func (j trialJournal) recordRepairDispatch(want repairDraftIntent, e contracts.Enrollment, app github.AppScopeObservation, now time.Time) error {
+	root, err := privateInstallRoot(j.dir)
+	if err != nil {
+		return errRepairJournal
+	}
+	defer root.Close()
+	var publication repairPublication
+	if readPrivatePlanAt("intent-pull.json", &publication.Draft, 8192, root) != nil || readPrivatePlanAt("admitted.json", &publication.Admission, 8192, root) != nil || !publication.matches(j.scope, want, e, now) {
+		return errRepairJournal
+	}
+	pin, err := contracts.Digest(want)
+	dispatch := repairDispatch{IntentSHA256: pin, App: app}
+	if err != nil || !dispatch.confirms(want, e.Scope, publication.Admission.At, now) || app.Target.Deadline.After(e.ExpiresAt) {
+		return errRepairJournal
+	}
+	return j.record("draft-dispatch", dispatch)
 }
 
 type repairPublication struct {
-	Admission trialAdmission               `json:"admission"`
-	Draft     repairDraftIntent            `json:"draft"`
-	Pull      contracts.ReviewPullIdentity `json:"pull"`
+	DispatchSHA256 string                       `json:"dispatch_sha256"`
+	Admission      trialAdmission               `json:"admission"`
+	Draft          repairDraftIntent            `json:"draft"`
+	Pull           contracts.ReviewPullIdentity `json:"pull"`
+}
+
+func (p repairPublication) matches(scope github.TrialWriteScope, want repairDraftIntent, e contracts.Enrollment, now time.Time) bool {
+	pin, err := contracts.Digest(e)
+	a := p.Admission
+	return err == nil && e.Delivery != nil && pin == want.Enrollment && a.Issue == scope.Issue && a.Base == scope.Base && a.Base == e.BaseRevision &&
+		a.Revision == e.Delivery.RepairGrant.SettingsRevision && a.Paid == 0 && !a.At.Before(e.IssuedAt) && !a.At.After(now) &&
+		p.Draft == want && want.Intent.TrialWriteScope == scope && want.Intent.Operation == "draft" && want.Intent.PullNumber == 0
 }
 
 func (j trialJournal) reserveRepairDraft(d repairDraftIntent) error {
@@ -43,15 +94,16 @@ func (j trialJournal) reserveRepairDraft(d repairDraftIntent) error {
 
 // Read the original records again after network I/O. Never manufacture a
 // missing receipt from the current remote head or a previous ready PR.
-func (j trialJournal) repairRecords(want repairDraftIntent, scope contracts.Scope, revision string, issued, now time.Time) (repairPublication, error) {
+func (j trialJournal) repairRecords(want repairDraftIntent, e contracts.Enrollment, now time.Time) (repairPublication, error) {
 	var empty, p repairPublication
 	root, err := privateInstallRoot(j.dir)
 	if err != nil {
 		return empty, errRepairJournal
 	}
 	defer root.Close()
+	var dispatch repairDispatch
 	missing := false
-	for name, out := range map[string]any{"admitted.json": &p.Admission, "intent-pull.json": &p.Draft, "opened.json": &p.Pull} {
+	for name, out := range map[string]any{"draft-dispatch.json": &dispatch, "admitted.json": &p.Admission, "intent-pull.json": &p.Draft, "opened.json": &p.Pull} {
 		data, err := readPrivateDeliveryData(name, 8192, root)
 		if name == "opened.json" && errors.Is(err, fs.ErrNotExist) {
 			missing = true
@@ -61,15 +113,17 @@ func (j trialJournal) repairRecords(want repairDraftIntent, scope contracts.Scop
 			return empty, errRepairJournal
 		}
 	}
-	a := p.Admission
-	if a.Issue != j.scope.Issue || a.Base != j.scope.Base || a.Revision != revision || a.Paid != 0 || a.At.Before(issued) || a.At.After(now) ||
-		p.Draft != want || want.Intent.TrialWriteScope != j.scope || want.Intent.Operation != "draft" || want.Intent.PullNumber != 0 {
+	if !p.matches(j.scope, want, e, now) || !dispatch.confirms(want, e.Scope, p.Admission.At, now) || dispatch.App.Target.Deadline.After(e.ExpiresAt) {
+		return empty, errRepairJournal
+	}
+	p.DispatchSHA256, err = contracts.Digest(dispatch)
+	if err != nil {
 		return empty, errRepairJournal
 	}
 	if missing {
 		return p, fs.ErrNotExist
 	}
-	if p.Pull.Validate() != nil || p.Pull.Scope != scope || p.Pull.Base != a.Base || p.Pull.Head != want.Intent.Head {
+	if p.Pull.Validate() != nil || p.Pull.Scope != e.Scope || p.Pull.Base != p.Admission.Base || p.Pull.Head != want.Intent.Head {
 		return empty, errRepairJournal
 	}
 	return p, nil
@@ -83,7 +137,7 @@ func (j trialJournal) reconcileDraft(ctx context.Context, want repairDraftIntent
 		if e.Delivery == nil || !at.Before(e.ExpiresAt) || ctx.Err() != nil {
 			return repairPublication{}, errRepairJournal
 		}
-		return j.repairRecords(want, e.Scope, e.Delivery.RepairGrant.SettingsRevision, e.IssuedAt, at)
+		return j.repairRecords(want, e, at)
 	}
 	before, err := current()
 	if err != fs.ErrNotExist {
@@ -144,7 +198,7 @@ func (c *Controller) prepareDelegatedRepair(ctx context.Context, r contracts.Enr
 	}
 	pub := github.TrialPublisher{Target: github.DelegatedTarget{Repository: g.Repository, Issue: g.Issue, Criteria: g.CriteriaSHA256, Pull: contracts.ReviewPullIdentity{Base: e.BaseRevision}}, Installation: policy.Delegation.Trial.Publisher}
 	j := trialJournal{dir: filepath.Join(home, fmt.Sprintf("trial-%d-%d", g.Repository.ID, g.Issue)), scope: pub.WriteScope(), output: io.Discard}
-	want, err := j.draftIntent(e, first)
+	want, err := j.draftIntent(e, first, pub.Installation)
 	if err != nil {
 		return empty, err
 	}
@@ -173,7 +227,7 @@ func (j trialJournal) observeRepair(ctx context.Context, want repairDraftIntent,
 		if !at.Before(e.ExpiresAt) {
 			return empty, errRepairJournal
 		}
-		return j.repairRecords(want, e.Scope, e.Delivery.RepairGrant.SettingsRevision, e.IssuedAt, at)
+		return j.repairRecords(want, e, at)
 	}
 	before, err := current()
 	if err != nil {
@@ -194,12 +248,12 @@ func (j trialJournal) observeRepair(ctx context.Context, want repairDraftIntent,
 	return before, feedback, nil
 }
 
-func (j trialJournal) draftIntent(e contracts.Enrollment, first contracts.DraftRepair) (repairDraftIntent, error) {
+func (j trialJournal) draftIntent(e contracts.Enrollment, first contracts.DraftRepair, publisher github.AppInstallationTarget) (repairDraftIntent, error) {
 	pin, err := contracts.Digest(e)
 	if err != nil {
 		return repairDraftIntent{}, err
 	}
-	d := repairDraftIntent{Enrollment: pin, Run: first.OriginalRun, Handoff: first.HandoffEvidenceSHA256}
+	d := repairDraftIntent{Publisher: publisher, Enrollment: pin, Run: first.OriginalRun, Handoff: first.HandoffEvidenceSHA256}
 	raw, err := github.RepairDraftBody(j.scope, d.marker())
 	if err != nil {
 		return repairDraftIntent{}, err

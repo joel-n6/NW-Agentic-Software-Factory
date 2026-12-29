@@ -13,7 +13,7 @@ import (
 )
 
 func TestRepairPublicationJournal(t *testing.T) {
-	for _, scenario := range []string{"restored", "changed during read", "wrong digest", "expired during read", "ready", "unknown response", "recovery exact", "recovery quota", "recovery stale", "recovery expired", "recovery competing", "different admission", "stale settings", "future", "early", "paid", "other app", "other run", "other enrollment", "other proof", "different request", "wrong head", "wrong base", "wrong repository", "missing number", "symlink", "shared", "truncated"} {
+	for _, scenario := range []string{"restored", "changed during read", "wrong digest", "expired during read", "ready", "unknown response", "missing cleanup", "unconfirmed cleanup", "wrong token", "wrong installation", "late cleanup", "changed dispatch", "other branch", "stale cleanup", "wrong permission", "wrong publisher effect", "recovery exact", "recovery interrupted", "recovery unrevoked", "recovery after grant", "recovery quota", "recovery stale", "recovery expired", "recovery competing", "different admission", "stale settings", "future", "early", "paid", "other app", "other run", "other enrollment", "other proof", "different request", "wrong head", "wrong base", "wrong repository", "missing number", "symlink", "shared", "truncated"} {
 		t.Run(scenario, func(t *testing.T) {
 			h := func(v string) string { return contracts.SHA256([]byte(v)) }
 			dir, err := filepath.EvalSymlinks(t.TempDir())
@@ -31,7 +31,9 @@ func TestRepairPublicationJournal(t *testing.T) {
 			a := trialAdmission{Issue: w.Issue, Base: w.Base, Revision: revision, At: now}
 			pull := contracts.ReviewPullIdentity{Scope: scope, PullID: 54, PullNumber: 16, Base: w.Base, Head: h("commit")}
 			first := contracts.DraftRepair{OriginalRun: contracts.RunRef{WorkflowID: "worker", RunID: "original"}, OriginalReview: contracts.DeliveryReviewInput{CandidateRevision: pull.Head}, HandoffEvidenceSHA256: h("proof")}
-			want, err := j.draftIntent(contracts.Enrollment{Scope: scope, BaseRevision: w.Base}, first)
+			app := github.AppInstallationTarget{SchemaVersion: contracts.Version, AppID: w.Publisher, InstallationID: 42, AccountID: 15}
+			e := contracts.Enrollment{Scope: scope, BaseRevision: w.Base, IssuedAt: now.Add(-time.Minute), ExpiresAt: now.Add(time.Minute), Delivery: &contracts.DeliveryTarget{RepairGrant: contracts.DraftRepairGrant{SettingsRevision: revision}}}
+			want, err := j.draftIntent(e, first, app)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -81,6 +83,59 @@ func TestRepairPublicationJournal(t *testing.T) {
 			if j.reserveWrite(ready) == nil || j.reserveRepairDraft(d) == nil {
 				t.Fatal("reused publication slot")
 			}
+			pin, err := contracts.Digest(d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			expires := now.Add(time.Minute)
+			target := github.Target{SchemaVersion: contracts.Version, Scope: scope, EnrollmentSHA256: d.Enrollment, Owner: w.Repository.Owner, Repository: w.Repository.Name, RepositoryID: w.Repository.ID, HeadRepositoryID: w.Repository.ID, BaseBranch: github.TrialBase, HeadBranch: w.Branch, BaseSHA: w.Base, HeadSHA: d.Intent.Head, Deadline: expires}
+			dispatch := repairDispatch{IntentSHA256: pin, App: github.AppScopeObservation{SchemaVersion: contracts.Version, Target: target, Installation: app, Effect: "draft", Permission: "pull_requests:write", State: "verified", MintStatus: "issued", RevocationStatus: "revoked", ObservedAt: now, ExpiresAt: &expires}}
+			switch scenario {
+			case "unconfirmed cleanup":
+				dispatch.App.RevocationStatus = "unconfirmed"
+			case "wrong token":
+				dispatch.App.MintStatus = "attempted_unknown"
+			case "wrong installation":
+				dispatch.App.Installation.InstallationID++
+			case "late cleanup":
+				dispatch.App.Target.Deadline = now
+			case "changed dispatch":
+				dispatch.IntentSHA256 = h("different")
+			case "other branch":
+				dispatch.App.Target.HeadBranch = "other"
+			case "stale cleanup":
+				dispatch.App.ObservedAt = now.Add(-time.Minute)
+			case "wrong permission":
+				dispatch.App.Permission = "contents:write"
+			case "wrong publisher effect":
+				dispatch.App.Effect = "push"
+			}
+			if strings.HasPrefix(scenario, "recovery ") {
+				if scenario == "recovery unrevoked" {
+					dispatch.App.RevocationStatus = "unconfirmed"
+				}
+				if scenario == "recovery after grant" {
+					dispatch.App.Target.Deadline = e.ExpiresAt.Add(time.Second)
+				}
+				if scenario != "recovery interrupted" {
+					err := j.recordRepairDispatch(d, e, dispatch.App, now)
+					if scenario == "recovery unrevoked" || scenario == "recovery after grant" {
+						if err == nil {
+							t.Fatal("retained invalid publisher cleanup")
+						}
+					} else if err != nil || j.recordRepairDispatch(d, e, dispatch.App, now) == nil {
+						t.Fatal("expected one durable dispatch", err)
+					}
+				}
+			} else if scenario != "missing cleanup" {
+				if err := j.record("draft-dispatch", dispatch); err != nil {
+					t.Fatal(err)
+				}
+			}
+			dispatchPin, err := contracts.Digest(dispatch)
+			if err != nil {
+				t.Fatal(err)
+			}
 			if scenario != "unknown response" && !strings.HasPrefix(scenario, "recovery ") {
 				if err := j.record("opened", pull); err != nil {
 					t.Fatal(err)
@@ -101,7 +156,7 @@ func TestRepairPublicationJournal(t *testing.T) {
 				t.Fatal(err)
 			}
 			reopened := trialJournal{dir: j.dir, scope: w, output: io.Discard}
-			e := contracts.Enrollment{Scope: scope, BaseRevision: w.Base, IssuedAt: now.Add(-time.Minute), ExpiresAt: now.Add(time.Minute), Delivery: &contracts.DeliveryTarget{RepairGrant: contracts.DraftRepairGrant{SettingsRevision: revision}}}
+
 			if strings.HasPrefix(scenario, "recovery ") {
 				calls := 0
 				recoverOnce := func() error {
@@ -127,6 +182,15 @@ func TestRepairPublicationJournal(t *testing.T) {
 					})
 				}
 				err := recoverOnce()
+				if scenario == "recovery interrupted" || scenario == "recovery unrevoked" || scenario == "recovery after grant" {
+					if err == nil || calls != 0 {
+						t.Fatal("looked up a draft with unconfirmed publisher cleanup")
+					}
+					if _, err := os.Lstat(path); !os.IsNotExist(err) {
+						t.Fatal("wrote a receipt from intent alone")
+					}
+					return
+				}
 				if scenario == "recovery exact" {
 					if err != nil || recoverOnce() != nil || calls != 1 {
 						t.Fatal("recovered identity was not reused", err)
@@ -180,7 +244,7 @@ func TestRepairPublicationJournal(t *testing.T) {
 				}
 			}
 			if scenario == "restored" || scenario == "recovery exact" {
-				if err != nil || got != (repairPublication{Admission: a, Draft: d, Pull: pull}) || feedback.PublicationSHA256 == "" {
+				if err != nil || got != (repairPublication{DispatchSHA256: dispatchPin, Admission: a, Draft: d, Pull: pull}) || feedback.PublicationSHA256 == "" {
 					t.Fatalf("unavailable after restart: %v", err)
 				}
 			} else if err == nil || got != (repairPublication{}) || feedback != (contracts.DraftRepairFeedback{}) {
