@@ -43,3 +43,4 @@ Accepted means the project has chosen a direction, not that the implementation e
 | [0033](0033-prelogin-app-enrollment.md) | Accepted | Require separate pre-login GitHub identities |
 | [0034](0034-local-test-proposals.md) | Proposed | Qualify local Python test proposals before delegation |
 | [0035](0035-exception-control.md) | Accepted | Resolve unattended exceptions from the local console |
+| [0036](0036-delegated-draft-repair.md) | Proposed | Preauthorize one correction to a published draft |
