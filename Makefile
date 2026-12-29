@@ -43,4 +43,7 @@ check-profile-rollout:
 		go build -o "$$tmp/" ./cmd/factory ./cmd/factory-worker; \
 		python3 -I scripts/check-native-profile-fixture.py --rollout \
 			"$$tmp/fixture" "$$tmp/factory" "$$tmp/factory-worker"; \
-		python3 -I scripts/check-claude-reviewer.py --factory "$$tmp/factory" --out "$$tmp/claude-reviewer"
+		python3 -I scripts/check-claude-reviewer.py --factory "$$tmp/factory" --out "$$tmp/claude-reviewer"; \
+		for project in review-a review-b; do \
+			test "$$(git -C "$$tmp/claude-reviewer/$$project/project" rev-parse --show-object-format)" = sha1; \
+		done

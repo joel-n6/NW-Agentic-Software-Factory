@@ -87,6 +87,8 @@ exit 1
     assert uncertain["state"] == "unknown" and uncertain["lease_occupied"], uncertain
     recovered = cli("start", profile, "--request", a_request)
     assert recovered["state"] == "running" and recovered["observation"]["invocation_id"] == a["observation"]["invocation_id"]
+    write(directory / "wrong-runner-receipt.json", uncertain)
+    write(directory / "recovered-receipt.json", recovered)
     stopped = cli("cancel", profile, "--ref", a_ref)
     assert stopped["state"] == "stopped" and not stopped["lease_occupied"], stopped
     assert stopped["observation"]["invocation_id"] == a["observation"]["invocation_id"]
@@ -131,7 +133,8 @@ mv -T -- "$record/stdout.held" "$record/stdout"
                        check=True, env=guest_env, timeout=10)
         write(directory / f"{name}-receipt.json", final)
     print(json.dumps(dict(claude_version=identity["claude_version"], model=result["model"],
-                          missing_evidence=missing["state"], recovery=uncertain["state"], canceled=stopped["state"], completed=b["state"],
+                          wrong_runner=uncertain["state"], recovery=recovered["state"], canceled=stopped["state"],
+                          missing_evidence=missing["state"], completed=b["state"],
                           profile_sha256=pin), sort_keys=True))
 
 

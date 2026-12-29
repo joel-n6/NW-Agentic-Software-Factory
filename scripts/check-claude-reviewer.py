@@ -35,11 +35,12 @@ def run(*args, env, cwd=None, timeout=45, rejected=False):
     return proc.stdout.strip()
 
 
-def prepare(factory, directory, label, shared_run, env):
+def prepare(factory, directory, label, shared_run, env, object_format):
     work = directory / label
     work.mkdir()
     project = work / "project"
-    run("git", "init", "--quiet", "--template=", "--object-format=sha256", project, env=env)
+    run("git", "init", "--quiet", "--template=", f"--object-format={object_format}", project, env=env)
+    assert run("git", "rev-parse", "--show-object-format", cwd=project, env=env) == object_format
     skill = project / ".factory" / "skills" / SKILL / "SKILL.md"
     skill.parent.mkdir(parents=True)
     body = f"Compare the recorded checks for the {label} project with its reviewed handoff."
@@ -195,6 +196,8 @@ def main():
     parser.add_argument("--out", type=Path, required=True, help="New private fixture directory")
     parser.add_argument("--worker", type=Path)
     parser.add_argument("--lima-home", type=Path)
+    parser.add_argument("--object-format", choices=("sha1", "sha256"), default="sha1",
+                        help="Git object format for both disposable projects (default: sha1)")
     args = parser.parse_args()
     if not __debug__ or bool(args.worker) != bool(args.lima_home):
         parser.error("Use checked Python and supply --worker and --lima-home together for guest execution.")
@@ -205,10 +208,10 @@ def main():
     env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null", GIT_NO_REPLACE_OBJECTS="1",
                GIT_TERMINAL_PROMPT="0", LC_ALL="C")
     shared_run = dict(workflow_id="reviewer-fixture", run_id=uuid4().hex)
-    pair = [prepare(args.factory.resolve(strict=True), directory, label, shared_run, env)
+    pair = [prepare(args.factory.resolve(strict=True), directory, label, shared_run, env, args.object_format)
             for label in ("review-a", "review-b")]
     assert pair[0]["binding"]["project"] != pair[1]["binding"]["project"]
-    summary = {"prepared": [item["manifest"]["digest"] for item in pair]}
+    summary = {"object_format": args.object_format, "prepared": [item["manifest"]["digest"] for item in pair]}
     if args.worker:
         summary.update(supervise(args.worker.resolve(strict=True), args.lima_home, directory, pair, env))
     print(json.dumps(summary, sort_keys=True))

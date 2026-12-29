@@ -129,6 +129,8 @@ python3 -I scripts/check-claude-reviewer.py \
   --factory "$lab/factory" --out "$lab/prepared"
 ```
 
+Both disposable project repositories use SHA-1 by default. Pass `--object-format sha256` to opt into Git SHA-256 for this fixture. The summary records the selected format. The factory checkout keeps its existing format.
+
 For native execution, prepare the disposable Lima guest on the supported macOS arm64 host and supply the pinned Linux arm64 Claude executable. The worker and the local responder run without a provider key.
 
 ```bash
