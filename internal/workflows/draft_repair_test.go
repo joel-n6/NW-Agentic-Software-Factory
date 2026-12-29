@@ -2,11 +2,15 @@ package workflows_test
 
 import (
 	"context"
+	"crypto/ed25519"
+	"encoding/base64"
+	"encoding/json"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/evidence"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/workflows"
 	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/client"
@@ -17,10 +21,13 @@ import (
 
 func TestDraftRepairPreservesOriginalAndReservesOneRemainingBuild(t *testing.T) {
 	for _, tc := range []struct {
-		name, terminalState string
-		spent, rejectBuild  bool
+		name, terminalState           string
+		spent, rejectBuild, delegated bool
 	}{
 		{name: "first build handed off"},
+		{name: "preauthorized correction", delegated: true},
+		{name: "delegated repair cannot restart after rejection", delegated: true, rejectBuild: true},
+		{name: "local retry leaves no delegated attempt", delegated: true, spent: true},
 		{name: "rejected correction consumes the final build", rejectBuild: true},
 		{name: "both builds already used", spent: true},
 		{name: "repair expires before dispatch", terminalState: "FAILED"},
@@ -31,6 +38,21 @@ func TestDraftRepairPreservesOriginalAndReservesOneRemainingBuild(t *testing.T) 
 			env, in, store := deliveryTest(t)
 			e, m := in.Enrollment, in.Manifest
 			e.Delivery.File, e.Delivery.TaskSHA256 = "minutes.py", contracts.SHA256([]byte("exact public task"))
+			var key ed25519.PrivateKey
+			if tc.delegated {
+				pub, priv, err := ed25519.GenerateKey(nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				key = priv
+				e.Delivery.RepairGrant = contracts.DraftRepairGrant{
+					Version: 1, Attempts: 2, ManifestSHA256: in.RequestDigest,
+					Repository: contracts.PublicGitHubRepository{Owner: "fixture", Name: "source", ID: 197},
+					Issue:      66, CriteriaSHA256: contracts.SHA256([]byte("issue criteria")), SettingsRevision: contracts.SHA256([]byte("settings")),
+					CorrectionSHA256: contracts.SHA256([]byte("Correct the reviewed boundary case.")),
+					Check:            contracts.ReviewCheck{AppID: 773, Name: "Reviewed minutes behavior"},
+					Service:          contracts.LocalReviewAuthority{Principal: "repair-service", PublicKey: base64.StdEncoding.EncodeToString(pub)}}
+			}
 			e.TaskQueue = contracts.ExpectedDeliveryTaskQueue(e.EvidenceRoot, e.Scope, *e.Delivery)
 			installed := contracts.SHA256([]byte("test installation"))
 			env.SetStartWorkflowOptions(client.StartWorkflowOptions{ID: e.WorkflowID(), TaskQueue: e.PollQueue(installed)})
@@ -152,15 +174,41 @@ func TestDraftRepairPreservesOriginalAndReservesOneRemainingBuild(t *testing.T) 
 					OriginalRun: original.Run, OriginalRequestSHA256: original.RequestDigest, OriginalReview: review,
 					HandoffEvidenceSHA256: original.Artifact.SHA256, Feedback: feedback,
 					Correction: "Correct the reviewed boundary case.", AuthorizedAt: now.Add(-time.Second), Deadline: now.Add(time.Minute)}}
+				sign := func(d *contracts.DraftRepair) {
+					g := e.Delivery.RepairGrant
+					d.Service = contracts.DraftRepairServiceDecision{Principal: g.Service.Principal, SettingsRevision: g.SettingsRevision, Check: g.Check}
+					payload, err := d.ServiceSigningBytes(e)
+					if err != nil {
+						t.Fatal(err)
+					}
+					d.Service.Signature = base64.StdEncoding.EncodeToString(ed25519.Sign(key, payload))
+				}
+				owner := proposal
+				owner.Repair.OwnerUID = 42
+				if tc.delegated {
+					sign(&proposal.Repair)
+					if !spent {
+						checkServiceReservation(t, store, e, m, original, proposal.Repair, owner.Repair)
+					}
+				}
 				stale := proposal
 				stale.Repair.AuthorizedAt, stale.Repair.Deadline = now.Add(-2*time.Second), now.Add(-time.Second)
+				if tc.delegated {
+					sign(&stale.Repair)
+				}
 				updateDraftRepair(env, "expired", stale, &expired)
 				updateDraftRepair(env, "first", proposal, &first)
 				shifted := proposal
 				shifted.Repair.Deadline = now.Add(time.Minute + time.Second)
+				if tc.delegated {
+					shifted = proposal
+				}
 				updateDraftRepair(env, "concurrent", shifted, &concurrent)
 				changed := proposal
 				changed.Repair.Correction = "A different requested change."
+				if tc.delegated {
+					changed = owner
+				}
 				updateDraftRepair(env, "conflicting", changed, &conflict)
 			}, 35*time.Second)
 			if !spent && tc.terminalState == "" {
@@ -266,4 +314,77 @@ func updateDraftRepair(env *testsuite.TestWorkflowEnvironment, id string, req co
 			}
 		},
 	}, req)
+}
+
+func checkServiceReservation(t *testing.T, store evidence.Store, e contracts.Enrollment, m contracts.Manifest, a contracts.Admission, service, owner contracts.DraftRepair) {
+	t.Helper()
+	ctx := t.Context()
+	other := evidence.Store{Root: store.Root + "-owner"}
+	if _, err := other.RecordDraftRepair(ctx, a, owner.OwnerUID, owner); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := other.RecordServiceDraftRepair(ctx, e, m, a, service); err == nil {
+		t.Fatal("service displaced owner reservation")
+	}
+	if _, err := store.RecordDraftRepair(ctx, a, 0, service); err == nil {
+		t.Fatal("service recorded as owner")
+	}
+	for _, mutate := range []func(*contracts.DraftRepair){
+		func(d *contracts.DraftRepair) { d.OwnerUID = 42 },
+		func(d *contracts.DraftRepair) { d.Correction += " Changed." },
+		func(d *contracts.DraftRepair) { d.Feedback.EvidenceID = "213" },
+		func(d *contracts.DraftRepair) { d.Feedback.PullRequestID = "219" },
+		func(d *contracts.DraftRepair) { d.Service.Check.AppID++ },
+		func(d *contracts.DraftRepair) { d.Service.SettingsRevision = contracts.SHA256([]byte("different")) },
+		func(d *contracts.DraftRepair) { d.Service.Signature += "x" },
+		func(d *contracts.DraftRepair) { d.OwnerUID = 42 },
+		func(d *contracts.DraftRepair) { d.Deadline = d.Deadline.Add(time.Second) },
+	} {
+		changed := service
+		mutate(&changed)
+		if _, err := store.RecordServiceDraftRepair(ctx, e, m, a, changed); err == nil {
+			t.Fatal("changed proof reserved the attempt")
+		}
+	}
+	for _, mutate := range []func(*contracts.DeliveryTarget){
+		func(target *contracts.DeliveryTarget) { target.RepairGrant = contracts.DraftRepairGrant{} },
+		func(target *contracts.DeliveryTarget) { target.RepairGrant.Issue++ },
+		func(target *contracts.DeliveryTarget) { target.RepairGrant.Attempts++ },
+		func(target *contracts.DeliveryTarget) { target.FundedPublicTask = true },
+		func(target *contracts.DeliveryTarget) { target.ConfigSHA256 = contracts.SHA256([]byte("other config")) },
+	} {
+		target := *e.Delivery
+		mutate(&target)
+		changed := e
+		changed.Delivery = &target
+		if service.ValidateInput(changed, m, a.RequestDigest) == nil {
+			t.Fatal("changed enrollment accepted")
+		}
+	}
+	if got, err := store.RecordServiceDraftRepair(ctx, e, m, a, service); err != nil || got != service {
+		t.Fatalf("reserve service repair: %v", err)
+	}
+	resumed := evidence.Store{Root: store.Root}
+	if got, err := resumed.RecordServiceDraftRepair(ctx, e, m, a, service); err != nil || got != service {
+		t.Fatalf("replay: %v", err)
+	}
+	if _, err := resumed.RecordDraftRepair(ctx, a, owner.OwnerUID, owner); err == nil {
+		t.Fatal("owner displaced service reservation")
+	}
+}
+
+func TestSupervisedRepairWireCompatibility(t *testing.T) {
+	for field, value := range map[string]any{"repair_grant": contracts.DeliveryTarget{}, "service": contracts.DraftRepair{OwnerUID: 42}} {
+		raw, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &fields); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := fields[field]; ok {
+			t.Fatalf("legacy digest input gained %s", field)
+		}
+	}
 }

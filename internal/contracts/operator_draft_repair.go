@@ -47,7 +47,7 @@ func (r OperatorDraftRepair) Validate() error {
 // timestamp. A lost-response retry can find the already-reserved child.
 func (r OperatorDraftRepair) Matches(original RunRef, repair *DraftRepair) bool {
 	p := r.Proposal
-	if repair == nil || repair.OriginalRun != original || repair.HandoffEvidenceSHA256 != p.HandoffEvidenceSHA256 ||
+	if repair == nil || repair.Service != (DraftRepairServiceDecision{}) || repair.OriginalRun != original || repair.HandoffEvidenceSHA256 != p.HandoffEvidenceSHA256 ||
 		repair.Correction != p.Correction {
 		return false
 	}

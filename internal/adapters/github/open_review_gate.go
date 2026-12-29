@@ -26,32 +26,10 @@ func confirmOpenReviewPull(ctx context.Context, p *probe, repo contracts.PublicG
 		(strategy != "squash" && strategy != "merge" && strategy != "rebase") {
 		return contracts.Reject(contracts.CodeInvalid, "review gate requires an exact public repository, integration policy and PR identity")
 	}
-	fullName := repo.Owner + "/" + repo.Name
-	root := "/repos/" + fullName
-	var identity appRepository
-	if _, why := p.get(ctx, root, &identity); why != "" {
-		return contracts.Reject(contracts.CodeUnknown, "repository identity could not be verified: "+why)
+	if err := confirmReviewBase(ctx, p, repo, branch, strategy, expected); err != nil {
+		return err
 	}
-	if identity.ID != repo.ID || !strings.EqualFold(identity.FullName, fullName) || identity.Visibility != "public" ||
-		!appFalse(identity.Private) || !appFalse(identity.Archived) || !appFalse(identity.Disabled) {
-		return contracts.Reject(contracts.CodeConflict, "review gate requires the exact active public repository")
-	}
-	var base struct {
-		Name      string `json:"name"`
-		Protected *bool  `json:"protected"`
-		Commit    struct {
-			SHA string `json:"sha"`
-		} `json:"commit"`
-	}
-	if _, why := p.get(ctx, root+"/branches/"+url.PathEscape(branch), &base); why != "" {
-		return contracts.Reject(contracts.CodeUnknown, "integration branch could not be verified: "+why)
-	}
-	if base.Name != branch || base.Protected == nil || !*base.Protected || base.Commit.SHA != expected.Base {
-		return contracts.Reject(contracts.CodeConflict, "the exact reviewed base is no longer the protected integration branch tip")
-	}
-	if why := releasePullRule(ctx, p, root, branch, strategy); why != "" {
-		return contracts.Reject(contracts.CodeConflict, "integration rule could not be verified: "+why)
-	}
+	root := "/repos/" + repo.Owner + "/" + repo.Name
 	var pr pull
 	if _, why := p.get(ctx, root+"/pulls/"+strconv.FormatUint(expected.PullNumber, 10), &pr); why != "" {
 		return contracts.Reject(contracts.CodeUnknown, "pull request could not be verified: "+why)
@@ -211,4 +189,34 @@ func soloAuthor(author appAccount, owner contracts.GitHubReviewer) (bool, error)
 		return false, contracts.Reject(contracts.CodeConflict, "unconfirmed Solo author identity")
 	}
 	return sameID, nil
+}
+
+func confirmReviewBase(ctx context.Context, p *probe, repo contracts.PublicGitHubRepository, branch, strategy string, expected contracts.ReviewPullIdentity) error {
+	fullName := repo.Owner + "/" + repo.Name
+	root := "/repos/" + fullName
+	var identity appRepository
+	if _, why := p.get(ctx, root, &identity); why != "" {
+		return contracts.Reject(contracts.CodeUnknown, "repository identity could not be verified: "+why)
+	}
+	if identity.ID != repo.ID || !strings.EqualFold(identity.FullName, fullName) || identity.Visibility != "public" ||
+		!appFalse(identity.Private) || !appFalse(identity.Archived) || !appFalse(identity.Disabled) {
+		return contracts.Reject(contracts.CodeConflict, "review gate requires the exact active public repository")
+	}
+	var base struct {
+		Name      string `json:"name"`
+		Protected *bool  `json:"protected"`
+		Commit    struct {
+			SHA string `json:"sha"`
+		} `json:"commit"`
+	}
+	if _, why := p.get(ctx, root+"/branches/"+url.PathEscape(branch), &base); why != "" {
+		return contracts.Reject(contracts.CodeUnknown, "integration branch could not be verified: "+why)
+	}
+	if base.Name != branch || base.Protected == nil || !*base.Protected || base.Commit.SHA != expected.Base {
+		return contracts.Reject(contracts.CodeConflict, "the exact reviewed base is no longer the protected integration branch tip")
+	}
+	if why := releasePullRule(ctx, p, root, branch, strategy); why != "" {
+		return contracts.Reject(contracts.CodeConflict, "integration rule could not be verified: "+why)
+	}
+	return nil
 }

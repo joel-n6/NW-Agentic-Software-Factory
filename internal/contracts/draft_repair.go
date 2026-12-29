@@ -14,21 +14,22 @@ const (
 	DraftRepairExpiredReason    = "draft repair expired before child start"
 )
 
-// DraftRepair binds one owner's approved correction to a verified handoff and
+// DraftRepair binds one approved correction to a verified handoff and
 // to current, attributed GitHub feedback. The controller verifies the external
 // facts before admission. The workflow checks this binding against its own
 // original child result and retains it in the new child input.
 type DraftRepair struct {
-	SchemaVersion         int                 `json:"schema_version"`
-	OwnerUID              uint32              `json:"owner_uid"`
-	OriginalRun           RunRef              `json:"original_run"`
-	OriginalRequestSHA256 string              `json:"original_request_sha256"`
-	HandoffEvidenceSHA256 string              `json:"handoff_evidence_sha256"`
-	OriginalReview        DeliveryReviewInput `json:"original_review"`
-	Feedback              DraftRepairFeedback `json:"feedback"`
-	Correction            string              `json:"correction"`
-	AuthorizedAt          time.Time           `json:"authorized_at"`
-	Deadline              time.Time           `json:"deadline"`
+	Service               DraftRepairServiceDecision `json:"service,omitzero"`
+	SchemaVersion         int                        `json:"schema_version"`
+	OwnerUID              uint32                     `json:"owner_uid"`
+	OriginalRun           RunRef                     `json:"original_run"`
+	OriginalRequestSHA256 string                     `json:"original_request_sha256"`
+	HandoffEvidenceSHA256 string                     `json:"handoff_evidence_sha256"`
+	OriginalReview        DeliveryReviewInput        `json:"original_review"`
+	Feedback              DraftRepairFeedback        `json:"feedback"`
+	Correction            string                     `json:"correction"`
+	AuthorizedAt          time.Time                  `json:"authorized_at"`
+	Deadline              time.Time                  `json:"deadline"`
 }
 
 // DraftRepairFeedback carries identifiers and an observation digest. Logs,
@@ -118,6 +119,9 @@ func decimalID(s string) bool {
 
 func (d DraftRepair) Validate() error {
 	r, f := d.OriginalReview, d.Feedback
+	if d.Service != (DraftRepairServiceDecision{}) && (d.OwnerUID != 0 || !IsSlug(d.Service.Principal) || !IsDigest(d.Service.SettingsRevision) || d.Service.Check.AppID == 0 || d.Service.Check.Name == "" || d.Service.Signature == "" || f.Kind != DraftRepairCheckFailure) {
+		return Reject(CodeConflict, "incomplete or mixed service repair authority")
+	}
 	if d.SchemaVersion != Version || !opaque(d.OriginalRun.WorkflowID, 256) || !opaque(d.OriginalRun.RunID, 256) ||
 		!IsDigest(d.OriginalRequestSHA256) || !IsDigest(d.HandoffEvidenceSHA256) ||
 		!ValidDraftRepairCorrection(d.Correction) || !canonicalTime(d.AuthorizedAt) || !canonicalTime(d.Deadline) ||
@@ -151,6 +155,9 @@ func (d DraftRepair) ValidateInput(e Enrollment, m Manifest, digest string) erro
 		d.OriginalRequestSHA256 != digest || r.BaseRevision != m.BaseRevision ||
 		r.File != e.Delivery.File || d.AuthorizedAt.Before(m.IssuedAt) || d.Deadline.After(e.ExpiresAt) {
 		return Reject(CodeConflict, "draft repair differs from the enrolled manifest or supported delivery profile")
+	}
+	if d.Service != (DraftRepairServiceDecision{}) {
+		return d.verifyService(e, m)
 	}
 	return nil
 }
