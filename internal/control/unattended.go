@@ -296,6 +296,7 @@ func runEnrolledTrial(parent context.Context, output io.Writer, checkOnly bool, 
 		defer lease.Close()
 	}
 	var controls runControls
+	var refs contracts.TrialReferences
 	var stopControl func() error
 	defer func() {
 		if stopControl != nil {
@@ -331,6 +332,7 @@ func runEnrolledTrial(parent context.Context, output io.Writer, checkOnly bool, 
 			return record("acceptance", a)
 		},
 		ready: func(ctx context.Context) (string, error) {
+			var failed *github.TrialCheckHold
 			if g.RequestReviews {
 				if err := pub.RequestTrialReviews(ctx); err != nil {
 					return "", err
@@ -343,11 +345,23 @@ func runEnrolledTrial(parent context.Context, output io.Writer, checkOnly bool, 
 				if e := guard(ctx); e != nil {
 					return "", e
 				}
-				if proof, e := github.ObserveDelegatedReview(ctx, pub.Target); e == nil {
+				if c.RunControls {
+					proof, observed, e := github.ObserveTrialReferences(ctx, pub.Target)
+					if e == nil {
+						refs = observed
+						return proof, nil
+					}
+					failed = nil
+					errors.As(e, &failed)
+				} else if proof, e := github.ObserveDelegatedReview(ctx, pub.Target); e == nil {
 					return proof, nil
 				}
 				select {
 				case <-ctx.Done():
+					if failed != nil {
+						err := record("ci-hold", trialFailedChecks{Pull: request.Pull, Observation: failed.Observation})
+						return "", errors.Join(ctx.Err(), err)
+					}
 					return "", ctx.Err()
 				case <-time.After(time.Minute):
 				}
@@ -374,7 +388,10 @@ func runEnrolledTrial(parent context.Context, output io.Writer, checkOnly bool, 
 			if !ok || e != nil || guard(ctx) != nil {
 				return "", errRunHold
 			}
-			target := runTarget{Pull: request.Pull, Installation: binding.Installation, Run: digest, Policy: decision.Statement.Grant, Grant: grant, Evidence: proof, Operator: binding.OperatorUID, Expires: deadline.UTC()}
+			if !refs.Valid() || refs.Repository != *p.GitHub || refs.Application != p.Reviews.Code.AppID {
+				return "", errRunHold
+			}
+			target := runTarget{References: refs, Pull: request.Pull, Installation: binding.Installation, Run: digest, Policy: decision.Statement.Grant, Grant: grant, Evidence: proof, Operator: binding.OperatorUID, Expires: deadline.UTC()}
 			controls.root, e = privateInstallRoot(dir)
 			if e != nil || initializeRunRecord(controls.root, target) != nil {
 				return "", errRunHold

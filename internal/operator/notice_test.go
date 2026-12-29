@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -181,6 +182,40 @@ func TestRetainedFrameLimits(t *testing.T) {
 		v.Trial = &altered
 		if v.ValidFor(id) {
 			t.Fatal("invalid retained detail")
+		}
+	}
+}
+
+func TestPublicationHistoryFrame(t *testing.T) {
+	d := strings.Repeat("a", 64)
+	max := ^uint64(0)
+	refs := contracts.TrialReferences{Repository: contracts.PublicGitHubRepository{ID: max, Owner: strings.Repeat("a", 39), Name: strings.Repeat("b", 100)}, Application: max, Code: max, Security: max - 1}
+	for i := range refs.Checks {
+		refs.Checks[i] = strconv.FormatUint(max-uint64(i), 10)
+	}
+	trial := TrialNotice{Issue: max, Pull: max, Base: strings.Repeat("a", 128), Head: strings.Repeat("b", 128), Merged: strings.Repeat("c", 128), Record: d, Policy: d, Evidence: d, References: refs, Interventions: 96}
+	v := NoticeView{Trial: &trial, ID: d, At: time.Now().UTC(), Reason: "trial_merged", ReadOnly: true}
+	c, s := noticePair(t)
+	if err := writeNoticeFrame(c, noticeReply{Request: d, View: v}); err != nil {
+		t.Fatal(err)
+	}
+	var got noticeReply
+	if err := readNoticeFrame(s, &got); err != nil || !got.View.ValidFor("") || *got.View.Trial != trial {
+		t.Fatal(got, err)
+	}
+	if v.ValidFor(d) {
+		t.Fatal("history accepted as acknowledgment")
+	}
+	for _, edit := range []func(*TrialNotice){
+		func(x *TrialNotice) { x.References.Checks[5] = "" }, func(x *TrialNotice) { x.References.Checks[6] = x.References.Checks[0] },
+		func(x *TrialNotice) { x.References.Repository.Name = ".." }, func(x *TrialNotice) { x.References.Code = x.References.Security },
+		func(x *TrialNotice) { x.Merged = "private/path" }, func(x *TrialNotice) { x.References.Checks[6] = "+123" },
+	} {
+		altered := trial
+		edit(&altered)
+		v.Trial = &altered
+		if v.ValidFor("") {
+			t.Fatal("invalid evidence exported")
 		}
 	}
 }

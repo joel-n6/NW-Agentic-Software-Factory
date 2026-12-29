@@ -102,13 +102,22 @@ func (s StartupNoticeSource) serve(w http.ResponseWriter, r *http.Request, host 
 		http.Error(w, "Startup notice unavailable. Refresh before trying again.", http.StatusServiceUnavailable)
 		return
 	}
-	sendStartupNotice(w, &startupNoticeReply{
+	reply := &startupNoticeReply{
 		startupNoticeKey: startupNoticeKey{ID: view.ID, Repository: s.Binding.Scope.RepositoryID, Revision: s.Binding.Revision},
 		Reason:           view.Reason,
 		Trial:            view.Trial,
 		At:               view.At,
 		ReadOnly:         view.ReadOnly, Acknowledged: view.Acknowledged,
-	})
+	}
+	if view.Reason == "trial_merged" {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(struct {
+			Notice  *startupNoticeReply `json:"notice"`
+			History *startupNoticeReply `json:"history"`
+		}{History: reply})
+		return
+	}
+	sendStartupNotice(w, reply)
 }
 
 func (s StartupNoticeSource) readAcknowledgment(w http.ResponseWriter, r *http.Request) (string, bool) {

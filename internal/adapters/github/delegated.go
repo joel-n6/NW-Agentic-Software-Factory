@@ -3,6 +3,7 @@ package github
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
@@ -116,6 +117,21 @@ func delegatedCI(t DelegatedTarget, runs []checkRun) ([4]uint64, error) {
 // ObserveDelegatedReview is read-only. A signed-in, repository-confined reader
 // is mandatory. Never exchange missing GitHub evidence for operator assertions.
 func ObserveDelegatedReview(ctx context.Context, t DelegatedTarget) (string, error) {
+	return observeWithReferences(ctx, t, nil)
+}
+
+// ObserveTrialReferences extracts only public identifiers from the very
+// observation that produced the proof. No extra GitHub reads are issued.
+func ObserveTrialReferences(ctx context.Context, t DelegatedTarget) (string, contracts.TrialReferences, error) {
+	var refs contracts.TrialReferences
+	digest, err := observeWithReferences(ctx, t, &refs)
+	if err != nil {
+		return "", contracts.TrialReferences{}, err
+	}
+	return digest, refs, nil
+}
+
+func observeWithReferences(ctx context.Context, t DelegatedTarget, refs *contracts.TrialReferences) (string, error) {
 	reader, ok := ctx.Value(reviewReadKey{}).(reviewReader)
 	root := "/repos/" + t.Repository.Owner + "/" + t.Repository.Name
 	if !ok || reader.root != root || t.Issue == 0 || t.PublisherBotID == 0 || t.Submitter.Validate() != nil || !contracts.IsDigest(t.Criteria) {
@@ -123,10 +139,10 @@ func ObserveDelegatedReview(ctx context.Context, t DelegatedTarget) (string, err
 	}
 	client := anonymousClient()
 	defer client.CloseIdleConnections()
-	return observeDelegatedReview(ctx, &probe{client: client, origin: apiOrigin}, t)
+	return observeDelegatedReview(ctx, &probe{client: client, origin: apiOrigin}, t, refs)
 }
 
-func observeDelegatedReview(ctx context.Context, p *probe, t DelegatedTarget) (string, error) {
+func observeDelegatedReview(ctx context.Context, p *probe, t DelegatedTarget, refs *contracts.TrialReferences) (string, error) {
 	root := "/repos/" + t.Repository.Owner + "/" + t.Repository.Name
 	pr := fmt.Sprintf("%s/pulls/%d", root, t.Pull.PullNumber)
 	confirm := func() error { return confirmOpenReviewPull(ctx, p, t.Repository, t.Branch, t.Strategy, t.Pull) }
@@ -171,6 +187,11 @@ func observeDelegatedReview(ctx context.Context, p *probe, t DelegatedTarget) (s
 		return "", hostedHold("incomplete checks")
 	}
 	ids, err := delegatedCI(t, checks.Runs)
+	if err != nil && refs != nil {
+		if h := failedTrialChecks(t, checks.Runs); h.Valid() && confirm() == nil {
+			return "", &TrialCheckHold{Observation: h, cause: err}
+		}
+	}
 	if err != nil {
 		return "", err
 	}
@@ -188,6 +209,7 @@ func observeDelegatedReview(ctx context.Context, p *probe, t DelegatedTarget) (s
 		return "", hostedHold("hosted reviews changed")
 	}
 	var code string
+	var codeID, securityID uint64
 	clean := false
 	parent := t.Pull.Base
 	for _, e := range events {
@@ -196,6 +218,9 @@ func observeDelegatedReview(ctx context.Context, p *probe, t DelegatedTarget) (s
 		}
 		if e.Event != "commented" || e.User.ID != connectorBot {
 			continue
+		}
+		if e.URL == security.Receipt {
+			securityID = e.ID
 		}
 		if e.URL == security.Summary {
 			clean = cleanCodeSummary(e.Body, t.Pull.Head)
@@ -214,6 +239,7 @@ func observeDelegatedReview(ctx context.Context, p *probe, t DelegatedTarget) (s
 			if _, why := p.get(ctx, root+"/commits/"+short, &commit); why != "" || commit.SHA != t.Pull.Head {
 				return "", hostedHold("code receipt abbreviation unresolved")
 			}
+			codeID = e.ID
 			code = contracts.SHA256([]byte(e.URL + "\n" + e.Body))
 		}
 	}
@@ -222,6 +248,16 @@ func observeDelegatedReview(ctx context.Context, p *probe, t DelegatedTarget) (s
 	}
 	if err := confirm(); err != nil {
 		return "", err
+	}
+	if refs != nil {
+		r := contracts.TrialReferences{Repository: t.Repository, Application: t.Profiles.Code.AppID, Code: codeID, Security: securityID}
+		for i, id := range ids {
+			r.Checks[i] = strconv.FormatUint(id, 10)
+		}
+		if !r.Valid() {
+			return "", hostedHold("missing public evidence references")
+		}
+		*refs = r
 	}
 	return contracts.Digest(struct {
 		Code     string
@@ -262,3 +298,49 @@ func MachinePlan(plan ReviewCheckPlan) (ReviewCheckPlan, error) {
 }
 
 const serviceSummary = "The independent review service verified the delegated policy and evidence for this exact revision. No human approval is asserted."
+
+// TrialCheckHold carries only failed or skipped results for display. Callers
+// still receive a verifier error and no proof.
+type TrialCheckHold struct {
+	Observation contracts.TrialCIHold
+	cause       error
+}
+
+func (e *TrialCheckHold) Error() string { return "required CI failed or was skipped" }
+func (e *TrialCheckHold) Unwrap() error { return e.cause }
+
+func failedTrialChecks(t DelegatedTarget, runs []checkRun) contracts.TrialCIHold {
+	var empty contracts.TrialCIHold
+	h := contracts.TrialCIHold{Repository: t.Repository}
+	checks := delegatedChecks(t.Profiles)
+	seen := map[uint64]bool{}
+	for i, c := range checks[:4] {
+		found := false
+		for _, r := range runs {
+			if r.Name != c.Name {
+				continue
+			}
+			if found || r.HeadSHA != t.Pull.Head || r.App.ID != c.AppID || r.ID == 0 || seen[r.ID] {
+				return empty
+			}
+			found = true
+			seen[r.ID] = true
+			if r.Status != "completed" || r.CompletedAt == nil || r.CompletedAt.IsZero() {
+				continue
+			}
+			switch r.Conclusion {
+			case "failure", "timed_out", "action_required", "startup_failure":
+				h.Outcomes[i] = "failed"
+			case "skipped":
+				h.Outcomes[i] = "skipped"
+			default:
+				continue
+			}
+			h.Checks[i] = strconv.FormatUint(r.ID, 10)
+		}
+	}
+	if !h.Valid() {
+		return empty
+	}
+	return h
+}

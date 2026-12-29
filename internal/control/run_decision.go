@@ -16,6 +16,7 @@ import (
 // controller's records, never from a browser. A changed target requires a
 // separately admitted run. The journal conveys no publication authority.
 type runTarget struct {
+	References   contracts.TrialReferences    `json:"references,omitzero"`
 	Pull         contracts.ReviewPullIdentity `json:"pull"`
 	Installation string                       `json:"installation"`
 	Run          string                       `json:"run"`
@@ -27,7 +28,7 @@ type runTarget struct {
 }
 
 func (t runTarget) valid() bool {
-	return t.Pull.Validate() == nil && t.Operator != 0 && t.Operator != ^uint32(0) &&
+	return (t.References == (contracts.TrialReferences{}) || t.References.Valid() && t.References.Checks[4] == "" && t.References.Checks[5] == "" && t.References.Checks[6] == "") && t.Pull.Validate() == nil && t.Operator != 0 && t.Operator != ^uint32(0) &&
 		!t.Expires.IsZero() && t.Expires.Location() == time.UTC &&
 		contracts.IsDigest(t.Installation) && contracts.IsDigest(t.Run) &&
 		contracts.IsDigest(t.Policy) && contracts.IsDigest(t.Grant) && contracts.IsDigest(t.Evidence)

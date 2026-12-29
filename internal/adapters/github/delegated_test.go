@@ -117,7 +117,7 @@ func TestDelegatedHostedReadback(t *testing.T) {
 		"valid", "rocket", "new wording", "prior review", "prior alone", "duplicate code", "forged code", "edited code",
 		"ambiguous revision", "unknown version", "second marker", "second revision",
 		"legacy without state", "conflicting state", "findings with rocket", "missing flag",
-		"no code", "no security", "changed criteria", "inline comment", "wrong author", "foreign CI",
+		"no code", "no security", "changed criteria", "inline comment", "wrong author", "foreign CI", "negative checks", "ambiguous skipped", "wrong head skipped",
 	} {
 		t.Run(test, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -156,6 +156,16 @@ func TestDelegatedHostedReadback(t *testing.T) {
 					fmt.Fprint(w, `[{"filename":"docs/example/a.md","changes":2,"status":"modified","patch":"@@"}]`)
 				case testRepo + "/commits/" + headSHA + "/check-runs":
 					rows := append([]checkRun(nil), runs...)
+					if test == "negative checks" || test == "ambiguous skipped" || test == "wrong head skipped" {
+						rows[0].Conclusion = "skipped"
+						rows[1].Conclusion = "failure"
+						if test == "ambiguous skipped" {
+							rows[2].Name = rows[0].Name
+						}
+						if test == "wrong head skipped" {
+							rows[0].HeadSHA = newSHA
+						}
+					}
 					if test == "foreign CI" {
 						rows[0].App.ID++
 					}
@@ -224,8 +234,25 @@ func TestDelegatedHostedReadback(t *testing.T) {
 				}
 			}))
 			defer server.Close()
-			digest, err := observeDelegatedReview(t.Context(), &probe{client: server.Client(), origin: server.URL}, target)
+			var refs contracts.TrialReferences
+			probe := &probe{client: server.Client(), origin: server.URL}
+			digest, err := observeDelegatedReview(t.Context(), probe, target, &refs)
+			hold, blocked := err.(*TrialCheckHold)
+			if blocked != (test == "negative checks") {
+				t.Fatal("wrong failure projection", err)
+			}
+			if blocked && (hold.Observation.Checks != [4]string{"1", "2"} || hold.Observation.Outcomes != [4]string{"skipped", "failed"} || digest != "") {
+				t.Fatal("failure returned approval or wrong IDs", hold)
+			}
 			want := test == "prior review" || test == "valid" || test == "rocket" || test == "new wording"
+			if want {
+				original, e := observeDelegatedReview(t.Context(), probe, target, nil)
+				if e != nil || original != digest || !refs.Valid() || refs.Repository != target.Repository || refs.Checks != [7]string{"1", "2", "3", "4"} {
+					t.Fatal("changed proof or wrong links", original, digest, refs, e, err)
+				}
+			} else if refs != (contracts.TrialReferences{}) {
+				t.Fatal("exported unverified links")
+			}
 			if (err == nil && contracts.IsDigest(digest)) != want {
 				t.Fatal(digest, err)
 			}

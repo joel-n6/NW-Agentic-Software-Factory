@@ -220,3 +220,28 @@ func TestNoticeClaimIsDistinctFromAcknowledgment(t *testing.T) {
 		}
 	}
 }
+
+func TestMergedTrialIsHistoryOnly(t *testing.T) {
+	b := noticeTestBinding()
+	digest := contracts.SHA256([]byte("fixture"))
+	refs := contracts.TrialReferences{Repository: contracts.PublicGitHubRepository{Owner: "fixture", Name: "example", ID: 1}, Application: 2, Code: 3, Security: 4, Checks: [7]string{"5", "6", "7", "8", "9", "10", "9007199254740993"}}
+	trial := operator.TrialNotice{Issue: 1, Pull: 2, Base: "ab", Head: "cd", Merged: "ef", References: refs, Record: digest, Policy: digest, Evidence: digest}
+	router := noticeTestHandler(t, StartupNoticeSource{Binding: b, Lookup: func(context.Context, string) (operator.NoticeView, error) {
+		return operator.NoticeView{ID: digest, ReadOnly: true, Trial: &trial, Reason: "trial_merged", At: time.Now().UTC()}, nil
+	}})
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, noticeTestRequest("GET", ""))
+	var got struct {
+		Notice  *startupNoticeReply
+		History *startupNoticeReply
+	}
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.Notice != nil || got.History == nil || got.History.Trial == nil || *got.History.Trial != trial {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	trial.References.Checks[6] = ""
+	w = httptest.NewRecorder()
+	router.ServeHTTP(w, noticeTestRequest("GET", ""))
+	if w.Code != 503 {
+		t.Fatal("missing policy result passed", w.Code)
+	}
+}

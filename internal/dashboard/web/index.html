@@ -81,6 +81,7 @@
               <p id="notice-owner">Only the owner can acknowledge this notice. Work stays on hold.</p>
               <details id="notice-record" hidden>
                 <summary>Retained evidence</summary>
+                <div id="notice-links" class="publication-links" hidden></div>
                 <p id="notice-revisions"></p>
                 <p id="notice-digests"></p>
               </details>
@@ -119,6 +120,10 @@
 
           <section id="runs" aria-labelledby="runs-title" hidden>
             <div class="page-heading"><h1 id="runs-title">Runs</h1><p>Inspect submissions, reported states, and exact evidence references.</p></div>
+            <details class="card publication-history" id="publication-history" hidden>
+              <summary id="publication-summary"></summary>
+              <div id="history-links" class="publication-links"></div>
+            </details>
             <section class="card" aria-label="Run history">
               <div class="toolbar">
                 <label class="search"><span data-icon="search"></span><input id="run-search" type="search" placeholder="Search task or repository" aria-label="Search task or repository"></label>
