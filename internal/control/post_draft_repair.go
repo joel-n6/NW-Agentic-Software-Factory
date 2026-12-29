@@ -111,6 +111,62 @@ func (c *Controller) SubmitDraftRepair(ctx context.Context, r contracts.Enrollme
 	if prior, found, err := c.existingDraftRepair(ctx, r, m, original.Run, uid, request, store); err != nil || found {
 		return prior, err
 	}
+	admitted, err := c.updateDraftRepair(ctx, r, m, repair)
+	if err != nil {
+		return empty, err
+	}
+	if !request.Matches(original.Run, admitted.DraftRepair) {
+		return empty, contracts.Reject(contracts.CodeUnknown, "repair update response differs from the exact owner correction")
+	}
+	return admitted, nil
+}
+
+// resumeDelegatedRepair is only for an already retained service decision.
+// A lost Temporal reply is reconciled first, even after the start window ends.
+// Only the original signed request can be sent if no child was reserved.
+func (c *Controller) resumeDelegatedRepair(ctx context.Context, r contracts.EnrollmentReceipt, m contracts.Manifest, cfg ClampDeliveryConfig, home, correction string) (contracts.Admission, error) {
+	var empty contracts.Admission
+	e := c.enrollment
+	if c.installation == nil || e.Delivery == nil || e.Delivery.RepairGrant.Validate() != nil ||
+		contracts.SHA256([]byte(correction)) != e.Delivery.RepairGrant.CorrectionSHA256 {
+		return empty, errRepairJournal
+	}
+	original, err := c.Status(ctx, r, m)
+	if err != nil {
+		return empty, err
+	}
+	store := evidence.Store{Root: e.EvidenceRoot}
+	prior, err := c.draftRepairStatus(ctx, r, m, original.Run)
+	if err == nil {
+		d := prior.DraftRepair
+		if prior.Run.RunID == "" || d == nil || d.Service.Signature == "" || d.ValidateInput(e, m, original.RequestDigest) != nil || d.CheckOriginal(original) != nil {
+			return empty, errRepairJournal
+		}
+		if err := store.VerifyDraftRepair(ctx, prior, *d); err != nil {
+			return empty, err
+		}
+		return prior, nil
+	}
+	var coded *contracts.Error
+	if !errors.As(err, &coded) || coded.Code != contracts.CodeMissingLineage || coded.Message != workflows.DraftRepairUnreservedReason {
+		return empty, err
+	}
+	fresh, err := c.prepareDelegatedRepair(ctx, r, m, cfg, home, correction)
+	if err != nil {
+		return empty, err
+	}
+	retained, err := store.ResumeServiceDraftRepair(ctx, e, m, original, fresh, c.now().UTC())
+	if err != nil {
+		return empty, err
+	}
+	return c.updateDraftRepair(ctx, r, m, retained)
+}
+
+func (c *Controller) updateDraftRepair(ctx context.Context, r contracts.EnrollmentReceipt, m contracts.Manifest, repair contracts.DraftRepair) (contracts.Admission, error) {
+	var empty contracts.Admission
+	if !c.now().Before(repair.Deadline) {
+		return empty, contracts.Reject(contracts.CodeExpired, "retained correction expired before admission")
+	}
 	update := contracts.DraftRepairRequest{Manifest: m, Repair: repair}
 	digest, err := contracts.Digest(update)
 	if err != nil {
@@ -125,8 +181,8 @@ func (c *Controller) SubmitDraftRepair(ctx context.Context, r contracts.Enrollme
 	if err := handle.Get(ctx, &admitted); err != nil {
 		return empty, deliveryDecisionError(err)
 	}
-	if !request.Matches(original.Run, admitted.DraftRepair) || *admitted.DraftRepair != repair || admitted.Run.RunID == "" {
-		return empty, contracts.Reject(contracts.CodeUnknown, "repair update response differs from the exact owner correction")
+	if admitted.DraftRepair == nil || *admitted.DraftRepair != repair || admitted.Run.RunID == "" {
+		return empty, contracts.Reject(contracts.CodeUnknown, "repair update response differs from the exact retained correction")
 	}
 	return admitted, nil
 }

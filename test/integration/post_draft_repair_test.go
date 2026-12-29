@@ -332,7 +332,22 @@ func exerciseDraftRepairRestore(t *testing.T, delegated bool) {
 	if !delegated {
 		concurrent.Deadline = repair.Deadline.Add(time.Second)
 	}
-	concurrent, err = reserve(concurrent)
+	if delegated {
+		// Simulate losing the process after the first durable reservation.
+		// Recover with the new unsigned observation, without signing again.
+		fresh, err := contracts.PrepareServiceRepair(e, m, original, contracts.ReviewPullIdentity{Scope: e.Scope, PullID: 80, PullNumber: 2, Base: input.BaseRevision, Head: input.CandidateRevision}, repair.Feedback.PublicationSHA256, repair.Feedback, correction, time.Now().UTC())
+		if err != nil {
+			t.Fatal(err)
+		}
+		restored := evidence.Store{Root: e.EvidenceRoot}
+		recovered, err := restored.ResumeServiceDraftRepair(ctx, e, m, original, fresh, time.Now().UTC())
+		if err != nil || recovered != retained {
+			t.Fatalf("failed to recover original signed decision: %v", err)
+		}
+		concurrent = recovered
+	} else {
+		concurrent, err = reserve(concurrent)
+	}
 	if err != nil || !reflect.DeepEqual(concurrent, retained) {
 		t.Fatalf("concurrent authority did not retain the first exact approval: %+v %v", concurrent, err)
 	}
