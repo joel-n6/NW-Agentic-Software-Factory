@@ -176,4 +176,4 @@ Upstream documentation supports evaluating these parts. It does not establish th
 
 [ADR-0032](adr/0032-unattended-operation.md) selects a separate opt-in mode using the existing controller, durable workflows, broker and independent review publisher. Settings and the CLI would share one policy evaluator. [M7](unattended-factory-operation.md) defines the proof required before claiming unattended operation. Current Solo and adoption rules remain in effect.
 
-[Proposed ADR-0036](adr/0036-delegated-draft-repair.md) would allow one preauthorized correction after a specific CI failure. Published draft repairs currently require an owner correction.
+[ADR-0036](adr/0036-delegated-draft-repair.md) specifies an opt-in correction for one required CI failure from a named GitHub App. It shares the original two-attempt limit with supervised repairs. Until the delegated path is implemented and qualified, published draft repairs still require an owner correction.

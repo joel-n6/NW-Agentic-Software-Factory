@@ -1,8 +1,8 @@
 # ADR-0036: Preauthorize one correction to a published draft
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-28
-Decision authority: Pending maintainer review
+Decision authority: Maintainer approval on 2026-12-28 for [#66](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/66). Each run still requires explicit opt-in.
 
 ## Context
 
@@ -28,4 +28,4 @@ Owners must anticipate one recoverable failure. A check name can cover several c
 
 ## Evidence and revisit conditions
 
-Before live enrollment, extend the [repair tests](../../internal/workflows/draft_repair_test.go) and [restore drill](../../test/integration/post_draft_repair_test.go). Exercise competing requests, stale feedback, exhausted budget, restart after reservation, lost push response, revocation and repeated failure. Compare supervised and delegated runs on equivalent fixtures. Require one PR, at most two attempts, no duplicate charge or write, and fresh evidence on the corrected head. Revisit the scope only after [#69](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/69) records intervention counts. This proposal grants no live authority.
+Before live enrollment, extend the [repair tests](../../internal/workflows/draft_repair_test.go) and [restore drill](../../test/integration/post_draft_repair_test.go). Exercise competing requests, stale feedback, exhausted budget, restart after reservation, lost push response, revocation and repeated failure. Compare supervised and delegated runs on equivalent fixtures. Require one PR, at most two attempts, no duplicate charge or write, and fresh evidence on the corrected head. Revisit the scope only after [#69](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/69) records intervention counts. Acceptance of this decision grants no live authority.
