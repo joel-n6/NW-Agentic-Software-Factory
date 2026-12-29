@@ -4,6 +4,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,7 +13,7 @@ import (
 )
 
 func TestRepairPublicationJournal(t *testing.T) {
-	for _, scenario := range []string{"restored", "changed during read", "wrong digest", "expired during read", "ready", "unknown response", "different admission", "stale settings", "future", "early", "paid", "other app", "other run", "other enrollment", "other proof", "different request", "wrong head", "wrong base", "wrong repository", "missing number", "symlink", "shared", "truncated"} {
+	for _, scenario := range []string{"restored", "changed during read", "wrong digest", "expired during read", "ready", "unknown response", "recovery exact", "recovery quota", "recovery stale", "recovery expired", "recovery competing", "different admission", "stale settings", "future", "early", "paid", "other app", "other run", "other enrollment", "other proof", "different request", "wrong head", "wrong base", "wrong repository", "missing number", "symlink", "shared", "truncated"} {
 		t.Run(scenario, func(t *testing.T) {
 			h := func(v string) string { return contracts.SHA256([]byte(v)) }
 			dir, err := filepath.EvalSymlinks(t.TempDir())
@@ -20,7 +21,7 @@ func TestRepairPublicationJournal(t *testing.T) {
 				t.Fatal(err)
 			}
 			scope := contracts.Scope{ProjectID: "factory", RepositoryID: "source", SourceID: "fixture"}
-			w := github.TrialWriteScope{Repository: contracts.PublicGitHubRepository{Owner: "fixture", Name: "source", ID: 23}, Issue: 66, Criteria: h("criteria"), Publisher: 32, Branch: "candidate", Base: h("base")}
+			w := github.TrialWriteScope{Repository: contracts.PublicGitHubRepository{Owner: "fixture", Name: "source", ID: 23}, Issue: 66, Criteria: h("criteria"), Publisher: 32, Branch: "joel/unattended-69-candidate-66", Base: h("base")}
 			j, err := startTrialJournal(filepath.Join(dir, "trial-23-66"), w, io.Discard)
 			if err != nil {
 				t.Fatal(err)
@@ -80,7 +81,7 @@ func TestRepairPublicationJournal(t *testing.T) {
 			if j.reserveWrite(ready) == nil || j.reserveRepairDraft(d) == nil {
 				t.Fatal("reused publication slot")
 			}
-			if scenario != "unknown response" {
+			if scenario != "unknown response" && !strings.HasPrefix(scenario, "recovery ") {
 				if err := j.record("opened", pull); err != nil {
 					t.Fatal(err)
 				}
@@ -99,8 +100,52 @@ func TestRepairPublicationJournal(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			reopened := trialJournal{dir: j.dir, scope: w}
-			e := contracts.Enrollment{Scope: scope, IssuedAt: now.Add(-time.Minute), ExpiresAt: now.Add(time.Minute), Delivery: &contracts.DeliveryTarget{RepairGrant: contracts.DraftRepairGrant{SettingsRevision: revision}}}
+			reopened := trialJournal{dir: j.dir, scope: w, output: io.Discard}
+			e := contracts.Enrollment{Scope: scope, BaseRevision: w.Base, IssuedAt: now.Add(-time.Minute), ExpiresAt: now.Add(time.Minute), Delivery: &contracts.DeliveryTarget{RepairGrant: contracts.DraftRepairGrant{SettingsRevision: revision}}}
+			if strings.HasPrefix(scenario, "recovery ") {
+				calls := 0
+				recoverOnce := func() error {
+					return reopened.reconcileDraft(t.Context(), want, e, func() time.Time { return now }, func(admitted time.Time) (contracts.ReviewPullIdentity, error) {
+						calls++
+						if admitted != a.At {
+							t.Fatal("admission time changed")
+						}
+						id := pull
+						switch scenario {
+						case "recovery quota":
+							return contracts.ReviewPullIdentity{}, &contracts.DraftRepairReadLimitError{}
+						case "recovery stale":
+							id.Head = h("other")
+						case "recovery expired":
+							now = e.ExpiresAt
+						case "recovery competing":
+							if err := j.record("opened", pull); err != nil {
+								t.Fatal(err)
+							}
+						}
+						return id, nil
+					})
+				}
+				err := recoverOnce()
+				if scenario == "recovery exact" {
+					if err != nil || recoverOnce() != nil || calls != 1 {
+						t.Fatal("recovered identity was not reused", err)
+					}
+				} else {
+					if err == nil || calls != 1 {
+						t.Fatal("accepted uncertain recovery")
+					}
+					if scenario != "recovery competing" {
+						if _, err := os.Lstat(path); !os.IsNotExist(err) {
+							t.Fatal("wrote unconfirmed receipt")
+						}
+					}
+					if j.reserveRepairDraft(want) == nil {
+						t.Fatal("repeated draft creation after uncertainty")
+					}
+					return
+				}
+			}
 			reads := 0
 			got, feedback, err := reopened.observeRepair(t.Context(), want, e, func() time.Time { return now }, func(id contracts.ReviewPullIdentity, pin string) (contracts.DraftRepairFeedback, error) {
 				reads++
@@ -125,7 +170,7 @@ func TestRepairPublicationJournal(t *testing.T) {
 				return contracts.DraftRepairFeedback{PublicationSHA256: pin}, nil
 			})
 			switch scenario {
-			case "restored", "changed during read", "wrong digest", "expired during read":
+			case "restored", "recovery exact", "changed during read", "wrong digest", "expired during read":
 				if reads != 1 {
 					t.Fatal("did not exercise reader")
 				}
@@ -134,7 +179,7 @@ func TestRepairPublicationJournal(t *testing.T) {
 					t.Fatal("called reader with incomplete journal")
 				}
 			}
-			if scenario == "restored" {
+			if scenario == "restored" || scenario == "recovery exact" {
 				if err != nil || got != (repairPublication{Admission: a, Draft: d, Pull: pull}) || feedback.PublicationSHA256 == "" {
 					t.Fatalf("unavailable after restart: %v", err)
 				}

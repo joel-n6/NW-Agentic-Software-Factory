@@ -46,6 +46,7 @@ func TestDelegatedRepairReadback(t *testing.T) {
 	if _, err := ObserveDelegatedRepair(t.Context(), target, e, pin); err == nil {
 		t.Fatal("accepted anonymous read")
 	}
+	checkRepairDraftRecovery(t, e, target, pin)
 	branch := trialBranch(target.Issue)
 	body := strings.NewReplacer("fixture/change", branch, "main", TrialBase).Replace(wirePR())
 	var link pull
