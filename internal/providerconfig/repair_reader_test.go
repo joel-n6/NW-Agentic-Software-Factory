@@ -1,0 +1,112 @@
+package providerconfig
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/github"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+)
+
+func checkRepairReader(t *testing.T, base Snapshot, req AcceptanceRequest) {
+	t.Helper()
+	digest := func(s string) string { return contracts.SHA256([]byte(s)) }
+	app := func(id uint64) github.AppInstallationTarget {
+		return github.AppInstallationTarget{SchemaVersion: contracts.Version, AccountID: 10, AppID: id, InstallationID: id + 100}
+	}
+	for _, name := range []string{"current", "missing opt-in", "expired", "wrong issue", "wrong base", "wrong scope", "unapproved path", "held path", "unselected", "disabled", "paid route", "different signer", "revoked", "reader changed", "publisher as reader", "disabled after read", "expiry during read", "cancelled", "ask", "blocked", "no repairs", "reader failed"} {
+		t.Run(name, func(t *testing.T) {
+			// Copy the editor-approved test policy. Changes here never reach disk.
+			s := base
+			policy := *base.Config.Repositories[0].Release
+			d := *policy.Delegation
+			trial := *d.Trial
+			d.Trial = &trial
+			policy.Delegation = &d
+			reader := github.ServiceReader{App: app(41), BinarySHA256: digest("binary"), PublicSHA256: digest("reader")}
+			trial.Signing = &TrialSigning{Reader: &reader, Reviewer: app(policy.Reviews.Code.AppID), ReviewerKey: digest("reviewer"), PublisherKey: digest("publisher")}
+			pull := req.Pull
+			s.Config.Involvement = Involvement{"repair": "automatic"}
+			s.Config.Connections = []Connection{{ID: "fixture", Enabled: true, RouteID: SyntheticRoute}}
+			s.Config.Repositories = []Repository{{Scope: pull.Scope, Release: &policy, Selection: "fixture", Allowed: []string{"fixture"}}}
+			now := time.Now().UTC()
+			g := contracts.DraftRepairGrant{Version: 1, Repository: *policy.GitHub, ManifestSHA256: digest("manifest"), Issue: req.Issue, CriteriaSHA256: req.Criteria, SettingsRevision: s.Revision, Service: d.Service, Attempts: 2, CorrectionSHA256: digest("correction"), Check: contracts.ReviewCheck{Name: "check", AppID: 15368}}
+			delivery := contracts.DeliveryTarget{ConfigSHA256: digest("config"), TaskSHA256: digest("task"), File: "docs/trials/percent.py", RepairGrant: g}
+			e := contracts.Enrollment{SchemaVersion: contracts.Version, Scope: pull.Scope, BaseRevision: pull.Base, Delivery: &delivery, EpochID: "epoch", IssuedAt: now.Add(-time.Hour), ExpiresAt: now.Add(time.Hour), RepositoryPath: "/fixture", EvidenceRoot: "/evidence", TemporalAddress: "localhost:7233", Namespace: "default"}
+			wantReads := 0
+			switch name {
+			case "missing opt-in":
+				delivery.RepairGrant = contracts.DraftRepairGrant{}
+			case "expired":
+				now = e.ExpiresAt
+			case "wrong issue":
+				delivery.RepairGrant.Issue++
+			case "wrong base":
+				pull.Base = digest("new")
+			case "wrong scope":
+				pull.Scope.ProjectID = "other"
+			case "unapproved path":
+				delivery.File = "docs/other/percent.py"
+			case "held path":
+				policy.SoloHoldPaths = []string{"docs/trials"}
+			case "unselected":
+				s.Config.Repositories[0].Selection = ""
+			case "disabled":
+				s.Config.Connections[0].Enabled = false
+			case "paid route":
+				s.Config.Connections[0].RouteID = BrokerRoute
+				s.Config.Connections[0].CredentialRef = BrokerKeyRef
+			case "different signer":
+				delivery.RepairGrant.Service = d.Observer
+			case "publisher as reader":
+				reader.App = trial.Publisher
+			case "ask":
+				s.Config.Repositories[0].Involvement = Involvement{"repair": "ask"}
+			case "blocked":
+				s.Config.Involvement["repair"] = "block"
+			case "no repairs":
+				s.Config.Budget = &contracts.BudgetPolicy{Installation: contracts.BudgetLimits{Warning: 80}, Providers: map[string]contracts.BudgetLimits{}, Repositories: []contracts.RepositoryBudget{}}
+			default:
+				wantReads = 1
+			}
+			e.TaskQueue = contracts.ExpectedDeliveryTaskQueue(e.EvidenceRoot, e.Scope, delivery)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			reads := 0
+			proof := contracts.DraftRepairFeedback{EvidenceSHA256: digest("proof")}
+			got, err := observeRepairFailure(ctx, e, pull, digest("publication"), func() (Snapshot, error) { return s, nil }, func() time.Time { return now },
+				func(_ context.Context, target github.DelegatedTarget, pin github.ServiceReader) (contracts.DraftRepairFeedback, error) {
+					reads++
+					if target.Pull != req.Pull || target.Repository != g.Repository || pin != reader {
+						t.Fatal("incorrect target")
+					}
+					switch name {
+					case "revoked":
+						s.Revision = digest("replacement")
+					case "reader changed":
+						reader.PublicSHA256 = digest("replacement")
+					case "disabled after read":
+						s.Config.Connections[0].Enabled = false
+					case "expiry during read":
+						now = e.ExpiresAt
+					case "cancelled":
+						cancel()
+					case "reader failed":
+						return proof, ErrDenied
+					}
+					return proof, nil
+				})
+			if reads != wantReads {
+				t.Fatalf("reads=%d expected %d, err=%v", reads, wantReads, err)
+			}
+			if name == "current" {
+				if err != nil || got != proof {
+					t.Fatal("valid read failed", err)
+				}
+			} else if err == nil || got != (contracts.DraftRepairFeedback{}) {
+				t.Fatal("released stale evidence")
+			}
+		})
+	}
+}

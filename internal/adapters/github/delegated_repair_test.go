@@ -54,8 +54,29 @@ func TestDelegatedRepairReadback(t *testing.T) {
 	}
 	runs[0].PullRequests = []pull{link}
 	runs[0].Conclusion = "failure"
-	for _, test := range []string{"valid", "quota", "stale head", "foreign producer", "another failure", "rerun", "wrong pull", "no pull", "skipped", "review", "different failure", "missing rule", "changed criteria", "inline comment", "wrong author", "different file", "security failure"} {
+	for _, test := range []string{"valid", "enrolled python", "quota", "stale head", "foreign producer", "another failure", "rerun", "wrong pull", "no pull", "skipped", "review", "different failure", "missing rule", "changed criteria", "inline comment", "wrong author", "different file", "security failure"} {
 		t.Run(test, func(t *testing.T) {
+			e, target := e, target
+			if test == "enrolled python" {
+				target.Directory = "docs/trials"
+				delivery := *e.Delivery
+				delivery.File = "docs/trials/percent.py"
+				check := contracts.PythonCLICheck{SchemaVersion: contracts.Version, File: delivery.File, Cases: []contracts.PythonCLICase{{Stdin: "101\n", ExpectedStdout: "100\n"}}}
+				digest, err := check.Digest()
+				if err != nil {
+					t.Fatal(err)
+				}
+				task := contracts.PublicFileTask{SchemaVersion: contracts.Version, File: delivery.File, CheckSHA256: digest, Instructions: "Clamp the percentage.", PreimageSHA256: pin}
+				if err := task.Validate(); err != nil {
+					t.Fatal(err)
+				}
+				delivery.TaskSHA256, err = contracts.Digest(task)
+				if err != nil {
+					t.Fatal(err)
+				}
+				e.Delivery = &delivery
+				e.TaskQueue = contracts.ExpectedDeliveryTaskQueue(e.EvidenceRoot, e.Scope, delivery)
+			}
 			reads := 0
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method != "GET" {
@@ -105,7 +126,7 @@ func TestDelegatedRepairReadback(t *testing.T) {
 						fmt.Fprint(w, "[]")
 						return
 					}
-					fmt.Fprint(w, `[{"filename":"docs/example/a.md","changes":2,"status":"modified","patch":"@@"}]`)
+					fmt.Fprintf(w, `[{"filename":%q,"changes":2,"status":"modified","patch":"@@"}]`, e.Delivery.File)
 				case testRepo + "/commits/" + headSHA + "/check-runs":
 					rows := append([]checkRun(nil), runs...)
 
@@ -152,7 +173,7 @@ func TestDelegatedRepairReadback(t *testing.T) {
 			defer server.Close()
 			now := func() time.Time { return observedTime }
 			got, err := observeDelegatedRepair(t.Context(), &probe{client: server.Client(), origin: server.URL, now: now}, target, e, pin, now)
-			if test == "valid" {
+			if test == "valid" || test == "enrolled python" {
 				if err != nil || got.EvidenceID != "1" || got.HeadRevision != headSHA || got.PublicationSHA256 != pin || !contracts.IsDigest(got.EvidenceSHA256) {
 					t.Fatalf("feedback %+v: %v", got, err)
 				}
@@ -160,5 +181,35 @@ func TestDelegatedRepairReadback(t *testing.T) {
 				t.Fatal("unexpected evidence", got)
 			}
 		})
+	}
+}
+
+func TestRepairFilesDoNotExtendAcceptance(t *testing.T) {
+	const dir = "docs/trials"
+	const file = dir + "/percent.py"
+	f := delegatedFile{Name: file, Status: "modified", Changes: 1, Patch: "@@"}
+	if delegatedFiles(dir, 1, []delegatedFile{f}) {
+		t.Fatal("Python entered the Markdown approval path")
+	}
+	accepts := repairFiles(file)
+	if !accepts(dir, 1, []delegatedFile{f}) || accepts(dir, 2, []delegatedFile{f}) || accepts(dir, 1, []delegatedFile{f, f}) ||
+		accepts("docs", 1, []delegatedFile{f}) || repairFiles(dir+"/other.py")(dir, 1, []delegatedFile{f}) {
+		t.Fatal("expected one exact enrolled file")
+	}
+	for _, mutate := range []func(*delegatedFile){
+		func(f *delegatedFile) { f.Name = "docs/trials-old/percent.py" },
+		func(f *delegatedFile) { f.Name = dir + "/../percent.py" },
+		func(f *delegatedFile) { f.Name = dir + "/percent.sh" },
+		func(f *delegatedFile) { f.Status = "added" },
+		func(f *delegatedFile) { f.Previous = "other.py" },
+		func(f *delegatedFile) { f.Changes = 101 },
+		func(f *delegatedFile) { f.Changes = 0 },
+		func(f *delegatedFile) { f.Patch = "" },
+	} {
+		bad := f
+		mutate(&bad)
+		if repairFiles(bad.Name)(dir, 1, []delegatedFile{bad}) {
+			t.Fatal("accepted unexpected modification", bad)
+		}
 	}
 }

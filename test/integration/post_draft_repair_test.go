@@ -69,13 +69,14 @@ func exerciseDraftRepairRestore(t *testing.T, delegated bool) {
 	const rule = "Cap values above 100 at 100."
 	instructions := behavior + "\n" + rule + "\n"
 	instructions += strings.Repeat("x", contracts.MaxPublicTaskInstructions-len(instructions))
-	check := contracts.PythonCLICheck{SchemaVersion: contracts.Version, File: contracts.CheckFixturePath,
+	const taskFile = "docs/trials/percent.py"
+	check := contracts.PythonCLICheck{SchemaVersion: contracts.Version, File: taskFile,
 		Cases: []contracts.PythonCLICase{{Stdin: "101\n", ExpectedStdout: "100\n"}}}
 	checkDigest, err := check.Digest()
 	if err != nil {
 		t.Fatal(err)
 	}
-	task := contracts.PublicFileTask{SchemaVersion: contracts.Version, File: contracts.CheckFixturePath,
+	task := contracts.PublicFileTask{SchemaVersion: contracts.Version, File: taskFile,
 		Instructions: instructions, PreimageSHA256: contracts.SHA256([]byte(base)), CheckSHA256: checkDigest}
 	cfg := control.ClampDeliveryConfig{SchemaVersion: contracts.Version, CandidateRoot: root, Task: &task}
 	cfg.Native.PublicTaskGateway = true
@@ -87,7 +88,7 @@ func exerciseDraftRepairRestore(t *testing.T, delegated bool) {
 	}
 	const correction = "Use the reviewed upper bound on the outside of the clamp expression."
 	var key ed25519.PrivateKey
-	target := prepareRestoreDeliveryWith(t, work, installation.Factory, ports.grpc, false, func(e *contracts.Enrollment, manifest *contracts.Manifest) {
+	target := prepareRestoreDeliveryWith(t, work, installation.Factory, ports.grpc, false, taskFile, func(e *contracts.Enrollment, manifest *contracts.Manifest) {
 		if delegated {
 			pub, private, err := ed25519.GenerateKey(nil)
 			if err != nil {

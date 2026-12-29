@@ -142,7 +142,7 @@ func observeWithReferences(ctx context.Context, t DelegatedTarget, refs *contrac
 	return observeDelegatedReview(ctx, &probe{client: client, origin: apiOrigin}, t, refs)
 }
 
-func delegatedInventory(ctx context.Context, p *probe, t DelegatedTarget, root string) ([]delegatedFile, []checkRun, error) {
+func delegatedInventory(ctx context.Context, p *probe, t DelegatedTarget, root string, allowed func(string, int, []delegatedFile) bool) ([]delegatedFile, []checkRun, error) {
 	pr := fmt.Sprintf("%s/pulls/%d", root, t.Pull.PullNumber)
 	rules, err := stagedBranchRules[mergeProtectionRule](ctx, p, root, t.Branch)
 	if err != nil || !delegatedRules(rules, t.Profiles) {
@@ -171,8 +171,8 @@ func delegatedInventory(ctx context.Context, p *probe, t DelegatedTarget, root s
 		return nil, nil, hostedHold("additional review requires a human")
 	}
 	var files []delegatedFile
-	if h, why := p.get(ctx, pr+"/files?per_page=100", &files); why != "" || len(h.Values("Link")) != 0 || !delegatedFiles(t.Directory, detail.Files, files) {
-		return nil, nil, hostedHold("change exceeds the delegated documentation scope")
+	if h, why := p.get(ctx, pr+"/files?per_page=100", &files); why != "" || len(h.Values("Link")) != 0 || !allowed(t.Directory, detail.Files, files) {
+		return nil, nil, hostedHold("change exceeds the delegated file scope")
 	}
 	var checks struct {
 		Count *int       `json:"total_count"`
@@ -190,7 +190,7 @@ func observeDelegatedReview(ctx context.Context, p *probe, t DelegatedTarget, re
 	if err := confirm(); err != nil {
 		return "", err
 	}
-	files, runs, err := delegatedInventory(ctx, p, t, root)
+	files, runs, err := delegatedInventory(ctx, p, t, root, delegatedFiles)
 	if err != nil {
 		return "", err
 	}
