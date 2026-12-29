@@ -150,6 +150,20 @@ that a corrected preview clears the gaps and that changing its base before
 submission leaves the admission list empty. The separate rounding example in
 the task criteria tests covers a missing instruction.
 
+The supervised and delegated cases use the same synthetic task and isolated
+Temporal restarts. The delegated case signs with an ephemeral test key and
+rejects a changed submission at preview. Both cases replay a lost response,
+require exactly two builds and check the successor’s sole parent. The delegated
+case also checks that changing the saved signature prevents recovery. GitHub
+feedback and model execution are simulated. This drill does not qualify live
+publication or authorize a provider call.
+
+For rollback testing, set `FACTORY_TEST_DELIVERY_REPLAY_CAPTURE` to an empty
+private directory before running the drill. Run `TestReplayDraftRepairHistories`
+with `FACTORY_TEST_DRAFT_REPAIR_REPLAY_INPUT` set to each of its two absolute
+subdirectories in turn, `TestColdDraftRepairRestore` for supervised work and
+`TestColdDelegatedRepairRestore` for service decisions.
+
 For each build, the exercise measures the interval between Temporal scheduling
 the first plan check and scheduling the build start for that same call.
 The second interval includes the owner and server restart. Both intervals

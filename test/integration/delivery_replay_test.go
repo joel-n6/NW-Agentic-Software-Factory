@@ -40,6 +40,11 @@ func verifyDeliveryReplay(t *testing.T, events *historypb.History) {
 
 func captureDeliveryReplay(t *testing.T, name string, events *historypb.History) {
 	t.Helper()
+	captureDeliveryReplayIn(t, filepath.Base(t.Name()), name, events)
+}
+
+func captureDeliveryReplayIn(t *testing.T, directory, name string, events *historypb.History) {
+	t.Helper()
 	root := os.Getenv(deliveryReplayCapture)
 	if root == "" {
 		return
@@ -47,7 +52,7 @@ func captureDeliveryReplay(t *testing.T, name string, events *historypb.History)
 	if !filepath.IsAbs(root) {
 		t.Fatal("delivery replay capture requires an absolute path")
 	}
-	dir := filepath.Join(root, filepath.Base(t.Name()))
+	dir := filepath.Join(root, directory)
 	if name == "pending-delivery" {
 		if err := os.Mkdir(dir, 0o700); err != nil {
 			t.Fatal(err)
