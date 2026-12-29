@@ -1,0 +1,165 @@
+package control
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"time"
+
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/github"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/jsoninput"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/providerconfig"
+)
+
+var errRepairJournal = errors.New("repair requires the original admitted draft and first handoff")
+
+// The ready-PR and draft paths share intent-pull.json. An uncertain write
+// consumes the same slot as a confirmed write, regardless of which path ran.
+type repairDraftIntent struct {
+	Intent     github.TrialWriteIntent `json:"intent"`
+	Enrollment string                  `json:"enrollment_sha256"`
+	Run        contracts.RunRef        `json:"original_run"`
+	Handoff    string                  `json:"handoff_sha256"`
+}
+
+type repairPublication struct {
+	Admission trialAdmission               `json:"admission"`
+	Draft     repairDraftIntent            `json:"draft"`
+	Pull      contracts.ReviewPullIdentity `json:"pull"`
+}
+
+func (j trialJournal) reserveRepairDraft(d repairDraftIntent) error {
+	if d.Intent.TrialWriteScope != j.scope || d.Intent.Operation != "draft" || d.Intent.PullNumber != 0 ||
+		!contracts.IsDigest(d.Intent.RequestSHA256) || !contracts.IsDigest(d.Enrollment) || !contracts.IsDigest(d.Handoff) ||
+		d.Run.WorkflowID == "" || d.Run.RunID == "" || d.Intent.Head == "" || d.Intent.Head == j.scope.Base {
+		return errRepairJournal
+	}
+	return j.record("intent-pull", d)
+}
+
+// Read the original records again after network I/O. Never manufacture a
+// missing receipt from the current remote head or a previous ready PR.
+func (j trialJournal) repairPublication(want repairDraftIntent, scope contracts.Scope, revision string, issued, now time.Time) (repairPublication, error) {
+	var empty, p repairPublication
+	root, err := privateInstallRoot(j.dir)
+	if err != nil {
+		return empty, errRepairJournal
+	}
+	defer root.Close()
+	for name, out := range map[string]any{"admitted.json": &p.Admission, "intent-pull.json": &p.Draft, "opened.json": &p.Pull} {
+		data, err := readPrivateDeliveryData(name, 8192, root)
+		if err != nil || len(data) > 8192 || jsoninput.Decode(data, out) != nil {
+			return empty, errRepairJournal
+		}
+	}
+	a := p.Admission
+	if a.Issue != j.scope.Issue || a.Base != j.scope.Base || a.Revision != revision || a.Paid != 0 || a.At.Before(issued) || a.At.After(now) ||
+		p.Draft != want || want.Intent.TrialWriteScope != j.scope || want.Intent.Operation != "draft" || want.Intent.PullNumber != 0 ||
+		p.Pull.Validate() != nil || p.Pull.Scope != scope || p.Pull.Base != a.Base || p.Pull.Head != want.Intent.Head {
+		return empty, errRepairJournal
+	}
+	return p, nil
+}
+
+// prepareDelegatedRepair is read-only. Its output still requires service
+// signing, reservation and admission. No owner UID or repair text is read
+// from the GitHub response.
+func (c *Controller) prepareDelegatedRepair(ctx context.Context, r contracts.EnrollmentReceipt, m contracts.Manifest, cfg ClampDeliveryConfig, home, correction string) (contracts.DraftRepair, error) {
+	var empty contracts.DraftRepair
+	e := c.enrollment
+	pin, err := contracts.Digest(cfg)
+	if err != nil || c.installation == nil || cfg.Task == nil || cfg.ProviderSettingsRoot == "" || e.Delivery == nil || e.Delivery.ConfigSHA256 != pin ||
+		!m.DeliverCandidate || m.Validate(e, c.now().UTC()) != nil || e.Delivery.FundedPublicTask || cfg.RepairGrant != e.Delivery.RepairGrant {
+		return empty, errRepairJournal
+	}
+	g := cfg.RepairGrant
+	digest, err := contracts.Digest(m)
+	if err != nil || g.Validate() != nil || digest != g.ManifestSHA256 || contracts.SHA256([]byte(correction)) != g.CorrectionSHA256 || !contracts.ValidDraftRepairCorrection(correction) {
+		return empty, errRepairJournal
+	}
+	original, err := c.Status(ctx, r, m)
+	if err != nil {
+		return empty, err
+	}
+	if original.Artifact == nil || original.Delivery == nil || original.Delivery.Receipt == nil || original.Delivery.Receipt.Review == nil {
+		return empty, errRepairJournal
+	}
+	view := *original.Delivery.Receipt.Review
+	first := contracts.DraftRepair{OriginalRun: original.Run, OriginalRequestSHA256: digest, OriginalReview: view, HandoffEvidenceSHA256: original.Artifact.SHA256}
+	if err := first.CheckOriginal(original); err != nil {
+		return empty, err
+	}
+	if _, err = c.CheckRestore(ctx, r, m, original, cfg.CandidateRoot); err != nil {
+		return empty, err
+	}
+	if err = cfg.checkDraftRepairPrompt(ctx, e, original.Delivery.Call, view, correction); err != nil {
+		return empty, err
+	}
+	s, err := providerconfig.Load(cfg.ProviderSettingsRoot)
+	if err != nil || s.Revision != g.SettingsRevision {
+		return empty, errRepairJournal
+	}
+	policy, err := s.ReleasePolicy(e.Scope)
+	if err != nil || policy.Delegation == nil || policy.Delegation.Trial == nil {
+		return empty, errRepairJournal
+	}
+	pub := github.TrialPublisher{Target: github.DelegatedTarget{Repository: g.Repository, Issue: g.Issue, Criteria: g.CriteriaSHA256, Pull: contracts.ReviewPullIdentity{Base: e.BaseRevision}}, Installation: policy.Delegation.Trial.Publisher}
+	j := trialJournal{dir: filepath.Join(home, fmt.Sprintf("trial-%d-%d", g.Repository.ID, g.Issue)), scope: pub.WriteScope()}
+	want, err := j.draftIntent(e, first)
+	if err != nil {
+		return empty, err
+	}
+	proof, feedback, err := j.observeRepair(ctx, want, e, c.now, func(pull contracts.ReviewPullIdentity, publication string) (contracts.DraftRepairFeedback, error) {
+		return providerconfig.ObserveRepairFailure(ctx, cfg.ProviderSettingsRoot, e, pull, publication)
+	})
+	if err != nil {
+		return empty, err
+	}
+	return contracts.PrepareServiceRepair(e, m, original, proof.Pull, feedback.PublicationSHA256, feedback, correction, c.now().UTC())
+}
+
+func (j trialJournal) observeRepair(ctx context.Context, want repairDraftIntent, e contracts.Enrollment, now func() time.Time, read func(contracts.ReviewPullIdentity, string) (contracts.DraftRepairFeedback, error)) (repairPublication, contracts.DraftRepairFeedback, error) {
+	var empty repairPublication
+	var none contracts.DraftRepairFeedback
+	if e.Delivery == nil || ctx.Err() != nil {
+		return empty, none, errRepairJournal
+	}
+	current := func() (repairPublication, error) {
+		at := now().UTC()
+		if !at.Before(e.ExpiresAt) {
+			return empty, errRepairJournal
+		}
+		return j.repairPublication(want, e.Scope, e.Delivery.RepairGrant.SettingsRevision, e.IssuedAt, at)
+	}
+	before, err := current()
+	if err != nil {
+		return empty, none, err
+	}
+	publication, err := contracts.Digest(before)
+	if err != nil {
+		return empty, none, err
+	}
+	feedback, err := read(before.Pull, publication)
+	if err != nil {
+		return empty, none, err
+	}
+	after, err := current()
+	if err != nil || before != after || ctx.Err() != nil || feedback.PublicationSHA256 != publication {
+		return empty, none, errRepairJournal
+	}
+	return before, feedback, nil
+}
+
+func (j trialJournal) draftIntent(e contracts.Enrollment, first contracts.DraftRepair) (repairDraftIntent, error) {
+	pin, err := contracts.Digest(e)
+	if err != nil {
+		return repairDraftIntent{}, err
+	}
+	request, err := contracts.Digest(map[string]any{"title": "Factory fixture candidate", "base": github.TrialBase, "head": j.scope.Branch, "draft": true})
+	if err != nil {
+		return repairDraftIntent{}, err
+	}
+	return repairDraftIntent{Intent: github.TrialWriteIntent{Operation: "draft", TrialWriteScope: j.scope, Head: first.OriginalReview.CandidateRevision, RequestSHA256: request}, Enrollment: pin, Run: first.OriginalRun, Handoff: first.HandoffEvidenceSHA256}, nil
+}
