@@ -34,6 +34,11 @@ type trialController struct {
 	Publisher    appsign.Pin     `json:"publisher_signer"`
 }
 
+type trialReviewTiming struct {
+	At       time.Time `json:"at"`
+	Evidence string    `json:"evidence_sha256"`
+}
+
 type trialStages struct {
 	guard   func(context.Context) error
 	open    func(context.Context) (contracts.ReviewPullIdentity, error)
@@ -75,6 +80,9 @@ func (s trialStages) run(ctx context.Context) error {
 	}
 	if !contracts.IsDigest(proof) {
 		return errors.New("missing hosted evidence")
+	}
+	if err = s.record("review-ready", trialReviewTiming{At: time.Now().UTC(), Evidence: proof}); err != nil {
+		return err
 	}
 	if err = s.guard(ctx); err != nil {
 		return err
@@ -419,6 +427,9 @@ func runEnrolledTrial(parent context.Context, output io.Writer, checkOnly bool, 
 			return digest, nil
 		},
 		publish: func(ctx context.Context, role string) error {
+			if e := journal.beforeCheck(ctx, role, pub.Evidence, guard); e != nil {
+				return e
+			}
 			var result github.ReviewCheckPublication
 			if e := trialHelper(ctx, "factory-review-service", c.ServiceHash, role, path("acceptance"), &result); e != nil {
 				return e
@@ -524,6 +535,17 @@ func (j trialJournal) reserveWrite(intent github.TrialWriteIntent) error {
 	default:
 		return errors.New("unsupported trial operation")
 	}
+}
+
+// Record local dispatch intent, then recheck authority after the disk write.
+func (j trialJournal) beforeCheck(ctx context.Context, role, evidence string, guard func(context.Context) error) error {
+	if (role != "code" && role != "security" && role != "policy") || !contracts.IsDigest(evidence) {
+		return errors.New("invalid check dispatch")
+	}
+	if err := j.record("dispatch-"+role, trialReviewTiming{At: time.Now().UTC(), Evidence: evidence}); err != nil {
+		return err
+	}
+	return guard(ctx)
 }
 
 func (j trialJournal) record(key string, value any) error {
