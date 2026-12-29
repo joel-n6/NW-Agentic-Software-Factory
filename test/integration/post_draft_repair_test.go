@@ -4,6 +4,8 @@ package integration
 
 import (
 	"context"
+	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net"
@@ -30,6 +32,12 @@ import (
 )
 
 func TestColdDraftRepairRestore(t *testing.T) {
+	t.Run("supervised", func(t *testing.T) { exerciseDraftRepairRestore(t, false) })
+	t.Run("delegated", func(t *testing.T) { exerciseDraftRepairRestore(t, true) })
+}
+
+func exerciseDraftRepairRestore(t *testing.T, delegated bool) {
+	t.Helper()
 	ctx, stop := context.WithTimeout(t.Context(), 110*time.Second)
 	defer stop()
 	work, err := filepath.EvalSymlinks(t.TempDir())
@@ -61,13 +69,14 @@ func TestColdDraftRepairRestore(t *testing.T) {
 	const rule = "Cap values above 100 at 100."
 	instructions := behavior + "\n" + rule + "\n"
 	instructions += strings.Repeat("x", contracts.MaxPublicTaskInstructions-len(instructions))
-	check := contracts.PythonCLICheck{SchemaVersion: contracts.Version, File: contracts.CheckFixturePath,
+	const taskFile = "docs/trials/percent.py"
+	check := contracts.PythonCLICheck{SchemaVersion: contracts.Version, File: taskFile,
 		Cases: []contracts.PythonCLICase{{Stdin: "101\n", ExpectedStdout: "100\n"}}}
 	checkDigest, err := check.Digest()
 	if err != nil {
 		t.Fatal(err)
 	}
-	task := contracts.PublicFileTask{SchemaVersion: contracts.Version, File: contracts.CheckFixturePath,
+	task := contracts.PublicFileTask{SchemaVersion: contracts.Version, File: taskFile,
 		Instructions: instructions, PreimageSHA256: contracts.SHA256([]byte(base)), CheckSHA256: checkDigest}
 	cfg := control.ClampDeliveryConfig{SchemaVersion: contracts.Version, CandidateRoot: root, Task: &task}
 	cfg.Native.PublicTaskGateway = true
@@ -77,7 +86,26 @@ func TestColdDraftRepairRestore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	target := prepareRestoreDeliveryWith(t, work, installation.Factory, ports.grpc, false, func(e *contracts.Enrollment, _ *contracts.Manifest) {
+	const correction = "Use the reviewed upper bound on the outside of the clamp expression."
+	var key ed25519.PrivateKey
+	target := prepareRestoreDeliveryWith(t, work, installation.Factory, ports.grpc, false, taskFile, func(e *contracts.Enrollment, manifest *contracts.Manifest) {
+		if delegated {
+			pub, private, err := ed25519.GenerateKey(nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			key = private
+			digest, err := contracts.Digest(*manifest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg.RepairGrant = contracts.DraftRepairGrant{
+				Version: 1, ManifestSHA256: digest, Repository: contracts.PublicGitHubRepository{ID: 50, Owner: "fixture", Name: "example"},
+				Issue: 66, CriteriaSHA256: contracts.SHA256([]byte("exact criteria")), SettingsRevision: contracts.SHA256([]byte("settings")),
+				CorrectionSHA256: contracts.SHA256([]byte(correction)), Check: contracts.ReviewCheck{Name: "check", AppID: 15368}, Attempts: 2,
+				Service: contracts.LocalReviewAuthority{Principal: "repair-service", PublicKey: base64.StdEncoding.EncodeToString(pub)}}
+			e.Delivery.RepairGrant = cfg.RepairGrant
+		}
 		cfg.SourceEnrollment = *e
 		cfg.SourceEnrollment.Delivery = nil
 		cfg.SourceEnrollment.TaskQueue = contracts.ExpectedTaskQueue(e.EvidenceRoot)
@@ -177,9 +205,14 @@ func TestColdDraftRepairRestore(t *testing.T) {
 	changedManifest.SourceURI = "https://github.com/example/project/issues/56"
 	changedChecklist.SourceURI = changedManifest.SourceURI
 	write(t, target.Manifest, changedManifest)
-	alternate := inspect(changedChecklist)
-	if alternate.Criteria == nil || len(alternate.Criteria.Gaps) != 0 || !contracts.IsDigest(alternate.Criteria.InputsSHA256) || alternate.Criteria.InputsSHA256 == preview.Criteria.InputsSHA256 {
-		t.Fatal("new reference not independently reviewable")
+	if delegated {
+		write(t, criteriaPath, changedChecklist)
+		reject(t, work, contracts.CodeConflict, installation.Factory, "delivery", "pre-run", "--manifest", target.Manifest, "--enrollment", target.Enrollment, "--delivery-config", config, "--criteria", criteriaPath)
+	} else {
+		alternate := inspect(changedChecklist)
+		if alternate.Criteria == nil || len(alternate.Criteria.Gaps) != 0 || !contracts.IsDigest(alternate.Criteria.InputsSHA256) || alternate.Criteria.InputsSHA256 == preview.Criteria.InputsSHA256 {
+			t.Fatal("new reference not independently reviewable")
+		}
 	}
 	reject(t, work, contracts.CodeConflict, installation.Factory, submit...)
 	t.Log("changed tracker and matching checklist rejected with original reviewed digest")
@@ -210,7 +243,7 @@ func TestColdDraftRepairRestore(t *testing.T) {
 	input := *original.Delivery.Receipt.Review
 	repair := contracts.DraftRepair{SchemaVersion: contracts.Version, OwnerUID: uint32(os.Geteuid()), OriginalRun: original.Run,
 		OriginalRequestSHA256: original.RequestDigest, HandoffEvidenceSHA256: original.Artifact.SHA256,
-		OriginalReview: input, Correction: "Use the reviewed upper bound on the outside of the clamp expression.",
+		OriginalReview: input, Correction: correction,
 		AuthorizedAt: now, Deadline: now.Add(time.Minute),
 		Feedback: contracts.DraftRepairFeedback{RepositoryID: "50", PullRequestID: "80", PullRequestNumber: "2",
 			EvidenceID: "92", Kind: contracts.DraftRepairCheckFailure, HeadRevision: input.CandidateRevision,
@@ -220,7 +253,67 @@ func TestColdDraftRepairRestore(t *testing.T) {
 	// owner review/status socket and all cold restore validators are exercised.
 	// GitHub observation and model/verifier execution are test doubles here.
 	store := evidence.Store{Root: e.EvidenceRoot}
-	retained, err := store.RecordDraftRepair(ctx, original, uint32(os.Geteuid()), repair)
+	reserve := func(d contracts.DraftRepair) (contracts.DraftRepair, error) {
+		if delegated {
+			return store.RecordServiceDraftRepair(ctx, e, m, original, d)
+		}
+		return store.RecordDraftRepair(ctx, original, uint32(os.Geteuid()), d)
+	}
+	if delegated {
+		pull := contracts.ReviewPullIdentity{Scope: e.Scope, PullID: 80, PullNumber: 2, Base: input.BaseRevision, Head: input.CandidateRevision}
+		publication := repair.Feedback.PublicationSHA256
+		unsigned, prepareErr := contracts.PrepareServiceRepair(e, m, original, pull, publication, repair.Feedback, correction, now)
+		if prepareErr != nil {
+			t.Fatal(prepareErr)
+		}
+		if unsigned.ValidateInput(e, m, original.RequestDigest) == nil || unsigned.Service.Signature != "" {
+			t.Fatal("unsigned repair admitted")
+		}
+		nearEnd, err := contracts.PrepareServiceRepair(e, m, original, pull, publication, repair.Feedback, correction, e.ExpiresAt.Add(-time.Second))
+		if err != nil || nearEnd.Deadline != e.ExpiresAt {
+			t.Fatal("repair window did not end at enrollment expiry", err)
+		}
+		for _, change := range []string{"epoch", "submission", "pull", "number", "head", "publication", "correction", "failure", "handoff", "scope", "expired"} {
+			a, p, f, text, at := original, pull, repair.Feedback, correction, now
+			switch change {
+			case "epoch":
+				a.EpochID = "other"
+			case "submission":
+				a.SubmissionID = "other"
+			case "pull":
+				p.PullID++
+			case "number":
+				p.PullNumber++
+			case "head":
+				p.Head = contracts.SHA256([]byte("other"))
+			case "publication":
+				f.PublicationSHA256 = contracts.SHA256([]byte("other"))
+			case "correction":
+				text += " extra"
+			case "failure":
+				f.EvidenceID = ""
+			case "handoff":
+				a.State = "FAILED"
+			case "scope":
+				a.Scope.ProjectID = "another"
+			case "expired":
+				at = e.ExpiresAt
+			}
+			if got, err := contracts.PrepareServiceRepair(e, m, a, p, publication, f, text, at); err == nil || got != (contracts.DraftRepair{}) {
+				t.Fatalf("prepared mismatched repair: %s", change)
+			}
+		}
+		repair = unsigned
+		payload, err := repair.ServiceSigningBytes(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		repair.Service.Signature = base64.StdEncoding.EncodeToString(ed25519.Sign(key, payload))
+		if _, err := store.RecordDraftRepair(ctx, original, 0, repair); err == nil {
+			t.Fatal("service decision accepted by owner path")
+		}
+	}
+	retained, err := reserve(repair)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -236,8 +329,10 @@ func TestColdDraftRepairRestore(t *testing.T) {
 		return got, err
 	}
 	concurrent := repair
-	concurrent.Deadline = repair.Deadline.Add(time.Second)
-	concurrent, err = store.RecordDraftRepair(ctx, original, uint32(os.Geteuid()), concurrent)
+	if !delegated {
+		concurrent.Deadline = repair.Deadline.Add(time.Second)
+	}
+	concurrent, err = reserve(concurrent)
 	if err != nil || !reflect.DeepEqual(concurrent, retained) {
 		t.Fatalf("concurrent authority did not retain the first exact approval: %+v %v", concurrent, err)
 	}
@@ -369,7 +464,7 @@ func TestColdDraftRepairRestore(t *testing.T) {
 	}
 	decisions, err := filepath.Glob(filepath.Join(e.EvidenceRoot, "*", "draft-repair-*", "evidence.json"))
 	if err != nil || len(decisions) != 1 {
-		t.Fatalf("expected retained independent owner authority: %v", err)
+		t.Fatalf("expected one retained correction decision: %v", err)
 	}
 	originalArtifact := filepath.Join(e.EvidenceRoot, filepath.FromSlash(original.Artifact.RelativePath))
 	approvalSHA, err := contracts.Digest(*original.Delivery.Call.Decision)
@@ -381,7 +476,7 @@ func TestColdDraftRepairRestore(t *testing.T) {
 		{"original bundle", filepath.Join(root, filepath.FromSlash(input.Bundle.RelativePath))},
 		{"original approval", approval},
 		{"original handoff evidence", originalArtifact},
-		{"owner correction", decisions[0]},
+		{"correction decision", decisions[0]},
 	} {
 		t.Run("pending summary with missing "+missing.name, func(t *testing.T) {
 			temporarilyAbsent(t, missing.path, func() {
@@ -464,8 +559,13 @@ func TestColdDraftRepairRestore(t *testing.T) {
 		buildStarts(t, originalHistory) != 1 || buildStarts(t, revisedHistory) != 1 {
 		t.Fatal("admission or server restart did not preserve exactly one original and one successor build")
 	}
+	// Preserve the original supervised capture path for rollback comparisons.
+	capture := "TestColdDraftRepairRestore"
+	if delegated {
+		capture = "TestColdDelegatedRepairRestore"
+	}
 	if output := os.Getenv(deliveryReplayCapture); output != "" {
-		if err := os.Mkdir(filepath.Join(output, filepath.Base(t.Name())), 0o700); err != nil {
+		if err := os.Mkdir(filepath.Join(output, capture), 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -478,7 +578,7 @@ func TestColdDraftRepairRestore(t *testing.T) {
 		{"successor-delivery", revisedHistory},
 	} {
 		verifyDeliveryReplay(t, item.events)
-		captureDeliveryReplay(t, item.name, item.events)
+		captureDeliveryReplayIn(t, capture, item.name, item.events)
 	}
 	restore := func(checkpoint string) []string {
 		return []string{"restore-check", "--enrollment", target.Enrollment, "--receipt", target.Receipt,
@@ -580,7 +680,16 @@ func TestColdDraftRepairRestore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	changed := strings.Replace(string(decisionBytes), repair.Correction, "Changed correction after the owner decision.", 1)
+	if delegated {
+		changed := strings.Replace(string(decisionBytes), repair.Service.Signature, base64.StdEncoding.EncodeToString(make([]byte, ed25519.SignatureSize)), 1)
+		if changed == string(decisionBytes) {
+			t.Fatal("missing service signature in retained decision")
+		}
+		putDeliveryFixtureFile(t, decisions[0], []byte(changed))
+		reject(t, work, contracts.CodeEvidenceLost, installation.Factory, restore(revisedCheckpoint)...)
+		putDeliveryFixtureFile(t, decisions[0], decisionBytes)
+	}
+	changed := strings.Replace(string(decisionBytes), repair.Correction, "Changed correction after reservation.", 1)
 	if changed == string(decisionBytes) {
 		t.Fatal("fixture could not change the retained correction")
 	}

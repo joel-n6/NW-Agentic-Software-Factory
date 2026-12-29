@@ -195,18 +195,21 @@ func putDeliveryFixtureFile(t *testing.T, path string, raw []byte) {
 
 func prepareRestoreDelivery(t *testing.T, work, binary, port string, clarify bool) fixture.Target {
 	t.Helper()
-	return prepareRestoreDeliveryWith(t, work, binary, port, clarify, nil)
+	return prepareRestoreDeliveryWith(t, work, binary, port, clarify, contracts.CheckFixturePath, nil)
 }
 
-func prepareRestoreDeliveryWith(t *testing.T, work, binary, port string, clarify bool,
+func prepareRestoreDeliveryWith(t *testing.T, work, binary, port string, clarify bool, taskFile string,
 	bind func(*contracts.Enrollment, *contracts.Manifest)) fixture.Target {
 	t.Helper()
 	pair := decode[fixture.Pair](t, command(t, work, binary, "fixture", "--dir", filepath.Join(work, "sources"),
 		"--object-format", "sha256", "--port", port))
 	target := pair.Repositories[0]
-	file := filepath.Join(target.Repository, contracts.CheckFixturePath)
+	file := filepath.Join(target.Repository, taskFile)
+	if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+		t.Fatal(err)
+	}
 	putDeliveryFixtureFile(t, file, []byte("def clamp_percent(value):\n    return value\n"))
-	command(t, target.Repository, "git", "add", contracts.CheckFixturePath)
+	command(t, target.Repository, "git", "add", taskFile)
 	command(t, target.Repository, "git", "-c", "user.name=Restore Fixture", "-c", "user.email=fixture@example.invalid",
 		"commit", "-qm", "Add synthetic clamp base")
 	enrollment := read[contracts.Enrollment](t, target.Enrollment)

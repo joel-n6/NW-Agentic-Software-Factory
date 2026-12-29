@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 	"unicode"
 )
 
@@ -94,4 +95,47 @@ func (d DraftRepair) verifyService(e Enrollment, m Manifest) error {
 		return Reject(CodeConflict, "repair service signature does not match the enrolled decision")
 	}
 	return nil
+}
+
+// PrepareServiceRepair joins the restored first handoff to the journaled
+// publication and independently observed failure. The result is unsigned and
+// cannot be admitted until the service signs it and ValidateInput succeeds.
+func PrepareServiceRepair(e Enrollment, m Manifest, original Admission, pull ReviewPullIdentity, publication string, feedback DraftRepairFeedback, correction string, now time.Time) (DraftRepair, error) {
+	var empty DraftRepair
+	now = now.UTC()
+	if err := m.Validate(e, now); err != nil {
+		return empty, err
+	}
+	digest, err := Digest(m)
+	if err != nil || !m.DeliverCandidate || e.Delivery == nil || original.SchemaVersion != Version || original.Scope != e.Scope ||
+		original.EpochID != m.EpochID || original.TaskID != m.TaskID || original.SubmissionID != m.SubmissionID ||
+		original.RequestDigest != digest || !m.CheckChildRun(original.Run, nil) ||
+		original.Artifact == nil || original.Delivery == nil || original.Delivery.Receipt == nil || original.Delivery.Receipt.Review == nil {
+		return empty, Reject(CodeConflict, "missing original delivery for the enrolled repair task")
+	}
+	review := *original.Delivery.Receipt.Review
+	if pull.Validate() != nil || pull.Scope != e.Scope || pull.Base != e.BaseRevision || pull.Base != review.BaseRevision || pull.Head != review.CandidateRevision || review.File != e.Delivery.File ||
+		feedback.PullRequestID != fmt.Sprint(pull.PullID) || feedback.PullRequestNumber != fmt.Sprint(pull.PullNumber) || feedback.PublicationSHA256 != publication {
+		return empty, Reject(CodeConflict, "repair observation differs from the first draft publication")
+	}
+	deadline := now.Add(DraftRepairApprovalWindow)
+	if e.ExpiresAt.Before(deadline) {
+		deadline = e.ExpiresAt
+	}
+	g := e.Delivery.RepairGrant
+	d := DraftRepair{
+		SchemaVersion: Version, OriginalRun: original.Run, OriginalRequestSHA256: digest,
+		HandoffEvidenceSHA256: original.Artifact.SHA256, OriginalReview: review,
+		Feedback: feedback, Correction: correction, AuthorizedAt: now, Deadline: deadline,
+		Service: DraftRepairServiceDecision{Principal: g.Service.Principal, SettingsRevision: g.SettingsRevision, Check: g.Check}}
+	if err := d.CheckOriginal(original); err != nil {
+		return empty, err
+	}
+	if err := d.validateEvidence(); err != nil {
+		return empty, err
+	}
+	if _, err := d.ServiceSigningBytes(e); err != nil {
+		return empty, err
+	}
+	return d, nil
 }

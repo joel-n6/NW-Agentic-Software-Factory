@@ -3,6 +3,7 @@ package github
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
@@ -67,12 +68,9 @@ func observeDelegatedRepair(ctx context.Context, p *probe, t DelegatedTarget, e 
 		if _, why := p.get(ctx, root+"/commits/"+t.Pull.Head+"/check-suites?per_page=1", &suites); why != "" || suites.Count == nil || *suites.Count < 1 || *suites.Count >= maxSuites {
 			return empty, hostedHold("unconfirmed check inventory")
 		}
-		files, runs, err := delegatedInventory(ctx, p, t, root)
+		_, runs, err := delegatedInventory(ctx, p, t, root, repairFiles(e.Delivery.File))
 		if err != nil {
 			return empty, err
-		}
-		if len(files) != 1 || files[0].Name != e.Delivery.File {
-			return empty, hostedHold("unexpected repair path")
 		}
 		check, err := singleRepairFailure(t, target, g.Check, runs, created, now())
 		if err != nil {
@@ -137,4 +135,21 @@ func singleRepairFailure(t DelegatedTarget, target Target, pin contracts.ReviewC
 		return Check{}, hostedHold("missing required CI")
 	}
 	return failed, nil
+}
+
+// repairFiles restricts the independent failure read to a single enrolled
+// modification. This predicate is never used for acceptance or publication.
+func repairFiles(enrolled string) func(string, int, []delegatedFile) bool {
+	return func(dir string, count int, files []delegatedFile) bool {
+		if count != 1 || len(files) != 1 || files[0].Name != enrolled {
+			return false
+		}
+		if delegatedFiles(dir, count, files) {
+			return true
+		}
+		f := files[0]
+		return dir == "docs/trials" && strings.HasPrefix(enrolled, dir+"/") &&
+			contracts.PythonCheckPath(enrolled) && f.Status == "modified" && f.Previous == "" &&
+			f.Patch != "" && f.Changes > 0 && f.Changes <= 100
+	}
 }
