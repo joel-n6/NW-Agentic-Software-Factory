@@ -872,3 +872,36 @@ test("run controls hold on disconnect, cancel a terminal decision and submit the
   await panel.refresh();
   assert.equal(posts.length, 1);
 });
+
+test("publication report ranks failed and skipped checks, keeps the exact IDs and rejects a foreign link", async () => {
+  const source = readFileSync(new URL("../internal/dashboard/web/console.js", import.meta.url), "utf8");
+  const nodes = new Map();
+  const element = (tag, cls, text) => ({tag, text, children: [],
+    append(...items) { this.children.push(...items); },
+    replaceChildren(...items) { this.children = items; }, addEventListener() {}});
+  const byID = id => {
+    if (!nodes.has(id)) nodes.set(id, element("div"));
+    return nodes.get(id);
+  };
+  const repository = {owner: "fixture", name: "demo", id: "123"};
+  const notice = {id: "a".repeat(64), revision: "b".repeat(64), reason: "trial_ci_hold", repository: "demo",
+    acknowledged: false, read_only: false, at: "2026-12-27T19:00:00Z",
+    trial: {issue: "5", pull: "7", base: "aa", head: "bb", record: "d".repeat(64), interventions: 0,
+      ci_hold: {repository, outcomes: ["skipped", "", "failed", ""], checks: ["1", "", "9007199254740993", ""]}}};
+  const panel = runInNewContext(source.slice(source.indexOf("function startupNoticeControl("),
+    source.indexOf("const startupNotice = startupNoticeControl()")) + "\nstartupNoticeControl()", {
+    document: {hidden: true}, token: "fixture", AbortSignal, byID, element, formattedDate: () => "Later",
+    fetch: async () => ({ok: true, json: async () => structuredClone({notice})}),
+  });
+  await panel.refresh();
+  const checks = byID("notice-links").children[1].children;
+  assert.equal(checks.length, 7);
+  assert.equal(checks[0].children[1].text, "Failed");
+  assert.equal(checks[1].children[1].text, "Skipped");
+  assert.equal(checks[0].children[0].href, "https://github.com/fixture/demo/pull/7/checks?check_run_id=9007199254740993");
+  assert.equal(checks[2].children[1].text, "Unconfirmed");
+  repository.name = "../other";
+  await panel.refresh();
+  assert.equal(byID("startup-notice-ack").disabled, true);
+  assert.match(byID("startup-notice-feedback").textContent, /Could not verify/);
+});

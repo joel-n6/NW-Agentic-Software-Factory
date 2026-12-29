@@ -58,7 +58,7 @@ func lookupStartupNotice(ctx context.Context, home string, b operator.NoticeBind
 			if errors.Is(e, errNoStartupRecord) {
 				return acknowledgeStartupNotice(root, c, id)
 			}
-			if e != nil || v.ID != id {
+			if e != nil || v.ID != id || v.ReadOnly {
 				return providerconfig.ErrConflict
 			}
 			_, e = linkStartupRecord(root, "seen-publication-"+id+".json", id)
@@ -80,7 +80,7 @@ func lookupStartupNotice(ctx context.Context, home string, b operator.NoticeBind
 			return operator.NoticeView{}, e
 		}
 		snapshot, readErr := providerconfig.Load(home)
-		v.ReadOnly = readErr != nil || snapshot.Revision != b.Revision
+		v.ReadOnly = v.ReadOnly || readErr != nil || snapshot.Revision != b.Revision
 		if id != "" && !v.ValidFor(id) {
 			return operator.NoticeView{}, providerconfig.ErrConflict
 		}

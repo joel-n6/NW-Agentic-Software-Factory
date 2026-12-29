@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"time"
 
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/github"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/jsoninput"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/operator"
@@ -109,12 +111,15 @@ func retainedNotice(ctx context.Context, root *os.Root, b operator.NoticeBinding
 	v.At = i.Trial.At
 	v.Reason = "trial_interrupted"
 	v.Trial = &operator.TrialNotice{Issue: i.Trial.Issue, Base: i.Trial.Base, Record: i.Admission}
-	if err = projectTrial(ctx, dir, b, &v); err != nil {
+	if err = projectTrial(ctx, dir, b, &v, i.Repository); err != nil {
 		return operator.NoticeView{}, err
 	}
 	v.ID, err = contracts.Digest([]any{contracts.SHA256(raw), v.Reason, v.Trial})
 	if err != nil || !v.ValidFor("") {
 		return operator.NoticeView{}, errRunHold
+	}
+	if v.Trial.Merged != "" {
+		return v, nil
 	}
 	seen := "seen-publication-" + v.ID + ".json"
 	if _, e := root.Lstat(seen); errors.Is(e, os.ErrNotExist) {
@@ -128,7 +133,12 @@ func retainedNotice(ctx context.Context, root *os.Root, b operator.NoticeBinding
 	return v, nil
 }
 
-func projectTrial(ctx context.Context, dir *os.Root, b operator.NoticeBinding, v *operator.NoticeView) error {
+type trialFailedChecks struct {
+	Pull        contracts.ReviewPullIdentity `json:"pull"`
+	Observation contracts.TrialCIHold        `json:"observation"`
+}
+
+func projectTrial(ctx context.Context, dir *os.Root, b operator.NoticeBinding, v *operator.NoticeView, repo uint64) error {
 	t := v.Trial
 	var pull contracts.ReviewPullIdentity
 	if _, err := dir.Lstat("opened.json"); !errors.Is(err, os.ErrNotExist) {
@@ -140,6 +150,16 @@ func projectTrial(ctx context.Context, dir *os.Root, b operator.NoticeBinding, v
 		t.Head = pull.Head
 	}
 	if _, err := dir.Lstat(runFile); errors.Is(err, os.ErrNotExist) {
+		if _, e := dir.Lstat("ci-hold.json"); !errors.Is(e, os.ErrNotExist) {
+			raw, e := readReleaseFile(dir, "ci-hold.json", 0600, 4096)
+			var held trialFailedChecks
+			if e != nil || jsoninput.Decode(raw, &held) != nil || !held.Observation.Valid() || held.Observation.Repository.ID != repo || held.Pull != pull || pull.Validate() != nil {
+				return errRunHold
+			}
+			t.CIHold = held.Observation
+			t.Record = contracts.SHA256(raw)
+			v.Reason = "trial_ci_hold"
+		}
 		if _, e := dir.Lstat(runWitness); !errors.Is(e, os.ErrNotExist) {
 			return errRunHold
 		}
@@ -153,6 +173,16 @@ func projectTrial(ctx context.Context, dir *os.Root, b operator.NoticeBinding, v
 	status, err := (runControls{root: dir, target: rec.Target}).change(ctx, nil)
 	if err != nil {
 		return errRunHold
+	}
+	if rec.Target.References != (contracts.TrialReferences{}) {
+		if rec.Target.References.Repository.ID != repo {
+			return errRunHold
+		}
+		refs, e := retainedChecks(dir, rec)
+		if e != nil {
+			return e
+		}
+		t.References = refs
 	}
 	t.Record = contracts.SHA256(raw)
 	t.Policy = rec.Target.Policy
@@ -171,6 +201,12 @@ func projectTrial(ctx context.Context, dir *os.Root, b operator.NoticeBinding, v
 		last := rec.Events[len(rec.Events)-1]
 		binding, _ := contracts.Digest(rec.Target)
 		if e == nil && jsoninput.Decode(result, &revision) == nil && revision != "" && last.Effect == contracts.SHA256([]byte(binding+"/merge")) && last.Receipt == contracts.SHA256([]byte(revision)) {
+			if t.References.Valid() {
+				t.Merged = revision
+				v.Reason = "trial_merged"
+				v.ReadOnly = true
+				return nil
+			}
 			return operator.ErrNoStartupNotice
 		}
 		v.Reason = "trial_uncertain"
@@ -182,4 +218,41 @@ func projectTrial(ctx context.Context, dir *os.Root, b operator.NoticeBinding, v
 		v.Reason = "trial_paused"
 	}
 	return nil
+}
+
+// Match each review App result to the witnessed effect and the exact bytes
+// observed by the publisher. A reservation by itself is never a success.
+func retainedChecks(dir *os.Root, rec runRecord) (contracts.TrialReferences, error) {
+	var zero contracts.TrialReferences
+	refs := rec.Target.References
+	binding, err := contracts.Digest(rec.Target)
+	if err != nil {
+		return zero, errRunHold
+	}
+	next := 0
+	roles := [3]string{"code", "security", "policy"}
+	names := [3]string{"Codex code review", "Codex Security", contracts.SoloCheckName}
+	for _, event := range rec.Events {
+		if event.Actor != 0 || event.Action == "reserve" {
+			continue
+		}
+		if event.Action == "merged" && next == len(roles) {
+			continue
+		}
+		if event.Action != "observed" || next >= len(roles) || event.Effect != contracts.SHA256([]byte(binding+"/"+roles[next])) {
+			return zero, errRunHold
+		}
+		raw, e := readReleaseFile(dir, roles[next]+"-receipt.json", 0600, jsoninput.MaxBytes)
+		var check github.Check
+		if e != nil || contracts.SHA256(raw) != event.Receipt || jsoninput.Decode(raw, &check) != nil ||
+			check.Name != names[next] || check.AppID != refs.Application || check.HeadSHA != rec.Target.Pull.Head || check.ID == 0 || check.Status != "completed" || check.Conclusion != "success" || check.CompletedAt == nil || check.CompletedAt.IsZero() {
+			return zero, errRunHold
+		}
+		refs.Checks[4+next] = strconv.FormatUint(check.ID, 10)
+		next++
+	}
+	if !refs.Valid() {
+		return zero, errRunHold
+	}
+	return refs, nil
 }

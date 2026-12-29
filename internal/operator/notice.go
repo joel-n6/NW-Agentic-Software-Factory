@@ -27,14 +27,17 @@ type NoticeBinding struct {
 }
 
 type TrialNotice struct {
-	Issue         uint64 `json:"issue,string"`
-	Pull          uint64 `json:"pull,string,omitempty"`
-	Base          string `json:"base"`
-	Head          string `json:"head,omitempty"`
-	Record        string `json:"record"`
-	Policy        string `json:"policy,omitempty"`
-	Evidence      string `json:"evidence,omitempty"`
-	Interventions int    `json:"interventions"`
+	CIHold        contracts.TrialCIHold     `json:"ci_hold,omitzero"`
+	References    contracts.TrialReferences `json:"references,omitzero"`
+	Merged        string                    `json:"merged,omitempty"`
+	Issue         uint64                    `json:"issue,string"`
+	Pull          uint64                    `json:"pull,string,omitempty"`
+	Base          string                    `json:"base"`
+	Head          string                    `json:"head,omitempty"`
+	Record        string                    `json:"record"`
+	Policy        string                    `json:"policy,omitempty"`
+	Evidence      string                    `json:"evidence,omitempty"`
+	Interventions int                       `json:"interventions"`
 }
 
 var noticeRevision = regexp.MustCompile("^[0-9a-f]{1,128}$")
@@ -109,6 +112,16 @@ func (v NoticeView) ValidFor(id string) bool {
 	if t.Issue == 0 || !noticeRevision.MatchString(t.Base) || !contracts.IsDigest(t.Record) || t.Interventions < 0 || (t.Pull == 0) != (t.Head == "") || t.Pull != 0 && (!noticeRevision.MatchString(t.Head) || t.Head == t.Base) {
 		return false
 	}
+	if t.CIHold != (contracts.TrialCIHold{}) {
+		return v.Reason == "trial_ci_hold" && t.CIHold.Valid() && t.Pull != 0 && t.Merged == "" && t.Interventions == 0 && t.Evidence == "" && t.Policy == "" && t.References == (contracts.TrialReferences{})
+	}
+	if t.References != (contracts.TrialReferences{}) && (!t.References.Valid() || t.Policy == "" || t.Pull == 0) {
+		return false
+	}
+	if t.Merged != "" || v.Reason == "trial_merged" {
+		return v.Reason == "trial_merged" && v.ReadOnly && !v.Announce && !v.Acknowledged && id == "" && noticeRevision.MatchString(t.Merged) && t.Merged != t.Base &&
+			contracts.IsDigest(t.Evidence) && contracts.IsDigest(t.Policy) && t.References.Valid() && t.References.Checks[4] != "" && t.References.Checks[5] != "" && t.References.Checks[6] != ""
+	}
 	if t.Policy == "" && t.Evidence == "" {
 		return v.Reason == "trial_interrupted" && t.Interventions == 0
 	}
@@ -125,8 +138,8 @@ func (v NoticeView) ValidFor(id string) bool {
 // One canonical JSON frame per direction. Require EOF before executing any
 // request, so a valid prefix followed by a second command has no effect.
 func readNoticeFrame(c *net.UnixConn, dst any) error {
-	const limit = 1024
-	raw, err := io.ReadAll(io.LimitReader(c, limit+1))
+	limit := noticeFrameLimit(dst)
+	raw, err := io.ReadAll(io.LimitReader(c, int64(limit)+1))
 	if err != nil || len(raw) > limit || jsoninput.Decode(raw, dst) != nil {
 		return errNotice
 	}
@@ -139,7 +152,7 @@ func readNoticeFrame(c *net.UnixConn, dst any) error {
 
 func writeNoticeFrame(c *net.UnixConn, v any) error {
 	raw, err := json.Marshal(v)
-	if err != nil || len(raw) > 1024 {
+	if err != nil || len(raw) > noticeFrameLimit(v) {
 		return errNotice
 	}
 	n, err := c.Write(raw)
@@ -239,4 +252,14 @@ func (q noticeRequest) accepts(v NoticeView) bool {
 		return v.ValidFor("") && v.ID == q.ID && !v.ReadOnly && !(v.Announce && v.Acknowledged)
 	}
 	return !v.Announce && v.ValidFor(q.ID)
+}
+
+// Requests and command replies stay at 1 KiB. Only the server's bounded
+// public evidence projection can occupy the larger response frame.
+func noticeFrameLimit(value any) int {
+	switch value.(type) {
+	case noticeReply, *noticeReply:
+		return 2048
+	}
+	return 1024
 }

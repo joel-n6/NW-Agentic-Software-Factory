@@ -325,3 +325,12 @@ ul.release-preview { padding-left: 26px; overflow-wrap: anywhere; }
 
 #notice-record summary { cursor: pointer; font-weight: 600; }
 #notice-record p { white-space: pre-line; font: 12px/1.6 ui-monospace, monospace; overflow-wrap: anywhere; }
+
+.publication-history { padding: 15px; margin-bottom: 16px; }
+.publication-history summary { cursor: pointer; font-weight: 600; overflow-wrap: anywhere; }
+.publication-links { font-size: 13px; color: var(--ink); }
+.publication-links code { display: block; overflow-wrap: anywhere; margin: 6px 0; }
+.publication-links a { color: var(--blue); text-underline-offset: 3px; }
+.publication-actions { display: flex; flex-wrap: wrap; gap: 10px 16px; margin: 14px 0; }
+.publication-checks { list-style: none; padding: 0; margin: 0; max-width: 620px; }
+.publication-checks li { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid var(--border); }

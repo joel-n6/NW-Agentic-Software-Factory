@@ -2681,6 +2681,8 @@ function startupNoticeControl() {
   const acknowledge = byID("startup-notice-ack");
   const feedback = byID("startup-notice-feedback");
   const reasons = {
+    trial_merged: "Merged",
+    trial_ci_hold: "A required check failed or was skipped. Inspect its recorded result before planning another run.",
     trial_interrupted: "The controller exited before confirming a merge. Check GitHub before taking further action.",
     trial_uncertain: "A write may have reached GitHub. Reconcile its outcome before any new attempt.",
     trial_paused: "The controller exited while paused. This run cannot resume.",
@@ -2700,6 +2702,51 @@ function startupNoticeControl() {
     if (feedback.textContent !== message) feedback.textContent = message;
   }
 
+  function evidenceLinks(panel, trial) {
+    const refs = trial?.references || trial?.ci_hold;
+    panel.hidden = !refs;
+    if (!refs) return;
+    const repo = refs.repository;
+    const root = "https://github.com/" + repo.owner + "/" + repo.name;
+    const pr = root + "/pull/" + trial.pull;
+    const link = (label, href) => {
+      const a = element("a", "", label);
+      a.href = href;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      return a;
+    };
+    const actions = element("div", "publication-actions");
+    actions.append(link("Issue #" + trial.issue, root + "/issues/" + trial.issue),
+      link("Exact diff", root + "/compare/" + trial.base + "..." + trial.head));
+    if (trial.references) actions.append(link("Code review", pr + "#issuecomment-" + refs.code),
+      link("Security review", pr + "#issuecomment-" + refs.security));
+    if (trial.merged) actions.append(link("Merge " + trial.merged.slice(0, 12), root + "/commit/" + trial.merged));
+    const names = ["check", "Dependency review", "Go checks", "Model gateway fixture",
+      "Codex code review", "Codex Security", "Factory Review Policy"];
+    const rows = element("ul", "publication-checks");
+    const states = {failed: ["Failed", "red", 0], skipped: ["Skipped", "amber", 1],
+      unconfirmed: ["Unconfirmed", "amber", 2], passed: ["Passed", "green", 3]};
+    const ordered = names.map((name, index) => {
+      const id = refs.checks[index];
+      const state = trial.ci_hold ? refs.outcomes[index] || "unconfirmed" : id ? "passed" : "unconfirmed";
+      return {id, name, label: states[state]};
+    }).sort((a, b) => a.label[2] - b.label[2]);
+    for (const {id, name, label} of ordered) {
+      const row = element("li");
+      row.append(id ? link(name, pr + "/checks?check_run_id=" + id) : element("span", "", name),
+        element("span", "badge " + label[1], label[0]));
+      rows.append(row);
+    }
+    panel.replaceChildren(actions, rows);
+    if (trial.merged) {
+      panel.append(element("p", "", "No paid model calls · " + trial.interventions +
+          (trial.interventions === 1 ? " recorded operator action" : " recorded operator actions")),
+        element("code", "", "Policy " + trial.policy), element("code", "", "Record " + trial.record));
+    }
+    panel.append(element("p", "", "Single-use trial · No automatic write retries. Results refer to " + trial.head.slice(0, 12) + "."));
+  }
+
   function render() {
     panel.hidden = !current;
     details.hidden = !current;
@@ -2708,6 +2755,7 @@ function startupNoticeControl() {
     byID("startup-notice-title").textContent = trial ? "Publication held · Issue #" + trial.issue +
       (trial.pull ? " · PR #" + trial.pull : "") : "Unattended startup";
     byID("notice-record").hidden = !trial;
+    evidenceLinks(byID("notice-links"), trial);
     byID("notice-revisions").textContent = trial ? "Base " + trial.base + (trial.head ? "\nHead " + trial.head : "") : "";
     byID("notice-digests").textContent = trial ? "Record " + trial.record +
       (trial.policy ? "\nPolicy " + trial.policy + "\nReview evidence " + trial.evidence : "") : "";
@@ -2723,7 +2771,7 @@ function startupNoticeControl() {
   }
 
   function decode(result) {
-    const value = result?.notice;
+    const value = result?.history ?? result?.notice;
     if (value === null) return null;
     if (!value || typeof value.id !== "string" || !digest.test(value.id) ||
         typeof value.revision !== "string" || !digest.test(value.revision) ||
@@ -2740,9 +2788,31 @@ function startupNoticeControl() {
         (trial && (!number(trial.issue) || !revision(trial.base) || !digest.test(trial.record) ||
           !Number.isSafeInteger(trial.interventions) || trial.interventions < 0 ||
           (("pull" in trial || "head" in trial) && (!number(trial.pull) || !revision(trial.head) || trial.head === trial.base)) ||
-          (("policy" in trial || "evidence" in trial || value.reason !== "trial_interrupted") &&
+          (("policy" in trial || "evidence" in trial || !["trial_interrupted", "trial_ci_hold"].includes(value.reason)) &&
             (!trial.pull || !digest.test(trial.policy) || !digest.test(trial.evidence)))))) {
       throw new Error("Invalid publication notice");
+    }
+    const held = trial?.ci_hold;
+    const refs = trial?.references || held;
+    if (Boolean(held) !== (value.reason === "trial_ci_hold") || (held && (trial.references || trial.policy || trial.evidence ||
+        !Array.isArray(held.outcomes) || held.outcomes.length !== 4 ||
+        !held.outcomes.some(Boolean) || held.outcomes.some((state, i) =>
+          !["", "failed", "skipped"].includes(state) || Boolean(state) !== Boolean(held.checks?.[i]))))) {
+      throw new Error("Invalid blocked checks");
+    }
+    const merged = value.reason === "trial_merged";
+    if (merged !== Boolean(result.history) || merged !== Boolean(trial?.merged) ||
+        (merged && (result.notice !== null || !value.read_only || value.acknowledged ||
+          !revision(trial.merged) || trial.merged === trial.base || !refs))) throw new Error("Invalid history");
+    if (refs) {
+      const repo = refs.repository;
+      if ((!held && !trial.policy) || !number(trial.pull) || !number(repo?.id) ||
+          typeof repo.owner !== "string" || !/^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/.test(repo.owner) ||
+          typeof repo.name !== "string" || !/^[A-Za-z0-9_.-]{1,100}$/.test(repo.name) || [".", ".."].includes(repo.name) ||
+          (!held && (!number(refs.code) || !number(refs.security) || refs.code === refs.security || !number(refs.application))) ||
+          !Array.isArray(refs.checks) || refs.checks.length !== (held ? 4 : 7) ||
+          refs.checks.some((id, i) => !number(id) && (merged || (!held && i < 4) || id !== "")) ||
+          new Set(refs.checks.filter(Boolean)).size !== refs.checks.filter(Boolean).length) throw new Error("Invalid evidence");
     }
     return value;
   }
@@ -2787,7 +2857,15 @@ function startupNoticeControl() {
     const previous = current?.id;
     const recovering = stale || current?.read_only;
     try {
-      current = await request();
+      const response = await request();
+      const history = response?.reason === "trial_merged";
+      byID("publication-history").hidden = !history;
+      if (history) {
+        const trial = response.trial;
+        byID("publication-summary").textContent = response.repository + " · PR #" + trial.pull + " · Merged · 7 checks passed";
+        evidenceLinks(byID("history-links"), trial);
+      }
+      current = history ? null : response;
       stale = false;
       if (current?.read_only && !current.acknowledged) {
         say("Read-only notice. The current settings could not be matched to this revision.");
@@ -2798,6 +2876,7 @@ function startupNoticeControl() {
       }
     } catch {
       stale = true;
+      byID("publication-history").hidden = true;
       say(current ? "Could not verify the displayed startup notice. Refresh before acknowledging." :
         "Could not read the unattended startup notice. Try Refresh.");
     } finally {

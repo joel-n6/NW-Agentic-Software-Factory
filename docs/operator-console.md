@@ -631,3 +631,26 @@ refresh. The claim can only suppress a transient alert. If a connection drops
 after the service records the claim, the alert may be missed. The pending
 item remains available. Only **Acknowledge notice** records owner receipt.
 Neither action changes the grant or resumes work.
+
+### Inspect publication evidence
+
+For new controlled trials that reached a signed review decision, expand
+**Retained evidence** on a hold or open the completed entry under **Runs**.
+The report links to the public issue, comparison between the recorded base and
+head, both hosted review comments and the individual GitHub check runs.
+Unconfirmed results appear before successful checks. The four CI links come
+from the same authenticated observation as the review proof. Each subsequent
+check needs the review App's receipt for that exact head. The merge link
+requires all seven results and a matching recorded merge revision.
+
+Links open GitHub only when selected. The console stores identifiers and
+digests without copying review bodies, test output or source patches into
+the report. The report describes the original trial. It cannot authorize a
+write or replace a new GitHub check. Older records and holds before the
+signed decision may lack these references. A changed receipt makes the
+report unavailable. Keep the private journal for reconciliation.
+
+If the trial ends while its last complete check observation shows failures
+or skips, the report puts those results first. Only unique checks from the
+required producer on the exact head get links. Other results remain
+unconfirmed. This diagnostic cannot supply a passing review or start a retry.
