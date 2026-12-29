@@ -260,9 +260,50 @@ func exerciseDraftRepairRestore(t *testing.T, delegated bool) {
 		return store.RecordDraftRepair(ctx, original, uint32(os.Geteuid()), d)
 	}
 	if delegated {
-		g := cfg.RepairGrant
-		repair.OwnerUID = 0
-		repair.Service = contracts.DraftRepairServiceDecision{Principal: g.Service.Principal, Check: g.Check, SettingsRevision: g.SettingsRevision}
+		pull := contracts.ReviewPullIdentity{Scope: e.Scope, PullID: 80, PullNumber: 2, Base: input.BaseRevision, Head: input.CandidateRevision}
+		publication := repair.Feedback.PublicationSHA256
+		unsigned, prepareErr := contracts.PrepareServiceRepair(e, m, original, pull, publication, repair.Feedback, correction, now)
+		if prepareErr != nil {
+			t.Fatal(prepareErr)
+		}
+		if unsigned.ValidateInput(e, m, original.RequestDigest) == nil || unsigned.Service.Signature != "" {
+			t.Fatal("unsigned repair admitted")
+		}
+		nearEnd, err := contracts.PrepareServiceRepair(e, m, original, pull, publication, repair.Feedback, correction, e.ExpiresAt.Add(-time.Second))
+		if err != nil || nearEnd.Deadline != e.ExpiresAt {
+			t.Fatal("repair window did not end at enrollment expiry", err)
+		}
+		for _, change := range []string{"epoch", "submission", "pull", "number", "head", "publication", "correction", "failure", "handoff", "scope", "expired"} {
+			a, p, f, text, at := original, pull, repair.Feedback, correction, now
+			switch change {
+			case "epoch":
+				a.EpochID = "other"
+			case "submission":
+				a.SubmissionID = "other"
+			case "pull":
+				p.PullID++
+			case "number":
+				p.PullNumber++
+			case "head":
+				p.Head = contracts.SHA256([]byte("other"))
+			case "publication":
+				f.PublicationSHA256 = contracts.SHA256([]byte("other"))
+			case "correction":
+				text += " extra"
+			case "failure":
+				f.EvidenceID = ""
+			case "handoff":
+				a.State = "FAILED"
+			case "scope":
+				a.Scope.ProjectID = "another"
+			case "expired":
+				at = e.ExpiresAt
+			}
+			if got, err := contracts.PrepareServiceRepair(e, m, a, p, publication, f, text, at); err == nil || got != (contracts.DraftRepair{}) {
+				t.Fatalf("prepared mismatched repair: %s", change)
+			}
+		}
+		repair = unsigned
 		payload, err := repair.ServiceSigningBytes(e)
 		if err != nil {
 			t.Fatal(err)

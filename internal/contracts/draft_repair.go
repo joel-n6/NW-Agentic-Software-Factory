@@ -118,10 +118,15 @@ func decimalID(s string) bool {
 }
 
 func (d DraftRepair) Validate() error {
-	r, f := d.OriginalReview, d.Feedback
+	f := d.Feedback
 	if d.Service != (DraftRepairServiceDecision{}) && (d.OwnerUID != 0 || !IsSlug(d.Service.Principal) || !IsDigest(d.Service.SettingsRevision) || d.Service.Check.AppID == 0 || d.Service.Check.Name == "" || d.Service.Signature == "" || f.Kind != DraftRepairCheckFailure) {
 		return Reject(CodeConflict, "incomplete or mixed service repair authority")
 	}
+	return d.validateEvidence()
+}
+
+func (d DraftRepair) validateEvidence() error {
+	r, f := d.OriginalReview, d.Feedback
 	if d.SchemaVersion != Version || !opaque(d.OriginalRun.WorkflowID, 256) || !opaque(d.OriginalRun.RunID, 256) ||
 		!IsDigest(d.OriginalRequestSHA256) || !IsDigest(d.HandoffEvidenceSHA256) ||
 		!ValidDraftRepairCorrection(d.Correction) || !canonicalTime(d.AuthorizedAt) || !canonicalTime(d.Deadline) ||
