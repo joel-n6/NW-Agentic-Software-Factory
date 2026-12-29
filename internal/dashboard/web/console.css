@@ -322,3 +322,6 @@ ul.release-preview { padding-left: 26px; overflow-wrap: anywhere; }
 #run-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 #run-actions [data-run-action="deny"], #run-actions [data-run-action="stop"] { color: var(--red); }
 #run-control-feedback:empty { display: none; }
+
+#notice-record summary { cursor: pointer; font-weight: 600; }
+#notice-record p { white-space: pre-line; font: 12px/1.6 ui-monospace, monospace; overflow-wrap: anywhere; }

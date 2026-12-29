@@ -2681,6 +2681,11 @@ function startupNoticeControl() {
   const acknowledge = byID("startup-notice-ack");
   const feedback = byID("startup-notice-feedback");
   const reasons = {
+    trial_interrupted: "The controller exited before confirming a merge. Check GitHub before taking further action.",
+    trial_uncertain: "A write may have reached GitHub. Reconcile its outcome before any new attempt.",
+    trial_paused: "The controller exited while paused. This run cannot resume.",
+    trial_stopped: "The operator stopped this run. Completed writes remain recorded.",
+    trial_denied: "The operator denied this request. The run has ended.",
     preflight_unavailable: "Startup checks stopped. Check the service and network connection.",
     authority_unconfirmed: "The factory could not verify permission to start. Check the grant and settings.",
   };
@@ -2688,7 +2693,6 @@ function startupNoticeControl() {
   const repository = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
   const announced = new Set();
   let current = null;
-  let initialized = false;
   let busy = false;
   let stale = false;
 
@@ -2700,11 +2704,22 @@ function startupNoticeControl() {
     panel.hidden = !current;
     details.hidden = !current;
     if (!current) return;
+    const trial = current.trial;
+    byID("startup-notice-title").textContent = trial ? "Publication held · Issue #" + trial.issue +
+      (trial.pull ? " · PR #" + trial.pull : "") : "Unattended startup";
+    byID("notice-record").hidden = !trial;
+    byID("notice-revisions").textContent = trial ? "Base " + trial.base + (trial.head ? "\nHead " + trial.head : "") : "";
+    byID("notice-digests").textContent = trial ? "Record " + trial.record +
+      (trial.policy ? "\nPolicy " + trial.policy + "\nReview evidence " + trial.evidence : "") : "";
+    byID("notice-owner").textContent = trial ?
+      "Owner review · No paid model calls in this trial · " + trial.interventions +
+      (trial.interventions === 1 ? " recorded operator action." : " recorded operator actions.") + " Acknowledging cannot restart the run." :
+      "Only the owner can acknowledge this notice. Work stays on hold.";
     reason.textContent = reasons[current.reason];
     context.textContent = current.repository + " · Settings " + current.revision.slice(0, 12) + " · " + formattedDate(current.at);
     context.title = current.revision;
     acknowledge.textContent = current.acknowledged ? "Acknowledged" : "Acknowledge notice";
-    acknowledge.disabled = current.acknowledged || current.read_only || stale;
+    acknowledge.disabled = current.acknowledged || current.read_only || stale || busy;
   }
 
   function decode(result) {
@@ -2717,6 +2732,17 @@ function startupNoticeControl() {
         typeof value.acknowledged !== "boolean" || typeof value.read_only !== "boolean" || typeof value.at !== "string" ||
         !Number.isFinite(Date.parse(value.at))) {
       throw new Error("Invalid startup notice");
+    }
+    const trial = value.trial;
+    const number = id => typeof id === "string" && /^[1-9][0-9]{0,19}$/.test(id);
+    const revision = id => typeof id === "string" && /^[0-9a-f]{1,128}$/.test(id);
+    if (value.reason.startsWith("trial_") !== Boolean(trial) ||
+        (trial && (!number(trial.issue) || !revision(trial.base) || !digest.test(trial.record) ||
+          !Number.isSafeInteger(trial.interventions) || trial.interventions < 0 ||
+          (("pull" in trial || "head" in trial) && (!number(trial.pull) || !revision(trial.head) || trial.head === trial.base)) ||
+          (("policy" in trial || "evidence" in trial || value.reason !== "trial_interrupted") &&
+            (!trial.pull || !digest.test(trial.policy) || !digest.test(trial.evidence)))))) {
+      throw new Error("Invalid publication notice");
     }
     return value;
   }
@@ -2734,20 +2760,42 @@ function startupNoticeControl() {
     return decode(await response.json());
   }
 
+  async function announceOnce(notice) {
+    if (document.hidden || announced.has(notice.id)) return;
+    const {id, repository, revision} = notice;
+    try {
+      const response = await fetch("/api/startup-notice/claim", {
+        method: "POST", cache: "no-store", signal: AbortSignal.timeout(5000),
+        headers: {Authorization: "Bearer " + token, "Content-Type": "application/json"},
+        body: JSON.stringify({id, repository, revision}),
+      });
+      if (!response.ok) return;
+      const receipt = await response.json();
+      if (receipt.id !== id || typeof receipt.announce !== "boolean") return;
+      announced.add(id);
+      if (receipt.announce && !document.hidden) {
+        say(notice.trial ? "A publication needs owner review." : "A new unattended startup notice needs attention.");
+      }
+    } catch {
+      // The notice stays visible even when the alert receipt is unavailable.
+    }
+  }
+
   async function refreshNotice() {
     if (busy || !token) return;
     busy = true;
+    const previous = current?.id;
     const recovering = stale || current?.read_only;
     try {
       current = await request();
       stale = false;
-      const isNew = current && !current.acknowledged && !announced.has(current.id);
-      if (current) announced.add(current.id);
       if (current?.read_only && !current.acknowledged) {
         say("Read-only notice. The current settings could not be matched to this revision.");
-      } else if (isNew && initialized) say("A new unattended startup notice needs attention.");
-      else if (!current || recovering) say("");
-      initialized = true;
+      } else {
+        if (!current || recovering || current.acknowledged || previous !== current.id) say("");
+        render();
+        if (current && !current.acknowledged) await announceOnce(current);
+      }
     } catch {
       stale = true;
       say(current ? "Could not verify the displayed startup notice. Refresh before acknowledging." :
@@ -2766,11 +2814,12 @@ function startupNoticeControl() {
     try {
       const receipt = await request(expected);
       if (!receipt?.acknowledged || receipt.id !== expected.id || receipt.repository !== expected.repository ||
-          receipt.revision !== expected.revision || receipt.reason !== expected.reason || receipt.at !== expected.at) {
+          receipt.revision !== expected.revision || receipt.reason !== expected.reason || receipt.at !== expected.at ||
+          JSON.stringify(receipt.trial) !== JSON.stringify(expected.trial)) {
         throw new Error("Startup notice changed");
       }
       current = receipt;
-      say("Startup notice acknowledged.");
+      say(receipt.trial ? "Publication notice acknowledged." : "Startup notice acknowledged.");
     } catch {
       stale = true;
       say("Could not confirm acknowledgment. Refresh before trying again.");
