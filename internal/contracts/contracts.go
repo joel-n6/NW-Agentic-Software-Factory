@@ -214,6 +214,9 @@ func (e Enrollment) Validate(now time.Time) error {
 			(e.Delivery.FundedPublicTask && e.Delivery.TaskSHA256 == "") {
 			return Reject(CodeInvalid, "delivery enrollment requires one independently reviewed configuration")
 		}
+		if g := e.Delivery.RepairGrant; g != (DraftRepairGrant{}) && (g.Validate() != nil || e.Delivery.TaskSHA256 == "" || e.Delivery.FundedPublicTask) {
+			return Reject(CodeInvalid, "invalid repair grant or unsupported delivery")
+		}
 		expectedQueue = ExpectedDeliveryTaskQueue(e.EvidenceRoot, e.Scope, *e.Delivery)
 	}
 	if e.TaskQueue != expectedQueue {
@@ -260,6 +263,12 @@ func (m Manifest) Validate(e Enrollment, now time.Time) error {
 	}
 	if m.DeliverCandidate != (e.Delivery != nil) || m.DeliverCandidate && (m.ExecuteWorker || m.DelaySeconds != 0) {
 		return Reject(CodeInvalid, "candidate delivery requires its exact enrolled route and no fixture execution")
+	}
+	if e.Delivery != nil && e.Delivery.RepairGrant != (DraftRepairGrant{}) {
+		digest, err := Digest(m)
+		if err != nil || digest != e.Delivery.RepairGrant.ManifestSHA256 {
+			return Reject(CodeConflict, "repair enrollment requires the exact submission")
+		}
 	}
 	if m.RequireClarification && !m.DeliverCandidate {
 		return Reject(CodeInvalid, "clarification requires enrolled candidate delivery")

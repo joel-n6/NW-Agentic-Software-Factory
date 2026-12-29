@@ -37,10 +37,11 @@ const (
 )
 
 type DeliveryTarget struct {
-	ConfigSHA256     string `json:"config_sha256"`
-	File             string `json:"file,omitempty"`
-	TaskSHA256       string `json:"task_sha256,omitempty"`
-	FundedPublicTask bool   `json:"funded_public_task,omitempty"`
+	RepairGrant      DraftRepairGrant `json:"repair_grant,omitzero"`
+	ConfigSHA256     string           `json:"config_sha256"`
+	File             string           `json:"file,omitempty"`
+	TaskSHA256       string           `json:"task_sha256,omitempty"`
+	FundedPublicTask bool             `json:"funded_public_task,omitempty"`
 }
 
 // DeliveryCall records one immutable stage before it can have effects.

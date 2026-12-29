@@ -14,16 +14,17 @@ import (
 // ClampDeliveryConfig enrolls one reviewed single-file task or the legacy fixture. The
 // native plan and exact OPA authorization remain per-launch approvals.
 type ClampDeliveryConfig struct {
-	SchemaVersion        int                       `json:"schema_version"`
-	SourceEnrollment     contracts.Enrollment      `json:"source_enrollment"`
-	CandidateRoot        string                    `json:"candidate_root"`
-	PlansRoot            string                    `json:"plans_root"`
-	ProviderSettingsRoot string                    `json:"provider_settings_root,omitempty"`
-	Native               lima.WorkerConfig         `json:"native_worker"`
-	Verifier             lima.WorkerConfig         `json:"verifier_worker"`
-	NativeTarget         contracts.WorkerTarget    `json:"native_target"`
-	VerifierTarget       contracts.WorkerTarget    `json:"verifier_target"`
-	Task                 *contracts.PublicFileTask `json:"public_task,omitempty"`
+	RepairGrant          contracts.DraftRepairGrant `json:"repair_grant,omitzero"`
+	SchemaVersion        int                        `json:"schema_version"`
+	SourceEnrollment     contracts.Enrollment       `json:"source_enrollment"`
+	CandidateRoot        string                     `json:"candidate_root"`
+	PlansRoot            string                     `json:"plans_root"`
+	ProviderSettingsRoot string                     `json:"provider_settings_root,omitempty"`
+	Native               lima.WorkerConfig          `json:"native_worker"`
+	Verifier             lima.WorkerConfig          `json:"verifier_worker"`
+	NativeTarget         contracts.WorkerTarget     `json:"native_target"`
+	VerifierTarget       contracts.WorkerTarget     `json:"verifier_target"`
+	Task                 *contracts.PublicFileTask  `json:"public_task,omitempty"`
 }
 
 func (v ClampDeliveryConfig) bind(e contracts.Enrollment) (contracts.Enrollment, error) {
@@ -100,7 +101,7 @@ func (v ClampDeliveryConfig) bind(e contracts.Enrollment) (contracts.Enrollment,
 
 func (v ClampDeliveryConfig) taskTarget() (contracts.DeliveryTarget, error) {
 	if v.Task == nil {
-		if !v.Native.ReviewedGateway || v.Native.PublicTaskGateway || v.Native.FundedPublicTaskGateway ||
+		if v.RepairGrant != (contracts.DraftRepairGrant{}) || !v.Native.ReviewedGateway || v.Native.PublicTaskGateway || v.Native.FundedPublicTaskGateway ||
 			v.Native.NativeProfileSHA256 != lima.ReviewedNativeProfileSHA256() || v.Verifier.PythonCheck != nil {
 			return contracts.DeliveryTarget{}, contracts.Reject(contracts.CodeConflict, "legacy delivery requires its reviewed clamp builder and verifier")
 		}
@@ -128,7 +129,7 @@ func (v ClampDeliveryConfig) recordedTaskTarget() (contracts.DeliveryTarget, err
 		return contracts.DeliveryTarget{}, nil
 	}
 	digest, err := contracts.Digest(*v.Task)
-	return contracts.DeliveryTarget{File: v.Task.File, TaskSHA256: digest, FundedPublicTask: v.Native.FundedPublicTaskGateway}, err
+	return contracts.DeliveryTarget{RepairGrant: v.RepairGrant, File: v.Task.File, TaskSHA256: digest, FundedPublicTask: v.Native.FundedPublicTaskGateway}, err
 }
 
 // checkSource compares the unchanged source identity used both at initial

@@ -142,16 +142,11 @@ func observeWithReferences(ctx context.Context, t DelegatedTarget, refs *contrac
 	return observeDelegatedReview(ctx, &probe{client: client, origin: apiOrigin}, t, refs)
 }
 
-func observeDelegatedReview(ctx context.Context, p *probe, t DelegatedTarget, refs *contracts.TrialReferences) (string, error) {
-	root := "/repos/" + t.Repository.Owner + "/" + t.Repository.Name
+func delegatedInventory(ctx context.Context, p *probe, t DelegatedTarget, root string) ([]delegatedFile, []checkRun, error) {
 	pr := fmt.Sprintf("%s/pulls/%d", root, t.Pull.PullNumber)
-	confirm := func() error { return confirmOpenReviewPull(ctx, p, t.Repository, t.Branch, t.Strategy, t.Pull) }
-	if err := confirm(); err != nil {
-		return "", err
-	}
 	rules, err := stagedBranchRules[mergeProtectionRule](ctx, p, root, t.Branch)
 	if err != nil || !delegatedRules(rules, t.Profiles) {
-		return "", hostedHold("required checks or human requirements differ")
+		return nil, nil, hostedHold("required checks or human requirements differ")
 	}
 	var issue struct {
 		Number uint64     `json:"number"`
@@ -161,7 +156,7 @@ func observeDelegatedReview(ctx context.Context, p *probe, t DelegatedTarget, re
 		PR     *struct{}  `json:"pull_request"`
 	}
 	if _, why := p.get(ctx, fmt.Sprintf("%s/issues/%d", root, t.Issue), &issue); why != "" || issue.Number != t.Issue || issue.PR != nil || issue.State != "open" || issue.User.Type != "User" || issue.User.ID != t.Submitter.ID || issue.User.Login != t.Submitter.Login || strings.TrimSpace(issue.Body) == "" || contracts.SHA256([]byte(issue.Body)) != t.Criteria {
-		return "", hostedHold("task identity or criteria changed")
+		return nil, nil, hostedHold("task identity or criteria changed")
 	}
 	var detail struct {
 		Author   appAccount `json:"user"`
@@ -169,26 +164,39 @@ func observeDelegatedReview(ctx context.Context, p *probe, t DelegatedTarget, re
 		Comments *int       `json:"review_comments"`
 	}
 	if _, why := p.get(ctx, pr, &detail); why != "" || detail.Author.ID != t.PublisherBotID || detail.Author.Type != "Bot" || detail.Comments == nil || *detail.Comments != 0 {
-		return "", hostedHold("publisher or review threads need inspection")
+		return nil, nil, hostedHold("publisher or review threads need inspection")
 	}
 	var reviews []reviewResponse
 	if h, why := p.get(ctx, pr+"/reviews?per_page=100", &reviews); why != "" || len(h.Values("Link")) != 0 || reviews == nil || len(reviews) != 0 {
-		return "", hostedHold("additional review requires a human")
+		return nil, nil, hostedHold("additional review requires a human")
 	}
 	var files []delegatedFile
 	if h, why := p.get(ctx, pr+"/files?per_page=100", &files); why != "" || len(h.Values("Link")) != 0 || !delegatedFiles(t.Directory, detail.Files, files) {
-		return "", hostedHold("change exceeds the delegated documentation scope")
+		return nil, nil, hostedHold("change exceeds the delegated documentation scope")
 	}
 	var checks struct {
 		Count *int       `json:"total_count"`
 		Runs  []checkRun `json:"check_runs"`
 	}
 	if h, why := p.get(ctx, root+"/commits/"+t.Pull.Head+"/check-runs?filter=all&per_page=100", &checks); why != "" || len(h.Values("Link")) != 0 || checks.Count == nil || *checks.Count != len(checks.Runs) || len(checks.Runs) >= 100 {
-		return "", hostedHold("incomplete checks")
+		return nil, nil, hostedHold("incomplete checks")
 	}
-	ids, err := delegatedCI(t, checks.Runs)
+	return files, checks.Runs, nil
+}
+
+func observeDelegatedReview(ctx context.Context, p *probe, t DelegatedTarget, refs *contracts.TrialReferences) (string, error) {
+	root := "/repos/" + t.Repository.Owner + "/" + t.Repository.Name
+	confirm := func() error { return confirmOpenReviewPull(ctx, p, t.Repository, t.Branch, t.Strategy, t.Pull) }
+	if err := confirm(); err != nil {
+		return "", err
+	}
+	files, runs, err := delegatedInventory(ctx, p, t, root)
+	if err != nil {
+		return "", err
+	}
+	ids, err := delegatedCI(t, runs)
 	if err != nil && refs != nil {
-		if h := failedTrialChecks(t, checks.Runs); h.Valid() && confirm() == nil {
+		if h := failedTrialChecks(t, runs); h.Valid() && confirm() == nil {
 			return "", &TrialCheckHold{Observation: h, cause: err}
 		}
 	}
