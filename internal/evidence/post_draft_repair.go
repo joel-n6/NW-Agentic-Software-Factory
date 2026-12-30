@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/jsoninput"
@@ -38,6 +39,40 @@ func (s Store) RecordServiceDraftRepair(ctx context.Context, e contracts.Enrollm
 		return contracts.DraftRepair{}, err
 	}
 	return s.recordRepair(ctx, a, repair)
+}
+
+// ResumeServiceDraftRepair returns the original signed bytes for a pending
+// update. The caller must freshly observe the same failure. Missing or invalid
+// evidence is a hold, never permission to sign again or extend the deadline.
+func (s Store) ResumeServiceDraftRepair(ctx context.Context, e contracts.Enrollment, m contracts.Manifest, a contracts.Admission, fresh contracts.DraftRepair, now time.Time) (contracts.DraftRepair, error) {
+	var empty contracts.DraftRepair
+	if a.Scope != e.Scope || a.EpochID != e.EpochID || fresh.Service.Signature != "" || fresh.Service.Principal == "" || fresh.OwnerUID != 0 ||
+		fresh.AuthorizedAt.After(now) || !now.Before(fresh.Deadline) {
+		return empty, contracts.Reject(contracts.CodeConflict, "expected a current unsigned service observation")
+	}
+	if err := m.Validate(e, now.UTC()); err != nil {
+		return empty, err
+	}
+	prior, err := s.readDraftRepair(ctx, a.Scope, a.EpochID, a.Run, true)
+	if err != nil {
+		return empty, err
+	}
+	signed := prior.Repair
+	if signed.Service.Signature == "" || signed.AuthorizedAt.After(fresh.AuthorizedAt) || !now.Before(signed.Deadline) {
+		return empty, contracts.Reject(contracts.CodeConflict, "no current service authorization for the retained repair")
+	}
+	if err := signed.ValidateInput(e, m, a.RequestDigest); err != nil {
+		return empty, err
+	}
+	if err := signed.CheckOriginal(a); err != nil {
+		return empty, err
+	}
+	// Compare every non-window field after verifying the original signature.
+	fresh.Service.Signature = signed.Service.Signature
+	if !signed.SameDecision(fresh) {
+		return empty, contracts.Reject(contracts.CodeConflict, "repair observation changed after reservation")
+	}
+	return signed, nil
 }
 
 func (s Store) recordRepair(ctx context.Context, a contracts.Admission, repair contracts.DraftRepair) (contracts.DraftRepair, error) {

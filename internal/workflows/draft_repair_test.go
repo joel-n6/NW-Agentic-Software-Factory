@@ -326,6 +326,15 @@ func checkServiceReservation(t *testing.T, store evidence.Store, e contracts.Enr
 	if _, err := other.RecordServiceDraftRepair(ctx, e, m, a, service); err == nil {
 		t.Fatal("service displaced owner reservation")
 	}
+	fresh := service
+	fresh.Service.Signature = ""
+	fresh.AuthorizedAt = service.AuthorizedAt.Add(time.Second)
+	fresh.Deadline = service.Deadline.Add(time.Second)
+	for _, unavailable := range []evidence.Store{other, store} {
+		if got, err := unavailable.ResumeServiceDraftRepair(ctx, e, m, a, fresh, fresh.AuthorizedAt); err == nil || got != (contracts.DraftRepair{}) {
+			t.Fatal("recovered missing or owner-only decision")
+		}
+	}
 	if _, err := store.RecordDraftRepair(ctx, a, 0, service); err == nil {
 		t.Fatal("service recorded as owner")
 	}
@@ -365,6 +374,31 @@ func checkServiceReservation(t *testing.T, store evidence.Store, e contracts.Enr
 		t.Fatalf("reserve service repair: %v", err)
 	}
 	resumed := evidence.Store{Root: store.Root}
+	if got, err := resumed.ResumeServiceDraftRepair(ctx, e, m, a, fresh, fresh.AuthorizedAt); err != nil || got != service {
+		t.Fatalf("did not restore original signature and deadline: %v", err)
+	}
+	for _, scenario := range []string{"expired", "before observation", "changed publication", "different run", "changed correction", "already signed", "other enrollment"} {
+		candidate, admission, when, enrollment := fresh, a, fresh.AuthorizedAt, e
+		switch scenario {
+		case "expired":
+			when = service.Deadline
+		case "before observation":
+			when = service.AuthorizedAt
+		case "changed publication":
+			candidate.Feedback.PublicationSHA256 = contracts.SHA256([]byte("different"))
+		case "different run":
+			admission.Run.RunID = "other"
+		case "changed correction":
+			candidate.Correction += " extra"
+		case "already signed":
+			candidate = service
+		case "other enrollment":
+			enrollment.RepositoryPath = "/unrelated"
+		}
+		if got, err := resumed.ResumeServiceDraftRepair(ctx, enrollment, m, admission, candidate, when); err == nil || got != (contracts.DraftRepair{}) {
+			t.Fatalf("allowed resumed repair: %s", scenario)
+		}
+	}
 	if got, err := resumed.RecordServiceDraftRepair(ctx, e, m, a, service); err != nil || got != service {
 		t.Fatalf("replay: %v", err)
 	}

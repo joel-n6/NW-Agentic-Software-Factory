@@ -59,42 +59,95 @@ func observeRepairFailure(ctx context.Context, e contracts.Enrollment, pull cont
 }
 
 func (s Snapshot) repairReader(delivery *contracts.DeliveryTarget, pull contracts.ReviewPullIdentity) (github.DelegatedTarget, github.ServiceReader, error) {
-	var target github.DelegatedTarget
-	var reader github.ServiceReader
+	policy, err := s.repairPolicy(delivery, pull.Scope)
+	if err != nil {
+		return github.DelegatedTarget{}, github.ServiceReader{}, err
+	}
+	g := delivery.RepairGrant
+	live, err := s.AcceptanceTarget(AcceptanceRequest{Revision: g.SettingsRevision, Pull: pull, Issue: g.Issue, Criteria: g.CriteriaSHA256})
+	if err != nil {
+		return github.DelegatedTarget{}, github.ServiceReader{}, err
+	}
+	return live, *policy.Delegation.Trial.Signing.Reader, nil
+}
+
+func (s Snapshot) repairPolicy(delivery *contracts.DeliveryTarget, scope contracts.Scope) (ReleasePolicy, error) {
+	var empty ReleasePolicy
 	g := delivery.RepairGrant
 	if s.Config.Validate() != nil || g.Validate() != nil || delivery.FundedPublicTask || !contracts.PythonCheckPath(delivery.File) {
-		return target, reader, ErrDenied
+		return empty, ErrDenied
 	}
-	connection, err := s.Selected(pull.Scope)
+	connection, err := s.Selected(scope)
 	if err != nil || connection.RouteID != SyntheticRoute {
-		return target, reader, ErrDenied
+		return empty, ErrDenied
 	}
 	for _, repo := range s.Config.Repositories {
-		if repo.Scope == pull.Scope {
+		if repo.Scope == scope {
 			if choice, _ := preference(s.Config.Involvement, repo.Involvement, "repair"); choice != "automatic" {
-				return target, reader, ErrDenied
+				return empty, ErrDenied
 			}
 		}
 	}
 	if budget := s.Config.Budget; budget != nil {
-		for _, limit := range budget.Limits("", pull.Scope) {
+		for _, limit := range budget.Limits("", scope) {
 			if limit.Repairs == 0 {
-				return target, reader, ErrDenied
+				return empty, ErrDenied
 			}
 		}
 	}
-	live, err := s.AcceptanceTarget(AcceptanceRequest{Revision: g.SettingsRevision, Pull: pull, Issue: g.Issue, Criteria: g.CriteriaSHA256})
-	if err != nil || live.Repository != g.Repository || !strings.HasPrefix(delivery.File, live.Directory+"/") {
-		return target, reader, ErrDenied
-	}
-	policy, err := s.ReleasePolicy(pull.Scope)
-	if err != nil || policy.Delegation == nil || policy.Delegation.Service != g.Service || policy.Delegation.Trial == nil || !policy.Delegation.Trial.readerReady() {
-		return target, reader, ErrDenied
+	policy, err := s.ReleasePolicy(scope)
+	if err != nil || !policy.valid() || policy.GitHub == nil || *policy.GitHub != g.Repository || policy.Delegation == nil || policy.Delegation.Review != "automatic" ||
+		policy.Delegation.Service != g.Service || policy.Delegation.Trial == nil || !policy.Delegation.Trial.readerReady() ||
+		!strings.HasPrefix(delivery.File, policy.Delegation.Directory+"/") || s.Revision != g.SettingsRevision ||
+		policy.Delegation.Trial.Issue != g.Issue || policy.Delegation.Trial.Criteria != g.CriteriaSHA256 {
+		return empty, ErrDenied
 	}
 	for _, path := range policy.SoloHoldPaths {
 		if path == delivery.File || strings.HasPrefix(delivery.File, path+"/") {
-			return target, reader, ErrDenied
+			return empty, ErrDenied
 		}
 	}
-	return live, *policy.Delegation.Trial.Signing.Reader, nil
+	return policy, nil
+}
+
+// RecoverRepairDraft uses only the independent service reader. A missing
+// response never authorizes the publisher to send a second creation request.
+func RecoverRepairDraft(ctx context.Context, settings string, e contracts.Enrollment, intent github.TrialWriteIntent, marker string, admitted time.Time) (contracts.ReviewPullIdentity, error) {
+	var empty contracts.ReviewPullIdentity
+	current := func() (ReleasePolicy, error) {
+		if ctx.Err() != nil || e.Delivery == nil || e.Validate(time.Now().UTC()) != nil {
+			return ReleasePolicy{}, ErrDenied
+		}
+		s, err := Load(settings)
+		if err != nil {
+			return ReleasePolicy{}, err
+		}
+		policy, err := s.repairPolicy(e.Delivery, e.Scope)
+		if err != nil || policy.Delegation.Trial.Publisher.AppID != intent.Publisher || policy.Delegation.Trial.Base != e.BaseRevision {
+			return ReleasePolicy{}, ErrDenied
+		}
+		return policy, nil
+	}
+	policy, err := current()
+	if err != nil {
+		return empty, err
+	}
+	d := policy.Delegation
+	reader := *d.Trial.Signing.Reader
+	read, closeReader, err := github.WithServiceReader(ctx, *policy.GitHub, d.Trial.Issue, reader)
+	if err != nil {
+		return empty, err
+	}
+	id, err := github.RecoverRepairDraft(read, intent, marker, d.PublisherBotID, *policy.Reviews, e, admitted)
+	if closeErr := closeReader(); closeErr != nil {
+		return empty, closeErr
+	}
+	if err != nil {
+		return empty, err
+	}
+	again, err := current()
+	if err != nil || *again.Delegation.Trial.Signing.Reader != reader || again.Delegation.PublisherBotID != d.PublisherBotID || *again.Reviews != *policy.Reviews {
+		return empty, ErrDenied
+	}
+	return id, nil
 }
