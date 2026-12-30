@@ -93,23 +93,8 @@ func (s Snapshot) repairPolicy(e contracts.Enrollment) (ReleasePolicy, error) {
 	if s.Config.Validate() != nil || g.Validate() != nil || delivery.FundedPublicTask || !contracts.PythonCheckPath(delivery.File) {
 		return empty, ErrDenied
 	}
-	connection, err := s.Selected(scope)
-	if err != nil || connection.RouteID != SyntheticRoute {
+	if !s.permitsRepair(scope) {
 		return empty, ErrDenied
-	}
-	for _, repo := range s.Config.Repositories {
-		if repo.Scope == scope {
-			if choice, _ := preference(s.Config.Involvement, repo.Involvement, "repair"); choice != "automatic" {
-				return empty, ErrDenied
-			}
-		}
-	}
-	if budget := s.Config.Budget; budget != nil {
-		for _, limit := range budget.Limits("", scope) {
-			if limit.Repairs == 0 {
-				return empty, ErrDenied
-			}
-		}
 	}
 	policy, err := s.ReleasePolicy(scope)
 	if err != nil || !policy.valid() || policy.GitHub == nil || *policy.GitHub != g.Repository || policy.Delegation == nil || policy.Delegation.Review != "automatic" ||
@@ -199,4 +184,26 @@ func (s Snapshot) RepairWritePolicy(e contracts.Enrollment, stage string, now ti
 		}
 	}
 	return ReleasePolicy{}, ErrDenied
+}
+
+func (s Snapshot) permitsRepair(scope contracts.Scope) bool {
+	connection, err := s.Selected(scope)
+	if err != nil || connection.RouteID != SyntheticRoute {
+		return false
+	}
+	for _, repo := range s.Config.Repositories {
+		if repo.Scope == scope {
+			if choice, _ := preference(s.Config.Involvement, repo.Involvement, "repair"); choice != "automatic" {
+				return false
+			}
+		}
+	}
+	if budget := s.Config.Budget; budget != nil {
+		for _, limit := range budget.Limits("", scope) {
+			if limit.Repairs == 0 {
+				return false
+			}
+		}
+	}
+	return true
 }

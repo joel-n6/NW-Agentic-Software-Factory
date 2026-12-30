@@ -3,6 +3,7 @@ package providerconfig
 import (
 	"context"
 	"crypto/ed25519"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -10,7 +11,7 @@ import (
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 )
 
-func checkRepairReader(t *testing.T, base Snapshot, req AcceptanceRequest, ownerKey, serviceKey ed25519.PrivateKey) {
+func checkRepairReader(t *testing.T, base Snapshot, req AcceptanceRequest, ownerKey, serviceKey, observerKey ed25519.PrivateKey) {
 	t.Helper()
 	digest := func(s string) string { return contracts.SHA256([]byte(s)) }
 	app := func(id uint64) github.AppInstallationTarget {
@@ -38,6 +39,7 @@ func checkRepairReader(t *testing.T, base Snapshot, req AcceptanceRequest, owner
 			trial.Repair = &TrialRepairScope{EpochID: e.EpochID, IssuedAt: e.IssuedAt, ExpiresAt: e.ExpiresAt, File: delivery.File, TaskSHA256: delivery.TaskSHA256, ManifestSHA256: g.ManifestSHA256, CorrectionSHA256: g.CorrectionSHA256, Check: g.Check}
 			if name == "current" {
 				checkRepairPolicyEdits(t, s)
+				checkRepairAcceptance(t, s, req, observerKey, now)
 				checkServiceRepair(t, s, e, pull, ownerKey, serviceKey, now)
 			}
 			wantReads := 0
@@ -221,5 +223,79 @@ func checkRepairPolicyEdits(t *testing.T, approved Snapshot) {
 				t.Fatalf("missing policy editor check: %v", err)
 			}
 		})
+	}
+}
+
+func checkRepairAcceptance(t *testing.T, s Snapshot, req AcceptanceRequest, key ed25519.PrivateKey, now time.Time) {
+	t.Helper()
+	d := s.Config.Repositories[0].Release.Delegation
+	prior := d.Trial
+	defer func() { d.Trial = prior }()
+	trial := *prior
+	repair := *trial.Repair
+	trial.Repair = &repair
+	trial.RequestReviews = true
+	d.Trial = &trial
+	task, _, err := contracts.RepairTrialInputs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pin, err := contracts.Digest(task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repair.TaskSHA256 = pin
+	s.Config.Involvement = Involvement{"repair": "automatic", "ready": "automatic", "review": "automatic"}
+	req.Revision = s.Revision
+	if got, err := s.ObserverTask(req, now); err != nil || got != pin {
+		t.Fatalf("repair selection: %v config %v", err, s.Config.Validate())
+	}
+	a, err := s.AttestAcceptance(req, contracts.SHA256([]byte("report")), key)
+	if err != nil || a.Observation.Purpose != repairObserverPurpose {
+		t.Fatalf("repair attestation: %v", err)
+	}
+	if _, err := s.CheckAcceptance(a); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"legacy", "other session", "other report"} {
+		b := a
+		switch name {
+		case "legacy":
+			b.Observation.Purpose = "nwaf-independent-acceptance-v1"
+		case "other session":
+			b.Observation.Session = contracts.SHA256([]byte("wrong"))
+		case "other report":
+			b.Observation.Report = contracts.SHA256([]byte("changed"))
+		}
+		raw, err := json.Marshal(b.Observation)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.Signature = ed25519.Sign(key, raw)
+		if _, err := s.CheckAcceptance(b); err == nil {
+			t.Fatal("accepted " + name)
+		}
+	}
+	if _, err := s.ObserverTask(req, repair.ExpiresAt); err == nil {
+		t.Fatal("accepted expired scope")
+	}
+	for _, name := range []string{"other task", "no requests", "ready", "review"} {
+		switch name {
+		case "other task":
+			repair.TaskSHA256 = contracts.SHA256([]byte("other"))
+		case "no requests":
+			trial.RequestReviews = false
+		default:
+			s.Config.Involvement[name] = "ask"
+		}
+		if _, err := s.ObserverTask(req, now); err == nil {
+			t.Fatal("accepted " + name)
+		}
+		if _, err := s.CheckAcceptance(a); err == nil {
+			t.Fatal("reused receipt after " + name)
+		}
+		repair.TaskSHA256 = pin
+		trial.RequestReviews = true
+		s.Config.Involvement = Involvement{"repair": "automatic", "ready": "automatic", "review": "automatic"}
 	}
 }
