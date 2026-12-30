@@ -104,6 +104,42 @@ func checkRepairReader(t *testing.T, base Snapshot, req AcceptanceRequest) {
 				if err != nil || got != proof {
 					t.Fatal("valid read failed", err)
 				}
+				for _, stage := range []string{"push", "draft"} {
+					t.Run(stage, func(t *testing.T) {
+						local := s
+						local.Config.Repositories = []Repository{s.Config.Repositories[0]}
+						local.Config.Involvement = Involvement{"repair": "automatic"}
+						other := "push"
+						if stage == other {
+							other = "draft"
+						}
+						check := func(label string, want bool) {
+							t.Helper()
+							_, err := local.RepairWritePolicy(e, stage, now)
+							if (err == nil) != want {
+								t.Fatalf("%s: %v", label, err)
+							}
+						}
+						check("default", false)
+						local.Config.Involvement[other] = "automatic"
+						check("other stage only", false)
+						local.Config.Involvement[stage] = "automatic"
+						check("explicit opt-in", true)
+						local.Config.Repositories[0].Involvement = Involvement{stage: "ask"}
+						check("repo ask", false)
+						local.Config.Repositories[0].Involvement[stage] = "block"
+						check("repo hold", false)
+						local.Config.Repositories[0].Involvement[stage] = "automatic"
+						local.Config.Involvement[stage] = "block"
+						check("installation hold", false)
+						local.Config.Involvement[stage] = "automatic"
+						local.Config.Involvement["repair"] = "ask"
+						check("repair permission withdrawn", false)
+					})
+				}
+				if _, err := s.RepairWritePolicy(e, "merge", now); err == nil {
+					t.Fatal("granted an unrelated stage")
+				}
 			} else if err == nil || got != (contracts.DraftRepairFeedback{}) {
 				t.Fatal("released stale evidence")
 			}

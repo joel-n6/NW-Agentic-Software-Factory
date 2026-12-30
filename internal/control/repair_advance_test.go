@@ -37,7 +37,7 @@ func advanceFixture(t *testing.T) (trialJournal, contracts.Enrollment, repairPub
 		t.Fatal(err)
 	}
 	pull := contracts.ReviewPullIdentity{Scope: e.Scope, PullID: 54, PullNumber: 16, Base: w.Base, Head: d.Intent.Head}
-	target := github.Target{SchemaVersion: contracts.Version, Scope: e.Scope, EnrollmentSHA256: d.Enrollment, Owner: w.Repository.Owner, Repository: w.Repository.Name, RepositoryID: w.Repository.ID, HeadRepositoryID: w.Repository.ID, BaseBranch: github.TrialBase, HeadBranch: w.Branch, BaseSHA: w.Base, HeadSHA: pull.Head, Deadline: e.ExpiresAt}
+	target := github.Target{SchemaVersion: contracts.Version, Scope: e.Scope, EnrollmentSHA256: d.Enrollment, Owner: w.Repository.Owner, Repository: w.Repository.Name, RepositoryID: w.Repository.ID, HeadRepositoryID: w.Repository.ID, BaseBranch: github.TrialBase, HeadBranch: w.Branch, BaseSHA: w.Base, HeadSHA: pull.Head, CheckName: e.Delivery.RepairGrant.Check.Name, CheckAppID: e.Delivery.RepairGrant.Check.AppID, Deadline: e.ExpiresAt}
 	cleanup := github.AppScopeObservation{SchemaVersion: contracts.Version, Target: target, Installation: app, Effect: "draft", Permission: "pull_requests:write", State: "verified", MintStatus: "issued", RevocationStatus: "revoked", ObservedAt: now, ExpiresAt: &e.ExpiresAt}
 	if j.record("admitted", trialAdmission{Issue: w.Issue, Base: w.Base, Revision: rev, At: now}) != nil || j.reserveRepairDraft(d) != nil || j.recordRepairDispatch(d, e, cleanup, now) != nil || j.record("opened", pull) != nil {
 		t.Fatal("original publication")
