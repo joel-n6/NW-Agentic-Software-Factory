@@ -54,7 +54,7 @@ func (p repairPublication) restoredAdvance(a contracts.Admission) (repairAdvance
 // publishRestoredRepair never creates a branch or PR. Only a new reservation
 // can reach send. On restart the independent reader may see the new head, so
 // the old failure is rechecked only on the original write path.
-func (c *Controller) publishRestoredRepair(ctx context.Context, r contracts.EnrollmentReceipt, m contracts.Manifest, cfg ClampDeliveryConfig, home string, writer correctionWriter) error {
+func (c *Controller) publishRestoredRepair(ctx context.Context, r contracts.EnrollmentReceipt, m contracts.Manifest, cfg ClampDeliveryConfig, home string, expected repairAdvancePlan, writer correctionWriter) error {
 	e := c.enrollment
 	pin, err := contracts.Digest(cfg)
 	if err != nil || writer.authorize == nil || c.installation == nil || cfg.Task == nil || cfg.ProviderSettingsRoot == "" ||
@@ -121,6 +121,9 @@ func (c *Controller) publishRestoredRepair(ctx context.Context, r contracts.Enro
 		plan, err := p.restoredAdvance(a)
 		if err != nil {
 			return err
+		}
+		if plan != expected {
+			return errRepairJournal
 		}
 		allowed := func(ctx context.Context) error {
 			if err := writer.authorize(ctx, plan); err != nil {

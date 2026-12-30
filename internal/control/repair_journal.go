@@ -225,7 +225,14 @@ func (c *Controller) prepareDelegatedRepair(ctx context.Context, r contracts.Enr
 		return empty, contracts.ReviewPullIdentity{}, err
 	}
 	proof, feedback, err := j.observeRepair(ctx, want, e, c.now, func(pull contracts.ReviewPullIdentity, publication string) (contracts.DraftRepairFeedback, error) {
-		return providerconfig.ObserveRepairFailure(ctx, cfg.ProviderSettingsRoot, e, pull, publication)
+		ci, err := providerconfig.ObserveDraftCI(ctx, cfg.ProviderSettingsRoot, e, pull, publication)
+		if err != nil {
+			return contracts.DraftRepairFeedback{}, err
+		}
+		if ci.Failure.Kind != contracts.DraftRepairCheckFailure || j.confirmFirstCI(ci, false) != nil {
+			return contracts.DraftRepairFeedback{}, errRepairJournal
+		}
+		return ci.Failure, nil
 	})
 	if err != nil {
 		return empty, contracts.ReviewPullIdentity{}, err

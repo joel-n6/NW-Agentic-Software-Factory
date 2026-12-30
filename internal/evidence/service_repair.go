@@ -97,3 +97,24 @@ func (s Store) RequestServiceDraftRepair(ctx context.Context, e contracts.Enroll
 	}
 	return resume()
 }
+
+// CheckNoDraftRepair rejects even a partial signing reservation. A missing
+// Temporal child does not rule out an interrupted owner or service decision.
+func (s Store) CheckNoDraftRepair(ctx context.Context, original contracts.Admission) error {
+	if _, err := s.Read(ctx, original); err != nil {
+		return err
+	}
+	scope, name, err := draftRepairPath(original.Scope, original.EpochID, original.Run)
+	if err != nil {
+		return err
+	}
+	dir, err := s.openRunDir(scope, name, false)
+	if errors.Is(err, os.ErrNotExist) {
+		return ctx.Err()
+	}
+	if err != nil {
+		return err
+	}
+	dir.Close()
+	return contracts.Reject(contracts.CodeConflict, "a correction may already be in progress")
+}

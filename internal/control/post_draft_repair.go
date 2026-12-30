@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 
@@ -184,8 +183,7 @@ func (c *Controller) admitDelegatedRepair(ctx context.Context, r contracts.Enrol
 			}
 			return prior, nil
 		}
-		var coded *contracts.Error
-		if !errors.As(err, &coded) || coded.Code != contracts.CodeMissingLineage || coded.Message != workflows.DraftRepairUnreservedReason {
+		if !repairUnreserved(err) {
 			return empty, err
 		}
 		fresh, pull, err := c.prepareDelegatedRepair(ctx, r, m, cfg, home, correction)
@@ -286,8 +284,7 @@ func (c *Controller) existingDraftRepair(ctx context.Context, r contracts.Enroll
 	var empty contracts.Admission
 	prior, err := c.draftRepairStatus(ctx, r, m, original)
 	if err != nil {
-		var coded *contracts.Error
-		if errors.As(err, &coded) && coded.Code == contracts.CodeMissingLineage && coded.Message == workflows.DraftRepairUnreservedReason {
+		if repairUnreserved(err) {
 			return empty, false, nil
 		}
 		return empty, false, err

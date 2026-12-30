@@ -20,13 +20,9 @@ type originalWriter struct {
 	draft  func(context.Context, repairDraftIntent) error
 }
 
-func (c *Controller) publishOriginalDraft(ctx context.Context, r contracts.EnrollmentReceipt, m contracts.Manifest, cfg ClampDeliveryConfig, home, correction string, w originalWriter) (repairPublication, error) {
+func (c *Controller) publishOriginalDraft(ctx context.Context, r contracts.EnrollmentReceipt, m contracts.Manifest, cfg ClampDeliveryConfig, plan originalWrite, w originalWriter) (repairPublication, error) {
 	if w.push == nil || w.draft == nil {
 		return repairPublication{}, errRepairJournal
-	}
-	plan, err := c.originalWritePlan(ctx, r, m, cfg, home, correction, w.signer)
-	if err != nil {
-		return repairPublication{}, err
 	}
 	intent, err := github.FirstBranchIntent(plan.draft.Intent, plan.draft.marker())
 	if err != nil {
