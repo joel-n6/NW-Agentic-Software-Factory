@@ -257,6 +257,29 @@ func checkRepairAcceptance(t *testing.T, s Snapshot, req AcceptanceRequest, key 
 	if _, err := s.CheckAcceptance(a); err != nil {
 		t.Fatal(err)
 	}
+	target, err := s.AcceptedReviewTarget(a)
+	if err != nil || target.Repair == nil || target.Repair.Task != pin || target.Repair.Report != a.Observation.Report || target.Repair.Publisher != trial.Publisher {
+		t.Fatal("wrong accepted target", err)
+	}
+	unsigned, err := s.AcceptanceTarget(req)
+	if err != nil || unsigned.Repair != nil {
+		t.Fatal("pending request gained review authority")
+	}
+	proof := contracts.SHA256([]byte("proof"))
+	statement, err := delegatedStatement(*s.Config.Repositories[0].Release, a, proof)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest, err := contracts.Digest(statement)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := target.Repair.StatementFor(proof); err != nil || got != digest {
+		t.Fatal("wrong service identity", err)
+	}
+	if _, err := target.Repair.StatementFor(""); err == nil {
+		t.Fatal("empty proof")
+	}
 	for _, name := range []string{"legacy", "other session", "other report"} {
 		b := a
 		switch name {
@@ -272,6 +295,9 @@ func checkRepairAcceptance(t *testing.T, s Snapshot, req AcceptanceRequest, key 
 			t.Fatal(err)
 		}
 		b.Signature = ed25519.Sign(key, raw)
+		if _, err := s.AcceptedReviewTarget(b); err == nil {
+			t.Fatal("derived target from " + name)
+		}
 		if _, err := s.CheckAcceptance(b); err == nil {
 			t.Fatal("accepted " + name)
 		}

@@ -182,3 +182,31 @@ func (s Snapshot) AttestAcceptance(r AcceptanceRequest, report string, k ed25519
 	}
 	return receipt, nil
 }
+
+// AcceptedReviewTarget derives the review scope only from the current policy
+// and the independently signed observation. A pending request cannot select
+// the Python review path.
+func (s Snapshot) AcceptedReviewTarget(a SignedAcceptance) (github.DelegatedTarget, error) {
+	var empty github.DelegatedTarget
+	p, err := s.CheckAcceptance(a)
+	if err != nil {
+		return empty, err
+	}
+	o := a.Observation
+	target, err := s.AcceptanceTarget(AcceptanceRequest{Revision: o.Revision, Pull: o.Pull, Issue: o.Issue, Criteria: o.Criteria})
+	if err != nil {
+		return empty, err
+	}
+	if g := p.Delegation.Trial; g != nil && g.Repair != nil {
+		r := g.Repair
+		target.Repair = &github.AcceptedRepair{Task: r.TaskSHA256, Report: o.Report, Publisher: g.Publisher, Epoch: r.EpochID, IssuedAt: r.IssuedAt, ExpiresAt: r.ExpiresAt, Check: r.Check,
+			StatementFor: func(proof string) (string, error) {
+				statement, err := delegatedStatement(p, a, proof)
+				if err != nil {
+					return "", err
+				}
+				return contracts.Digest(statement)
+			}}
+	}
+	return target, nil
+}

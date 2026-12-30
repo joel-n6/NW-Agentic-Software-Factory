@@ -66,7 +66,7 @@ func TestRepairObserver(t *testing.T) {
 				count = 3
 			}
 			var issueReads, refReads atomic.Int32
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method != "GET" || name == "wrong policy" {
 					t.Error("unexpected request")
 				}
@@ -150,7 +150,8 @@ func TestRepairObserver(t *testing.T) {
 					t.Errorf("unexpected %s", r.URL.Path)
 					http.NotFound(w, r)
 				}
-			}))
+			})
+			server := httptest.NewServer(handler)
 			defer server.Close()
 			taskPin := pin
 			if name == "wrong policy" {
@@ -161,6 +162,7 @@ func TestRepairObserver(t *testing.T) {
 				if err != nil || !contracts.IsDigest(result) || issueReads.Load() != 2 || refReads.Load() != 2 {
 					t.Fatal(result, err)
 				}
+				checkAcceptedRepairReview(t, target, handler, pin, result, count, middle)
 			} else if err == nil || result != "" {
 				t.Fatal("unexpected approval", result)
 			}

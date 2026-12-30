@@ -135,8 +135,10 @@ func run(ctx context.Context, args []string, input io.Reader) (answer any, runEr
 		return nil, errHold
 	}
 	defer func() { runErr = errors.Join(runErr, closeReader()) }()
-	target := github.DelegatedTarget{Repository: o.Repository, Pull: o.Pull, Branch: policy.Branch, Strategy: policy.Strategy,
-		Directory: d.Directory, Criteria: o.Criteria, Submitter: o.Submitter, Issue: o.Issue, PublisherBotID: d.PublisherBotID, Profiles: *policy.Reviews}
+	target, err := saved.AcceptedReviewTarget(a)
+	if err != nil {
+		return nil, err
+	}
 	proof, err := github.ObserveDelegatedReview(ctx, target)
 	if err != nil {
 		return nil, err
