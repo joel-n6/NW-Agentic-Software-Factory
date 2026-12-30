@@ -12,6 +12,7 @@ import (
 // TrialGrant69 authorizes one branch, task and publisher. Ordinary automatic
 // review and merge preferences alone never authorize a write.
 type TrialGrant69 struct {
+	Repair         *TrialRepairScope            `json:"repair,omitempty"`
 	RequestReviews bool                         `json:"request_reviews,omitempty"`
 	Signing        *TrialSigning                `json:"signing,omitempty"`
 	Issue          uint64                       `json:"issue,string"`
@@ -68,7 +69,7 @@ func (g TrialGrant69) readerReady() bool {
 }
 
 func (g TrialGrant69) valid(p ReleasePolicy) bool {
-	return p.Branch == github.TrialBase && p.Strategy == "merge" && p.Delegation.Directory == "docs/trials" &&
+	return (g.Repair == nil || g.readerReady() && g.Repair.valid()) && p.Branch == github.TrialBase && p.Strategy == "merge" && p.Delegation.Directory == "docs/trials" &&
 		p.Reviews != nil && (g.Signing == nil || (g.SigningReady(p.Reviews.Code.AppID) && (g.Signing.Reader == nil || g.readerReady()))) && g.Publisher.SchemaVersion == contracts.Version && g.Publisher.AppID != 0 && g.Publisher.AppID != p.Reviews.Code.AppID &&
 		g.Publisher.InstallationID != 0 && g.Publisher.AccountID != 0 && g.Issue != 0 && contracts.IsDigest(g.Criteria) && gitRevision.MatchString(g.Base)
 }

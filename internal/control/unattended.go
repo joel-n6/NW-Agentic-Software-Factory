@@ -215,6 +215,9 @@ func runEnrolledTrial(parent context.Context, output io.Writer, checkOnly bool, 
 	}
 	d := p.Delegation
 	g := d.Trial
+	if g.Repair != nil {
+		return providerconfig.ErrDenied
+	} // The documentation trial cannot consume a repair issue.
 	dir := filepath.Join(home, fmt.Sprintf("trial-%d-%d", p.GitHub.ID, g.Issue))
 	if _, e := os.Lstat(dir); !errors.Is(e, os.ErrNotExist) {
 		preAdmission = false
