@@ -179,6 +179,10 @@ func delegatedInventory(ctx context.Context, p *probe, t DelegatedTarget, root s
 }
 
 func observeDelegatedReview(ctx context.Context, p *probe, t DelegatedTarget, refs *contracts.TrialReferences) (string, error) {
+	return readDelegatedReview(ctx, p, t, refs, nil)
+}
+
+func readDelegatedReview(ctx context.Context, p *probe, t DelegatedTarget, refs *contracts.TrialReferences, state *RepairReviewState) (string, error) {
 	root := "/repos/" + t.Repository.Owner + "/" + t.Repository.Name
 	confirm := func() error { return confirmOpenReviewPull(ctx, p, t.Repository, t.Branch, t.Strategy, t.Pull) }
 	if err := confirm(); err != nil {
@@ -272,7 +276,7 @@ func observeDelegatedReview(ctx context.Context, p *probe, t DelegatedTarget, re
 		return "", err
 	}
 	if t.Repair != nil {
-		if err := t.confirmRepairReviews(p, timeline, runs, proof); err != nil {
+		if err := t.confirmRepairReviews(p, timeline, runs, proof, state); err != nil {
 			return "", err
 		}
 	}

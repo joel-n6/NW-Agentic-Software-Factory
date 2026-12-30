@@ -40,7 +40,10 @@ func (j trialJournal) hasRepairRecord(keys ...string) (bool, error) {
 }
 
 func (j trialJournal) hasReviewRecord(keys ...string) (bool, error) {
-	for _, key := range append(keys, "review-ready", "signed", "decision", "dispatch-code", "dispatch-security", "dispatch-policy", "verified", "intent-merge", "merged") {
+	for _, role := range repairCheckRoles {
+		keys = append(keys, "dispatch-"+role, role+"-publication", role+"-receipt", role)
+	}
+	for _, key := range append(keys, "review-ready", "signed", "decision", "verified", "intent-merge", "merge-reconciled", "merged") {
 		if _, err := os.Lstat(j.path(key)); err == nil {
 			return true, nil
 		} else if !errors.Is(err, fs.ErrNotExist) {

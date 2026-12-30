@@ -210,3 +210,30 @@ func (s Snapshot) AcceptedReviewTarget(a SignedAcceptance) (github.DelegatedTarg
 	}
 	return target, nil
 }
+
+// RepairPublicationTarget requires an explicit automatic merge route as
+// well as the independent review decision. A signed private observation
+// alone never moves a repository out of an operator hold.
+func (s Snapshot) RepairPublicationTarget(a SignedAcceptance) (github.DelegatedTarget, error) {
+	var empty github.DelegatedTarget
+	t, err := s.AcceptedReviewTarget(a)
+	if err != nil || t.Repair == nil {
+		return empty, ErrDenied
+	}
+	p, err := s.ReleasePolicy(t.Pull.Scope)
+	if err != nil || p.Delegation == nil || p.Delegation.Merge != "automatic" {
+		return empty, ErrDenied
+	}
+	for _, repo := range s.Config.Repositories {
+		if repo.Scope != t.Pull.Scope {
+			continue
+		}
+		for _, stage := range []string{"request_reviews", "merge"} {
+			if choice, _ := preference(s.Config.Involvement, repo.Involvement, stage); choice != "automatic" {
+				return empty, ErrDenied
+			}
+		}
+		return t, nil
+	}
+	return empty, ErrDenied
+}

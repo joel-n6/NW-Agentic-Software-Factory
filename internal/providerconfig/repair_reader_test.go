@@ -261,6 +261,34 @@ func checkRepairAcceptance(t *testing.T, s Snapshot, req AcceptanceRequest, key 
 	if err != nil || target.Repair == nil || target.Repair.Task != pin || target.Repair.Report != a.Observation.Report || target.Repair.Publisher != trial.Publisher {
 		t.Fatal("wrong accepted target", err)
 	}
+	t.Run("publication authority", func(t *testing.T) {
+		prev := d.Merge
+		defer func() { d.Merge = prev }()
+		local := s
+		local.Config.Repositories = []Repository{s.Config.Repositories[0]}
+		local.Config.Involvement = Involvement{"repair": "automatic", "ready": "automatic", "review": "automatic", "request_reviews": "automatic", "merge": "automatic"}
+		check := func(label string, want bool) {
+			t.Helper()
+			got, err := local.RepairPublicationTarget(a)
+			if (err == nil) != want || want && got.Repair == nil {
+				t.Fatal(label, err)
+			}
+		}
+		d.Merge = "ask"
+		check("private decision", false)
+		d.Merge = "automatic"
+		check("automatic", true)
+		for _, stage := range []string{"review", "request_reviews", "merge"} {
+			for _, hold := range []string{"ask", "block"} {
+				local.Config.Repositories[0].Involvement = Involvement{stage: hold}
+				check(stage+hold, false)
+			}
+			local.Config.Repositories[0].Involvement = nil
+			delete(local.Config.Involvement, stage)
+			check("default "+stage, false)
+			local.Config.Involvement[stage] = "automatic"
+		}
+	})
 	unsigned, err := s.AcceptanceTarget(req)
 	if err != nil || unsigned.Repair != nil {
 		t.Fatal("pending request gained review authority")

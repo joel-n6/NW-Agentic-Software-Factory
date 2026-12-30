@@ -135,7 +135,12 @@ func run(ctx context.Context, args []string, input io.Reader) (answer any, runEr
 		return nil, errHold
 	}
 	defer func() { runErr = errors.Join(runErr, closeReader()) }()
-	target, err := saved.AcceptedReviewTarget(a)
+	var target github.DelegatedTarget
+	if op != "decide" && d.Trial != nil && d.Trial.Repair != nil {
+		target, err = saved.RepairPublicationTarget(a)
+	} else {
+		target, err = saved.AcceptedReviewTarget(a)
+	}
 	if err != nil {
 		return nil, err
 	}

@@ -49,9 +49,9 @@ func checkAcceptedRepairReview(t *testing.T, base DelegatedTarget, observer http
 		n := len(timeline)
 		rows := 4
 		switch name {
-		case "code published", "old decision", "wrong producer", "service failure":
+		case "code published", "wrong PR", "missing code check", "old decision", "wrong producer", "service failure":
 			rows = 5
-		case "two published":
+		case "two published", "out of order":
 			rows = 6
 		case "three published":
 			rows = 7
@@ -122,6 +122,14 @@ func checkAcceptedRepairReview(t *testing.T, base DelegatedTarget, observer http
 					runs[4].App.ID++
 				case "service failure":
 					runs[4].Conclusion = "failure"
+				case "wrong PR":
+					runs[4].PullRequests = nil
+				case "out of order":
+					later := observedTime.Add(time.Second)
+					runs[4].CompletedAt = &later
+				case "missing code check":
+					runs[4].Name = checks[5].Name
+					runs[4].ExternalID = "nwaf-review-security-" + digest
 				case "unlinked CI":
 					runs[0].PullRequests = nil
 				}
@@ -131,22 +139,36 @@ func checkAcceptedRepairReview(t *testing.T, base DelegatedTarget, observer http
 			}
 		}))
 		defer server.Close()
-		var refs contracts.TrialReferences
-		proof, err := observeDelegatedReview(t.Context(), &probe{origin: server.URL, client: server.Client(), now: func() time.Time { return observedTime }}, target, &refs)
+		probe := &probe{origin: server.URL, client: server.Client(), now: func() time.Time { return observedTime.Add(2 * time.Second) }}
+		state, err := observeRepairReview(t.Context(), probe, target)
+		proof, refs := state.Proof, state.References
+		if name == "missing signature scope" {
+			if _, err := observeDelegatedReview(t.Context(), probe, target, nil); err == nil {
+				t.Fatal("ordinary path accepted Python")
+			}
+		}
 		if name == "valid" || strings.HasSuffix(name, " published") {
 			if err != nil || !refs.Valid() || !contracts.IsDigest(proof) || stable != "" && proof != stable {
 				t.Fatal("expected stable proof", proof, err)
 			}
+			if state.Ready.Event != 400 || !contracts.IsDigest(state.CI) {
+				t.Fatal("missing ready or CI evidence")
+			}
+			for i, c := range state.Published {
+				if (i+4 < rows) != (c.ID != 0) || c.ID != 0 && c.ID != uint64(i+5) {
+					t.Fatal("wrong service prefix", state.Published)
+				}
+			}
 			if name == "valid" {
 				stable = proof
 			}
-		} else if err == nil || proof != "" || refs != (contracts.TrialReferences{}) {
+		} else if err == nil || state != (RepairReviewState{}) {
 			t.Fatal("unverified evidence", proof, refs, err)
 		}
 	}
 	// Always establish the baseline, including for individually selected subtests.
 	run(t, "valid")
-	for _, name := range []string{"code published", "two published", "three published", "old decision", "wrong producer", "service failure", "missing signature scope", "other report", "expired", "wrong task", "same writer", "no code", "no security", "wrong ready actor", "unlinked CI", "other file", "missing rule", "foreign comment", "old code", "stale security"} {
+	for _, name := range []string{"wrong PR", "missing code check", "out of order", "code published", "two published", "three published", "old decision", "wrong producer", "service failure", "missing signature scope", "other report", "expired", "wrong task", "same writer", "no code", "no security", "wrong ready actor", "unlinked CI", "other file", "missing rule", "foreign comment", "old code", "stale security"} {
 		t.Run(name, func(t *testing.T) { run(t, name) })
 	}
 }
