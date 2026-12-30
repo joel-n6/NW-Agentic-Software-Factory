@@ -56,6 +56,9 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, input io.Reader) (answer any, runErr error) {
+	if len(args) == 1 && args[0] == "repair" && os.Geteuid() != 0 {
+		return decideRepair(ctx, input)
+	}
 	if len(args) == 1 && args[0] == "trial-status" && os.Geteuid() != 0 {
 		var install installation
 		if jsoninput.Load(filepath.Join(directory, "installation.json"), &install) != nil || install.Signer == nil || install.Signer.Check(install.App.AppID) != nil {
@@ -213,4 +216,36 @@ func run(ctx context.Context, args []string, input io.Reader) (answer any, runEr
 		}
 		return providerconfig.ReserveReviewCheck(ctx, directory, intent)
 	})
+}
+
+// The repair service accepts only a bounded private request on stdin. It
+// returns a signature for the enrolled correction, never the original input.
+func decideRepair(ctx context.Context, input io.Reader) (any, error) {
+	if input == nil {
+		return nil, errHold
+	}
+	raw, err := io.ReadAll(io.LimitReader(input, jsoninput.MaxDraftRepairBytes+1))
+	var request providerconfig.RepairServiceRequest
+	if err != nil || jsoninput.DecodeDraftRepair(raw, &request, func() bool { return request.Decision.Service.Principal != "" }) != nil || request.Validate(time.Now()) != nil {
+		return nil, providerconfig.ErrDenied
+	}
+	var install installation
+	if jsoninput.Load(filepath.Join(directory, "installation.json"), &install) != nil || install.Signer == nil || install.App.AppID != install.Signer.AppID {
+		return nil, errHold
+	}
+	signature, err := providerconfig.AuthorizeServiceRepair(ctx, directory, request, install.App, install.Signer.PublicSHA256, func(authority contracts.LocalReviewAuthority, message []byte) ([]byte, error) {
+		var sig []byte
+		err := useKey(false, func(k ed25519.PrivateKey) error {
+			if base64.StdEncoding.EncodeToString(k.Public().(ed25519.PublicKey)) != authority.PublicKey || ctx.Err() != nil || request.Validate(time.Now()) != nil {
+				return errHold
+			}
+			sig = ed25519.Sign(k, message)
+			return nil
+		})
+		return sig, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return map[string]string{"signature": signature}, nil
 }

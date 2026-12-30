@@ -2,6 +2,7 @@ package providerconfig
 
 import (
 	"context"
+	"crypto/ed25519"
 	"testing"
 	"time"
 
@@ -9,7 +10,7 @@ import (
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 )
 
-func checkRepairReader(t *testing.T, base Snapshot, req AcceptanceRequest) {
+func checkRepairReader(t *testing.T, base Snapshot, req AcceptanceRequest, ownerKey, serviceKey ed25519.PrivateKey) {
 	t.Helper()
 	digest := func(s string) string { return contracts.SHA256([]byte(s)) }
 	app := func(id uint64) github.AppInstallationTarget {
@@ -37,6 +38,7 @@ func checkRepairReader(t *testing.T, base Snapshot, req AcceptanceRequest) {
 			trial.Repair = &TrialRepairScope{EpochID: e.EpochID, IssuedAt: e.IssuedAt, ExpiresAt: e.ExpiresAt, File: delivery.File, TaskSHA256: delivery.TaskSHA256, ManifestSHA256: g.ManifestSHA256, CorrectionSHA256: g.CorrectionSHA256, Check: g.Check}
 			if name == "current" {
 				checkRepairPolicyEdits(t, s)
+				checkServiceRepair(t, s, e, pull, ownerKey, serviceKey, now)
 			}
 			wantReads := 0
 			switch name {

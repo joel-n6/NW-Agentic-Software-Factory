@@ -288,5 +288,5 @@ func (j trialJournal) draftIntent(e contracts.Enrollment, first contracts.DraftR
 
 // Keep local enrollment and artifact digests out of the public PR body.
 func (d repairDraftIntent) marker() string {
-	return contracts.SHA256([]byte("nwaf-repair-draft-v1:" + d.Enrollment + ":" + d.Handoff))
+	return github.RepairHandoffMarker(d.Enrollment, d.Handoff)
 }
