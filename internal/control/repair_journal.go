@@ -194,46 +194,50 @@ func (c *Controller) restoreFirstRepairHandoff(ctx context.Context, r contracts.
 // prepareDelegatedRepair can recover a lost local receipt but never writes to GitHub. Its output still requires service
 // signing, reservation and admission. No owner UID or repair text is read
 // from the GitHub response.
-func (c *Controller) prepareDelegatedRepair(ctx context.Context, r contracts.EnrollmentReceipt, m contracts.Manifest, cfg ClampDeliveryConfig, home, correction string) (contracts.DraftRepair, error) {
+func (c *Controller) prepareDelegatedRepair(ctx context.Context, r contracts.EnrollmentReceipt, m contracts.Manifest, cfg ClampDeliveryConfig, home, correction string) (contracts.DraftRepair, contracts.ReviewPullIdentity, error) {
 	var empty contracts.DraftRepair
 	first, original, err := c.restoreFirstRepairHandoff(ctx, r, m, cfg, correction)
 	if err != nil {
-		return empty, err
+		return empty, contracts.ReviewPullIdentity{}, err
 	}
 	e, g := c.enrollment, cfg.RepairGrant
 	s, err := providerconfig.Load(cfg.ProviderSettingsRoot)
 	if err != nil || s.Revision != g.SettingsRevision {
-		return empty, errRepairJournal
+		return empty, contracts.ReviewPullIdentity{}, errRepairJournal
 	}
 	policy, err := s.ReleasePolicy(e.Scope)
 	if err != nil || policy.Delegation == nil || policy.Delegation.Trial == nil {
-		return empty, errRepairJournal
+		return empty, contracts.ReviewPullIdentity{}, errRepairJournal
 	}
 	pub := github.TrialPublisher{Target: github.DelegatedTarget{Repository: g.Repository, Issue: g.Issue, Criteria: g.CriteriaSHA256, Pull: contracts.ReviewPullIdentity{Base: e.BaseRevision}}, Installation: policy.Delegation.Trial.Publisher}
 	j := trialJournal{dir: filepath.Join(home, fmt.Sprintf("trial-%d-%d", g.Repository.ID, g.Issue)), scope: pub.WriteScope(), output: io.Discard}
 	want, err := j.draftIntent(e, first, pub.Installation)
 	if err != nil {
-		return empty, err
+		return empty, contracts.ReviewPullIdentity{}, err
 	}
 	branch, err := j.originalEvidence(e, want, c.now().UTC())
 	if err != nil {
-		return empty, err
+		return empty, contracts.ReviewPullIdentity{}, err
 	}
 	if err := j.reconcileDraft(ctx, want, e, c.now, func(at time.Time) (contracts.ReviewPullIdentity, error) {
 		return providerconfig.RecoverRepairDraft(ctx, cfg.ProviderSettingsRoot, e, want.Intent, want.marker(), at)
 	}); err != nil {
-		return empty, err
+		return empty, contracts.ReviewPullIdentity{}, err
 	}
 	proof, feedback, err := j.observeRepair(ctx, want, e, c.now, func(pull contracts.ReviewPullIdentity, publication string) (contracts.DraftRepairFeedback, error) {
 		return providerconfig.ObserveRepairFailure(ctx, cfg.ProviderSettingsRoot, e, pull, publication)
 	})
 	if err != nil {
-		return empty, err
+		return empty, contracts.ReviewPullIdentity{}, err
 	}
 	if current, err := j.originalEvidence(e, want, c.now().UTC()); err != nil || current != branch {
-		return empty, errRepairJournal
+		return empty, contracts.ReviewPullIdentity{}, errRepairJournal
 	}
-	return contracts.PrepareServiceRepair(e, m, original, proof.Pull, feedback.PublicationSHA256, feedback, correction, c.now().UTC())
+	decision, err := contracts.PrepareServiceRepair(e, m, original, proof.Pull, feedback.PublicationSHA256, feedback, correction, c.now().UTC())
+	if err != nil {
+		return empty, contracts.ReviewPullIdentity{}, err
+	}
+	return decision, proof.Pull, nil
 }
 
 func (j trialJournal) observeRepair(ctx context.Context, want repairDraftIntent, e contracts.Enrollment, now func() time.Time, read func(contracts.ReviewPullIdentity, string) (contracts.DraftRepairFeedback, error)) (repairPublication, contracts.DraftRepairFeedback, error) {

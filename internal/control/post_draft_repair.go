@@ -125,6 +125,12 @@ func (c *Controller) SubmitDraftRepair(ctx context.Context, r contracts.Enrollme
 // A lost Temporal reply is reconciled first, even after the start window ends.
 // Only the original signed request can be sent if no child was reserved.
 func (c *Controller) resumeDelegatedRepair(ctx context.Context, r contracts.EnrollmentReceipt, m contracts.Manifest, cfg ClampDeliveryConfig, home, correction string) (contracts.Admission, error) {
+	return c.admitDelegatedRepair(ctx, r, m, cfg, home, correction, nil)
+}
+
+// An absent requester is strictly recovery-only. Always reconcile Temporal
+// before attempting a new decision, and re-read live evidence after signing.
+func (c *Controller) admitDelegatedRepair(ctx context.Context, r contracts.EnrollmentReceipt, m contracts.Manifest, cfg ClampDeliveryConfig, home, correction string, request func(context.Context, contracts.DraftRepair) (string, error)) (contracts.Admission, error) {
 	var empty contracts.Admission
 	e := c.enrollment
 	if c.installation == nil || e.Delivery == nil || e.Delivery.RepairGrant.Validate() != nil ||
@@ -136,30 +142,40 @@ func (c *Controller) resumeDelegatedRepair(ctx context.Context, r contracts.Enro
 		return empty, err
 	}
 	store := evidence.Store{Root: e.EvidenceRoot}
-	prior, err := c.draftRepairStatus(ctx, r, m, original.Run)
-	if err == nil {
-		d := prior.DraftRepair
-		if prior.Run.RunID == "" || d == nil || d.Service.Signature == "" || d.ValidateInput(e, m, original.RequestDigest) != nil || d.CheckOriginal(original) != nil {
-			return empty, errRepairJournal
+	for {
+		prior, err := c.draftRepairStatus(ctx, r, m, original.Run)
+		if err == nil {
+			d := prior.DraftRepair
+			if prior.Run.RunID == "" || d == nil || d.Service.Signature == "" || d.ValidateInput(e, m, original.RequestDigest) != nil || d.CheckOriginal(original) != nil {
+				return empty, errRepairJournal
+			}
+			if err := store.VerifyDraftRepair(ctx, prior, *d); err != nil {
+				return empty, err
+			}
+			return prior, nil
 		}
-		if err := store.VerifyDraftRepair(ctx, prior, *d); err != nil {
+		var coded *contracts.Error
+		if !errors.As(err, &coded) || coded.Code != contracts.CodeMissingLineage || coded.Message != workflows.DraftRepairUnreservedReason {
 			return empty, err
 		}
-		return prior, nil
+		fresh, pull, err := c.prepareDelegatedRepair(ctx, r, m, cfg, home, correction)
+		if err != nil {
+			return empty, err
+		}
+		if request != nil {
+			if _, err := store.RequestServiceDraftRepair(ctx, e, m, original, pull, fresh, c.now, request); err != nil {
+				return empty, err
+			}
+			// Reconcile again with no authority to ask for another signature.
+			request = nil
+			continue
+		}
+		retained, err := store.ResumeServiceDraftRepair(ctx, e, m, original, fresh, c.now().UTC())
+		if err != nil {
+			return empty, err
+		}
+		return c.updateDraftRepair(ctx, r, m, retained)
 	}
-	var coded *contracts.Error
-	if !errors.As(err, &coded) || coded.Code != contracts.CodeMissingLineage || coded.Message != workflows.DraftRepairUnreservedReason {
-		return empty, err
-	}
-	fresh, err := c.prepareDelegatedRepair(ctx, r, m, cfg, home, correction)
-	if err != nil {
-		return empty, err
-	}
-	retained, err := store.ResumeServiceDraftRepair(ctx, e, m, original, fresh, c.now().UTC())
-	if err != nil {
-		return empty, err
-	}
-	return c.updateDraftRepair(ctx, r, m, retained)
 }
 
 func (c *Controller) updateDraftRepair(ctx context.Context, r contracts.EnrollmentReceipt, m contracts.Manifest, repair contracts.DraftRepair) (contracts.Admission, error) {

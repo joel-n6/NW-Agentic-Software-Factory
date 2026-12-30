@@ -303,12 +303,20 @@ func exerciseDraftRepairRestore(t *testing.T, delegated bool) {
 				t.Fatalf("prepared mismatched repair: %s", change)
 			}
 		}
-		repair = unsigned
-		payload, err := repair.ServiceSigningBytes(e)
+		checkSigningRecovery(t, e, m, original, pull, unsigned, key)
+		repair, err = store.RequestServiceDraftRepair(ctx, e, m, original, pull, unsigned, time.Now, func(_ context.Context, d contracts.DraftRepair) (string, error) {
+			if d != unsigned {
+				return "", errors.New("different decision")
+			}
+			payload, err := d.ServiceSigningBytes(e)
+			if err != nil {
+				return "", err
+			}
+			return base64.StdEncoding.EncodeToString(ed25519.Sign(key, payload)), nil
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		repair.Service.Signature = base64.StdEncoding.EncodeToString(ed25519.Sign(key, payload))
 		if _, err := store.RecordDraftRepair(ctx, original, 0, repair); err == nil {
 			t.Fatal("service decision accepted by owner path")
 		}
