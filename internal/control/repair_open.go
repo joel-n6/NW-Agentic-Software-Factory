@@ -124,25 +124,12 @@ func (j trialJournal) ensureRepairDraft(ctx context.Context, e contracts.Enrollm
 	return j.repairRecords(d, e, ops.now().UTC())
 }
 
-// openRestoredDraft requires a separately authorized first handoff on the
-// enrolled branch. It cannot push the branch, sign a repair or mark a PR ready.
-func (c *Controller) openRestoredDraft(ctx context.Context, r contracts.EnrollmentReceipt, m contracts.Manifest, cfg ClampDeliveryConfig, home, correction string, signer appsign.Pin, authorize func(context.Context, repairDraftIntent) error) (repairPublication, error) {
-	var empty repairPublication
-	if authorize == nil {
-		return empty, errRepairJournal
-	}
-	plan, err := c.originalWritePlan(ctx, r, m, cfg, home, correction, signer, "draft")
-	if err != nil {
-		return empty, err
-	}
-	j, d, pub, trial := plan.journal, plan.draft, plan.publisher, plan.trial
+func (c *Controller) originalDraftOperations(ctx context.Context, m contracts.Manifest, cfg ClampDeliveryConfig, plan originalWrite, authorize func(context.Context, repairDraftIntent) error) draftOperations {
+	d, pub, trial := plan.draft, plan.publisher, plan.trial
 	e, g := c.enrollment, cfg.RepairGrant
 	revision := trialRevisionGuard(cfg.ProviderSettingsRoot, g.SettingsRevision)
-	return j.ensureRepairDraft(ctx, e, d, draftOperations{now: c.now,
+	return draftOperations{now: c.now,
 		guard: func(ctx context.Context) error {
-			if _, err := j.branchEvidence(e, d, c.now().UTC(), true); err != nil {
-				return err
-			}
 			if err := authorize(ctx, d); err != nil {
 				return err
 			}
@@ -167,7 +154,7 @@ func (c *Controller) openRestoredDraft(ctx context.Context, r contracts.Enrollme
 		find: func(at time.Time) (contracts.ReviewPullIdentity, error) {
 			return providerconfig.RecoverRepairDraft(ctx, cfg.ProviderSettingsRoot, e, d.Intent, d.marker(), at)
 		},
-	})
+	}
 }
 
 type originalWrite struct {
@@ -178,7 +165,7 @@ type originalWrite struct {
 	original  contracts.Admission
 }
 
-func (c *Controller) originalWritePlan(ctx context.Context, r contracts.EnrollmentReceipt, m contracts.Manifest, cfg ClampDeliveryConfig, home, correction string, signer appsign.Pin, stage string) (originalWrite, error) {
+func (c *Controller) originalWritePlan(ctx context.Context, r contracts.EnrollmentReceipt, m contracts.Manifest, cfg ClampDeliveryConfig, home, correction string, signer appsign.Pin) (originalWrite, error) {
 	var empty originalWrite
 	first, original, err := c.restoreFirstRepairHandoff(ctx, r, m, cfg, correction)
 	if err != nil {
@@ -189,7 +176,10 @@ func (c *Controller) originalWritePlan(ctx context.Context, r contracts.Enrollme
 	if err != nil {
 		return empty, err
 	}
-	policy, err := s.RepairWritePolicy(e, stage, c.now())
+	if _, err := s.RepairWritePolicy(e, "push", c.now()); err != nil {
+		return empty, err
+	}
+	policy, err := s.RepairWritePolicy(e, "draft", c.now())
 	if err != nil {
 		return empty, err
 	}

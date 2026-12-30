@@ -215,6 +215,10 @@ func (c *Controller) prepareDelegatedRepair(ctx context.Context, r contracts.Enr
 	if err != nil {
 		return empty, err
 	}
+	branch, err := j.originalEvidence(e, want, c.now().UTC())
+	if err != nil {
+		return empty, err
+	}
 	if err := j.reconcileDraft(ctx, want, e, c.now, func(at time.Time) (contracts.ReviewPullIdentity, error) {
 		return providerconfig.RecoverRepairDraft(ctx, cfg.ProviderSettingsRoot, e, want.Intent, want.marker(), at)
 	}); err != nil {
@@ -225,6 +229,9 @@ func (c *Controller) prepareDelegatedRepair(ctx context.Context, r contracts.Enr
 	})
 	if err != nil {
 		return empty, err
+	}
+	if current, err := j.originalEvidence(e, want, c.now().UTC()); err != nil || current != branch {
+		return empty, errRepairJournal
 	}
 	return contracts.PrepareServiceRepair(e, m, original, proof.Pull, feedback.PublicationSHA256, feedback, correction, c.now().UTC())
 }

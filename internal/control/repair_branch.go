@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/github"
-	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/appsign"
+
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 )
 
@@ -180,23 +180,10 @@ func (j trialJournal) branchEvidence(e contracts.Enrollment, d repairDraftIntent
 	return digest, nil
 }
 
-// pushRestoredBranch uses a distinct push decision and the first verified
-// handoff. It cannot open a PR or authorize the correction.
-func (c *Controller) pushRestoredBranch(ctx context.Context, r contracts.EnrollmentReceipt, m contracts.Manifest, cfg ClampDeliveryConfig, home, correction string, signer appsign.Pin, authorize func(context.Context, github.TrialWriteIntent, repairDraftIntent) error) error {
-	if authorize == nil {
-		return errRepairJournal
-	}
-	plan, err := c.originalWritePlan(ctx, r, m, cfg, home, correction, signer, "push")
-	if err != nil {
-		return err
-	}
+func (c *Controller) originalBranchOperations(r contracts.EnrollmentReceipt, m contracts.Manifest, cfg ClampDeliveryConfig, plan originalWrite, intent github.TrialWriteIntent, authorize func(context.Context, github.TrialWriteIntent, repairDraftIntent) error) firstBranchOperations {
 	e, d, pub := c.enrollment, plan.draft, plan.publisher
-	intent, err := github.FirstBranchIntent(d.Intent, d.marker())
-	if err != nil {
-		return err
-	}
 	revision := trialRevisionGuard(cfg.ProviderSettingsRoot, cfg.RepairGrant.SettingsRevision)
-	return plan.journal.ensureFirstBranch(ctx, e, d, firstBranchOperations{
+	return firstBranchOperations{
 		now: c.now,
 		guard: func(ctx context.Context) error {
 			if err := authorize(ctx, intent, d); err != nil {
@@ -241,5 +228,5 @@ func (c *Controller) pushRestoredBranch(ctx context.Context, r contracts.Enrollm
 			}
 			return errors.Join(reader.ConfirmRepairBranch(read, e, d.Intent, d.marker()), closeReader())
 		},
-	})
+	}
 }
