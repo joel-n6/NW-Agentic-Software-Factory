@@ -9,12 +9,13 @@ import (
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/github"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/providerconfig"
 )
 
 func TestRepairChecksRecovery(t *testing.T) {
 	for _, name := range []string{"complete", "restart code", "restart security", "restart policy", "missing cleanup", "lost reply", "no readback", "other app", "other PR", "revoked", "expired", "failed gate", "changed decision", "unclaimed result", "stale proof", "different ready", "different CI", "missing earlier result", "partial receipt", "other result ID", "gap", "other reviewer", "different pull", "already merging", "paused after reservation"} {
 		t.Run(name, func(t *testing.T) {
-			j, e, _, _, ci, now := readyFixture(t, true)
+			j, e, p, _, ci, now := readyFixture(t, true)
 			hash := func(s string) string { return contracts.SHA256([]byte(s)) }
 			ready := github.ReadyReceipt{Intent: github.TrialWriteIntent{Operation: "ready", TrialWriteScope: j.scope, Head: ci.Pull.Head, PullNumber: ci.Pull.PullNumber, RequestSHA256: hash("ready")}, Event: 40, At: now}
 			review := github.AppInstallationTarget{SchemaVersion: contracts.Version, AppID: 71, InstallationID: 72, AccountID: 73}
@@ -24,6 +25,16 @@ func TestRepairChecksRecovery(t *testing.T) {
 			save := func(key string, value any) {
 				t.Helper()
 				if err := j.record(key, value); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if name == "complete" {
+				live.First = p.Pull.Head
+				d := providerconfig.ServiceDecision{Statement: providerconfig.DelegatedStatement{Evidence: s.Evidence}, Signature: []byte("fixture")}
+				save("signed", d)
+				var err error
+				s.Decision, err = contracts.Digest(d.Statement)
+				if err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -140,6 +151,9 @@ func TestRepairChecksRecovery(t *testing.T) {
 				}
 				if err := run(); err != nil || calls != 3 || gates != 2 {
 					t.Fatal("must refresh gate without republishing", err, calls, gates)
+				}
+				if name == "complete" {
+					exerciseMergeHandoff(t, j, e, p, s, live, now)
 				}
 				return
 			}

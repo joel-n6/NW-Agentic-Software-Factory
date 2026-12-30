@@ -14,49 +14,48 @@ import (
 
 // A ready reservation changes the restart boundary. Re-entering the draft
 // path after GitHub accepted the write would reject our own ready PR.
-func (c *Controller) driveRepairReviews(ctx context.Context, installed trialController, r contracts.EnrollmentReceipt, m contracts.Manifest, cfg ClampDeliveryConfig, correction string, first originalWriter, next correctionWriter, authorize func(context.Context, github.DraftCI) error) (github.ReadyReceipt, error) {
-	var empty github.ReadyReceipt
-	if installed.Scope != c.enrollment.Scope || !contracts.IsDigest(installed.ObserverHash) || installed.Publisher != first.signer || authorize == nil || os.Geteuid() == 0 || cfg.ProviderSettingsRoot != reviewHome || first.push == nil || first.draft == nil || next.authorize == nil || first.signer.AppID != next.signer.AppID || first.signer.PublicSHA256 != next.signer.PublicSHA256 {
-		return empty, errRepairJournal
+func (c *Controller) driveRepairMerge(ctx context.Context, installed trialController, r contracts.EnrollmentReceipt, m contracts.Manifest, cfg ClampDeliveryConfig, correction string, first originalWriter, next correctionWriter, authorize func(context.Context, github.DraftCI) error, perform repairMergeControl) (string, error) {
+	if perform == nil || !installed.RunControls || installed.Scope != c.enrollment.Scope || !contracts.IsDigest(installed.ObserverHash) || installed.Publisher != first.signer || authorize == nil || os.Geteuid() == 0 || cfg.ProviderSettingsRoot != reviewHome || first.push == nil || first.draft == nil || next.authorize == nil || first.signer.AppID != next.signer.AppID || first.signer.PublicSHA256 != next.signer.PublicSHA256 {
+		return "", errRepairJournal
 	}
 	plan, err := c.originalWritePlan(ctx, r, m, cfg, reviewHome, correction, first.signer)
 	if err != nil {
-		return empty, err
+		return "", err
 	}
 
 	j, e := plan.journal, c.enrollment
 	started, err := j.readyStarted()
 	if err != nil {
-		return empty, err
+		return "", err
 	}
 	var expected contracts.ReviewPullIdentity
 	if !started {
 		expected, err = c.driveRepairDraft(ctx, r, m, cfg, correction, first, next, plan)
 		if err != nil {
-			return empty, err
+			return "", err
 		}
 	}
 	p, err := j.repairRecords(plan.draft, e, c.now().UTC())
 	if err != nil {
-		return empty, err
+		return "", err
 	}
 	store := evidence.Store{Root: e.EvidenceRoot}
 	var child *contracts.Admission
 	a, err := c.draftRepairStatus(ctx, r, m, plan.original.Run)
 	if err == nil {
 		if a.DraftRepair == nil || a.DraftRepair.CheckOriginal(plan.original) != nil || a.DraftRepair.ValidateInput(e, m, plan.original.RequestDigest) != nil {
-			return empty, errRepairJournal
+			return "", errRepairJournal
 		}
 		if _, err := c.CheckRestore(ctx, r, m, a, cfg.CandidateRoot); err != nil {
-			return empty, err
+			return "", err
 		}
 		child = &a
 	} else if !repairUnreserved(err) {
-		return empty, err
+		return "", err
 	}
 	ci, err := j.greenDraft(e, p, child, c.now().UTC())
 	if err != nil || !started && expected != ci.Pull {
-		return empty, errRepairJournal
+		return "", errRepairJournal
 	}
 	request := providerconfig.AcceptanceRequest{Revision: installed.Revision, Pull: ci.Pull, Issue: j.scope.Issue, Criteria: j.scope.Criteria}
 	guard := func(ctx context.Context) error {
@@ -108,9 +107,9 @@ func (c *Controller) driveRepairReviews(ctx context.Context, installed trialCont
 			return err
 		},
 	}
-	ready, completed, err := j.completedRequests(e, p, ci, c.now())
+	ready, completed, err := j.readCompletedRequests(e, p, ci, c.now())
 	if err != nil {
-		return empty, err
+		return "", err
 	}
 	if !completed {
 		ready, err = j.ensureReady(ctx, e, p, child, ci, readyOperations{now: c.now, guard: guard,
@@ -131,41 +130,38 @@ func (c *Controller) driveRepairReviews(ctx context.Context, installed trialCont
 			confirm: func(ctx context.Context, res readyReservation) (github.ReadyReceipt, error) {
 				read, closeReader, err := plan.trial.OpenReader(ctx, cfg.RepairGrant.Repository, "", "")
 				if err != nil {
-					return empty, err
+					return github.ReadyReceipt{}, err
 				}
 				reader := pub
 				reader.JWT, reader.Reserve, reader.Guard = nil, nil, guard
 				obs, readErr := reader.ReconcileRepairReady(read, e, ci, marker, p.Pull.Head, res.Intent, res.At)
 				if err := errors.Join(readErr, closeReader()); err != nil {
-					return empty, err
+					return github.ReadyReceipt{}, err
 				}
 				return obs, nil
 			},
 		})
 		if err != nil {
-			return empty, err
+			return "", err
 		}
 
 		if err := j.ensureRepairAcceptance(ctx, request, ready, accept); err != nil {
-			return empty, err
+			return "", err
 		}
 		ready, err = j.requestAcceptedReviews(ctx, e, p, ci, ready, plan, pub, request, accept, c.now)
 		if err != nil {
-			return empty, err
+			return "", err
 		}
 	}
 	accept.observe = func(context.Context, string, *providerconfig.SignedAcceptance) error { return errRepairJournal }
 	verify := func(ctx context.Context) error {
-		saved, ok, err := j.completedRequests(e, p, ci, c.now())
+		saved, ok, err := j.readCompletedRequests(e, p, ci, c.now())
 		if err != nil || !ok || saved != ready {
 			return errRepairJournal
 		}
 		return j.ensureRepairAcceptance(ctx, request, ready, accept)
 	}
-	if err := j.reviewRepair(ctx, installed, e, p, ci, ready, c.now, verify); err != nil {
-		return empty, err
-	}
-	return ready, nil
+	return j.finishRepair(ctx, installed, e, p, ci, ready, c.now, verify, perform)
 }
 func (j trialJournal) requestAcceptedReviews(ctx context.Context, e contracts.Enrollment, p repairPublication, ci github.DraftCI, ready github.ReadyReceipt, plan originalWrite, pub github.TrialPublisher, request providerconfig.AcceptanceRequest, accept acceptanceOps, now func() time.Time) (github.ReadyReceipt, error) {
 	root, err := privateInstallRoot(j.dir)
