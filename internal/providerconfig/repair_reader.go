@@ -113,6 +113,16 @@ func (s Snapshot) repairPolicy(delivery *contracts.DeliveryTarget, scope contrac
 // RecoverRepairDraft uses only the independent service reader. A missing
 // response never authorizes the publisher to send a second creation request.
 func RecoverRepairDraft(ctx context.Context, settings string, e contracts.Enrollment, intent github.TrialWriteIntent, marker string, admitted time.Time) (contracts.ReviewPullIdentity, error) {
+	return readRepairDraft(ctx, settings, e, intent, marker, admitted, nil)
+}
+
+// ConfirmRepairAdvance reconciles a conditional update on the recorded draft.
+// An absent or stale head is a hold, never permission for a second push.
+func ConfirmRepairAdvance(ctx context.Context, settings string, e contracts.Enrollment, intent github.TrialWriteIntent, marker string, admitted time.Time, advance github.RepairAdvance) (contracts.ReviewPullIdentity, error) {
+	return readRepairDraft(ctx, settings, e, intent, marker, admitted, &advance)
+}
+
+func readRepairDraft(ctx context.Context, settings string, e contracts.Enrollment, intent github.TrialWriteIntent, marker string, admitted time.Time, advance *github.RepairAdvance) (contracts.ReviewPullIdentity, error) {
 	var empty contracts.ReviewPullIdentity
 	current := func() (ReleasePolicy, error) {
 		if ctx.Err() != nil || e.Delivery == nil || e.Validate(time.Now().UTC()) != nil {
@@ -138,7 +148,7 @@ func RecoverRepairDraft(ctx context.Context, settings string, e contracts.Enroll
 	if err != nil {
 		return empty, err
 	}
-	id, err := github.RecoverRepairDraft(read, intent, marker, d.PublisherBotID, *policy.Reviews, e, admitted)
+	id, err := github.RecoverRepairDraft(read, intent, marker, d.PublisherBotID, *policy.Reviews, e, admitted, advance)
 	if closeErr := closeReader(); closeErr != nil {
 		return empty, closeErr
 	}
