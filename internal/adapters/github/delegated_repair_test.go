@@ -1,6 +1,7 @@
 package github
 
 import (
+	"context"
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
@@ -8,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -58,10 +60,10 @@ func TestDelegatedRepairReadback(t *testing.T) {
 		runs[i].PullRequests = []pull{link}
 	}
 	runs[0].Conclusion = "failure"
-	for _, test := range []string{"green", "reordered", "unlinked success", "changed success", "missing success", "valid", "enrolled python", "quota", "stale head", "foreign producer", "another failure", "rerun", "wrong pull", "no pull", "skipped", "review", "different failure", "missing rule", "changed criteria", "inline comment", "wrong author", "different file", "security failure"} {
+	for _, test := range []string{"ready recovery", "green", "reordered", "unlinked success", "changed success", "missing success", "valid", "enrolled python", "quota", "stale head", "foreign producer", "another failure", "rerun", "wrong pull", "no pull", "skipped", "review", "different failure", "missing rule", "changed criteria", "inline comment", "wrong author", "different file", "security failure"} {
 		t.Run(test, func(t *testing.T) {
 			e, target := e, target
-			if test == "enrolled python" {
+			if test == "enrolled python" || test == "ready recovery" {
 				target.Directory = "docs/trials"
 				delivery := *e.Delivery
 				delivery.File = "docs/trials/percent.py"
@@ -80,8 +82,11 @@ func TestDelegatedRepairReadback(t *testing.T) {
 				}
 				e.Delivery = &delivery
 				e.TaskQueue = contracts.ExpectedDeliveryTaskQueue(e.EvidenceRoot, e.Scope, delivery)
-				checkRepairOpen(t, e, target, rules)
+				if test == "enrolled python" {
+					checkRepairOpen(t, e, target, rules)
+				}
 			}
+			var ready atomic.Bool
 			reads := 0
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method != "GET" {
@@ -104,7 +109,14 @@ func TestDelegatedRepairReadback(t *testing.T) {
 						raw, _ = json.Marshal(rules[:6])
 					}
 					fmt.Fprintf(w, `[{"type":"pull_request","parameters":{"allowed_merge_methods":["merge"],"required_approving_review_count":0,"require_last_push_approval":false,"required_review_thread_resolution":true}},{"type":"required_status_checks","parameters":{"strict_required_status_checks_policy":true,"required_status_checks":%s}}]`, raw)
+				case testRepo + "/issues/3/timeline":
+					fmt.Fprintf(w, `[{"event":"committed","sha":%q,"parents":[{"sha":%q}]},{"id":400,"event":"ready_for_review","actor":{"id":99,"type":"Bot"},"created_at":%q}]`, headSHA, baseSHA, observedTime.Format(time.RFC3339))
 				case testRepo + "/pulls/3":
+					body := body
+					if ready.Load() {
+						body = strings.Replace(body, `"draft":true`, `"draft":false`, 1)
+						body = strings.Replace(body, "{", fmt.Sprintf(`{"node_id":"PR_fixture","title":%q,"body":%q,`, repairTitle, repairMarker(pin)), 1)
+					}
 					id, comments := 99, 0
 					if test == "wrong author" {
 						id++
@@ -137,7 +149,7 @@ func TestDelegatedRepairReadback(t *testing.T) {
 
 					reads++
 					switch test {
-					case "green", "reordered":
+					case "green", "reordered", "ready recovery":
 						rows[0].Conclusion = "success"
 						if test == "reordered" && reads > 1 {
 							rows[0], rows[1] = rows[1], rows[0]
@@ -192,7 +204,33 @@ func TestDelegatedRepairReadback(t *testing.T) {
 			now := func() time.Time { return observedTime }
 			result, err := observeDraftCI(t.Context(), &probe{client: server.Client(), origin: server.URL, now: now}, target, e, pin, now)
 			got, failureErr := result.failureOnly(err)
-			if test == "green" || test == "reordered" {
+			if test == "ready recovery" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				pub := TrialPublisher{Target: target, Installation: AppInstallationTarget{AppID: 37}, Guard: func(context.Context) error { return nil }}
+				plan, err := pub.readyPlan(result, pin, "PR_fixture")
+				if err != nil {
+					t.Fatal(err)
+				}
+				probe := &probe{client: server.Client(), origin: server.URL, now: now}
+				confirm := func(i TrialWriteIntent) (ReadyReceipt, error) {
+					return pub.reconcileReady(t.Context(), probe, e, result, pin, headSHA, i, e.IssuedAt, now)
+				}
+				if _, err := confirm(plan.Intent); err == nil {
+					t.Fatal("still a draft")
+				}
+				ready.Store(true)
+				receipt, err := confirm(plan.Intent)
+				if err != nil || receipt.Event != 400 || receipt.Intent != plan.Intent {
+					t.Fatal(receipt, err)
+				}
+				changed := plan.Intent
+				changed.RequestSHA256 = pin
+				if _, err := confirm(changed); err == nil {
+					t.Fatal("other reservation")
+				}
+			} else if test == "green" || test == "reordered" {
 				if err != nil || failureErr == nil || got != (contracts.DraftRepairFeedback{}) || result.Failure != (contracts.DraftRepairFeedback{}) || !contracts.IsDigest(result.ChecksSHA256) || result.Pull != target.Pull || result.PublicationSHA256 != pin || reads != 2 {
 					t.Fatal(result, err)
 				}

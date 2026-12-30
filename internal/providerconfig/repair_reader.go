@@ -181,11 +181,12 @@ func readRepairDraft(ctx context.Context, settings string, e contracts.Enrollmen
 // RepairWritePolicy checks the separate GUI preference for each effect.
 // A matching preference never grants authority to perform the operation.
 func (s Snapshot) RepairWritePolicy(e contracts.Enrollment, stage string, now time.Time) (ReleasePolicy, error) {
-	if (stage != "push" && stage != "draft") || e.Delivery == nil || e.Validate(now.UTC()) != nil {
+	reviews := stage == "ready" || stage == "request_reviews"
+	if (!reviews && stage != "push" && stage != "draft") || e.Delivery == nil || e.Validate(now.UTC()) != nil {
 		return ReleasePolicy{}, ErrDenied
 	}
 	p, err := s.repairPolicy(e)
-	if err != nil || p.Delegation.Trial.Base != e.BaseRevision {
+	if err != nil || p.Delegation.Trial.Base != e.BaseRevision || reviews && !p.Delegation.Trial.RequestReviews {
 		return ReleasePolicy{}, ErrDenied
 	}
 	for _, repo := range s.Config.Repositories {
