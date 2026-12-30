@@ -19,3 +19,7 @@ func pushGitCandidate(context.Context, string, Target, string, string) GitPushOb
 func pushGitRepair(context.Context, string, TrialWriteScope, contracts.ReviewPullIdentity, string, string, string) GitPushObservation {
 	return GitPushObservation{State: "not_attempted", Reason: "native_git_push_unavailable"}
 }
+
+func pushFirstRepair(context.Context, string, TrialWriteScope, string, string, string) GitPushObservation {
+	return GitPushObservation{State: "not_attempted", Reason: "native_git_push_unavailable"}
+}
