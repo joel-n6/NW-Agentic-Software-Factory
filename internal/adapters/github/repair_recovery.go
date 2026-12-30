@@ -12,12 +12,15 @@ import (
 
 const repairTitle = "Factory fixture candidate"
 
+func validRepairScope(scope TrialWriteScope) bool {
+	return scope.Repository.Validate() == nil && scope.Issue != 0 && scope.Publisher != 0 &&
+		scope.Branch == trialBranch(scope.Issue) && revision.MatchString(scope.Base) && contracts.IsDigest(scope.Criteria)
+}
+
 // RepairDraftBody produces the exact bytes for both reservation and readback.
 // Only the opaque handoff marker crosses the public boundary.
 func RepairDraftBody(scope TrialWriteScope, marker string) ([]byte, error) {
-	if scope.Repository.Validate() != nil || scope.Issue == 0 || scope.Publisher == 0 ||
-		scope.Branch != trialBranch(scope.Issue) || !revision.MatchString(scope.Base) ||
-		!contracts.IsDigest(scope.Criteria) || !contracts.IsDigest(marker) {
+	if !validRepairScope(scope) || !contracts.IsDigest(marker) {
 		return nil, hostedHold("unconfirmed repair branch")
 	}
 	return json.Marshal(map[string]any{"title": repairTitle, "body": repairMarker(marker),
