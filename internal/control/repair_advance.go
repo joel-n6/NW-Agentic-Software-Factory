@@ -104,7 +104,8 @@ func (j trialJournal) advanceRepair(ctx context.Context, e contracts.Enrollment,
 		// A later record without its reservation is inconsistent, not a new slot.
 		var dispatch repairDispatch
 		var receipt advanceReceipt
-		if ops.push == nil || !errors.Is(read("advance-dispatch", &dispatch), fs.ErrNotExist) || !errors.Is(read("advanced", &receipt), fs.ErrNotExist) {
+		var outcome github.DraftCI
+		if ops.push == nil || !errors.Is(read("corrected-ci", &outcome), fs.ErrNotExist) || !errors.Is(read("advance-dispatch", &dispatch), fs.ErrNotExist) || !errors.Is(read("advanced", &receipt), fs.ErrNotExist) {
 			return errRepairJournal
 		}
 		reservation = advanceReservation{Plan: plan, At: ops.now().UTC()}

@@ -13,22 +13,34 @@ import (
 // publication digest and pull identity from its journal. This cannot reserve an
 // attempt, spend money, sign a decision or authorize a branch update.
 func ObserveRepairFailure(ctx context.Context, settings string, e contracts.Enrollment, pull contracts.ReviewPullIdentity, publication string) (contracts.DraftRepairFeedback, error) {
-	return observeRepairFailure(ctx, e, pull, publication, func() (Snapshot, error) { return Load(settings) }, time.Now, func(ctx context.Context, t github.DelegatedTarget, reader github.ServiceReader) (contracts.DraftRepairFeedback, error) {
+	ci, err := ObserveDraftCI(ctx, settings, e, pull, publication)
+	if err != nil {
+		return contracts.DraftRepairFeedback{}, err
+	}
+	if ci.Failure.Kind != contracts.DraftRepairCheckFailure {
+		return contracts.DraftRepairFeedback{}, ErrDenied
+	}
+	return ci.Failure, nil
+}
+
+// ObserveDraftCI rechecks the enrollment, settings and reader after cleanup.
+func ObserveDraftCI(ctx context.Context, settings string, e contracts.Enrollment, pull contracts.ReviewPullIdentity, publication string) (github.DraftCI, error) {
+	return observeRepairCI(ctx, e, pull, publication, func() (Snapshot, error) { return Load(settings) }, time.Now, func(ctx context.Context, t github.DelegatedTarget, reader github.ServiceReader) (github.DraftCI, error) {
 		read, closeReader, err := github.WithServiceReader(ctx, t.Repository, t.Issue, reader)
 		if err != nil {
-			return contracts.DraftRepairFeedback{}, err
+			return github.DraftCI{}, err
 		}
-		feedback, err := github.ObserveDelegatedRepair(read, t, e, publication)
+		feedback, err := github.ObserveDraftCI(read, t, e, publication)
 		if closeErr := closeReader(); closeErr != nil {
-			return contracts.DraftRepairFeedback{}, closeErr
+			return github.DraftCI{}, closeErr
 		}
 		return feedback, err
 	})
 }
 
-func observeRepairFailure(ctx context.Context, e contracts.Enrollment, pull contracts.ReviewPullIdentity, publication string,
-	load func() (Snapshot, error), now func() time.Time, read func(context.Context, github.DelegatedTarget, github.ServiceReader) (contracts.DraftRepairFeedback, error)) (contracts.DraftRepairFeedback, error) {
-	var empty contracts.DraftRepairFeedback
+func observeRepairCI(ctx context.Context, e contracts.Enrollment, pull contracts.ReviewPullIdentity, publication string,
+	load func() (Snapshot, error), now func() time.Time, read func(context.Context, github.DelegatedTarget, github.ServiceReader) (github.DraftCI, error)) (github.DraftCI, error) {
+	var empty github.DraftCI
 	current := func() (github.DelegatedTarget, github.ServiceReader, error) {
 		if ctx.Err() != nil || !contracts.IsDigest(publication) || e.Delivery == nil || e.Validate(now().UTC()) != nil || e.Scope != pull.Scope || pull.Base != e.BaseRevision {
 			return github.DelegatedTarget{}, github.ServiceReader{}, ErrDenied

@@ -64,7 +64,7 @@ func (j trialJournal) ensureFirstBranch(ctx context.Context, e contracts.Enrollm
 				return errRepairJournal
 			}
 		}
-		for _, name := range []string{"intent-commit", "intent-pull", "draft-dispatch", "opened", "intent-advance", "advance-dispatch", "advanced"} {
+		for _, name := range []string{"intent-commit", "intent-pull", "draft-dispatch", "opened", "intent-advance", "advance-dispatch", "advanced", "corrected-ci"} {
 			if _, err := root.Lstat(name + ".json"); !errors.Is(err, fs.ErrNotExist) {
 				return errRepairJournal
 			}

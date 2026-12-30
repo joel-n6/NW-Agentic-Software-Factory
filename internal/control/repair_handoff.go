@@ -128,7 +128,7 @@ func (c *Controller) publishRestoredRepair(ctx context.Context, r contracts.Enro
 			}
 			return guard(ctx)
 		}
-		return j.advanceRepair(ctx, e, p, plan, advanceOperations{now: c.now, guard: allowed,
+		err = j.advanceRepair(ctx, e, p, plan, advanceOperations{now: c.now, guard: allowed,
 			push: func(ctx context.Context, target github.Target) (github.AppScopeObservation, error) {
 				preflight := func(ctx context.Context) error {
 					if err := guard(ctx); err != nil {
@@ -171,6 +171,12 @@ func (c *Controller) publishRestoredRepair(ctx context.Context, r contracts.Enro
 			confirm: func(ctx context.Context, next github.RepairAdvance) (contracts.ReviewPullIdentity, error) {
 				return providerconfig.ConfirmRepairAdvance(ctx, cfg.ProviderSettingsRoot, e, want.Intent, want.marker(), p.Admission.At, next)
 			},
+		})
+		if err != nil {
+			return err
+		}
+		return j.correctedCI(ctx, p, plan, allowed, func(ctx context.Context, pull contracts.ReviewPullIdentity, pin string) (github.DraftCI, error) {
+			return providerconfig.ObserveDraftCI(ctx, cfg.ProviderSettingsRoot, e, pull, pin)
 		})
 	})
 }
