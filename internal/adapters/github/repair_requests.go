@@ -13,10 +13,11 @@ import (
 // RepairReviewWindow identifies the ready transition that followed the
 // independent draft CI observation. Reconcile it before each request.
 type RepairReviewWindow struct {
-	CI            DraftCI
-	Marker, First string
-	Reserved      time.Time
-	Ready         ReadyReceipt
+	CI       DraftCI      `json:"ci"`
+	Marker   string       `json:"marker"`
+	First    string       `json:"first"`
+	Reserved time.Time    `json:"reserved"`
+	Ready    ReadyReceipt `json:"ready"`
 }
 
 // Done only means no more requests are needed. Neither a comment nor an

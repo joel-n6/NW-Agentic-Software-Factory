@@ -131,7 +131,7 @@ type repairCheckOps struct {
 }
 
 func (j trialJournal) noMergeStarted() error {
-	for _, name := range []string{"intent-merge", "merge-reconciled", "merged"} {
+	for _, name := range []string{"intent-merge", "merge-dispatch", "merge-reconciled", "merged"} {
 		if _, err := os.Lstat(j.path(name)); !errors.Is(err, fs.ErrNotExist) {
 			return errRepairJournal
 		}

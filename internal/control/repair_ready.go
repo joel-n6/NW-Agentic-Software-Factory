@@ -47,7 +47,7 @@ func (j trialJournal) hasPublicationRecord(keys ...string) (bool, error) {
 	for _, role := range repairCheckRoles {
 		keys = append(keys, "dispatch-"+role, role+"-publication", role+"-receipt", role)
 	}
-	for _, key := range append(keys, "verified", "intent-merge", "merge-reconciled", "merged") {
+	for _, key := range append(keys, "verified", "intent-merge", "merge-dispatch", "merge-reconciled", "merged") {
 		if _, err := os.Lstat(j.path(key)); err == nil {
 			return true, nil
 		} else if !errors.Is(err, fs.ErrNotExist) {

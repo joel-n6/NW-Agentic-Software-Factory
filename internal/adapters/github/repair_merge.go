@@ -13,9 +13,9 @@ import (
 // RepairMergePlan pins the exact readback reconciled by the controller.
 // Neither a check name nor a later successful rerun can replace a receipt.
 type RepairMergePlan struct {
-	Window   RepairReviewWindow
-	Decision string
-	Observed RepairReviewState
+	Window   RepairReviewWindow `json:"window"`
+	Decision string             `json:"decision"`
+	Observed RepairReviewState  `json:"observed"`
 }
 
 func (t TrialPublisher) checkRepairMerge(ctx context.Context, p *probe, plan RepairMergePlan) error {
@@ -103,10 +103,10 @@ func (t TrialPublisher) dispatchRepairMerge(ctx context.Context, plan RepairMerg
 	return t.guardedWrite(ctx, expires, func() error { return send(string(raw)) })
 }
 
-// MergeRepairTrial is separate from the Markdown publisher. It requires a
-// service reader and a fresh decision for the independently accepted repair.
-func (t TrialPublisher) MergeRepairTrial(ctx context.Context, e contracts.Enrollment, plan RepairMergePlan) (TrialMergeResult, AppScopeObservation, error) {
-	var empty TrialMergeResult
+// SubmitRepairMerge returns after publisher cleanup. The caller must persist
+// this response and close the reader before verifying the outcome separately.
+func (t TrialPublisher) SubmitRepairMerge(ctx context.Context, e contracts.Enrollment, plan RepairMergePlan) (MergeAcknowledgment, AppScopeObservation, error) {
+	var empty MergeAcknowledgment
 	var none AppScopeObservation
 	reader, ok := ctx.Value(reviewReadKey{}).(reviewReader)
 	a := t.Target
@@ -158,6 +158,28 @@ func (t TrialPublisher) MergeRepairTrial(ctx context.Context, e contracts.Enroll
 	if app.State != "verified" || app.RevocationStatus != "revoked" {
 		return empty, app, hostedHold("repair merge cleanup unconfirmed")
 	}
-	result, err := t.finishTrialMerge(ctx, p, reply, err)
+	result, err := mergeAcknowledgment(reply, err)
 	return result, app, err
+}
+
+// ReadRepairMerge performs only an independent authenticated read. It does
+// not need the publisher signer, a reservation callback or an open PR.
+func (t TrialPublisher) ReadRepairMerge(ctx context.Context, ack MergeAcknowledgment, from, until time.Time) (TrialMergeResult, error) {
+	reader, ok := ctx.Value(reviewReadKey{}).(reviewReader)
+	a := t.Target
+	if !ok || reader.service == nil || reader.root != t.root() || t.JWT != nil || t.Reserve != nil ||
+		a.Repair == nil || a.Repair.Publisher != t.Installation || a.PublisherBotID == 0 || a.Branch != TrialBase || a.Strategy != "merge" ||
+		!validRepairScope(t.WriteScope()) || a.Pull.Validate() != nil || from.IsZero() || until.IsZero() || until.Before(from) || from.Before(a.Repair.IssuedAt) || !until.Before(a.Repair.ExpiresAt) || until.After(time.Now()) {
+		return TrialMergeResult{}, hostedHold("missing independent merge readback scope")
+	}
+	return t.confirmMergeOutcome(ctx, &probe{origin: apiOrigin}, ack, from, until)
+}
+
+// RepairMergeIntent binds the fixed PUT body to the admitted trial.
+func RepairMergeIntent(scope TrialWriteScope, id contracts.ReviewPullIdentity) (TrialWriteIntent, error) {
+	raw, err := repairMergeBody(id)
+	if err != nil || !validRepairScope(scope) || scope.Base != id.Base {
+		return TrialWriteIntent{}, hostedHold("invalid repair merge scope")
+	}
+	return TrialWriteIntent{Operation: "merge", TrialWriteScope: scope, Head: id.Head, PullNumber: id.PullNumber, RequestSHA256: contracts.SHA256(raw)}, nil
 }

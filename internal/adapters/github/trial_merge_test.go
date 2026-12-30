@@ -39,6 +39,8 @@ func TestTrialMergeReadback(t *testing.T) {
 	const branchPath = testRepo + "/branches/joel%2Funattended-69-base"
 	withSHA := func(sha string) string { return strings.TrimSuffix(closed, "}") + `,"merge_commit_sha":"` + sha + `"}` }
 	for _, tc := range []struct{ name, path, body, want string }{
+		{"before reservation", prPath, strings.Replace(closed, "2026-01-02T00:00:00Z", "2026-01-01T23:59:59Z", 1), "outside the reserved window"},
+		{"after cleanup", prPath, strings.Replace(closed, "2026-01-02T00:00:00Z", "2026-01-02T00:00:02Z", 1), "outside the reserved window"},
 		{"omitted SHA", prPath, closed, ""},
 		{"matching SHA", prPath, withSHA(newSHA), ""},
 		{"conflicting SHA", prPath, withSHA(headSHA), "outcome differs"},
@@ -69,7 +71,10 @@ func TestTrialMergeReadback(t *testing.T) {
 		{"unavailable candidate", headPath, "{", "tree unconfirmed"},
 		{"other tip", branchPath, strings.Replace(tip, newSHA, headSHA, 1), "tip differs"},
 	} {
-		for _, mode := range []string{"acknowledged", "lost"} {
+		for _, mode := range []string{"acknowledged", "lost", "bounded acknowledged", "bounded lost"} {
+			if tc.want == "outside the reserved window" && !strings.HasPrefix(mode, "bounded") {
+				continue
+			}
 			t.Run(mode+"/"+tc.name, func(t *testing.T) {
 				replies := map[string]string{prPath: closed, eventsPath: timeline, commitPath: parents, headPath: candidate, branchPath: tip}
 				replies[tc.path] = tc.body
@@ -89,13 +94,25 @@ func TestTrialMergeReadback(t *testing.T) {
 				merged := true
 				reply := trialMergeReply{Merged: &merged, SHA: newSHA}
 				var writeErr error
-				if mode == "lost" {
+				if strings.HasSuffix(mode, "lost") {
 					reply = trialMergeReply{}
 					writeErr = trialWriteOutcome(AppScopeObservation{State: "verified", RevocationStatus: "revoked"}, errMergeReplyLost)
 				}
-				result, err := publisher.finishTrialMerge(t.Context(), &probe{client: client, origin: "https://example.invalid"}, reply, writeErr)
+				p := &probe{client: client, origin: "https://example.invalid"}
+				var result TrialMergeResult
+				var err error
+				if strings.HasPrefix(mode, "bounded") {
+					ack, ackErr := mergeAcknowledgment(reply, writeErr)
+					if ackErr != nil {
+						t.Fatal(ackErr)
+					}
+					at := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+					result, err = publisher.confirmMergeOutcome(t.Context(), p, ack, at.Add(time.Millisecond), at.Add(time.Second))
+				} else {
+					result, err = publisher.finishTrialMerge(t.Context(), p, reply, writeErr)
+				}
 				if tc.want == "" {
-					if err != nil || result.Revision != newSHA || result.Reconciled != (mode == "lost") || len(replies) != 0 {
+					if err != nil || result.Revision != newSHA || result.Reconciled != strings.HasSuffix(mode, "lost") || len(replies) != 0 {
 						t.Fatalf("merge %+v: %v, unread %v", result, err, replies)
 					}
 				} else if result != (TrialMergeResult{}) || err == nil || !strings.Contains(err.Error(), tc.want) {
