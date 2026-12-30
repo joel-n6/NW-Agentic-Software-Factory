@@ -32,7 +32,11 @@ type readyOperations struct {
 // The PR may no longer be a draft. Inspect later records before any attempt
 // to resume draft creation, including when an earlier record is missing.
 func (j trialJournal) readyStarted() (bool, error) {
-	for _, key := range []string{"intent-ready", "ready-dispatch", "ready-confirmed", "target", "acceptance", "intent-request-code", "intent-request-security", "requests_checked", "review-ready", "signed", "decision", "dispatch-code", "dispatch-security", "dispatch-policy", "verified", "intent-merge", "merged"} {
+	return j.hasRepairRecord("intent-ready", "ready-dispatch", "ready-confirmed", "target", "acceptance")
+}
+
+func (j trialJournal) hasRepairRecord(keys ...string) (bool, error) {
+	for _, key := range append(keys, "intent-request-code", "intent-request-security", "requests_checked", "review-ready", "signed", "decision", "dispatch-code", "dispatch-security", "dispatch-policy", "verified", "intent-merge", "merged") {
 		if _, err := os.Lstat(j.path(key)); err == nil {
 			return true, nil
 		} else if !errors.Is(err, fs.ErrNotExist) {
