@@ -148,14 +148,7 @@ func delegatedInventory(ctx context.Context, p *probe, t DelegatedTarget, root s
 	if err != nil || !delegatedRules(rules, t.Profiles) {
 		return nil, nil, hostedHold("required checks or human requirements differ")
 	}
-	var issue struct {
-		Number uint64     `json:"number"`
-		User   appAccount `json:"user"`
-		State  string     `json:"state"`
-		Body   string     `json:"body"`
-		PR     *struct{}  `json:"pull_request"`
-	}
-	if _, why := p.get(ctx, fmt.Sprintf("%s/issues/%d", root, t.Issue), &issue); why != "" || issue.Number != t.Issue || issue.PR != nil || issue.State != "open" || issue.User.Type != "User" || issue.User.ID != t.Submitter.ID || issue.User.Login != t.Submitter.Login || strings.TrimSpace(issue.Body) == "" || contracts.SHA256([]byte(issue.Body)) != t.Criteria {
+	if _, err := readTrustedIssue(ctx, p, t); err != nil {
 		return nil, nil, hostedHold("task identity or criteria changed")
 	}
 	var detail struct {

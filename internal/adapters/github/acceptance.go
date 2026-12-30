@@ -29,6 +29,14 @@ func taskFromIssue(raw, dir string) (TrialTask, error) {
 }
 
 func readTrialTask(ctx context.Context, p *probe, t DelegatedTarget) (TrialTask, error) {
+	body, err := readTrustedIssue(ctx, p, t)
+	if err != nil {
+		return TrialTask{}, err
+	}
+	return taskFromIssue(body, t.Directory)
+}
+
+func readTrustedIssue(ctx context.Context, p *probe, t DelegatedTarget) (string, error) {
 	var issue struct {
 		Number uint64     `json:"number"`
 		User   appAccount `json:"user"`
@@ -37,10 +45,10 @@ func readTrialTask(ctx context.Context, p *probe, t DelegatedTarget) (TrialTask,
 		PR     *struct{}  `json:"pull_request"`
 	}
 	path := fmt.Sprintf("/repos/%s/%s/issues/%d", t.Repository.Owner, t.Repository.Name, t.Issue)
-	if _, why := p.get(ctx, path, &issue); why != "" || issue.PR != nil || issue.Number != t.Issue || issue.State != "open" || issue.User.Type != "User" || issue.User.ID != t.Submitter.ID || issue.User.Login != t.Submitter.Login || contracts.SHA256([]byte(issue.Body)) != t.Criteria {
-		return TrialTask{}, hostedHold("issue or trusted submitter changed")
+	if _, why := p.get(ctx, path, &issue); why != "" || issue.PR != nil || issue.Number != t.Issue || issue.State != "open" || issue.User.Type != "User" || issue.User.ID != t.Submitter.ID || issue.User.Login != t.Submitter.Login || strings.TrimSpace(issue.Body) == "" || contracts.SHA256([]byte(issue.Body)) != t.Criteria {
+		return "", hostedHold("issue or trusted submitter changed")
 	}
-	return taskFromIssue(issue.Body, t.Directory)
+	return issue.Body, nil
 }
 
 func trialBlob(ctx context.Context, p *probe, root, file, sha string) (string, string, error) {
