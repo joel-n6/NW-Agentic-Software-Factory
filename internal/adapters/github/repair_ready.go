@@ -109,13 +109,8 @@ func (t TrialPublisher) MarkRepairReady(ctx context.Context, e contracts.Enrollm
 	if err != nil {
 		return empty, err
 	}
-	pin, err := contracts.Digest(e)
+	target, err := t.repairPullTarget(e)
 	if err != nil {
-		return empty, err
-	}
-	check := e.Delivery.RepairGrant.Check
-	target := Target{SchemaVersion: contracts.Version, Scope: e.Scope, EnrollmentSHA256: pin, Owner: a.Repository.Owner, Repository: a.Repository.Name, RepositoryID: a.Repository.ID, HeadRepositoryID: a.Repository.ID, BaseBranch: a.Branch, BaseSHA: a.Pull.Base, HeadBranch: t.branch(), HeadSHA: a.Pull.Head, DraftID: a.Pull.PullID, DraftNumber: a.Pull.PullNumber, CheckName: check.Name, CheckAppID: check.AppID, Deadline: e.ExpiresAt}
-	if err := target.validateTarget(e); err != nil {
 		return empty, err
 	}
 	if err := t.Guard(ctx); err != nil {
@@ -167,4 +162,22 @@ func (t TrialPublisher) MarkRepairReady(ctx context.Context, e contracts.Enrollm
 		return app, hostedHold("ready result requires reconciliation")
 	}
 	return app, t.Guard(ctx)
+}
+
+func (t TrialPublisher) repairPullTarget(e contracts.Enrollment) (Target, error) {
+	a := t.Target
+	var empty Target
+	if e.Delivery == nil {
+		return empty, hostedHold("missing repair delivery")
+	}
+	pin, err := contracts.Digest(e)
+	if err != nil {
+		return empty, err
+	}
+	check := e.Delivery.RepairGrant.Check
+	target := Target{SchemaVersion: contracts.Version, Scope: e.Scope, EnrollmentSHA256: pin, Owner: a.Repository.Owner, Repository: a.Repository.Name, RepositoryID: a.Repository.ID, HeadRepositoryID: a.Repository.ID, BaseBranch: a.Branch, BaseSHA: a.Pull.Base, HeadBranch: t.branch(), HeadSHA: a.Pull.Head, DraftID: a.Pull.PullID, DraftNumber: a.Pull.PullNumber, CheckName: check.Name, CheckAppID: check.AppID, Deadline: e.ExpiresAt}
+	if err := target.validateTarget(e); err != nil {
+		return empty, err
+	}
+	return target, nil
 }
