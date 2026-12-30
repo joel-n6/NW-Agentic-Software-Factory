@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"time"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/github"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
@@ -13,7 +14,7 @@ import (
 
 // A ready reservation changes the restart boundary. Re-entering the draft
 // path after GitHub accepted the write would reject our own ready PR.
-func (c *Controller) driveRepairAcceptance(ctx context.Context, installed trialController, r contracts.EnrollmentReceipt, m contracts.Manifest, cfg ClampDeliveryConfig, correction string, first originalWriter, next correctionWriter, authorize func(context.Context, github.DraftCI) error) (github.ReadyReceipt, error) {
+func (c *Controller) driveRepairRequests(ctx context.Context, installed trialController, r contracts.EnrollmentReceipt, m contracts.Manifest, cfg ClampDeliveryConfig, correction string, first originalWriter, next correctionWriter, authorize func(context.Context, github.DraftCI) error) (github.ReadyReceipt, error) {
 	var empty github.ReadyReceipt
 	if installed.Scope != c.enrollment.Scope || !contracts.IsDigest(installed.ObserverHash) || installed.Publisher != first.signer || authorize == nil || os.Geteuid() == 0 || cfg.ProviderSettingsRoot != reviewHome || first.push == nil || first.draft == nil || next.authorize == nil || first.signer.AppID != next.signer.AppID || first.signer.PublicSHA256 != next.signer.PublicSHA256 {
 		return empty, errRepairJournal
@@ -116,7 +117,7 @@ func (c *Controller) driveRepairAcceptance(ctx context.Context, installed trialC
 	if err != nil {
 		return empty, err
 	}
-	err = j.ensureRepairAcceptance(ctx, request, ready, acceptanceOps{
+	accept := acceptanceOps{
 		guard: func(ctx context.Context) error {
 			if err := guard(ctx); err != nil {
 				return err
@@ -138,9 +139,59 @@ func (c *Controller) driveRepairAcceptance(ctx context.Context, installed trialC
 			_, err = s.CheckAcceptance(a)
 			return err
 		},
-	})
-	if err != nil {
+	}
+	if err := j.ensureRepairAcceptance(ctx, request, ready, accept); err != nil {
 		return empty, err
 	}
-	return ready, nil
+	return j.requestAcceptedReviews(ctx, e, p, ci, ready, plan, pub, request, accept, c.now)
+}
+func (j trialJournal) requestAcceptedReviews(ctx context.Context, e contracts.Enrollment, p repairPublication, ci github.DraftCI, ready github.ReadyReceipt, plan originalWrite, pub github.TrialPublisher, request providerconfig.AcceptanceRequest, accept acceptanceOps, now func() time.Time) (github.ReadyReceipt, error) {
+	root, err := privateInstallRoot(j.dir)
+	if err != nil {
+		return github.ReadyReceipt{}, err
+	}
+	defer root.Close()
+	var reservation readyReservation
+	if readPrivatePlanAt("intent-ready.json", &reservation, 8192, root) != nil || reservation.CI != ci || reservation.Intent != ready.Intent {
+		return github.ReadyReceipt{}, errRepairJournal
+	}
+	w := github.RepairReviewWindow{CI: ci, Ready: ready, First: p.Pull.Head, Marker: plan.draft.marker(), Reserved: reservation.At}
+	// Reading a receipt before a write must never initiate another signature.
+	accept.observe = func(context.Context, string, *providerconfig.SignedAcceptance) error { return errRepairJournal }
+	guard := func(ctx context.Context) error {
+		s, err := providerconfig.Load(reviewHome)
+		if err != nil {
+			return err
+		}
+		if _, err := s.RepairWritePolicy(e, "request_reviews", now()); err != nil {
+			return err
+		}
+		return j.ensureRepairAcceptance(ctx, request, ready, accept)
+	}
+	return j.ensureRepairRequests(ctx, e, p, w, requestOperations{now: now, poll: time.Minute, guard: guard,
+		inspect: func(ctx context.Context) (github.RepairRequestStatus, error) {
+			read, closeReader, err := plan.trial.OpenReader(ctx, pub.Target.Repository, "", "")
+			if err != nil {
+				return github.RepairRequestStatus{}, err
+			}
+			reader := pub
+			reader.JWT, reader.Reserve, reader.Guard = nil, nil, guard
+			status, err := reader.InspectRepairRequests(read, e, w)
+			return status, errors.Join(err, closeReader())
+		},
+		send: func(ctx context.Context, want github.RepairRequestStatus, reserve func(github.TrialWriteIntent) error, verify func(context.Context) error) (github.AppScopeObservation, error) {
+			read, closeReader, err := plan.trial.OpenReader(ctx, pub.Target.Repository, "", "")
+			if err != nil {
+				return github.AppScopeObservation{}, err
+			}
+			writer := pub
+			writer.Reserve, writer.Guard = reserve, verify
+			app, err := writer.SendRepairRequest(read, e, w, want)
+			if closeErr := closeReader(); closeErr != nil {
+				app.State = "unconfirmed"
+				return app, errors.Join(err, closeErr)
+			}
+			return app, err
+		},
+	})
 }

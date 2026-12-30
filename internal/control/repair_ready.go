@@ -36,7 +36,11 @@ func (j trialJournal) readyStarted() (bool, error) {
 }
 
 func (j trialJournal) hasRepairRecord(keys ...string) (bool, error) {
-	for _, key := range append(keys, "intent-request-code", "intent-request-security", "requests_checked", "review-ready", "signed", "decision", "dispatch-code", "dispatch-security", "dispatch-policy", "verified", "intent-merge", "merged") {
+	return j.hasReviewRecord(append(keys, "request-code-dispatch", "request-code-confirmed", "request-security-dispatch", "request-security-confirmed", "intent-request-code", "intent-request-security", "requests_checked")...)
+}
+
+func (j trialJournal) hasReviewRecord(keys ...string) (bool, error) {
+	for _, key := range append(keys, "review-ready", "signed", "decision", "dispatch-code", "dispatch-security", "dispatch-policy", "verified", "intent-merge", "merged") {
 		if _, err := os.Lstat(j.path(key)); err == nil {
 			return true, nil
 		} else if !errors.Is(err, fs.ErrNotExist) {
@@ -109,7 +113,7 @@ func (r readyReservation) confirms(p repairPublication, d repairDispatch, e cont
 	pin, err := contracts.Digest(r)
 	a := d.App
 	return err == nil && pin == d.IntentSHA256 && a.Installation == p.Draft.Publisher && a.SchemaVersion == contracts.Version &&
-		a.Effect == "ready" && a.Permission == "pull_requests:write" && a.Target == p.advanceTarget(r.CI.Pull.Head, e) && a.State == "verified" && a.MintStatus == "issued" && a.RevocationStatus == "revoked" &&
+		a.Effect == r.Intent.Operation && a.Permission == "pull_requests:write" && a.Target == p.advanceTarget(r.CI.Pull.Head, e) && a.State == "verified" && a.MintStatus == "issued" && a.RevocationStatus == "revoked" &&
 		a.ExpiresAt != nil && !a.ObservedAt.Before(r.At) && !a.ObservedAt.After(now) && a.ObservedAt.Before(*a.ExpiresAt) && a.ObservedAt.Before(e.ExpiresAt)
 }
 
