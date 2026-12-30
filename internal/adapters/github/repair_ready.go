@@ -127,6 +127,7 @@ func (t TrialPublisher) MarkRepairReady(ctx context.Context, e contracts.Enrollm
 	}
 	client := anonymousClient()
 	defer client.CloseIdleConnections()
+	attempted := false
 	app, err := withVerifiedRepositoryApp(ctx, target, t.Installation, "ready", "pull_requests", jwt, client, apiOrigin, apiVersion, time.Now, a.PublisherBotID, func(op context.Context, api *appScopeHTTP, token string, expiry time.Time) error {
 		fresh, err := ObserveDraftCI(op, a, e, ci.PublicationSHA256)
 		if err != nil {
@@ -140,9 +141,15 @@ func (t TrialPublisher) MarkRepairReady(ctx context.Context, e contracts.Enrollm
 			if err != nil || latest != plan {
 				return hostedHold("ready reservation no longer matches")
 			}
-			return t.guardedWrite(op, expiry, func() error { return plan.send(op, api, token) })
+			return t.guardedWrite(op, expiry, func() error { attempted = true; return plan.send(op, api, token) })
 		})
 	})
+	if !attempted {
+		app.State = "unconfirmed"
+		if err == nil {
+			err = hostedHold("ready dispatch not observed")
+		}
+	}
 	if err != nil {
 		return app, err
 	}

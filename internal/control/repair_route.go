@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"io/fs"
-	"os"
 	"time"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/github"
@@ -16,14 +15,7 @@ import (
 
 // driveRepairDraft stops at a CI-confirmed draft. The caller must obtain fresh
 // acceptance and reviews for the returned head before considering a merge.
-func (c *Controller) driveRepairDraft(ctx context.Context, r contracts.EnrollmentReceipt, m contracts.Manifest, cfg ClampDeliveryConfig, correction string, first originalWriter, next correctionWriter) (contracts.ReviewPullIdentity, error) {
-	if os.Geteuid() == 0 || cfg.ProviderSettingsRoot != reviewHome || first.push == nil || first.draft == nil || next.authorize == nil || first.signer.AppID != next.signer.AppID || first.signer.PublicSHA256 != next.signer.PublicSHA256 {
-		return contracts.ReviewPullIdentity{}, errRepairJournal
-	}
-	plan, err := c.originalWritePlan(ctx, r, m, cfg, reviewHome, correction, first.signer)
-	if err != nil {
-		return contracts.ReviewPullIdentity{}, err
-	}
+func (c *Controller) driveRepairDraft(ctx context.Context, r contracts.EnrollmentReceipt, m contracts.Manifest, cfg ClampDeliveryConfig, correction string, first originalWriter, next correctionWriter, plan originalWrite) (contracts.ReviewPullIdentity, error) {
 	e := c.enrollment
 	return plan.journal.routeDraft(ctx, e, plan.draft, draftRoute{
 		now:    c.now,
