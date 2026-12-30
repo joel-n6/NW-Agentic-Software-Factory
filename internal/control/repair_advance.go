@@ -32,19 +32,19 @@ type advanceReceipt struct {
 	Pull     contracts.ReviewPullIdentity `json:"pull"`
 }
 
-func (p repairPublication) advanceTarget(next string, deadline time.Time) github.Target {
+func (p repairPublication) advanceTarget(next string, e contracts.Enrollment) github.Target {
 	i := p.Draft.Intent
 	return github.Target{SchemaVersion: contracts.Version, Scope: p.Pull.Scope, EnrollmentSHA256: p.Draft.Enrollment,
 		Owner: i.Repository.Owner, Repository: i.Repository.Name, RepositoryID: i.Repository.ID, HeadRepositoryID: i.Repository.ID,
 		BaseBranch: github.TrialBase, BaseSHA: p.Pull.Base, HeadBranch: i.Branch, HeadSHA: next,
-		DraftID: p.Pull.PullID, DraftNumber: p.Pull.PullNumber, Deadline: deadline}
+		DraftID: p.Pull.PullID, DraftNumber: p.Pull.PullNumber, CheckName: e.Delivery.RepairGrant.Check.Name, CheckAppID: e.Delivery.RepairGrant.Check.AppID, Deadline: e.ExpiresAt}
 }
 
 func (r advanceReservation) confirms(p repairPublication, dispatch repairDispatch, e contracts.Enrollment, at time.Time) bool {
 	pin, err := contracts.Digest(r)
 	a := dispatch.App
 	return err == nil && dispatch.IntentSHA256 == pin && a.SchemaVersion == contracts.Version &&
-		a.Installation == p.Draft.Publisher && a.Target == p.advanceTarget(r.Plan.Successor, e.ExpiresAt) &&
+		a.Installation == p.Draft.Publisher && a.Target == p.advanceTarget(r.Plan.Successor, e) &&
 		a.Effect == "push" && a.Permission == "contents:write" && a.MintStatus == "issued" &&
 		a.State == "verified" && a.RevocationStatus == "revoked" && a.ExpiresAt != nil &&
 		!a.ObservedAt.Before(r.At) && !a.ObservedAt.After(at) && a.ObservedAt.Before(*a.ExpiresAt) && a.ObservedAt.Before(e.ExpiresAt)
@@ -64,7 +64,8 @@ func (j trialJournal) advanceRepair(ctx context.Context, e contracts.Enrollment,
 	pub, err := contracts.Digest(p)
 	expected := p.Pull
 	expected.Head = plan.Successor
-	if err != nil || pub != plan.Publication || !contracts.IsDigest(plan.Decision) || !contracts.IsDigest(plan.Handoff) ||
+	if e.Delivery == nil || e.Delivery.RepairGrant.Check.Name == "" || e.Delivery.RepairGrant.Check.AppID == 0 ||
+		err != nil || pub != plan.Publication || !contracts.IsDigest(plan.Decision) || !contracts.IsDigest(plan.Handoff) ||
 		plan.Handoff == p.Draft.Handoff || plan.Run.WorkflowID != contracts.DraftRepairWorkflowID(p.Draft.Run) || plan.Run.RunID == "" || plan.Run.RunID == p.Draft.Run.RunID ||
 		expected.Validate() != nil || expected.Head == p.Pull.Head || strings.Trim(expected.Head, "0") == "" || len(expected.Head) != len(p.Pull.Head) ||
 		ops.now == nil || ops.guard == nil || ops.confirm == nil {
@@ -121,7 +122,7 @@ func (j trialJournal) advanceRepair(ctx context.Context, e contracts.Enrollment,
 		if err != nil {
 			return errRepairJournal
 		}
-		app, pushErr := ops.push(ctx, p.advanceTarget(plan.Successor, e.ExpiresAt))
+		app, pushErr := ops.push(ctx, p.advanceTarget(plan.Successor, e))
 		dispatch = repairDispatch{IntentSHA256: pin, App: app}
 		if !reservation.confirms(p, dispatch, e, ops.now()) || j.record("advance-dispatch", dispatch) != nil {
 			return errors.Join(errRepairJournal, pushErr)

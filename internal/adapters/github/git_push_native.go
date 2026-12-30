@@ -206,3 +206,7 @@ func (o *boundedPushOutput) Write(data []byte) (int, error) {
 	}
 	return o.Buffer.Write(data)
 }
+
+func pushGitRepair(ctx context.Context, dir string, scope TrialWriteScope, pull contracts.ReviewPullIdentity, successor, format, token string) GitPushObservation {
+	return pushRepairAt(ctx, dir, scope, pull, successor, format, token, gitPushOrigin, "")
+}

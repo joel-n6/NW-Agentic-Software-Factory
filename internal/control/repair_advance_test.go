@@ -29,7 +29,7 @@ func advanceFixture(t *testing.T) (trialJournal, contracts.Enrollment, repairPub
 	}
 	now := time.Now().UTC()
 	rev := hash("settings")
-	e := contracts.Enrollment{Scope: contracts.Scope{ProjectID: "factory", RepositoryID: "source", SourceID: "fixture"}, BaseRevision: w.Base, IssuedAt: now.Add(-time.Minute), ExpiresAt: now.Add(time.Minute), Delivery: &contracts.DeliveryTarget{RepairGrant: contracts.DraftRepairGrant{SettingsRevision: rev}}}
+	e := contracts.Enrollment{Scope: contracts.Scope{ProjectID: "factory", RepositoryID: "source", SourceID: "fixture"}, BaseRevision: w.Base, IssuedAt: now.Add(-time.Minute), ExpiresAt: now.Add(time.Minute), Delivery: &contracts.DeliveryTarget{RepairGrant: contracts.DraftRepairGrant{SettingsRevision: rev, Check: contracts.ReviewCheck{Name: "check", AppID: 15368}}}}
 	app := github.AppInstallationTarget{SchemaVersion: contracts.Version, AppID: w.Publisher, InstallationID: 42, AccountID: 15}
 	original := contracts.DraftRepair{OriginalRun: contracts.RunRef{WorkflowID: "worker", RunID: "original"}, OriginalReview: contracts.DeliveryReviewInput{CandidateRevision: hash("first")}, HandoffEvidenceSHA256: hash("handoff")}
 	d, err := j.draftIntent(e, original, app)
@@ -54,7 +54,7 @@ func advanceFixture(t *testing.T) (trialJournal, contracts.Enrollment, repairPub
 }
 
 func TestRepairAdvanceJournal(t *testing.T) {
-	for _, scenario := range []string{"confirmed", "lost response", "quota", "process exit", "revoked grant", "wrong permission", "wrong app", "wrong PR", "wrong commit", "stale cleanup", "unrevoked", "expired", "other PR read", "old head", "changed original", "changed dispatch", "missing intent", "truncated intent", "changed successor", "changed decision", "changed handoff", "changed receipt", "wrong child", "zero head", "race"} {
+	for _, scenario := range []string{"confirmed", "lost response", "quota", "process exit", "revoked grant", "wrong check", "wrong producer", "wrong permission", "wrong app", "wrong PR", "wrong commit", "stale cleanup", "unrevoked", "expired", "other PR read", "old head", "changed original", "changed dispatch", "missing intent", "truncated intent", "changed successor", "changed decision", "changed handoff", "changed receipt", "wrong child", "zero head", "race"} {
 		t.Run(scenario, func(t *testing.T) {
 			j, e, p, plan, now := advanceFixture(t)
 			if scenario == "wrong child" {
@@ -80,6 +80,9 @@ func TestRepairAdvanceJournal(t *testing.T) {
 				},
 				push: func(_ context.Context, target github.Target) (github.AppScopeObservation, error) {
 					sends.Add(1)
+					if target.CheckName != "check" || target.CheckAppID != 15368 {
+						t.Error("missing enrolled producer")
+					}
 					if _, err := os.Stat(j.path("intent-advance")); err != nil {
 						t.Error("push before reservation")
 					}
@@ -91,6 +94,10 @@ func TestRepairAdvanceJournal(t *testing.T) {
 						return a, hold
 					case "wrong permission":
 						a.Permission = "pull_requests:write"
+					case "wrong check":
+						a.Target.CheckName = "other"
+					case "wrong producer":
+						a.Target.CheckAppID++
 					case "wrong app":
 						a.Installation.AppID++
 					case "wrong PR":

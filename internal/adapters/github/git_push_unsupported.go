@@ -15,3 +15,7 @@ func gitPushAvailable() error {
 func pushGitCandidate(context.Context, string, Target, string, string) GitPushObservation {
 	return GitPushObservation{State: "not_attempted", Reason: "native_git_push_unavailable"}
 }
+
+func pushGitRepair(context.Context, string, TrialWriteScope, contracts.ReviewPullIdentity, string, string, string) GitPushObservation {
+	return GitPushObservation{State: "not_attempted", Reason: "native_git_push_unavailable"}
+}

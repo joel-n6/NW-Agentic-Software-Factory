@@ -47,6 +47,7 @@ func TestDelegatedRepairReadback(t *testing.T) {
 		t.Fatal("accepted anonymous read")
 	}
 	checkRepairDraftRecovery(t, e, target, pin)
+	checkRepairPushBinding(t, e, target, pr)
 	branch := trialBranch(target.Issue)
 	body := strings.NewReplacer("fixture/change", branch, "main", TrialBase).Replace(wirePR())
 	var link pull
