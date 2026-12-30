@@ -53,17 +53,7 @@ func (t TrialPublisher) selectRepairRequest(history repairHistory) (RepairReques
 		return empty, err
 	}
 	status := RepairRequestStatus{Ready: history.ReadyReceipt, Done: done}
-	for _, ev := range events {
-		if ev.Event != "commented" || ev.User.ID != t.Target.PublisherBotID {
-			continue
-		}
-		if ev.ID == status.Ready.CodeRequest {
-			status.CodeAt = ev.Created.UTC()
-		}
-		if ev.ID == status.Ready.SecurityRequest {
-			status.SecurityAt = ev.Created.UTC()
-		}
-	}
+	status.CodeAt, status.SecurityAt = t.requestTimes(history)
 	if body == "" {
 		return status, nil
 	}
@@ -200,3 +190,18 @@ func (t TrialPublisher) dispatchRepairComment(ctx context.Context, api *appScope
 
 // RepairRequestChanged is a pre-reservation eligibility change only.
 func RepairRequestChanged(err error) bool { return err == errReviewMoved }
+
+func (t TrialPublisher) requestTimes(history repairHistory) (code, security time.Time) {
+	for _, ev := range history.events {
+		if ev.Event != "commented" || ev.ID == 0 || ev.User.ID != t.Target.PublisherBotID || ev.App.ID != t.Installation.AppID {
+			continue
+		}
+		switch ev.ID {
+		case history.CodeRequest:
+			code = ev.Created.UTC()
+		case history.SecurityRequest:
+			security = ev.Created.UTC()
+		}
+	}
+	return code, security
+}

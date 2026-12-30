@@ -11,7 +11,7 @@ import (
 )
 
 func TestRepairRequestsRecovery(t *testing.T) {
-	for _, name := range []string{"original", "corrected", "both automatic", "one automatic", "late automatic", "lost reply", "quota after write", "missing comment", "wrong publisher", "cleanup", "interrupted", "mutated", "disappeared", "wrong event", "other intent", "unbound comment", "canceled", "expired", "revoked", "changed ID", "wrong time", "later stage", "damaged completion", "automatic disappeared"} {
+	for _, name := range []string{"original", "corrected", "both automatic", "one automatic", "late automatic", "lost reply", "quota after write", "missing comment", "wrong publisher", "cleanup", "interrupted", "mutated", "disappeared", "wrong event", "other intent", "unbound comment", "canceled", "expired", "revoked", "changed ID", "wrong time", "later stage", "damaged completion", "automatic disappeared", "missing confirmation"} {
 		t.Run(name, func(t *testing.T) {
 			j, e, p, _, ci, now := readyFixture(t, name != "original")
 			ctx, cancel := context.WithCancel(t.Context())
@@ -135,7 +135,7 @@ func TestRepairRequestsRecovery(t *testing.T) {
 				expected = 0
 			case "one automatic":
 				expected = 1
-			case "damaged completion", "original", "corrected", "lost reply", "quota after write", "mutated", "disappeared", "changed ID":
+			case "missing confirmation", "damaged completion", "original", "corrected", "lost reply", "quota after write", "mutated", "disappeared", "changed ID":
 			default:
 				if err == nil {
 					t.Fatal("unexpected success")
@@ -149,10 +149,37 @@ func TestRepairRequestsRecovery(t *testing.T) {
 			if err != nil || writes != expected {
 				t.Fatal("first run", err, writes)
 			}
+			observed := github.RepairReviewState{Ready: live.Ready, First: p.Pull.Head, Pull: ci.Pull, CI: ci.ChecksSHA256, CodeAt: live.CodeAt, SecurityAt: live.SecurityAt}
+			observed.Ready.Intent = github.TrialWriteIntent{}
+			verify := func(o github.RepairReviewState) error { return j.verifyReviewRequests(e, p, ci, live.Ready, o, now) }
+			if err := verify(observed); err != nil {
+				t.Fatal(err)
+			}
+			bad := observed
+			bad.First = ci.Pull.Base
+			if verify(bad) == nil {
+				t.Fatal("changed first commit")
+			}
+			bad = observed
+			bad.Ready.Event++
+			if verify(bad) == nil {
+				t.Fatal("changed transition")
+			}
+			bad = observed
+			bad.SecurityAt = now.Add(-time.Second)
+			if verify(bad) == nil {
+				t.Fatal("changed request timestamp")
+			}
 			ok := true
 			switch name {
 			case "automatic disappeared":
 				automatic = false
+				ok = false
+			case "missing confirmation":
+				err = os.Remove(j.path("request-code-confirmed"))
+				if verify(observed) == nil {
+					t.Fatal("missing confirmation accepted")
+				}
 				ok = false
 			case "damaged completion":
 				err = os.Truncate(j.path("requests_checked"), 0)
@@ -172,6 +199,79 @@ func TestRepairRequestsRecovery(t *testing.T) {
 			}
 			if err := run(); (err == nil) != ok || writes != expected {
 				t.Fatal("restart", err, writes)
+			}
+			if name == "missing confirmation" {
+				if _, err := os.Stat(j.path("request-code-confirmed")); !errors.Is(err, os.ErrNotExist) {
+					t.Fatal("backfilled missing confirmation")
+				}
+			}
+		})
+	}
+}
+
+func TestRepairRequestBoundary(t *testing.T) {
+	for _, name := range []string{"original", "corrected", "no receipt", "missing receipt after signing", "expired", "changed dispatch", "missing ready", "other CI", "other head", "merge started"} {
+		t.Run(name, func(t *testing.T) {
+			j, e, p, _, ci, now := readyFixture(t, name != "original")
+			i := github.TrialWriteIntent{Operation: "ready", TrialWriteScope: j.scope, Head: ci.Pull.Head, PullNumber: ci.Pull.PullNumber, RequestSHA256: contracts.SHA256([]byte("ready"))}
+			ready := github.ReadyReceipt{Intent: i, At: now, Event: 13}
+			save := func(k string, v any) {
+				t.Helper()
+				if err := j.record(k, v); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r := readyReservation{Intent: i, CI: ci, At: now}
+			save("intent-ready", r)
+			digest, err := contracts.Digest(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			d := repairDispatch{IntentSHA256: digest, App: github.AppScopeObservation{SchemaVersion: contracts.Version, Target: p.advanceTarget(ci.Pull.Head, e), Installation: p.Draft.Publisher, Effect: "ready", Permission: "pull_requests:write", State: "verified", MintStatus: "issued", RevocationStatus: "revoked", ObservedAt: now, ExpiresAt: &e.ExpiresAt}}
+			if name == "changed dispatch" {
+				d.App.RevocationStatus = "unconfirmed"
+			}
+			save("ready-dispatch", d)
+			pin, err := contracts.Digest(d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if name != "missing ready" {
+				save("ready-confirmed", readyConfirmation{Dispatch: pin, Receipt: ready})
+			}
+			ready.SecurityRequest = 32
+			switch name {
+			case "no receipt":
+			case "missing receipt after signing":
+				save("signed", true)
+			default:
+				save("requests_checked", ready)
+				save("dispatch-code", true)
+			}
+			switch name {
+			case "merge started":
+				save("intent-merge", true)
+			case "expired":
+				now = e.ExpiresAt
+			case "other CI":
+				ci.ChecksSHA256 = contracts.SHA256([]byte("other"))
+			case "other head":
+				ci.Pull.Head = ci.Pull.Base
+			}
+			got, complete, err := j.completedRequests(e, p, ci, now)
+			switch name {
+			case "original", "corrected":
+				if err != nil || !complete || got != ready {
+					t.Fatal("could not resume", err)
+				}
+			case "no receipt":
+				if err != nil || complete {
+					t.Fatal("unexpected resume", err)
+				}
+			default:
+				if err == nil || complete {
+					t.Fatal("invalid restart")
+				}
 			}
 		})
 	}

@@ -107,7 +107,7 @@ func (j trialJournal) ensureRepairDecision(ctx context.Context, s repairCheckSes
 // reviewRepair uses the independent reader for observations. The only writer
 // is the installed review service. authorize revalidates the publication,
 // operator controls and acceptance on every transition.
-func (j trialJournal) reviewRepair(ctx context.Context, installed trialController, e contracts.Enrollment, ci github.DraftCI, ready github.ReadyReceipt, now func() time.Time, authorize func(context.Context) error) error {
+func (j trialJournal) reviewRepair(ctx context.Context, installed trialController, e contracts.Enrollment, p repairPublication, ci github.DraftCI, ready github.ReadyReceipt, now func() time.Time, authorize func(context.Context) error) error {
 	if now == nil || authorize == nil || installed.Scope != e.Scope || !contracts.IsDigest(installed.ServiceHash) || !installed.RunControls {
 		return errRepairJournal
 	}
@@ -167,7 +167,13 @@ func (j trialJournal) reviewRepair(ctx context.Context, installed trialControlle
 			return github.RepairReviewState{}, err
 		}
 		live, err := github.ObserveRepairReview(reader, target)
-		return live, errors.Join(err, closeReader())
+		if err := errors.Join(err, closeReader()); err != nil {
+			return github.RepairReviewState{}, err
+		}
+		if err := j.verifyReviewRequests(e, p, ci, ready, live, now()); err != nil {
+			return github.RepairReviewState{}, err
+		}
+		return live, nil
 	}
 	live, err := read(ctx)
 	if err != nil {

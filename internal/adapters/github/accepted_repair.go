@@ -113,7 +113,9 @@ func (t DelegatedTarget) confirmRepairReviews(p *probe, events []readyEvent, run
 		}
 	}
 	if state != nil {
+		state.First = first
 		state.Ready = ready
+		state.CodeAt, state.SecurityAt = publisher.requestTimes(repairHistory{ready, events})
 		state.CI = inventory
 		state.Published = published
 	}
@@ -123,11 +125,12 @@ func (t DelegatedTarget) confirmRepairReviews(p *probe, events []readyEvent, run
 // RepairReviewState is a single authenticated readback. Published is ordered
 // code, security, policy. It never supplies permission for a missing write.
 type RepairReviewState struct {
-	Pull       contracts.ReviewPullIdentity
-	Proof, CI  string
-	Ready      ReadyReceipt
-	References contracts.TrialReferences
-	Published  [3]Check
+	Pull               contracts.ReviewPullIdentity
+	Proof, CI, First   string
+	CodeAt, SecurityAt time.Time
+	Ready              ReadyReceipt
+	References         contracts.TrialReferences
+	Published          [3]Check
 }
 
 func ObserveRepairReview(ctx context.Context, t DelegatedTarget) (RepairReviewState, error) {

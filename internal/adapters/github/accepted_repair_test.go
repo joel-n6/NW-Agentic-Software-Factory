@@ -22,7 +22,7 @@ func checkAcceptedRepairReview(t *testing.T, base DelegatedTarget, observer http
 	for _, c := range checks {
 		rules = append(rules, map[string]any{"context": c.Name, "integration_id": c.AppID})
 	}
-	_, summary, security, commit, code := hostedTestEvents(t)
+	event, summary, security, commit, code := hostedTestEvents(t)
 	state := fmt.Sprintf(`"code_review":{"commit_sha":%q,"has_any_findings":false,"has_unresolved_findings":false,"status":"completed"},`, headSHA)
 	summary.Body = strings.Replace(summary.Body, `"security_review"`, state+`"security_review"`, 1)
 	body := strings.NewReplacer("fixture/change", trialBranch(base.Issue), "main", TrialBase, `"draft":true`, `"draft":false`).Replace(wirePR())
@@ -51,6 +51,14 @@ func checkAcceptedRepairReview(t *testing.T, base DelegatedTarget, observer http
 		switch name {
 		case "code published", "wrong PR", "missing code check", "old decision", "wrong producer", "service failure":
 			rows = 5
+		case "requested published":
+			rows = 5
+			c, s := event(37, codeRequest), event(38, securityRequest)
+			for _, v := range []*hostedEvent{&c, &s} {
+				v.App.ID = 37
+				v.User.ID = 99
+			}
+			timeline = append(timeline[:n-3:n-3], readyEvent{hostedEvent: c}, readyEvent{hostedEvent: s}, timeline[n-3], timeline[n-2], timeline[n-1])
 		case "two published", "out of order":
 			rows = 6
 		case "three published":
@@ -151,6 +159,9 @@ func checkAcceptedRepairReview(t *testing.T, base DelegatedTarget, observer http
 			if err != nil || !refs.Valid() || !contracts.IsDigest(proof) || stable != "" && proof != stable {
 				t.Fatal("expected stable proof", proof, err)
 			}
+			if name == "requested published" && (state.Ready.CodeRequest != 37 || state.Ready.SecurityRequest != 38 || state.CodeAt.IsZero() || state.SecurityAt.IsZero()) {
+				t.Fatal("missing authenticated request evidence")
+			}
 			if state.Ready.Event != 400 || !contracts.IsDigest(state.CI) {
 				t.Fatal("missing ready or CI evidence")
 			}
@@ -160,6 +171,9 @@ func checkAcceptedRepairReview(t *testing.T, base DelegatedTarget, observer http
 				}
 			}
 			if name == "valid" {
+				if state.First != events[0].SHA || !state.CodeAt.IsZero() || !state.SecurityAt.IsZero() {
+					t.Fatal("wrong original commit or unexpected request")
+				}
 				stable = proof
 			}
 		} else if err == nil || state != (RepairReviewState{}) {
@@ -168,7 +182,7 @@ func checkAcceptedRepairReview(t *testing.T, base DelegatedTarget, observer http
 	}
 	// Always establish the baseline, including for individually selected subtests.
 	run(t, "valid")
-	for _, name := range []string{"wrong PR", "missing code check", "out of order", "code published", "two published", "three published", "old decision", "wrong producer", "service failure", "missing signature scope", "other report", "expired", "wrong task", "same writer", "no code", "no security", "wrong ready actor", "unlinked CI", "other file", "missing rule", "foreign comment", "old code", "stale security"} {
+	for _, name := range []string{"requested published", "wrong PR", "missing code check", "out of order", "code published", "two published", "three published", "old decision", "wrong producer", "service failure", "missing signature scope", "other report", "expired", "wrong task", "same writer", "no code", "no security", "wrong ready actor", "unlinked CI", "other file", "missing rule", "foreign comment", "old code", "stale security"} {
 		t.Run(name, func(t *testing.T) { run(t, name) })
 	}
 }

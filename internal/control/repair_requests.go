@@ -26,7 +26,7 @@ type requestConfirmation struct {
 
 // Require a complete dispatch, including cleanup, and an independently
 // observed comment. Never retry a consumed intent, even if GitHub is silent.
-func (j trialJournal) reconcileRequests(s github.RepairRequestStatus, e contracts.Enrollment, p repairPublication, ci github.DraftCI, now time.Time) error {
+func (j trialJournal) reconcileRequests(s github.RepairRequestStatus, e contracts.Enrollment, p repairPublication, ci github.DraftCI, now time.Time, recoverMissing bool) error {
 	root, err := privateInstallRoot(j.dir)
 	if err != nil {
 		return err
@@ -58,7 +58,7 @@ func (j trialJournal) reconcileRequests(s github.RepairRequestStatus, e contract
 			return err
 		}
 		confirmation := requestConfirmation{pin, role.id, role.at}
-		if errors.Is(found, fs.ErrNotExist) {
+		if recoverMissing && errors.Is(found, fs.ErrNotExist) {
 			if err := j.record(role.op+"-confirmed", confirmation); err != nil {
 				return err
 			}
@@ -108,13 +108,10 @@ func (j trialJournal) ensureRepairRequests(ctx context.Context, e contracts.Enro
 		if status.Ready.Intent != w.Ready.Intent || status.Ready.Event != w.Ready.Event || !status.Ready.At.Equal(w.Ready.At) {
 			return empty, errRepairJournal
 		}
-		if err := j.reconcileRequests(status, e, p, w.CI, ops.now()); err != nil {
-			return empty, err
-		}
 		var saved github.ReadyReceipt
 		err = readPrivatePlanAt("requests_checked.json", &saved, 8192, root)
 		if err == nil {
-			if !status.Done || status.Next != (github.TrialWriteIntent{}) || saved != status.Ready {
+			if !status.Done || status.Next != (github.TrialWriteIntent{}) || saved != status.Ready || j.reconcileRequests(status, e, p, w.CI, ops.now(), false) != nil {
 				return empty, errRepairJournal
 			}
 			return saved, nil
@@ -124,6 +121,9 @@ func (j trialJournal) ensureRepairRequests(ctx context.Context, e contracts.Enro
 		}
 		if later, err := j.hasReviewRecord(); err != nil || later {
 			return empty, errRepairJournal
+		}
+		if err := j.reconcileRequests(status, e, p, w.CI, ops.now(), true); err != nil {
+			return empty, err
 		}
 		if status.Done {
 			if status.Next != (github.TrialWriteIntent{}) {
@@ -147,7 +147,7 @@ func (j trialJournal) ensureRepairRequests(ctx context.Context, e contracts.Enro
 				if err := guard(ctx); err != nil {
 					return err
 				}
-				if err := j.reconcileRequests(status, e, p, w.CI, ops.now()); err != nil {
+				if err := j.reconcileRequests(status, e, p, w.CI, ops.now(), true); err != nil {
 					return err
 				}
 				if later, err := j.hasReviewRecord("requests_checked"); err != nil || later {
@@ -187,4 +187,58 @@ func (j trialJournal) ensureRepairRequests(ctx context.Context, e contracts.Enro
 		case <-time.After(ops.poll):
 		}
 	}
+}
+
+// After requests_checked the strict draft inventory can legitimately contain
+// review service checks. Resume with the independent accepted-review reader.
+// Never infer that a missing earlier receipt permits another request.
+func (j trialJournal) completedRequests(e contracts.Enrollment, p repairPublication, ci github.DraftCI, now time.Time) (github.ReadyReceipt, bool, error) {
+	var empty github.ReadyReceipt
+	root, err := privateInstallRoot(j.dir)
+	if err != nil {
+		return empty, false, err
+	}
+	defer root.Close()
+	read := func(key string, out any) error { return readPrivatePlanAt(key+".json", out, 8192, root) }
+	var ready github.ReadyReceipt
+	if err := read("requests_checked", &ready); errors.Is(err, fs.ErrNotExist) {
+		if later, err := j.hasReviewRecord(); err != nil || later {
+			return empty, false, errRepairJournal
+		}
+		return empty, false, nil
+	} else if err != nil {
+		return empty, false, err
+	}
+	var r readyReservation
+	var d repairDispatch
+	var saved readyConfirmation
+	i := ready.Intent
+	if !now.Before(e.ExpiresAt) || j.noMergeStarted() != nil || i.Operation != "ready" || i.TrialWriteScope != j.scope || i.Head != ci.Pull.Head || i.PullNumber != ci.Pull.PullNumber || !contracts.IsDigest(i.RequestSHA256) || ready.Event == 0 {
+		return empty, false, errRepairJournal
+	}
+	if read("intent-ready", &r) != nil || r.CI != ci || r.Intent != i || r.At.Before(p.Admission.At) || ready.At.Before(r.At.Truncate(time.Second)) || ready.At.After(now) {
+		return empty, false, errRepairJournal
+	}
+	if read("ready-dispatch", &d) != nil || !r.confirms(p, d, e, now) {
+		return empty, false, errRepairJournal
+	}
+	pin, err := contracts.Digest(d)
+	transition := ready
+	transition.CodeRequest, transition.SecurityRequest = 0, 0
+	if err != nil || read("ready-confirmed", &saved) != nil || saved.Dispatch != pin || saved.Receipt != transition {
+		return empty, false, errRepairJournal
+	}
+	return ready, true, nil
+}
+
+func (j trialJournal) verifyReviewRequests(e contracts.Enrollment, p repairPublication, ci github.DraftCI, ready github.ReadyReceipt, live github.RepairReviewState, now time.Time) error {
+	if live.First != p.Pull.Head || live.Pull != ci.Pull || live.CI != ci.ChecksSHA256 || live.Ready.Intent != (github.TrialWriteIntent{}) {
+		return errRepairJournal
+	}
+	observed := live.Ready
+	observed.Intent = ready.Intent
+	if observed != ready {
+		return errRepairJournal
+	}
+	return j.reconcileRequests(github.RepairRequestStatus{Ready: observed, CodeAt: live.CodeAt, SecurityAt: live.SecurityAt, Done: true}, e, p, ci, now, false)
 }
