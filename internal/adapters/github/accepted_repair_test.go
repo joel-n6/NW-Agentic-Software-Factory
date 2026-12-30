@@ -26,6 +26,7 @@ func checkAcceptedRepairReview(t *testing.T, base DelegatedTarget, observer http
 	state := fmt.Sprintf(`"code_review":{"commit_sha":%q,"has_any_findings":false,"has_unresolved_findings":false,"status":"completed"},`, headSHA)
 	summary.Body = strings.Replace(summary.Body, `"security_review"`, state+`"security_review"`, 1)
 	body := strings.NewReplacer("fixture/change", trialBranch(base.Issue), "main", TrialBase, `"draft":true`, `"draft":false`).Replace(wirePR())
+	body = strings.Replace(body, "{", fmt.Sprintf(`{"node_id":"PR_test","title":%q,"body":%q,`, repairTitle, repairMarker(report)), 1)
 	var link pull
 	if err := json.Unmarshal([]byte(body), &link); err != nil {
 		t.Fatal(err)
@@ -169,6 +170,9 @@ func checkAcceptedRepairReview(t *testing.T, base DelegatedTarget, observer http
 				if (i+4 < rows) != (c.ID != 0) || c.ID != 0 && c.ID != uint64(i+5) {
 					t.Fatal("wrong service prefix", state.Published)
 				}
+			}
+			if name != "requested published" {
+				checkRepairMergeFixture(t, target, probe, state, report, rows == 7)
 			}
 			if name == "valid" {
 				if state.First != events[0].SHA || !state.CodeAt.IsZero() || !state.SecurityAt.IsZero() {
