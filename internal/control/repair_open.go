@@ -131,35 +131,18 @@ func (c *Controller) openRestoredDraft(ctx context.Context, r contracts.Enrollme
 	if authorize == nil {
 		return empty, errRepairJournal
 	}
-	first, _, err := c.restoreFirstRepairHandoff(ctx, r, m, cfg, correction)
+	plan, err := c.originalWritePlan(ctx, r, m, cfg, home, correction, signer, "draft")
 	if err != nil {
 		return empty, err
 	}
+	j, d, pub, trial := plan.journal, plan.draft, plan.publisher, plan.trial
 	e, g := c.enrollment, cfg.RepairGrant
-	s, err := providerconfig.Load(cfg.ProviderSettingsRoot)
-	if err != nil {
-		return empty, err
-	}
-	policy, err := s.RepairWritePolicy(e, "draft", c.now())
-	if err != nil {
-		return empty, err
-	}
-	delegation := policy.Delegation
-	trial := delegation.Trial
-	if !trial.SigningReady(policy.Reviews.Code.AppID) || signer.AppID != trial.Publisher.AppID || signer.PublicSHA256 != trial.Signing.PublisherKey {
-		return empty, errRepairJournal
-	}
-	pub := github.TrialPublisher{Target: github.DelegatedTarget{Repository: g.Repository, Issue: g.Issue, Criteria: g.CriteriaSHA256,
-		Pull:   contracts.ReviewPullIdentity{Scope: e.Scope, Base: e.BaseRevision, Head: first.OriginalReview.CandidateRevision},
-		Branch: policy.Branch, Strategy: policy.Strategy, Directory: delegation.Directory, Submitter: delegation.Submitter, PublisherBotID: delegation.PublisherBotID, Profiles: *policy.Reviews}, Installation: trial.Publisher, JWT: signer.Reader}
-	j := trialJournal{dir: filepath.Join(home, fmt.Sprintf("trial-%d-%d", g.Repository.ID, g.Issue)), scope: pub.WriteScope(), output: io.Discard}
-	d, err := j.draftIntent(e, first, pub.Installation)
-	if err != nil {
-		return empty, err
-	}
 	revision := trialRevisionGuard(cfg.ProviderSettingsRoot, g.SettingsRevision)
 	return j.ensureRepairDraft(ctx, e, d, draftOperations{now: c.now,
 		guard: func(ctx context.Context) error {
+			if _, err := j.branchEvidence(e, d, c.now().UTC(), true); err != nil {
+				return err
+			}
 			if err := authorize(ctx, d); err != nil {
 				return err
 			}
@@ -185,4 +168,44 @@ func (c *Controller) openRestoredDraft(ctx context.Context, r contracts.Enrollme
 			return providerconfig.RecoverRepairDraft(ctx, cfg.ProviderSettingsRoot, e, d.Intent, d.marker(), at)
 		},
 	})
+}
+
+type originalWrite struct {
+	journal   trialJournal
+	draft     repairDraftIntent
+	publisher github.TrialPublisher
+	trial     *providerconfig.TrialGrant69
+	original  contracts.Admission
+}
+
+func (c *Controller) originalWritePlan(ctx context.Context, r contracts.EnrollmentReceipt, m contracts.Manifest, cfg ClampDeliveryConfig, home, correction string, signer appsign.Pin, stage string) (originalWrite, error) {
+	var empty originalWrite
+	first, original, err := c.restoreFirstRepairHandoff(ctx, r, m, cfg, correction)
+	if err != nil {
+		return empty, err
+	}
+	e, g := c.enrollment, cfg.RepairGrant
+	s, err := providerconfig.Load(cfg.ProviderSettingsRoot)
+	if err != nil {
+		return empty, err
+	}
+	policy, err := s.RepairWritePolicy(e, stage, c.now())
+	if err != nil {
+		return empty, err
+	}
+	delegation := policy.Delegation
+	trial := delegation.Trial
+	if trial == nil || !trial.SigningReady(policy.Reviews.Code.AppID) || signer.AppID != trial.Publisher.AppID || signer.PublicSHA256 != trial.Signing.PublisherKey {
+		return empty, errRepairJournal
+	}
+	pub := github.TrialPublisher{Target: github.DelegatedTarget{Repository: g.Repository, Issue: g.Issue, Criteria: g.CriteriaSHA256,
+		Pull:   contracts.ReviewPullIdentity{Scope: e.Scope, Base: e.BaseRevision, Head: first.OriginalReview.CandidateRevision},
+		Branch: policy.Branch, Strategy: policy.Strategy, Directory: delegation.Directory, Submitter: delegation.Submitter, PublisherBotID: delegation.PublisherBotID, Profiles: *policy.Reviews}, Installation: trial.Publisher, JWT: signer.Reader}
+	j := trialJournal{dir: filepath.Join(home, fmt.Sprintf("trial-%d-%d", g.Repository.ID, g.Issue)), scope: pub.WriteScope(), output: io.Discard}
+	d, err := j.draftIntent(e, first, pub.Installation)
+	if err != nil {
+		return empty, err
+	}
+
+	return originalWrite{journal: j, draft: d, publisher: pub, trial: trial, original: original}, nil
 }
