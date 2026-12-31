@@ -20,3 +20,17 @@ The implemented [development fixture](fixture.md) pins Go 1.27.5, Temporal Go SD
 | Research and observability | [OpenTelemetry Collector](https://github.com/open-telemetry/opentelemetry-collector/blob/main/LICENSE) and [MLflow](https://github.com/mlflow/mlflow/blob/master/LICENSE), Apache-2.0. [Promptfoo](https://github.com/promptfoo/promptfoo/blob/main/LICENSE), MIT, and [Harbor](https://github.com/harbor-framework/harbor/blob/main/LICENSE), Apache-2.0. | Emit basic evidence in the first fixture. Add opt-in traces, research records, prompt and tool-policy tests, and reproducible coding evaluations. Do not rely on a research service for run state. |
 
 Start with versioned Git descriptions, exact source references, and lexical search. A larger search index, graph database, bespoke portal, or paid platform is not required for the first installation. The credential-free fixture needs neither gateway. F22 is the first planned live qualification. F11 accepts one passing route through F22 or the independent F30 direct qualification. MCP and shared deployment have separate gates. Research tools join individually for named problems. Remote workers and automatic merge have separate acceptance criteria. [Gateway evaluation](gateway-evaluation.md) · [Live route decision](adr/0011-gateway-first-live-qualification.md) · [Implementation plan](implementation-plan.md)
+
+## Verification and learning choices for M8
+
+[ADR-0037](adr/0037-behavioral-verification.md) keeps the current controller, independent reviewer and evidence store. These are planned development tools. None adds an installation requirement.
+
+| Decision | Scope and limit |
+| --- | --- |
+| Select Playwright | Render the local console with disposable fixtures. Test native macOS and pre-login effects separately. |
+| Reuse Git, Markdown and scoped skills | Keep a compact behavior map and reviewed lessons per repository. Obsidian is an optional reader. Preserve both skill scopes and harness portability. |
+| Pilot Bombadil | Explore only isolated synthetic UI state after deterministic coverage. Retain useful failures as reproducible tests. |
+| Pilot TLA+ with TLC | Explore bounded repair and publication states. Check counterexamples against the implementation. |
+| Defer Lean and a second orchestration engine | Revisit only for a specific proof obligation or measured scheduling gap. Keep the existing console stack. React Compiler applies to React projects. |
+
+See [project credits](../CREDITS.md) for the original tools and design influences.

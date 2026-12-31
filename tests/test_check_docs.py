@@ -42,7 +42,7 @@ class DocumentationChecks(unittest.TestCase):
         # The plan and backlog once agreed because both omitted F32–F38.
         # Preserve the published keys without constraining future numbering.
         data = json.loads((checker.DOCS / "backlog.json").read_text())
-        published = {f"F{n:02d}" for n in range(1, 46)}
+        published = {f"F{n:02d}" for n in range(1, 55)}
         self.assertEqual(published.difference(issue["key"] for issue in data["issues"]), set())
 
     def test_migrated_issue_references(self):
@@ -68,12 +68,12 @@ class DocumentationChecks(unittest.TestCase):
             for key, url in feature.findall(path.read_text()):
                 self.assertEqual(links.get(key), url, f"{path.name} references {key}")
 
-    def test_operator_issue_links_match_plan(self):
+    def test_operator_and_verification_issue_links_match_plan(self):
         data = json.loads((checker.DOCS / "backlog.json").read_text())
         plan = (checker.DOCS / "implementation-plan.md").read_text().splitlines()
         for issue in data["issues"]:
             key = issue["key"]
-            if 32 <= int(key[1:]) <= 45:
+            if 32 <= int(key[1:]) <= 54:
                 row, = (line for line in plan if line.startswith(f"- **{key} —"))
                 self.assertIn(f"({issue['githubIssue']})", row, key)
 

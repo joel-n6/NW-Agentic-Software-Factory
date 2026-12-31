@@ -163,3 +163,21 @@ See the [delivery sequence and GUI behavior](unattended-factory-operation.md) an
 - **F45 — Prove zero routine interventions on a real factory change.** [#69](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/69) Qualify the complete path in a disposable fixture before a narrowly authorized factory change. Keep the existing human-reviewed adoption gate separate.
 
 **Accept:** An eligible factory issue reaches protected merge with all seven required checks on the final revision and zero human interventions after admission. A reviewer can inspect the diff, checks, cost and decision history. A blocked run stops safely and resumes from the GUI.
+
+### Phase 8 — Behavioral Verification and Continuous Learning
+
+[Milestone M8](https://github.com/joel-n6/NW-Agentic-Software-Factory/milestone/4) follows F45. Finish the unattended path first. During F44, keep reproducible examples of operator journeys for the map. M8 adds no prerequisite to F27, F44, F45 or Alpha 3. [ADR-0037](adr/0037-behavioral-verification.md) records the decision. The [verification plan](behavioral-verification.md) describes the experiments.
+
+Start with the three P0 items. Reuse F21 skill scopes, F36 criteria checks and the F38 regression study. Try the two P2 pilots independently. A documented decision to defer a tool can satisfy its pilot.
+
+- **F46 — Map user journeys to observable verification steps.** [#156](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/156) P0 after F45. Start with provider status after restart, repository switching and interrupted review publication. Reuse the F44 console flows.
+- **F47 — Exercise the rendered operator console with Playwright.** [#157](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/157) P0 after F46. Drive an isolated installed console with synthetic data and the real browser UI.
+- **F48 — Attach behavior-specific proof to the ranked reviewer report.** [#158](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/158) P0 after F46. Extend the existing report and evidence store without adding a second review queue.
+- **F49 — Select verification from task intent and affected behavior.** [#159](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/159) P1 after F47, F48. Resolve a deterministic verification plan using the trusted base map, task criteria and changed paths.
+- **F50 — Package portable skills for intent, investigation and proof.** [#160](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/160) P1 after F46. Extend F21’s two skill scopes with a small reviewed pack for understanding the current behavior, reusing existing code and proving the smallest useful change.
+- **F51 — Isolate repository lessons and curate shared engineering knowledge.** [#161](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/161) P1 after F50. Use reviewable Markdown with an index per repository. Support optional Obsidian browsing without requiring a vault or service.
+- **F52 — Prove a recurring failure stays fixed with a reviewed regression.** [#162](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/162) P1 after F48, F51. Extend the F38 regression study into a repeatable process connecting a redacted failure, reviewed lesson and permanent control.
+- **F53 — Pilot Bombadil exploration on disposable console fixtures.** [#163](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/163) P2 after F47. Evaluate property-based browser exploration after deterministic journeys work. Keep the pilot optional and isolated.
+- **F54 — Model repair and publication recovery with TLA+.** [#164](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/164) P2 after F48. Pilot a bounded model of ADR-0036 covering reservation, interrupted writes, expiration, revocation, restart and competing controllers.
+
+**Accept:** On equivalent disposable tasks, show that the selected checks catch a seeded failure, reject stale evidence and preserve repository isolation. Demonstrate one reviewed lesson preventing recurrence, report costs and interventions, and record a decision on each pilot. Keep all seven protected checks and the zero-intervention requirement for eligible work.
