@@ -40,6 +40,28 @@ func pushGitCandidate(ctx context.Context, objectDir string, target Target, obje
 // caPath is used only by the loopback TLS fixture. Production uses the system
 // trust store and the fixed HTTPS origin.
 func pushGitCandidateAt(ctx context.Context, objectDir string, target Target, objectFormat, token, origin, caPath string) GitPushObservation {
+	if target.BaseBranch != "main" || !strings.HasPrefix(target.HeadBranch, "factory-fixture/") {
+		return GitPushObservation{State: "not_attempted", Reason: "invalid_git_push_input"}
+	}
+	return pushGitAt(ctx, objectDir, target, objectFormat, token, origin, caPath, "")
+}
+
+// pushRepairAt handles transport only. The publisher must first verify the draft,
+// grant and restored handoff, reserve the write and independently read back the
+// same PR afterwards, including when Git's response is lost.
+func pushRepairAt(ctx context.Context, objectDir string, scope TrialWriteScope, pull contracts.ReviewPullIdentity, successor, objectFormat, token, origin, caPath string) GitPushObservation {
+	if scope.Repository.Validate() != nil || scope.Publisher == 0 || !contracts.IsDigest(scope.Criteria) ||
+		scope.Issue == 0 || scope.Branch != trialBranch(scope.Issue) || pull.Validate() != nil ||
+		pull.Base != scope.Base || len(pull.Base) != len(pull.Head) || successor == pull.Base || successor == pull.Head {
+		return GitPushObservation{State: "not_attempted", Reason: "invalid_repair_push_input"}
+	}
+	r := scope.Repository
+	target := Target{Owner: r.Owner, Repository: r.Name, RepositoryID: r.ID, HeadRepositoryID: r.ID,
+		BaseBranch: TrialBase, BaseSHA: pull.Base, HeadBranch: scope.Branch, HeadSHA: successor}
+	return pushGitAt(ctx, objectDir, target, objectFormat, token, origin, caPath, pull.Head)
+}
+
+func pushGitAt(ctx context.Context, objectDir string, target Target, objectFormat, token, origin, caPath, expected string) GitPushObservation {
 	notAttempted := func(reason string) GitPushObservation {
 		return GitPushObservation{State: "not_attempted", Reason: reason}
 	}
@@ -47,7 +69,7 @@ func pushGitCandidateAt(ctx context.Context, objectDir string, target Target, ob
 		!ownerName.MatchString(target.Owner) || !repositoryName.MatchString(target.Repository) ||
 		target.Repository == "." || target.Repository == ".." ||
 		target.RepositoryID == 0 || target.RepositoryID != target.HeadRepositoryID ||
-		target.BaseBranch != "main" || !strings.HasPrefix(target.HeadBranch, "factory-fixture/") || !validRef(target.HeadBranch) ||
+		!validRef(target.HeadBranch) ||
 		!revision.MatchString(target.HeadSHA) || (objectFormat != "sha1" && objectFormat != "sha256") {
 		return notAttempted("invalid_git_push_input")
 	}
@@ -60,6 +82,18 @@ func pushGitCandidateAt(ctx context.Context, objectDir string, target Target, ob
 	if result, _, err := pushGitCommand(ctx, objectDir, nil, "rev-parse", "--verify", "--end-of-options", target.HeadSHA+"^{commit}"); err != nil ||
 		result != target.HeadSHA+"\n" {
 		return notAttempted("git_candidate_unconfirmed")
+	}
+
+	if expected != "" {
+		// A lease alone could force a non-fast-forward. Check the actual commit
+		// header, independent of shallow history or traversal configuration.
+		raw, _, err := pushGitCommand(ctx, objectDir, nil, "cat-file", "commit", target.HeadSHA)
+		header, _, ok := strings.Cut(raw, "\n\n")
+		parents, _, parentErr := pushGitCommand(ctx, objectDir, nil, "rev-parse", "--revs-only", "--end-of-options", target.HeadSHA+"^@")
+		if err != nil || !ok || parentErr != nil || parents != expected+"\n" || len(expected) != len(target.HeadSHA) || strings.Trim(expected, "0") == "" ||
+			strings.Count(header, "\nparent ") != 1 || !strings.Contains(header+"\n", "\nparent "+expected+"\n") {
+			return notAttempted("git_repair_parent_unconfirmed")
+		}
 	}
 
 	remote := origin + "/" + target.Owner + "/" + target.Repository + ".git"
@@ -78,14 +112,21 @@ func pushGitCandidateAt(ctx context.Context, objectDir string, target Target, ob
 		args = append(args, "-c", "http.sslCAInfo="+caPath)
 	}
 	args = append(args, "push", "--porcelain", "--no-verify", "--no-follow-tags", "--signed=false",
-		"--recurse-submodules=no", "--force-with-lease="+ref+":", "--", remote, refspec)
+		"--recurse-submodules=no", "--force-with-lease="+ref+":"+expected, "--", remote, refspec)
 	result, started, err := pushGitCommand(ctx, objectDir, settings, args...)
 	if !started {
 		return notAttempted("git_push_start_unconfirmed")
 	}
 	if err == nil {
-		switch pushAcknowledgement(result, refspec) {
+		switch pushAcknowledgement(result, refspec, expected, target.HeadSHA) {
+		case ' ':
+			if expected != "" {
+				return GitPushObservation{State: "fast_forward_acknowledged", Reason: "git_reported_fast_forward", ProcessStarted: true}
+			}
 		case '*':
+			if expected != "" {
+				break
+			}
 			return GitPushObservation{State: "new_ref_acknowledged", Reason: "git_reported_new_ref", ProcessStarted: true}
 		case '=':
 			return GitPushObservation{State: "already_current", Reason: "git_reported_ref_already_current", ProcessStarted: true}
@@ -94,7 +135,7 @@ func pushGitCandidateAt(ctx context.Context, objectDir string, target Target, ob
 	return GitPushObservation{State: "unconfirmed", Reason: "git_push_outcome_unconfirmed", ProcessStarted: true}
 }
 
-func pushAcknowledgement(output, refspec string) byte {
+func pushAcknowledgement(output, refspec, expected, successor string) byte {
 	var identified byte
 	for line := range strings.SplitSeq(output, "\n") {
 		fields := strings.Split(line, "\t")
@@ -105,6 +146,13 @@ func pushAcknowledgement(output, refspec string) byte {
 			return 0
 		}
 		switch {
+		case fields[0] == " ":
+			before, after, ok := strings.Cut(fields[2], "..")
+			if !ok || !revision.MatchString(before) || !revision.MatchString(after) ||
+				!strings.HasPrefix(expected, before) || !strings.HasPrefix(successor, after) {
+				return 0
+			}
+			identified = ' '
 		case fields[0] == "*" && fields[2] == "[new branch]":
 			identified = '*'
 		case fields[0] == "=" && fields[2] == "[up to date]":
@@ -157,4 +205,8 @@ func (o *boundedPushOutput) Write(data []byte) (int, error) {
 		return 0, errors.New("Git output exceeded the push limit")
 	}
 	return o.Buffer.Write(data)
+}
+
+func pushGitRepair(ctx context.Context, dir string, scope TrialWriteScope, pull contracts.ReviewPullIdentity, successor, format, token string) GitPushObservation {
+	return pushRepairAt(ctx, dir, scope, pull, successor, format, token, gitPushOrigin, "")
 }
