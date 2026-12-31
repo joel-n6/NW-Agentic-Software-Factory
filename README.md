@@ -36,6 +36,7 @@ Start here:
 - [Repository isolation and proving order](docs/repository-isolation.md) defines separate work across codebases and factory-first qualification.
 - [Component decisions](docs/component-decisions.md) show what to reuse, what to build, and what stays optional.
 - [Architecture review](docs/architecture-review.md) records the comparison and the disposition of its seven findings. [ADR-0010](docs/adr/0010-lean-release-and-community-planning.md) records the final release boundary.
+- [Behavioral verification and continuous learning](docs/behavioral-verification.md) is planned after unattended operation. The first journeys cover provider status after restart, switching repositories and recovering an interrupted review.
 - [Implementation plan](docs/implementation-plan.md) and [backlog](docs/backlog.json) define the work and release criteria.
 - [Gateway evaluation](docs/gateway-evaluation.md) prioritizes portable model/tool access, skills, and managed harness settings.
 - [Research series](docs/research-series.md) follows the questions, experiments, and results that shape the project.

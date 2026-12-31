@@ -177,3 +177,11 @@ Upstream documentation supports evaluating these parts. It does not establish th
 [ADR-0032](adr/0032-unattended-operation.md) selects a separate opt-in mode using the existing controller, durable workflows, broker and independent review publisher. Settings and the CLI would share one policy evaluator. [M7](unattended-factory-operation.md) defines the proof required before claiming unattended operation. Current Solo and adoption rules remain in effect.
 
 [ADR-0036](adr/0036-delegated-draft-repair.md) specifies an opt-in correction for one required CI failure from a named GitHub App. It shares the original two-attempt limit with supervised repairs. Until the delegated path is implemented and qualified, published draft repairs still require an owner correction.
+
+## Behavioral verification and learning
+
+[ADR-0037](adr/0037-behavioral-verification.md) selects a planned extension to the existing execution profile and evidence store. The controller derives a verification plan from the trusted base map, accepted task and changed paths. The worker can suggest additional checks and demonstrate its work. The independent verifier selects trusted tools and checks the resulting artifact. Reviewers see the observations, omissions and evidence references in the existing ranked report. Revalidate the candidate, decisions and seven required checks before merge.
+
+Keep the Go controller and Temporal workflow responsible for ordering, capacity limits, retries and effects. A coordinating agent can explain intent and suggest work splits. It cannot issue grants, judge its own implementation for acceptance, or add jobs when the review queue is full. Prove one eligible end-to-end run before increasing concurrency.
+
+GitHub holds this project's acceptance criteria and PR evidence. Beads and Dolt track planning dependencies. Optional Linear projection stays separate. A repository's reviewed Markdown lessons can inform a future brief. Only the execution store establishes what actually ran. See the [M8 verification plan](behavioral-verification.md) for evidence boundaries and measurements.

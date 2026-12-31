@@ -11,6 +11,15 @@ The factory coordinates agents, verifies their changes, and hands the evidence t
 - **Port.** Port’s factory lines gave us a reference for the layer above coding agents. We used its workflow stages, shared context, approved agents and skills, governance, and human checkpoints to review the completeness of our architecture. [Port’s factory capabilities](https://docs.port.io/getting-started/agentic-sdlc-pillars/) · [Factory architecture review](docs/architecture-review.md)
 - **DORA.** DORA’s research guides how we develop the factory itself. We use small changes, frequent integration into protected `main`, and fast automated checks. Its delivery metrics also guide how we distinguish publishing a community release from deploying software. [Small batches](https://dora.dev/capabilities/working-in-small-batches/) · [Trunk-based development](https://dora.dev/capabilities/trunk-based-development/) · [Continuous integration](https://dora.dev/capabilities/continuous-integration/) · [Delivery metrics](https://dora.dev/guides/dora-metrics/)
 
+## Design sources for the planned verification milestone
+
+The [0xCodez overview](https://x.com/0xCodez/status/2136936459206623630) and [0xMovez article](https://x.com/0xMovez/status/2133566261262995619) led us to these projects. [Lauren Tan’s discussion](https://www.youtube.com/watch?v=7_kbBlaCQ9k) gives the engineering context. We adapted the ideas below in [the plan](docs/behavioral-verification.md). This decision imports no code or skill text.
+
+- Lauren Tan’s [pstack](https://github.com/cursor/plugins/tree/main/pstack) and [How](https://github.com/poteto/how) informed the intent brief, investigation of existing behavior and proof against a running artifact. Her [verification skill example](https://github.com/poteto/verification-skill-example) inspired the feature map and its explicit list of misleading success signals.
+- [Noodle](https://github.com/poteto/noodle) informed the separation of deterministic scheduling from agent judgment and the attention to review capacity. [Brainmaxxing](https://github.com/poteto/brainmaxxing) inspired Markdown lessons, reflection and pruning.
+- [React Compiler](https://github.com/react/react/tree/main/compiler) illustrates how tooling can enforce conventions. [Microsoft Playwright](https://github.com/microsoft/playwright) is the planned browser driver. [Antithesis Bombadil](https://github.com/antithesishq/bombadil) is the exploratory test candidate.
+- The [TLA+ tools](https://github.com/tlaplus/tlaplus) informed the bounded recovery pilot. [Lean 4](https://github.com/leanprover/lean4) was considered for theorem proving and deferred.
+
 ## Software and standards we use
 
 | Project and contributors | Where their work appears in the factory |

@@ -120,6 +120,25 @@
         "F44",
         "F45"
       ]
+    },
+    {
+      "key": "M8",
+      "title": "Behavioral Verification and Continuous Learning",
+      "dependsOn": [
+        "M7"
+      ],
+      "acceptance": "On equivalent disposable tasks, show that the selected checks catch a seeded failure, reject stale evidence and preserve repository isolation. Demonstrate one reviewed lesson preventing recurrence, report costs and interventions, and record a decision on each pilot. Keep all seven protected checks and the zero-intervention requirement for eligible work.",
+      "issueKeys": [
+        "F46",
+        "F47",
+        "F48",
+        "F49",
+        "F50",
+        "F51",
+        "F52",
+        "F53",
+        "F54"
+      ]
     }
   ],
   "issues": [
@@ -940,6 +959,152 @@
       "milestone": "M7",
       "description": "Qualify the complete path in a disposable fixture before a narrowly authorized factory change. Keep the existing human-reviewed adoption gate separate.\n\nAcceptance criteria\n\n- Demonstrate supervised and unattended behavior on equivalent inputs. Include reboot, interrupted publication, missing review, changed head, budget exhaustion and emergency stop. Prove recovery without duplicate cost or writes.\n- From trusted submission to protected merge, count every prompt, personal signature, command, manual restart and approval across all operators. Require zero on the eligible run and verify seven passing checks on the merged PR head.\n- Publish redacted evidence, elapsed time, costs and rollback results. Treat any manual rescue as a failed unattended attempt. Keep release, deployment and downstream adoption separate.",
       "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/69"
+    },
+    {
+      "key": "F46",
+      "title": "Map user journeys to observable verification steps",
+      "dependsOn": [
+        "F45"
+      ],
+      "scope": "Start with provider status after restart, repository switching and interrupted review publication. Reuse the F44 console flows.",
+      "acceptance": [
+        "Give each journey a stable ID, owner, entry point, fixture, actions, expected state, misleading success signal, cleanup and evidence type. Index a regression sweep.",
+        "Demonstrate a positive and negative path per journey. Change a behavior and show that a stale map entry is detected in the same PR."
+      ],
+      "milestone": "M8",
+      "description": "Start with provider status after restart, repository switching and interrupted review publication. Reuse the F44 console flows.\n\nAcceptance criteria\n\n- Give each journey a stable ID, owner, entry point, fixture, actions, expected state, misleading success signal, cleanup and evidence type. Index a regression sweep.\n- Demonstrate a positive and negative path per journey. Change a behavior and show that a stale map entry is detected in the same PR.",
+      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/156",
+      "priority": "high"
+    },
+    {
+      "key": "F47",
+      "title": "Exercise the rendered operator console with Playwright",
+      "dependsOn": [
+        "F46"
+      ],
+      "scope": "Drive an isolated installed console with synthetic data and the real browser UI.",
+      "acceptance": [
+        "Run Chromium and WebKit on a pinned fixture. Assert provider status after restart, repository isolation, stale decisions, keyboard access and narrow dialog layout. Demonstrate a seeded failure.",
+        "Keep session material out of published traces and screenshots. Reproduce a failure from sanitized steps. Document the separate native Keychain and pre-login tests."
+      ],
+      "milestone": "M8",
+      "description": "Drive an isolated installed console with synthetic data and the real browser UI.\n\nAcceptance criteria\n\n- Run Chromium and WebKit on a pinned fixture. Assert provider status after restart, repository isolation, stale decisions, keyboard access and narrow dialog layout. Demonstrate a seeded failure.\n- Keep session material out of published traces and screenshots. Reproduce a failure from sanitized steps. Document the separate native Keychain and pre-login tests.",
+      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/157",
+      "priority": "high"
+    },
+    {
+      "key": "F48",
+      "title": "Attach behavior-specific proof to the ranked reviewer report",
+      "dependsOn": [
+        "F46"
+      ],
+      "scope": "Extend the existing report and evidence store without adding a second review queue.",
+      "acceptance": [
+        "Bind proof to repository, base, head, profile, journey and verifier. Show failed, missing and skipped results first with reasons and links to authorized detail.",
+        "Reject stale, cross-repository or altered proof. Exercise a UI failure and a CLI or recovery failure. Verify redaction and retain the existing seven mandatory checks."
+      ],
+      "milestone": "M8",
+      "description": "Extend the existing report and evidence store without adding a second review queue.\n\nAcceptance criteria\n\n- Bind proof to repository, base, head, profile, journey and verifier. Show failed, missing and skipped results first with reasons and links to authorized detail.\n- Reject stale, cross-repository or altered proof. Exercise a UI failure and a CLI or recovery failure. Verify redaction and retain the existing seven mandatory checks.",
+      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/158",
+      "priority": "high"
+    },
+    {
+      "key": "F49",
+      "title": "Select verification from task intent and affected behavior",
+      "dependsOn": [
+        "F47",
+        "F48"
+      ],
+      "scope": "Resolve a deterministic verification plan using the trusted base map, task criteria and changed paths.",
+      "acceptance": [
+        "Cover renamed, shared, unknown and unmapped paths. Broaden to a safe sweep within authority or hold with a reason. A candidate cannot remove required checks or authorize new tools.",
+        "Compare selection with a full sweep on seeded faults. Report missed faults, elapsed time and cost. Disable narrowing on any unexplained miss."
+      ],
+      "milestone": "M8",
+      "description": "Resolve a deterministic verification plan using the trusted base map, task criteria and changed paths.\n\nAcceptance criteria\n\n- Cover renamed, shared, unknown and unmapped paths. Broaden to a safe sweep within authority or hold with a reason. A candidate cannot remove required checks or authorize new tools.\n- Compare selection with a full sweep on seeded faults. Report missed faults, elapsed time and cost. Disable narrowing on any unexplained miss.",
+      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/159",
+      "priority": "high"
+    },
+    {
+      "key": "F50",
+      "title": "Package portable skills for intent, investigation and proof",
+      "dependsOn": [
+        "F46"
+      ],
+      "scope": "Extend F21’s two skill scopes with a small reviewed pack for understanding the current behavior, reusing existing code and proving the smallest useful change.",
+      "acceptance": [
+        "Produce an internal brief with goal, exclusions, code references, acceptance and verification steps. Exercise an unambiguous task without another human prompt and an ambiguous task that must hold.",
+        "Verify equivalent briefs and evidence expectations with two isolated harness fixtures. Reject changed skill pins and requests for broader permissions. Distinguish fixture results from live qualification."
+      ],
+      "milestone": "M8",
+      "description": "Extend F21’s two skill scopes with a small reviewed pack for understanding the current behavior, reusing existing code and proving the smallest useful change.\n\nAcceptance criteria\n\n- Produce an internal brief with goal, exclusions, code references, acceptance and verification steps. Exercise an unambiguous task without another human prompt and an ambiguous task that must hold.\n- Verify equivalent briefs and evidence expectations with two isolated harness fixtures. Reject changed skill pins and requests for broader permissions. Distinguish fixture results from live qualification.",
+      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/160",
+      "priority": "high"
+    },
+    {
+      "key": "F51",
+      "title": "Isolate repository lessons and curate shared engineering knowledge",
+      "dependsOn": [
+        "F50"
+      ],
+      "scope": "Use reviewable Markdown with an index per repository. Support optional Obsidian browsing without requiring a vault or service.",
+      "acceptance": [
+        "Record provenance, applicability, owner and revisit conditions. Demonstrate retrieval, supersession and pruning on two synthetic repositories with overlapping terms.",
+        "Prove private lessons stay local, stale instructions cannot grant authority, and shared promotion requires review and redaction. Keep secrets, raw transcripts and runtime state out of the index."
+      ],
+      "milestone": "M8",
+      "description": "Use reviewable Markdown with an index per repository. Support optional Obsidian browsing without requiring a vault or service.\n\nAcceptance criteria\n\n- Record provenance, applicability, owner and revisit conditions. Demonstrate retrieval, supersession and pruning on two synthetic repositories with overlapping terms.\n- Prove private lessons stay local, stale instructions cannot grant authority, and shared promotion requires review and redaction. Keep secrets, raw transcripts and runtime state out of the index.",
+      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/161",
+      "priority": "high"
+    },
+    {
+      "key": "F52",
+      "title": "Prove a recurring failure stays fixed with a reviewed regression",
+      "dependsOn": [
+        "F48",
+        "F51"
+      ],
+      "scope": "Extend the F38 regression study into a repeatable process connecting a redacted failure, reviewed lesson and permanent control.",
+      "acceptance": [
+        "Reproduce a failure on an isolated prior revision. Choose a test, lint rule, type constraint or runtime guard. Prove failure before and success after, including a legitimate counterexample.",
+        "Link the regression and lesson to the affected journey. Retire misleading examples without breaking supported compatibility. Measure recurrence, false positives and operator effort."
+      ],
+      "milestone": "M8",
+      "description": "Extend the F38 regression study into a repeatable process connecting a redacted failure, reviewed lesson and permanent control.\n\nAcceptance criteria\n\n- Reproduce a failure on an isolated prior revision. Choose a test, lint rule, type constraint or runtime guard. Prove failure before and success after, including a legitimate counterexample.\n- Link the regression and lesson to the affected journey. Retire misleading examples without breaking supported compatibility. Measure recurrence, false positives and operator effort.",
+      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/162",
+      "priority": "high"
+    },
+    {
+      "key": "F53",
+      "title": "Pilot Bombadil exploration on disposable console fixtures",
+      "dependsOn": [
+        "F47"
+      ],
+      "scope": "Evaluate property-based browser exploration after deterministic journeys work. Keep the pilot optional and isolated.",
+      "acceptance": [
+        "Check repository separation, duplicate submissions and expired decisions. Bound time and actions, block external effects and retain replayable counterexamples without secrets.",
+        "Turn a reproducible failure into a deterministic regression. Compare yield, flakes and runtime against Playwright alone and record an adopt or defer decision."
+      ],
+      "milestone": "M8",
+      "description": "Evaluate property-based browser exploration after deterministic journeys work. Keep the pilot optional and isolated.\n\nAcceptance criteria\n\n- Check repository separation, duplicate submissions and expired decisions. Bound time and actions, block external effects and retain replayable counterexamples without secrets.\n- Turn a reproducible failure into a deterministic regression. Compare yield, flakes and runtime against Playwright alone and record an adopt or defer decision.",
+      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/163",
+      "priority": "normal"
+    },
+    {
+      "key": "F54",
+      "title": "Model repair and publication recovery with TLA+",
+      "dependsOn": [
+        "F48"
+      ],
+      "scope": "Pilot a bounded model of ADR-0036 covering reservation, interrupted writes, expiration, revocation, restart and competing controllers.",
+      "acceptance": [
+        "Check the original attempt ceiling, all spending limits, reconciliation before retry, fresh evidence after a head change and all seven checks before merge. State bounds and demonstrate a counterexample with an omitted guard.",
+        "Map model transitions to implementation tests, reproduce one counterexample in a disposable fixture and verify the control. Record cost, coverage limits and an adopt or defer decision."
+      ],
+      "milestone": "M8",
+      "description": "Pilot a bounded model of ADR-0036 covering reservation, interrupted writes, expiration, revocation, restart and competing controllers.\n\nAcceptance criteria\n\n- Check the original attempt ceiling, all spending limits, reconciliation before retry, fresh evidence after a head change and all seven checks before merge. State bounds and demonstrate a counterexample with an omitted guard.\n- Map model transitions to implementation tests, reproduce one counterexample in a disposable fixture and verify the control. Record cost, coverage limits and an adopt or defer decision.",
+      "githubIssue": "https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/164",
+      "priority": "normal"
     }
   ]
 }
