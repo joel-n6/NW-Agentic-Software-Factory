@@ -37,7 +37,17 @@ func (t TrialPublisher) ReconcileRepairReady(ctx context.Context, e contracts.En
 }
 
 func (t TrialPublisher) reconcileReady(ctx context.Context, p *probe, e contracts.Enrollment, ci DraftCI, marker, first string, intent TrialWriteIntent, reserved time.Time, now func() time.Time) (ReadyReceipt, error) {
-	var empty ReadyReceipt
+	history, err := t.readRepairHistory(ctx, p, e, ci, marker, first, intent, reserved, now)
+	return history.ReadyReceipt, err
+}
+
+type repairHistory struct {
+	ReadyReceipt
+	events []readyEvent
+}
+
+func (t TrialPublisher) readRepairHistory(ctx context.Context, p *probe, e contracts.Enrollment, ci DraftCI, marker, first string, intent TrialWriteIntent, reserved time.Time, now func() time.Time) (repairHistory, error) {
+	var empty repairHistory
 	a := t.Target
 	if e.Delivery == nil || e.Delivery.FundedPublicTask || !contracts.PythonCheckPath(e.Delivery.File) || e.Validate(now().UTC()) != nil || reserved.Before(e.IssuedAt) || reserved.After(now()) || ci.Pull.Scope != e.Scope || ci.Pull.Base != e.BaseRevision || !revision.MatchString(first) || first == ci.Pull.Base || len(first) != len(ci.Pull.Head) {
 		return empty, hostedHold("invalid ready enrollment")
@@ -90,7 +100,7 @@ func (t TrialPublisher) reconcileReady(ctx context.Context, p *probe, e contract
 	if ctx.Err() != nil || e.Validate(now().UTC()) != nil || t.Guard(ctx) != nil {
 		return empty, hostedHold("ready enrollment changed")
 	}
-	return result, nil
+	return repairHistory{result, events}, nil
 }
 
 func (t TrialPublisher) readyHistory(events []readyEvent, first string, intent TrialWriteIntent, reserved, now time.Time) (ReadyReceipt, error) {
@@ -119,6 +129,9 @@ func (t TrialPublisher) readyHistory(events []readyEvent, first string, intent T
 				return empty, hostedHold("unexpected discussion during ready transition")
 			}
 			if ev.User.ID == connectorBot && ev.App.ID == connectorApp {
+				if ev.Body == codeRequest || ev.Body == securityRequest {
+					return empty, hostedHold("request lacks publisher attribution")
+				}
 				continue
 			}
 			if ev.User.ID != a.PublisherBotID || ev.App.ID != t.Installation.AppID || !ev.Created.Equal(ev.Updated) {

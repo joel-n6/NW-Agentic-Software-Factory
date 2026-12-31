@@ -238,6 +238,20 @@ func TestDelegatedRepairReadback(t *testing.T) {
 				if err != nil || receipt.Event != 400 || receipt.Intent != plan.Intent {
 					t.Fatal(receipt, err)
 				}
+				window := RepairReviewWindow{CI: result, Marker: pin, First: headSHA, Reserved: e.IssuedAt, Ready: receipt}
+				status, err := pub.inspectRepairRequests(t.Context(), probe, e, window, now)
+				if err != nil || status.Ready != receipt || status.Done || status.Next.Operation != "request-code" || status.Next.Head != headSHA {
+					t.Fatal("missing initial request", status, err)
+				}
+				window.Ready.CodeRequest = 19
+				if _, err := pub.inspectRepairRequests(t.Context(), probe, e, window, now); err == nil {
+					t.Fatal("lost request allowed")
+				}
+				window.Ready = receipt
+				window.Ready.Event++
+				if _, err := pub.inspectRepairRequests(t.Context(), probe, e, window, now); err == nil {
+					t.Fatal("changed ready event")
+				}
 				changed := plan.Intent
 				changed.RequestSHA256 = pin
 				if _, err := confirm(changed); err == nil {
