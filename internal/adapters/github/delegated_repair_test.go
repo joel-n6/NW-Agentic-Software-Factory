@@ -87,6 +87,7 @@ func TestDelegatedRepairReadback(t *testing.T) {
 				}
 			}
 			var ready atomic.Bool
+			var later atomic.Value
 			reads := 0
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method != "GET" {
@@ -192,6 +193,9 @@ func TestDelegatedRepairReadback(t *testing.T) {
 						c.Name = expected[5].Name
 						rows = append(rows, c)
 					}
+					if mode, _ := later.Load().(string); mode != "" {
+						rows = withLaterChecks(rows, expected, mode, pin)
+					}
 					_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(rows), "check_runs": rows})
 				case testRepo + "/commits/" + headSHA + "/check-suites":
 					fmt.Fprint(w, `{"total_count":1}`)
@@ -221,6 +225,15 @@ func TestDelegatedRepairReadback(t *testing.T) {
 					t.Fatal("still a draft")
 				}
 				ready.Store(true)
+				for _, mode := range []string{"code", "code and security", "all", "other producer", "duplicate id", "wrong head", "failed review", "changed CI", "invalid external id", "unlinked", "no timestamp", "duplicate role", "unknown", "zero id", "other statement", "reordered", "gap", "before ready"} {
+					later.Store(mode)
+					proof, err := confirm(plan.Intent)
+					valid := mode == "code" || mode == "code and security" || mode == "all" || mode == "reordered"
+					if (err == nil) != valid || valid && (proof.Event != 400 || proof.Intent != plan.Intent) {
+						t.Errorf("ready readback with later checks %s: %v", mode, err)
+					}
+				}
+				later.Store("")
 				receipt, err := confirm(plan.Intent)
 				if err != nil || receipt.Event != 400 || receipt.Intent != plan.Intent {
 					t.Fatal(receipt, err)
@@ -276,4 +289,60 @@ func TestRepairFilesDoNotExtendAcceptance(t *testing.T) {
 			t.Fatal("accepted unexpected modification", bad)
 		}
 	}
+}
+
+func withLaterChecks(rows []checkRun, expected [7]contracts.ReviewCheck, mode, pin string) []checkRun {
+	count := 3
+	if mode == "code" {
+		count = 1
+	} else if mode == "code and security" {
+		count = 2
+	}
+	for i, c := range expected[4:] {
+		if i >= count {
+			break
+		}
+		run := rows[0]
+		run.ID = uint64(i + 10)
+		run.Name, run.App.ID = c.Name, c.AppID
+		run.ExternalID = reviewCheckPayload(c.Name, headSHA, []string{"code", "security", "policy"}[i], pin, "accepted").ExternalID
+		rows = append(rows, run)
+	}
+	switch mode {
+	case "other producer":
+		rows[4].App.ID++
+	case "duplicate id":
+		rows[5].ID = rows[0].ID
+	case "wrong head":
+		rows[6].HeadSHA = baseSHA
+	case "failed review":
+		rows[4].Conclusion = "failure"
+	case "changed CI":
+		rows[0].ID += 100
+	case "invalid external id":
+		rows[6].ExternalID = "unknown"
+	case "unlinked":
+		rows[4].PullRequests = nil
+	case "no timestamp":
+		rows[6].CompletedAt = nil
+	case "duplicate role":
+		rows = rows[:6]
+		rows[5] = rows[4]
+		rows[5].ID++
+	case "unknown":
+		rows[5].Name = "other"
+	case "zero id":
+		rows[4].ID = 0
+	case "other statement":
+		rows[4].ExternalID = "nwaf-review-code-" + contracts.SHA256([]byte("other"))
+	case "reordered":
+		rows[4], rows[6] = rows[6], rows[4]
+	case "gap":
+		rows = append(rows[:4], rows[5:]...)
+	case "before ready":
+		before := observedTime.Add(-time.Minute)
+		rows[4].CompletedAt = &before
+	}
+
+	return rows
 }

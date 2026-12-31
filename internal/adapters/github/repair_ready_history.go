@@ -67,10 +67,6 @@ func (t TrialPublisher) reconcileReady(ctx context.Context, p *probe, e contract
 		return empty, err
 	}
 	target := Target{DraftID: a.Pull.PullID, DraftNumber: a.Pull.PullNumber, RepositoryID: a.Repository.ID, HeadRepositoryID: a.Repository.ID, BaseBranch: a.Branch, HeadBranch: t.branch(), BaseSHA: a.Pull.Base, HeadSHA: a.Pull.Head}
-	failed, digest, err := draftInventory(a, target, g.Check, runs, e.IssuedAt.Truncate(time.Second), now())
-	if err != nil || failed.ID != 0 || digest != ci.ChecksSHA256 {
-		return empty, hostedHold("ready CI inventory changed")
-	}
 	var events []readyEvent
 	path := fmt.Sprintf("%s/issues/%d/timeline?per_page=100", t.root(), a.Pull.PullNumber)
 	if h, why := p.get(ctx, path, &events); why != "" || len(h.Values("Link")) != 0 || len(events) >= 100 {
@@ -79,6 +75,14 @@ func (t TrialPublisher) reconcileReady(ctx context.Context, p *probe, e contract
 	result, err := t.readyHistory(events, first, intent, reserved, now())
 	if err != nil {
 		return empty, err
+	}
+	runs, err = readyCIRuns(a, target, runs, result.At, now())
+	if err != nil {
+		return empty, err
+	}
+	failed, digest, err := draftInventory(a, target, g.Check, runs, e.IssuedAt.Truncate(time.Second), now())
+	if err != nil || failed.ID != 0 || digest != ci.ChecksSHA256 {
+		return empty, hostedHold("ready CI inventory changed")
 	}
 	if err := confirm(); err != nil {
 		return empty, err
