@@ -128,9 +128,12 @@ func checkRepairReader(t *testing.T, base Snapshot, req AcceptanceRequest, owner
 				if err != nil || got != proof {
 					t.Fatal("valid read failed", err)
 				}
-				for _, stage := range []string{"push", "draft"} {
+				for _, stage := range []string{"push", "draft", "ready", "request_reviews"} {
 					t.Run(stage, func(t *testing.T) {
 						local := s
+						prev := trial.RequestReviews
+						defer func() { trial.RequestReviews = prev }()
+						trial.RequestReviews = true
 						local.Config.Repositories = []Repository{s.Config.Repositories[0]}
 						local.Config.Involvement = Involvement{"repair": "automatic"}
 						other := "push"
@@ -149,6 +152,9 @@ func checkRepairReader(t *testing.T, base Snapshot, req AcceptanceRequest, owner
 						check("other stage only", false)
 						local.Config.Involvement[stage] = "automatic"
 						check("explicit opt-in", true)
+						trial.RequestReviews = false
+						check("no signed review requests", stage == "push" || stage == "draft")
+						trial.RequestReviews = true
 						local.Config.Repositories[0].Involvement = Involvement{stage: "ask"}
 						check("repo ask", false)
 						local.Config.Repositories[0].Involvement[stage] = "block"
