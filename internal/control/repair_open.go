@@ -63,7 +63,7 @@ func (j trialJournal) ensureRepairDraft(ctx context.Context, e contracts.Enrollm
 		if ops.open == nil {
 			return empty, errRepairJournal
 		}
-		for _, name := range []string{"draft-dispatch", "opened", "intent-advance", "advance-dispatch", "advanced"} {
+		for _, name := range []string{"draft-dispatch", "opened", "original-ci", "intent-advance", "advance-dispatch", "advanced", "corrected-ci"} {
 			if _, err := root.Lstat(name + ".json"); !errors.Is(err, fs.ErrNotExist) {
 				return empty, errRepairJournal
 			}

@@ -12,15 +12,9 @@ func TestRestoredAdvance(t *testing.T) {
 	_, _, p, plan, _ := advanceFixture(t)
 	for _, name := range []string{"exact", "owner", "unsigned", "other original", "different bundle", "different publication", "other pull", "other run", "failed", "first attempt", "denied", "wrong parent", "changed file", "stale receipt", "changed call"} {
 		t.Run(name, func(t *testing.T) {
-			d := contracts.DraftRepair{OriginalRun: p.Draft.Run, HandoffEvidenceSHA256: p.Draft.Handoff,
-				OriginalRequestSHA256: contracts.SHA256([]byte("request")), Service: contracts.DraftRepairServiceDecision{Signature: "fixture"},
-				OriginalReview: contracts.DeliveryReviewInput{CandidateRevision: p.Pull.Head, File: "docs/trials/percent.py"},
-				Feedback:       contracts.DraftRepairFeedback{Kind: contracts.DraftRepairCheckFailure, PublicationSHA256: plan.Publication, RepositoryID: "23", PullRequestID: "54", PullRequestNumber: "16", BaseRevision: p.Pull.Base, HeadRevision: p.Pull.Head}}
-			view := contracts.DeliveryReviewInput{ParentRevision: p.Pull.Head, BaseRevision: p.Pull.Base, File: d.OriginalReview.File, CandidateRevision: plan.Successor}
-			callRepair := d
-			progress := contracts.DeliveryProgress{State: "SUCCEEDED", Call: contracts.DeliveryCall{Stage: contracts.DeliveryHandoff, Attempt: 2, Run: plan.Run, DraftRepair: &callRepair, Candidate: plan.Successor, Decision: &contracts.DeliveryDecision{Action: contracts.DeliveryApprove}},
-				Receipt: &contracts.DeliveryStageResult{Candidate: plan.Successor, Review: &view, Outcome: contracts.DeliveryAccepted}}
-			a := contracts.Admission{Scope: p.Pull.Scope, State: "SUCCEEDED", Run: plan.Run, Artifact: &contracts.Artifact{SHA256: plan.Handoff}, DraftRepair: &d, RequestDigest: d.OriginalRequestSHA256, Delivery: &progress}
+			a := restoredChildFixture(p, plan)
+			d, progress := a.DraftRepair, a.Delivery
+			view, callRepair := progress.Receipt.Review, progress.Call.DraftRepair
 			switch name {
 			case "owner":
 				d.OwnerUID = 50
@@ -52,11 +46,11 @@ func TestRestoredAdvance(t *testing.T) {
 				callRepair.Service.Signature = "different"
 			}
 			if name != "changed call" {
-				callRepair = d
+				*callRepair = *d
 			}
 			got, err := p.restoredAdvance(a)
 			if name == "exact" {
-				plan.Decision, _ = contracts.Digest(d)
+				plan.Decision, _ = contracts.Digest(*d)
 				if err != nil || got != plan {
 					t.Fatalf("advance %v %v", got, err)
 				}
@@ -65,4 +59,16 @@ func TestRestoredAdvance(t *testing.T) {
 			}
 		})
 	}
+}
+
+func restoredChildFixture(p repairPublication, plan repairAdvancePlan) contracts.Admission {
+	d := contracts.DraftRepair{OriginalRun: p.Draft.Run, HandoffEvidenceSHA256: p.Draft.Handoff,
+		OriginalRequestSHA256: contracts.SHA256([]byte("request")), Service: contracts.DraftRepairServiceDecision{Signature: "fixture"},
+		OriginalReview: contracts.DeliveryReviewInput{CandidateRevision: p.Pull.Head, File: "docs/trials/percent.py"},
+		Feedback:       contracts.DraftRepairFeedback{Kind: contracts.DraftRepairCheckFailure, PublicationSHA256: plan.Publication, RepositoryID: "23", PullRequestID: "54", PullRequestNumber: "16", BaseRevision: p.Pull.Base, HeadRevision: p.Pull.Head}}
+	view := contracts.DeliveryReviewInput{ParentRevision: p.Pull.Head, BaseRevision: p.Pull.Base, File: d.OriginalReview.File, CandidateRevision: plan.Successor}
+	callRepair := d
+	progress := contracts.DeliveryProgress{State: "SUCCEEDED", Call: contracts.DeliveryCall{Stage: contracts.DeliveryHandoff, Attempt: 2, Run: plan.Run, DraftRepair: &callRepair, Candidate: plan.Successor, Decision: &contracts.DeliveryDecision{Action: contracts.DeliveryApprove}},
+		Receipt: &contracts.DeliveryStageResult{Candidate: plan.Successor, Review: &view, Outcome: contracts.DeliveryAccepted}}
+	return contracts.Admission{Scope: p.Pull.Scope, State: "SUCCEEDED", Run: plan.Run, Artifact: &contracts.Artifact{SHA256: plan.Handoff}, DraftRepair: &d, RequestDigest: d.OriginalRequestSHA256, Delivery: &progress}
 }

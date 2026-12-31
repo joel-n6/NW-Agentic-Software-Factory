@@ -145,3 +145,34 @@ func TestEvidenceDoesNotPublishFilesOverTheirLimit(t *testing.T) {
 		}
 	}
 }
+
+func TestNoRepairRequiresIntactOriginalAndUnusedSlot(t *testing.T) {
+	ctx := t.Context()
+	store := Store{Root: filepath.Join(t.TempDir(), "evidence")}
+	doc := fixtureDocument()
+	artifact, err := store.Write(ctx, doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := admission(doc, artifact)
+	if err := store.CheckNoDraftRepair(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	other := a
+	other.Run.RunID = "unrelated"
+	if store.CheckNoDraftRepair(ctx, other) == nil {
+		t.Fatal("missing original allowed")
+	}
+	scope, name, err := draftRepairPath(a.Scope, a.EpochID, a.Run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := store.openRunDir(scope, name, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir.Close()
+	if store.CheckNoDraftRepair(ctx, a) == nil {
+		t.Fatal("partial reservation ignored")
+	}
+}

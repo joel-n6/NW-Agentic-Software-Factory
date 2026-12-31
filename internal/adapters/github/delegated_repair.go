@@ -12,18 +12,41 @@ import (
 // ObserveDelegatedRepair only accepts the independent reader. A check hold,
 // operator-selected check ID, or comment cannot substitute for this observation.
 func ObserveDelegatedRepair(ctx context.Context, t DelegatedTarget, e contracts.Enrollment, publication string) (contracts.DraftRepairFeedback, error) {
+	result, err := ObserveDraftCI(ctx, t, e, publication)
+	return result.failureOnly(err)
+}
+
+// DraftCI is a read-only observation. Green CI permits review to start, never merge.
+type DraftCI struct {
+	Pull              contracts.ReviewPullIdentity  `json:"pull"`
+	PublicationSHA256 string                        `json:"publication_sha256"`
+	ChecksSHA256      string                        `json:"checks_sha256"`
+	Failure           contracts.DraftRepairFeedback `json:"failure"`
+}
+
+func (d DraftCI) failureOnly(err error) (contracts.DraftRepairFeedback, error) {
+	if err != nil {
+		return contracts.DraftRepairFeedback{}, err
+	}
+	if d.Failure.Kind != contracts.DraftRepairCheckFailure {
+		return contracts.DraftRepairFeedback{}, hostedHold("expected a current failure")
+	}
+	return d.Failure, nil
+}
+
+func ObserveDraftCI(ctx context.Context, t DelegatedTarget, e contracts.Enrollment, publication string) (DraftCI, error) {
 	reader, ok := ctx.Value(reviewReadKey{}).(reviewReader)
 	root := "/repos/" + t.Repository.Owner + "/" + t.Repository.Name
 	if !ok || reader.service == nil || reader.root != root {
-		return contracts.DraftRepairFeedback{}, hostedHold("independent repair reader unavailable")
+		return DraftCI{}, hostedHold("independent repair reader unavailable")
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	return observeDelegatedRepair(ctx, &probe{origin: apiOrigin}, t, e, publication, time.Now)
+	return observeDraftCI(ctx, &probe{origin: apiOrigin}, t, e, publication, time.Now)
 }
 
-func observeDelegatedRepair(ctx context.Context, p *probe, t DelegatedTarget, e contracts.Enrollment, publication string, now func() time.Time) (contracts.DraftRepairFeedback, error) {
-	var empty contracts.DraftRepairFeedback
+func observeDraftCI(ctx context.Context, p *probe, t DelegatedTarget, e contracts.Enrollment, publication string, now func() time.Time) (DraftCI, error) {
+	var empty DraftCI
 	if e.Delivery == nil || e.Validate(now().UTC()) != nil || t.Pull.Validate() != nil || t.Pull.Scope != e.Scope || t.Pull.Base != e.BaseRevision ||
 		t.Submitter.Validate() != nil || t.PublisherBotID == 0 || t.Branch != TrialBase || t.Strategy != "merge" || !contracts.IsDigest(publication) {
 		return empty, hostedHold("unconfirmed repair target")
@@ -60,7 +83,7 @@ func observeDelegatedRepair(ctx context.Context, p *probe, t DelegatedTarget, e 
 	if err != nil {
 		return empty, err
 	}
-	var first contracts.DraftRepairFeedback
+	var first DraftCI
 	for pass := range 2 {
 		var suites struct {
 			Count *int `json:"total_count"`
@@ -72,7 +95,7 @@ func observeDelegatedRepair(ctx context.Context, p *probe, t DelegatedTarget, e 
 		if err != nil {
 			return empty, err
 		}
-		check, err := singleRepairFailure(t, target, g.Check, runs, created, now())
+		check, inventory, err := draftInventory(t, target, g.Check, runs, created, now())
 		if err != nil {
 			return empty, err
 		}
@@ -80,13 +103,16 @@ func observeDelegatedRepair(ctx context.Context, p *probe, t DelegatedTarget, e 
 		if err != nil || !latest.Equal(created) || ctx.Err() != nil || e.Validate(now().UTC()) != nil {
 			return empty, hostedHold("draft or enrollment changed")
 		}
-		digest, err := contracts.Digest(check)
-		if err != nil {
-			return empty, err
+		result := DraftCI{Pull: t.Pull, PublicationSHA256: publication, ChecksSHA256: inventory}
+		if check.ID != 0 {
+			digest, err := contracts.Digest(check)
+			if err != nil {
+				return empty, err
+			}
+			result.Failure = contracts.DraftRepairFeedback{Kind: contracts.DraftRepairCheckFailure, RepositoryID: fmt.Sprint(t.Repository.ID), PullRequestID: fmt.Sprint(t.Pull.PullID), PullRequestNumber: fmt.Sprint(t.Pull.PullNumber), BaseRevision: t.Pull.Base, HeadRevision: t.Pull.Head, PublicationSHA256: publication, EvidenceID: fmt.Sprint(check.ID), EvidenceSHA256: digest}
 		}
-		result := contracts.DraftRepairFeedback{Kind: contracts.DraftRepairCheckFailure, RepositoryID: fmt.Sprint(t.Repository.ID), PullRequestID: fmt.Sprint(t.Pull.PullID), PullRequestNumber: fmt.Sprint(t.Pull.PullNumber), BaseRevision: t.Pull.Base, HeadRevision: t.Pull.Head, PublicationSHA256: publication, EvidenceID: fmt.Sprint(check.ID), EvidenceSHA256: digest}
 		if pass != 0 && result != first {
-			return empty, hostedHold("failure changed during observation")
+			return empty, hostedHold("CI changed during observation")
 		}
 		first = result
 	}
@@ -94,47 +120,48 @@ func observeDelegatedRepair(ctx context.Context, p *probe, t DelegatedTarget, e 
 }
 
 // Use the full run list, including reruns. All other checks must be green.
-// Only the selected check's identifiers and completion enter the proof.
-func singleRepairFailure(t DelegatedTarget, target Target, pin contracts.ReviewCheck, runs []checkRun, created, now time.Time) (Check, error) {
+// Retain the original failure proof and separately bind the complete inventory.
+func draftInventory(t DelegatedTarget, target Target, pin contracts.ReviewCheck, runs []checkRun, created, now time.Time) (Check, string, error) {
 	checks := delegatedChecks(t.Profiles)
 	remaining := map[string]contracts.ReviewCheck{}
 	for _, c := range checks[:4] {
 		remaining[c.Name] = c
 	}
 	if want, ok := remaining[pin.Name]; !ok || want != pin {
-		return Check{}, hostedHold("repair producer is not required CI")
+		return Check{}, "", hostedHold("repair producer is not required CI")
 	}
-	seen := map[uint64]bool{}
+	// JSON sorts the run IDs, so pagination order cannot affect the digest.
+	inventory := make(map[uint64]Check, len(runs))
 	var failed Check
+
 	for _, run := range runs {
-		if run.ID == 0 || seen[run.ID] || run.HeadSHA != t.Pull.Head || run.Status != "completed" || run.CompletedAt == nil || run.CompletedAt.IsZero() || run.CompletedAt.After(now) {
-			return Check{}, hostedHold("incomplete or ambiguous repair evidence")
+		if run.ID == 0 || inventory[run.ID].ID != 0 || run.HeadSHA != t.Pull.Head || run.Status != "completed" || run.CompletedAt == nil || run.CompletedAt.IsZero() || run.CompletedAt.After(now) {
+			return Check{}, "", hostedHold("incomplete or ambiguous repair evidence")
 		}
-		seen[run.ID] = true
+
 		for _, c := range checks {
 			if run.Name == c.Name {
-				if remaining[c.Name] != c || run.App.ID != c.AppID {
-					return Check{}, hostedHold("unexpected check producer or rerun")
+				if remaining[c.Name] != c || run.App.ID != c.AppID || run.CompletedAt.Before(created) || len(run.PullRequests) != 1 || target.matchPull(run.PullRequests[0], false) != "" {
+					return Check{}, "", hostedHold("unexpected check producer or rerun")
 				}
 				delete(remaining, c.Name)
 			}
 		}
-		if run.Name != pin.Name {
-			if run.Conclusion != "success" {
-				return Check{}, hostedHold("another check needs inspection")
-			}
-			continue
-		}
-		if run.Conclusion != "failure" || run.CompletedAt.Before(created) || len(run.PullRequests) != 1 || target.matchPull(run.PullRequests[0], false) != "" {
-			return Check{}, hostedHold("expected a current failure")
-		}
 		completed := run.CompletedAt.UTC()
-		failed = Check{ID: run.ID, AppID: run.App.ID, HeadSHA: run.HeadSHA, Name: run.Name, Status: run.Status, Conclusion: run.Conclusion, CompletedAt: &completed}
+		check := Check{ID: run.ID, AppID: run.App.ID, HeadSHA: run.HeadSHA, Name: run.Name, Status: run.Status, Conclusion: run.Conclusion, CompletedAt: &completed}
+		inventory[run.ID] = check
+		if run.Name == pin.Name && run.Conclusion == "failure" {
+			failed = check
+		} else if run.Conclusion != "success" {
+			return Check{}, "", hostedHold("another check needs inspection")
+		}
 	}
-	if len(remaining) != 0 || failed.ID == 0 {
-		return Check{}, hostedHold("missing required CI")
+	if len(remaining) != 0 {
+		return Check{}, "", hostedHold("missing required CI")
 	}
-	return failed, nil
+
+	digest, err := contracts.Digest(inventory)
+	return failed, digest, err
 }
 
 // repairFiles restricts draft preflight and independent failure reads to a single enrolled

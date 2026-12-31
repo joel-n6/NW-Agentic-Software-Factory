@@ -98,9 +98,9 @@ func checkRepairReader(t *testing.T, base Snapshot, req AcceptanceRequest, owner
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			reads := 0
-			proof := contracts.DraftRepairFeedback{EvidenceSHA256: digest("proof")}
-			got, err := observeRepairFailure(ctx, e, pull, digest("publication"), func() (Snapshot, error) { return s, nil }, func() time.Time { return now },
-				func(_ context.Context, target github.DelegatedTarget, pin github.ServiceReader) (contracts.DraftRepairFeedback, error) {
+			proof := github.DraftCI{ChecksSHA256: digest("proof")}
+			got, err := observeRepairCI(ctx, e, pull, digest("publication"), func() (Snapshot, error) { return s, nil }, func() time.Time { return now },
+				func(_ context.Context, target github.DelegatedTarget, pin github.ServiceReader) (github.DraftCI, error) {
 					reads++
 					if target.Pull != req.Pull || target.Repository != g.Repository || pin != reader {
 						t.Fatal("incorrect target")
@@ -164,7 +164,7 @@ func checkRepairReader(t *testing.T, base Snapshot, req AcceptanceRequest, owner
 				if _, err := s.RepairWritePolicy(e, "merge", now); err == nil {
 					t.Fatal("granted an unrelated stage")
 				}
-			} else if err == nil || got != (contracts.DraftRepairFeedback{}) {
+			} else if err == nil || got != (github.DraftCI{}) {
 				t.Fatal("released stale evidence")
 			}
 		})

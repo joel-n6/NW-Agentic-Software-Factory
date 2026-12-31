@@ -54,9 +54,11 @@ func TestDelegatedRepairReadback(t *testing.T) {
 	if err := json.Unmarshal([]byte(body), &link); err != nil {
 		t.Fatal(err)
 	}
-	runs[0].PullRequests = []pull{link}
+	for i := range runs {
+		runs[i].PullRequests = []pull{link}
+	}
 	runs[0].Conclusion = "failure"
-	for _, test := range []string{"valid", "enrolled python", "quota", "stale head", "foreign producer", "another failure", "rerun", "wrong pull", "no pull", "skipped", "review", "different failure", "missing rule", "changed criteria", "inline comment", "wrong author", "different file", "security failure"} {
+	for _, test := range []string{"green", "reordered", "unlinked success", "changed success", "missing success", "valid", "enrolled python", "quota", "stale head", "foreign producer", "another failure", "rerun", "wrong pull", "no pull", "skipped", "review", "different failure", "missing rule", "changed criteria", "inline comment", "wrong author", "different file", "security failure"} {
 		t.Run(test, func(t *testing.T) {
 			e, target := e, target
 			if test == "enrolled python" {
@@ -135,6 +137,19 @@ func TestDelegatedRepairReadback(t *testing.T) {
 
 					reads++
 					switch test {
+					case "green", "reordered":
+						rows[0].Conclusion = "success"
+						if test == "reordered" && reads > 1 {
+							rows[0], rows[1] = rows[1], rows[0]
+						}
+					case "unlinked success":
+						rows[2].PullRequests = nil
+					case "changed success":
+						if reads > 1 {
+							rows[2].ID += 100
+						}
+					case "missing success":
+						rows = rows[:3]
 					case "quota":
 						http.Error(w, "quota", 429)
 						return
@@ -175,12 +190,20 @@ func TestDelegatedRepairReadback(t *testing.T) {
 			}))
 			defer server.Close()
 			now := func() time.Time { return observedTime }
-			got, err := observeDelegatedRepair(t.Context(), &probe{client: server.Client(), origin: server.URL, now: now}, target, e, pin, now)
-			if test == "valid" || test == "enrolled python" {
+			result, err := observeDraftCI(t.Context(), &probe{client: server.Client(), origin: server.URL, now: now}, target, e, pin, now)
+			got, failureErr := result.failureOnly(err)
+			if test == "green" || test == "reordered" {
+				if err != nil || failureErr == nil || got != (contracts.DraftRepairFeedback{}) || result.Failure != (contracts.DraftRepairFeedback{}) || !contracts.IsDigest(result.ChecksSHA256) || result.Pull != target.Pull || result.PublicationSHA256 != pin || reads != 2 {
+					t.Fatal(result, err)
+				}
+			} else if test == "valid" || test == "enrolled python" {
+				if failureErr != nil || !contracts.IsDigest(result.ChecksSHA256) {
+					t.Fatal(result, failureErr)
+				}
 				if err != nil || got.EvidenceID != "1" || got.HeadRevision != headSHA || got.PublicationSHA256 != pin || !contracts.IsDigest(got.EvidenceSHA256) {
 					t.Fatalf("feedback %+v: %v", got, err)
 				}
-			} else if err == nil || got != (contracts.DraftRepairFeedback{}) {
+			} else if err == nil || result != (DraftCI{}) || got != (contracts.DraftRepairFeedback{}) {
 				t.Fatal("unexpected evidence", got)
 			}
 		})

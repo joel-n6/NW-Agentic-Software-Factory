@@ -54,7 +54,7 @@ func (p repairPublication) restoredAdvance(a contracts.Admission) (repairAdvance
 // publishRestoredRepair never creates a branch or PR. Only a new reservation
 // can reach send. On restart the independent reader may see the new head, so
 // the old failure is rechecked only on the original write path.
-func (c *Controller) publishRestoredRepair(ctx context.Context, r contracts.EnrollmentReceipt, m contracts.Manifest, cfg ClampDeliveryConfig, home string, writer correctionWriter) error {
+func (c *Controller) publishRestoredRepair(ctx context.Context, r contracts.EnrollmentReceipt, m contracts.Manifest, cfg ClampDeliveryConfig, home string, expected repairAdvancePlan, writer correctionWriter) error {
 	e := c.enrollment
 	pin, err := contracts.Digest(cfg)
 	if err != nil || writer.authorize == nil || c.installation == nil || cfg.Task == nil || cfg.ProviderSettingsRoot == "" ||
@@ -122,13 +122,16 @@ func (c *Controller) publishRestoredRepair(ctx context.Context, r contracts.Enro
 		if err != nil {
 			return err
 		}
+		if plan != expected {
+			return errRepairJournal
+		}
 		allowed := func(ctx context.Context) error {
 			if err := writer.authorize(ctx, plan); err != nil {
 				return err
 			}
 			return guard(ctx)
 		}
-		return j.advanceRepair(ctx, e, p, plan, advanceOperations{now: c.now, guard: allowed,
+		err = j.advanceRepair(ctx, e, p, plan, advanceOperations{now: c.now, guard: allowed,
 			push: func(ctx context.Context, target github.Target) (github.AppScopeObservation, error) {
 				preflight := func(ctx context.Context) error {
 					if err := guard(ctx); err != nil {
@@ -171,6 +174,12 @@ func (c *Controller) publishRestoredRepair(ctx context.Context, r contracts.Enro
 			confirm: func(ctx context.Context, next github.RepairAdvance) (contracts.ReviewPullIdentity, error) {
 				return providerconfig.ConfirmRepairAdvance(ctx, cfg.ProviderSettingsRoot, e, want.Intent, want.marker(), p.Admission.At, next)
 			},
+		})
+		if err != nil {
+			return err
+		}
+		return j.correctedCI(ctx, p, plan, allowed, func(ctx context.Context, pull contracts.ReviewPullIdentity, pin string) (github.DraftCI, error) {
+			return providerconfig.ObserveDraftCI(ctx, cfg.ProviderSettingsRoot, e, pull, pin)
 		})
 	})
 }
