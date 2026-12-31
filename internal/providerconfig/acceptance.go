@@ -182,3 +182,58 @@ func (s Snapshot) AttestAcceptance(r AcceptanceRequest, report string, k ed25519
 	}
 	return receipt, nil
 }
+
+// AcceptedReviewTarget derives the review scope only from the current policy
+// and the independently signed observation. A pending request cannot select
+// the Python review path.
+func (s Snapshot) AcceptedReviewTarget(a SignedAcceptance) (github.DelegatedTarget, error) {
+	var empty github.DelegatedTarget
+	p, err := s.CheckAcceptance(a)
+	if err != nil {
+		return empty, err
+	}
+	o := a.Observation
+	target, err := s.AcceptanceTarget(AcceptanceRequest{Revision: o.Revision, Pull: o.Pull, Issue: o.Issue, Criteria: o.Criteria})
+	if err != nil {
+		return empty, err
+	}
+	if g := p.Delegation.Trial; g != nil && g.Repair != nil {
+		r := g.Repair
+		target.Repair = &github.AcceptedRepair{Task: r.TaskSHA256, Report: o.Report, Publisher: g.Publisher, Epoch: r.EpochID, IssuedAt: r.IssuedAt, ExpiresAt: r.ExpiresAt, Check: r.Check,
+			StatementFor: func(proof string) (string, error) {
+				statement, err := delegatedStatement(p, a, proof)
+				if err != nil {
+					return "", err
+				}
+				return contracts.Digest(statement)
+			}}
+	}
+	return target, nil
+}
+
+// RepairPublicationTarget requires an explicit automatic merge route as
+// well as the independent review decision. A signed private observation
+// alone never moves a repository out of an operator hold.
+func (s Snapshot) RepairPublicationTarget(a SignedAcceptance) (github.DelegatedTarget, error) {
+	var empty github.DelegatedTarget
+	t, err := s.AcceptedReviewTarget(a)
+	if err != nil || t.Repair == nil {
+		return empty, ErrDenied
+	}
+	p, err := s.ReleasePolicy(t.Pull.Scope)
+	if err != nil || p.Delegation == nil || p.Delegation.Merge != "automatic" {
+		return empty, ErrDenied
+	}
+	for _, repo := range s.Config.Repositories {
+		if repo.Scope != t.Pull.Scope {
+			continue
+		}
+		for _, stage := range []string{"request_reviews", "merge"} {
+			if choice, _ := preference(s.Config.Involvement, repo.Involvement, stage); choice != "automatic" {
+				return empty, ErrDenied
+			}
+		}
+		return t, nil
+	}
+	return empty, ErrDenied
+}

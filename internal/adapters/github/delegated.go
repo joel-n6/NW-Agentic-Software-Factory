@@ -12,6 +12,7 @@ import (
 // DelegatedTarget is assembled by the independent service from its pinned
 // policy and a verified, read-only acceptance receipt.
 type DelegatedTarget struct {
+	Repair                                *AcceptedRepair
 	Repository                            contracts.PublicGitHubRepository
 	Pull                                  contracts.ReviewPullIdentity
 	Branch, Strategy, Directory, Criteria string
@@ -134,7 +135,7 @@ func ObserveTrialReferences(ctx context.Context, t DelegatedTarget) (string, con
 func observeWithReferences(ctx context.Context, t DelegatedTarget, refs *contracts.TrialReferences) (string, error) {
 	reader, ok := ctx.Value(reviewReadKey{}).(reviewReader)
 	root := "/repos/" + t.Repository.Owner + "/" + t.Repository.Name
-	if !ok || reader.root != root || t.Issue == 0 || t.PublisherBotID == 0 || t.Submitter.Validate() != nil || !contracts.IsDigest(t.Criteria) {
+	if !ok || reader.root != root || t.Repair != nil && reader.service == nil || t.Issue == 0 || t.PublisherBotID == 0 || t.Submitter.Validate() != nil || !contracts.IsDigest(t.Criteria) {
 		return "", hostedHold("missing signed-in review context")
 	}
 	client := anonymousClient()
@@ -178,12 +179,23 @@ func delegatedInventory(ctx context.Context, p *probe, t DelegatedTarget, root s
 }
 
 func observeDelegatedReview(ctx context.Context, p *probe, t DelegatedTarget, refs *contracts.TrialReferences) (string, error) {
+	return readDelegatedReview(ctx, p, t, refs, nil)
+}
+
+func readDelegatedReview(ctx context.Context, p *probe, t DelegatedTarget, refs *contracts.TrialReferences, state *RepairReviewState) (string, error) {
 	root := "/repos/" + t.Repository.Owner + "/" + t.Repository.Name
 	confirm := func() error { return confirmOpenReviewPull(ctx, p, t.Repository, t.Branch, t.Strategy, t.Pull) }
 	if err := confirm(); err != nil {
 		return "", err
 	}
-	files, runs, err := delegatedInventory(ctx, p, t, root, delegatedFiles)
+	allowed := delegatedFiles
+	if t.Repair != nil {
+		if err := t.confirmAcceptedRepair(ctx, p); err != nil {
+			return "", err
+		}
+		allowed = acceptedPercentFile
+	}
+	files, runs, err := delegatedInventory(ctx, p, t, root, allowed)
 	if err != nil {
 		return "", err
 	}
@@ -200,10 +212,14 @@ func observeDelegatedReview(ctx context.Context, p *probe, t DelegatedTarget, re
 	if err != nil {
 		return "", err
 	}
-	var events []hostedEvent
-	h, why := p.get(ctx, fmt.Sprintf("%s/issues/%d/timeline?per_page=100", root, t.Pull.PullNumber), &events)
-	if why != "" || len(h.Values("Link")) != 0 || len(events) >= 100 {
+	var timeline []readyEvent
+	h, why := p.get(ctx, fmt.Sprintf("%s/issues/%d/timeline?per_page=100", root, t.Pull.PullNumber), &timeline)
+	if why != "" || len(h.Values("Link")) != 0 || len(timeline) >= 100 {
 		return "", hostedHold("incomplete hosted code history")
+	}
+	events := make([]hostedEvent, len(timeline))
+	for i, event := range timeline {
+		events[i] = event.hostedEvent
 	}
 	again, _, err := pairHosted(ctx, events, t.Repository, t.Pull)
 	if err != nil || again != security {
@@ -250,6 +266,20 @@ func observeDelegatedReview(ctx context.Context, p *probe, t DelegatedTarget, re
 	if err := confirm(); err != nil {
 		return "", err
 	}
+	proof, err := contracts.Digest(struct {
+		Code     string
+		Security contracts.HostedSecurity
+		CI       [4]uint64
+		Files    []delegatedFile
+	}{code, security, ids, files})
+	if err != nil {
+		return "", err
+	}
+	if t.Repair != nil {
+		if err := t.confirmRepairReviews(p, timeline, runs, proof, state); err != nil {
+			return "", err
+		}
+	}
 	if refs != nil {
 		r := contracts.TrialReferences{Repository: t.Repository, Application: t.Profiles.Code.AppID, Code: codeID, Security: securityID}
 		for i, id := range ids {
@@ -260,12 +290,7 @@ func observeDelegatedReview(ctx context.Context, p *probe, t DelegatedTarget, re
 		}
 		*refs = r
 	}
-	return contracts.Digest(struct {
-		Code     string
-		Security contracts.HostedSecurity
-		CI       [4]uint64
-		Files    []delegatedFile
-	}{code, security, ids, files})
+	return proof, nil
 }
 
 // ConfirmDelegatedMerge additionally requires all three service-bound checks.

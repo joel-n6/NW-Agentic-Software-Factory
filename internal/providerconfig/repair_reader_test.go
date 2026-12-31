@@ -257,6 +257,57 @@ func checkRepairAcceptance(t *testing.T, s Snapshot, req AcceptanceRequest, key 
 	if _, err := s.CheckAcceptance(a); err != nil {
 		t.Fatal(err)
 	}
+	target, err := s.AcceptedReviewTarget(a)
+	if err != nil || target.Repair == nil || target.Repair.Task != pin || target.Repair.Report != a.Observation.Report || target.Repair.Publisher != trial.Publisher {
+		t.Fatal("wrong accepted target", err)
+	}
+	t.Run("publication authority", func(t *testing.T) {
+		prev := d.Merge
+		defer func() { d.Merge = prev }()
+		local := s
+		local.Config.Repositories = []Repository{s.Config.Repositories[0]}
+		local.Config.Involvement = Involvement{"repair": "automatic", "ready": "automatic", "review": "automatic", "request_reviews": "automatic", "merge": "automatic"}
+		check := func(label string, want bool) {
+			t.Helper()
+			got, err := local.RepairPublicationTarget(a)
+			if (err == nil) != want || want && got.Repair == nil {
+				t.Fatal(label, err)
+			}
+		}
+		d.Merge = "ask"
+		check("private decision", false)
+		d.Merge = "automatic"
+		check("automatic", true)
+		for _, stage := range []string{"review", "request_reviews", "merge"} {
+			for _, hold := range []string{"ask", "block"} {
+				local.Config.Repositories[0].Involvement = Involvement{stage: hold}
+				check(stage+hold, false)
+			}
+			local.Config.Repositories[0].Involvement = nil
+			delete(local.Config.Involvement, stage)
+			check("default "+stage, false)
+			local.Config.Involvement[stage] = "automatic"
+		}
+	})
+	unsigned, err := s.AcceptanceTarget(req)
+	if err != nil || unsigned.Repair != nil {
+		t.Fatal("pending request gained review authority")
+	}
+	proof := contracts.SHA256([]byte("proof"))
+	statement, err := delegatedStatement(*s.Config.Repositories[0].Release, a, proof)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest, err := contracts.Digest(statement)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := target.Repair.StatementFor(proof); err != nil || got != digest {
+		t.Fatal("wrong service identity", err)
+	}
+	if _, err := target.Repair.StatementFor(""); err == nil {
+		t.Fatal("empty proof")
+	}
 	for _, name := range []string{"legacy", "other session", "other report"} {
 		b := a
 		switch name {
@@ -272,6 +323,9 @@ func checkRepairAcceptance(t *testing.T, s Snapshot, req AcceptanceRequest, key 
 			t.Fatal(err)
 		}
 		b.Signature = ed25519.Sign(key, raw)
+		if _, err := s.AcceptedReviewTarget(b); err == nil {
+			t.Fatal("derived target from " + name)
+		}
 		if _, err := s.CheckAcceptance(b); err == nil {
 			t.Fatal("accepted " + name)
 		}

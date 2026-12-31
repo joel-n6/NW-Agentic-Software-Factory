@@ -123,13 +123,24 @@ type ServiceDecision struct {
 	Signature []byte             `json:"signature"`
 }
 
+func delegatedStatement(p ReleasePolicy, a SignedAcceptance, evidence string) (DelegatedStatement, error) {
+	if p.Delegation == nil || !contracts.IsDigest(evidence) {
+		return DelegatedStatement{}, ErrDenied
+	}
+	pin, err := contracts.Digest(p)
+	if err != nil {
+		return DelegatedStatement{}, err
+	}
+	return DelegatedStatement{"nwaf-delegated-review-v1", p.Delegation.Service.Principal, a.Observation, pin, evidence}, nil
+}
+
 func (d ServiceDecision) ValidFor(s Snapshot, a SignedAcceptance, evidence string) bool {
 	p, err := s.CheckAcceptance(a)
 	if err != nil || !contracts.IsDigest(evidence) {
 		return false
 	}
-	pin, err := contracts.Digest(p)
-	return err == nil && d.Statement == (DelegatedStatement{"nwaf-delegated-review-v1", p.Delegation.Service.Principal, a.Observation, pin, evidence}) &&
+	want, err := delegatedStatement(p, a, evidence)
+	return err == nil && d.Statement == want &&
 		signedBy(p.Delegation.Service, d.Statement, d.Signature)
 }
 
@@ -158,11 +169,10 @@ func RecordServiceDecision(ctx context.Context, directory string, a SignedAccept
 	if err != nil {
 		return empty, err
 	}
-	pin, err := contracts.Digest(p)
+	statement, err := delegatedStatement(p, a, evidence)
 	if err != nil {
 		return empty, err
 	}
-	statement := DelegatedStatement{"nwaf-delegated-review-v1", p.Delegation.Service.Principal, a.Observation, pin, evidence}
 	key, err := contracts.Digest(statement)
 	if err != nil {
 		return empty, err
