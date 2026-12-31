@@ -2,6 +2,7 @@ package providerconfig
 
 import (
 	"context"
+	"crypto/ed25519"
 	"testing"
 	"time"
 
@@ -9,13 +10,13 @@ import (
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 )
 
-func checkRepairReader(t *testing.T, base Snapshot, req AcceptanceRequest) {
+func checkRepairReader(t *testing.T, base Snapshot, req AcceptanceRequest, ownerKey, serviceKey ed25519.PrivateKey) {
 	t.Helper()
 	digest := func(s string) string { return contracts.SHA256([]byte(s)) }
 	app := func(id uint64) github.AppInstallationTarget {
 		return github.AppInstallationTarget{SchemaVersion: contracts.Version, AccountID: 10, AppID: id, InstallationID: id + 100}
 	}
-	for _, name := range []string{"current", "missing opt-in", "expired", "wrong issue", "wrong base", "wrong scope", "unapproved path", "held path", "unselected", "disabled", "paid route", "different signer", "revoked", "reader changed", "publisher as reader", "disabled after read", "expiry during read", "cancelled", "ask", "blocked", "no repairs", "reader failed"} {
+	for _, name := range []string{"current", "missing opt-in", "legacy grant", "other correction", "other manifest", "other task", "other file", "other epoch", "extended", "other producer", "other check", "expired", "wrong issue", "wrong base", "wrong scope", "unapproved path", "held path", "unselected", "disabled", "paid route", "different signer", "revoked", "reader changed", "publisher as reader", "disabled after read", "expiry during read", "cancelled", "ask", "blocked", "no repairs", "reader failed"} {
 		t.Run(name, func(t *testing.T) {
 			// Copy the editor-approved test policy. Changes here never reach disk.
 			s := base
@@ -34,8 +35,31 @@ func checkRepairReader(t *testing.T, base Snapshot, req AcceptanceRequest) {
 			g := contracts.DraftRepairGrant{Version: 1, Repository: *policy.GitHub, ManifestSHA256: digest("manifest"), Issue: req.Issue, CriteriaSHA256: req.Criteria, SettingsRevision: s.Revision, Service: d.Service, Attempts: 2, CorrectionSHA256: digest("correction"), Check: contracts.ReviewCheck{Name: "check", AppID: 15368}}
 			delivery := contracts.DeliveryTarget{ConfigSHA256: digest("config"), TaskSHA256: digest("task"), File: "docs/trials/percent.py", RepairGrant: g}
 			e := contracts.Enrollment{SchemaVersion: contracts.Version, Scope: pull.Scope, BaseRevision: pull.Base, Delivery: &delivery, EpochID: "epoch", IssuedAt: now.Add(-time.Hour), ExpiresAt: now.Add(time.Hour), RepositoryPath: "/fixture", EvidenceRoot: "/evidence", TemporalAddress: "localhost:7233", Namespace: "default"}
+			trial.Repair = &TrialRepairScope{EpochID: e.EpochID, IssuedAt: e.IssuedAt, ExpiresAt: e.ExpiresAt, File: delivery.File, TaskSHA256: delivery.TaskSHA256, ManifestSHA256: g.ManifestSHA256, CorrectionSHA256: g.CorrectionSHA256, Check: g.Check}
+			if name == "current" {
+				checkRepairPolicyEdits(t, s)
+				checkServiceRepair(t, s, e, pull, ownerKey, serviceKey, now)
+			}
 			wantReads := 0
 			switch name {
+			case "legacy grant":
+				trial.Repair = nil
+			case "other correction":
+				delivery.RepairGrant.CorrectionSHA256 = digest("other")
+			case "other manifest":
+				delivery.RepairGrant.ManifestSHA256 = digest("other")
+			case "other task":
+				delivery.TaskSHA256 = digest("other")
+			case "other file":
+				delivery.File = "docs/trials/other.py"
+			case "other epoch":
+				e.EpochID = "other"
+			case "extended":
+				e.ExpiresAt = e.ExpiresAt.Add(time.Minute)
+			case "other producer":
+				delivery.RepairGrant.Check.AppID++
+			case "other check":
+				delivery.RepairGrant.Check.Name = "Go checks"
 			case "missing opt-in":
 				delivery.RepairGrant = contracts.DraftRepairGrant{}
 			case "expired":
@@ -142,6 +166,53 @@ func checkRepairReader(t *testing.T, base Snapshot, req AcceptanceRequest) {
 				}
 			} else if err == nil || got != (contracts.DraftRepairFeedback{}) {
 				t.Fatal("released stale evidence")
+			}
+		})
+	}
+}
+
+func checkRepairPolicyEdits(t *testing.T, approved Snapshot) {
+	t.Helper()
+	prior := *approved.Config.Repositories[0].Release.Delegation.Trial.Repair
+	for _, change := range []string{"remove", "correction", "task", "check", "expiry", "invalid check", "invalid window", "invalid file"} {
+		t.Run(change, func(t *testing.T) {
+			config := approved.Config
+			config.Repositories = []Repository{approved.Config.Repositories[0]}
+			release := *config.Repositories[0].Release
+			config.Repositories[0].Release = &release
+			delegation := *release.Delegation
+			release.Delegation = &delegation
+			trial := *delegation.Trial
+			delegation.Trial = &trial
+			pin := prior
+			trial.Repair = &pin
+			switch change {
+			case "remove":
+				trial.Repair = nil
+			case "correction":
+				pin.CorrectionSHA256 = contracts.SHA256([]byte("different correction"))
+			case "task":
+				pin.TaskSHA256 = contracts.SHA256([]byte("different task"))
+			case "check":
+				pin.Check.Name = "Go checks"
+			case "expiry":
+				pin.ExpiresAt = pin.ExpiresAt.Add(time.Minute)
+			case "invalid check":
+				pin.Check = release.Reviews.Security
+			case "invalid window":
+				pin.ExpiresAt = pin.IssuedAt.Add(25 * time.Hour)
+			case "invalid file":
+				pin.File = "docs/other/percent.py"
+			}
+			edits, err := PreviewPolicyChanges(approved, config)
+			if change == "invalid check" || change == "invalid window" || change == "invalid file" {
+				if err == nil {
+					t.Fatal("accepted invalid repair scope")
+				}
+				return
+			}
+			if err != nil || len(edits) != 1 || edits[0].Principal != release.PolicyEditor.Principal || verifyPolicyChanges(approved, config, nil) == nil {
+				t.Fatalf("missing policy editor check: %v", err)
 			}
 		})
 	}

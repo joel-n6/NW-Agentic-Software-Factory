@@ -133,6 +133,9 @@ func (s trialStages) run(ctx context.Context) error {
 // Only root-installed, hash-pinned helpers receive a request. No issue data
 // supplies executable names, flags, credentials or environment variables.
 func trialHelper(ctx context.Context, name, pin, op, path string, dst any) error {
+	return trialHelperInput(ctx, name, pin, op, path, nil, dst)
+}
+func trialHelperInput(ctx context.Context, name, pin, op, path string, input io.Reader, dst any) error {
 	binary := filepath.Join("/Library/PrivilegedHelperTools", name)
 	info, err := os.Lstat(binary)
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0022 != 0 || info.Size() > 128<<20 {
@@ -150,6 +153,7 @@ func trialHelper(ctx context.Context, name, pin, op, path string, dst any) error
 		args = append(args, path)
 	}
 	cmd := exec.CommandContext(ctx, binary, args...)
+	cmd.Stdin = input
 	cmd.Dir = reviewHome
 	cmd.Env = []string{"HOME=" + os.Getenv("HOME"), "PATH=/usr/bin:/bin", "GH_PROMPT_DISABLED=1"}
 	cmd.WaitDelay = time.Second
@@ -215,6 +219,9 @@ func runEnrolledTrial(parent context.Context, output io.Writer, checkOnly bool, 
 	}
 	d := p.Delegation
 	g := d.Trial
+	if g.Repair != nil {
+		return providerconfig.ErrDenied
+	} // The documentation trial cannot consume a repair issue.
 	dir := filepath.Join(home, fmt.Sprintf("trial-%d-%d", p.GitHub.ID, g.Issue))
 	if _, e := os.Lstat(dir); !errors.Is(e, os.ErrNotExist) {
 		preAdmission = false

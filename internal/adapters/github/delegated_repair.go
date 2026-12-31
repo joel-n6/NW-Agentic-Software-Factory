@@ -153,3 +153,14 @@ func repairFiles(enrolled string) func(string, int, []delegatedFile) bool {
 			f.Patch != "" && f.Changes > 0 && f.Changes <= 100
 	}
 }
+
+// RequiredTrialCI excludes the review and policy checks from repair grants.
+func RequiredTrialCI(check contracts.ReviewCheck) bool {
+	checks := delegatedChecks(contracts.ReviewProfiles{})
+	for _, c := range checks[:4] {
+		if c == check {
+			return true
+		}
+	}
+	return false
+}

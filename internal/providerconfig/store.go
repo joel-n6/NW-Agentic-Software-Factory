@@ -314,6 +314,9 @@ func ApplySavedBudget(ctx context.Context, path, revision, brokerRevision string
 // replacement. It does not authorize a run. The callback must only record
 // delivery in the supplied private directory and must not retain the root.
 func GuardNoticeReceipt(ctx context.Context, path, revision string, record func(*os.Root) error) error {
+	return guardSettingsRevision(ctx, path, revision, record)
+}
+func guardSettingsRevision(ctx context.Context, path, revision string, record func(*os.Root) error) error {
 	if !contracts.IsDigest(revision) || record == nil {
 		return ErrInvalid
 	}

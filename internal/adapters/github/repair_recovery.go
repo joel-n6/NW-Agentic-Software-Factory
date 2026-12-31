@@ -119,3 +119,8 @@ func recoverRepairDraft(ctx context.Context, p *probe, intent TrialWriteIntent, 
 	}
 	return proof, nil
 }
+
+// RepairHandoffMarker binds the public draft to the private handoff.
+func RepairHandoffMarker(enrollment, handoff string) string {
+	return contracts.SHA256([]byte("nwaf-repair-draft-v1:" + enrollment + ":" + handoff))
+}

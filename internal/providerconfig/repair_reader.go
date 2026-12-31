@@ -37,7 +37,7 @@ func observeRepairFailure(ctx context.Context, e contracts.Enrollment, pull cont
 		if err != nil {
 			return github.DelegatedTarget{}, github.ServiceReader{}, err
 		}
-		target, pin, err := snapshot.repairReader(e.Delivery, pull)
+		target, pin, err := snapshot.repairReader(e, pull)
 		if err != nil || ctx.Err() != nil || e.Validate(now().UTC()) != nil {
 			return github.DelegatedTarget{}, github.ServiceReader{}, ErrDenied
 		}
@@ -58,12 +58,12 @@ func observeRepairFailure(ctx context.Context, e contracts.Enrollment, pull cont
 	return result, nil
 }
 
-func (s Snapshot) repairReader(delivery *contracts.DeliveryTarget, pull contracts.ReviewPullIdentity) (github.DelegatedTarget, github.ServiceReader, error) {
-	policy, err := s.repairPolicy(delivery, pull.Scope)
+func (s Snapshot) repairReader(e contracts.Enrollment, pull contracts.ReviewPullIdentity) (github.DelegatedTarget, github.ServiceReader, error) {
+	policy, err := s.repairPolicy(e)
 	if err != nil {
 		return github.DelegatedTarget{}, github.ServiceReader{}, err
 	}
-	g := delivery.RepairGrant
+	g := e.Delivery.RepairGrant
 	live, err := s.AcceptanceTarget(AcceptanceRequest{Revision: g.SettingsRevision, Pull: pull, Issue: g.Issue, Criteria: g.CriteriaSHA256})
 	if err != nil {
 		return github.DelegatedTarget{}, github.ServiceReader{}, err
@@ -71,9 +71,13 @@ func (s Snapshot) repairReader(delivery *contracts.DeliveryTarget, pull contract
 	return live, *policy.Delegation.Trial.Signing.Reader, nil
 }
 
-func (s Snapshot) repairPolicy(delivery *contracts.DeliveryTarget, scope contracts.Scope) (ReleasePolicy, error) {
+func (s Snapshot) repairPolicy(e contracts.Enrollment) (ReleasePolicy, error) {
+	delivery, scope := e.Delivery, e.Scope
+	if delivery == nil {
+		return ReleasePolicy{}, ErrDenied
+	}
 	var empty ReleasePolicy
-	g := delivery.RepairGrant
+	g := e.Delivery.RepairGrant
 	if s.Config.Validate() != nil || g.Validate() != nil || delivery.FundedPublicTask || !contracts.PythonCheckPath(delivery.File) {
 		return empty, ErrDenied
 	}
@@ -99,7 +103,7 @@ func (s Snapshot) repairPolicy(delivery *contracts.DeliveryTarget, scope contrac
 	if err != nil || !policy.valid() || policy.GitHub == nil || *policy.GitHub != g.Repository || policy.Delegation == nil || policy.Delegation.Review != "automatic" ||
 		policy.Delegation.Service != g.Service || policy.Delegation.Trial == nil || !policy.Delegation.Trial.readerReady() ||
 		!strings.HasPrefix(delivery.File, policy.Delegation.Directory+"/") || s.Revision != g.SettingsRevision ||
-		policy.Delegation.Trial.Issue != g.Issue || policy.Delegation.Trial.Criteria != g.CriteriaSHA256 {
+		!policy.Delegation.Trial.Repair.matches(e) || policy.Delegation.Trial.Issue != g.Issue || policy.Delegation.Trial.Criteria != g.CriteriaSHA256 {
 		return empty, ErrDenied
 	}
 	for _, path := range policy.SoloHoldPaths {
@@ -132,7 +136,7 @@ func readRepairDraft(ctx context.Context, settings string, e contracts.Enrollmen
 		if err != nil {
 			return ReleasePolicy{}, err
 		}
-		policy, err := s.repairPolicy(e.Delivery, e.Scope)
+		policy, err := s.repairPolicy(e)
 		if err != nil || policy.Delegation.Trial.Publisher.AppID != intent.Publisher || policy.Delegation.Trial.Base != e.BaseRevision {
 			return ReleasePolicy{}, ErrDenied
 		}
@@ -168,7 +172,7 @@ func (s Snapshot) RepairWritePolicy(e contracts.Enrollment, stage string, now ti
 	if (stage != "push" && stage != "draft") || e.Delivery == nil || e.Validate(now.UTC()) != nil {
 		return ReleasePolicy{}, ErrDenied
 	}
-	p, err := s.repairPolicy(e.Delivery, e.Scope)
+	p, err := s.repairPolicy(e)
 	if err != nil || p.Delegation.Trial.Base != e.BaseRevision {
 		return ReleasePolicy{}, ErrDenied
 	}
