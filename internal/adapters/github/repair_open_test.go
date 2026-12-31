@@ -23,7 +23,20 @@ func checkRepairOpen(t *testing.T, e contracts.Enrollment, a DelegatedTarget, ru
 		t.Fatal(err)
 	}
 	intent := TrialWriteIntent{TrialWriteScope: pub.WriteScope(), Operation: "draft", Head: a.Pull.Head, RequestSHA256: contracts.SHA256(body)}
-	for _, name := range []string{"exact", "changed issue", "changed user", "closed", "different base", "missing rule", "quota", "partial", "used", "moved", "wrong parent", "other file", "another file", "changed marker", "changed target", "revoked"} {
+	branch, err := FirstBranchIntent(intent, marker)
+	if err != nil || branch.Operation != "branch" || branch.Head != intent.Head || branch.TrialWriteScope != intent.TrialWriteScope || branch.RequestSHA256 == intent.RequestSHA256 {
+		t.Fatal("branch intent differs")
+	}
+	if _, err := FirstBranchIntent(branch, marker); err == nil {
+		t.Fatal("accepted branch as draft")
+	}
+	if err := pub.ConfirmRepairBranch(t.Context(), e, intent, marker); err == nil {
+		t.Fatal("missing independent reader")
+	}
+	if _, err := pub.CreateRepairBranch(t.Context(), e, intent, marker, t.TempDir(), "sha1"); err == nil {
+		t.Fatal("missing publisher dependencies")
+	}
+	for _, name := range []string{"unused branch", "existing branch", "null inventory", "ref quota", "partial inventory", "exact", "changed issue", "changed user", "closed", "different base", "missing rule", "quota", "partial", "used", "moved", "wrong parent", "other file", "another file", "changed marker", "changed target", "revoked"} {
 		t.Run("original draft/"+name, func(t *testing.T) {
 			test := pub
 			request := intent
@@ -103,6 +116,20 @@ func checkRepairOpen(t *testing.T, e contracts.Enrollment, a DelegatedTarget, ru
 						return
 					}
 					fmt.Fprint(w, "[]")
+				case testRepo + "/git/matching-refs/heads/" + intent.Branch:
+					switch name {
+					case "existing branch":
+						fmt.Fprintf(w, `[{"ref":"refs/heads/%s"}]`, intent.Branch)
+					case "null inventory":
+						fmt.Fprint(w, "null")
+					case "ref quota":
+						http.Error(w, "quota", 429)
+					case "partial inventory":
+						w.Header().Set("Link", "next")
+						fmt.Fprint(w, "[]")
+					default:
+						fmt.Fprint(w, "[]")
+					}
 				case testRepo + "/git/ref/heads/" + intent.Branch:
 					sha := headSHA
 					if name == "moved" {
@@ -116,6 +143,23 @@ func checkRepairOpen(t *testing.T, e contracts.Enrollment, a DelegatedTarget, ru
 			}))
 			defer server.Close()
 			now := func() time.Time { return observedTime }
+			switch name {
+			case "exact", "wrong parent", "other file", "another file", "moved":
+			default:
+				target, err := test.firstBranchPreflight(t.Context(), &probe{client: server.Client(), origin: server.URL, now: now}, e, request, stamp, now)
+				if name == "unused branch" {
+					if err != nil || target.HeadSHA != headSHA || target.HeadBranch != intent.Branch {
+						t.Fatalf("invalid branch target: %v", err)
+					}
+				} else if err == nil || target != (Target{}) {
+					t.Fatal("accepted unavailable branch")
+				}
+				switch name {
+				case "unused branch", "existing branch", "null inventory", "ref quota", "partial inventory":
+					return
+				}
+				calls = 0
+			}
 			target, raw, err := test.repairDraftPreflight(t.Context(), &probe{client: server.Client(), origin: server.URL, now: now}, e, request, stamp, now)
 			if name != "exact" {
 				if err == nil || len(raw) > 0 || target != (Target{}) {
@@ -135,48 +179,52 @@ func checkRepairOpen(t *testing.T, e contracts.Enrollment, a DelegatedTarget, ru
 	}
 }
 
-func TestRepairDraftOneShot(t *testing.T) {
-	for _, name := range []string{"confirmed", "lost", "expired", "guard changed"} {
-		t.Run(name, func(t *testing.T) {
-			claims, sends := 0, 0
-			intent := TrialWriteIntent{Operation: "draft"}
-			hold := errors.New("hold")
-			pub := TrialPublisher{
-				Reserve: func(i TrialWriteIntent) error {
-					if i != intent || claims != 0 {
-						return hold
+func TestRepairOriginalOneShot(t *testing.T) {
+	for _, operation := range []string{"branch", "draft"} {
+		t.Run(operation, func(t *testing.T) {
+			for _, name := range []string{"confirmed", "lost", "expired", "guard changed"} {
+				t.Run(name, func(t *testing.T) {
+					claims, sends := 0, 0
+					intent := TrialWriteIntent{Operation: operation}
+					hold := errors.New("hold")
+					pub := TrialPublisher{
+						Reserve: func(i TrialWriteIntent) error {
+							if i != intent || claims != 0 {
+								return hold
+							}
+							claims++
+							return nil
+						},
+						Guard: func(context.Context) error {
+							if name == "guard changed" {
+								return hold
+							}
+							return nil
+						},
 					}
-					claims++
-					return nil
-				},
-				Guard: func(context.Context) error {
-					if name == "guard changed" {
-						return hold
+					expires := time.Now().Add(time.Minute)
+					if name == "expired" {
+						expires = time.Now().Add(-time.Second)
 					}
-					return nil
-				},
-			}
-			expires := time.Now().Add(time.Minute)
-			if name == "expired" {
-				expires = time.Now().Add(-time.Second)
-			}
-			send := func() error {
-				sends++
-				if name == "lost" {
-					return errPullReplyLost
-				}
-				return nil
-			}
-			err := pub.sendRepairDraft(t.Context(), intent, expires, send)
-			if (err == nil) != (name == "confirmed") || pub.sendRepairDraft(t.Context(), intent, expires, send) == nil {
-				t.Fatal("unexpected result")
-			}
-			want := 1
-			if name == "expired" || name == "guard changed" {
-				want = 0
-			}
-			if sends != want || claims != 1 {
-				t.Fatalf("%d claims %d sends", claims, sends)
+					send := func() error {
+						sends++
+						if name == "lost" {
+							return errPullReplyLost
+						}
+						return nil
+					}
+					err := pub.reserveAndSendOriginal(t.Context(), intent, expires, send)
+					if (err == nil) != (name == "confirmed") || pub.reserveAndSendOriginal(t.Context(), intent, expires, send) == nil {
+						t.Fatal("unexpected result")
+					}
+					want := 1
+					if name == "expired" || name == "guard changed" {
+						want = 0
+					}
+					if sends != want || claims != 1 {
+						t.Fatalf("%d claims %d sends", claims, sends)
+					}
+				})
 			}
 		})
 	}

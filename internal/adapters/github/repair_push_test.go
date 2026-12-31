@@ -17,7 +17,7 @@ import (
 func TestRepairPush(t *testing.T) {
 	for _, format := range []string{"sha1", "sha256"} {
 		t.Run(format, func(t *testing.T) {
-			for _, name := range []string{"exact", "lost response", "already corrected", "deleted", "moved to base", "race", "wrong parent", "merge commit", "wrong branch", "no pull", "short parent"} {
+			for _, name := range []string{"exact", "lost response", "already corrected", "deleted", "moved to base", "race", "wrong parent", "merge commit", "wrong branch", "no pull", "short parent", "first exact", "first race", "first lost response", "first existing", "first current", "first unrelated", "first wrong branch", "first missing base"} {
 				t.Run(name, func(t *testing.T) {
 					dir, repo, base, old := newGitPushFixture(t, format)
 					source := filepath.Join(dir, "source.git")
@@ -35,7 +35,28 @@ func TestRepairPush(t *testing.T) {
 					scope := TrialWriteScope{Repository: contracts.PublicGitHubRepository{Owner: "fixture", Name: "example", ID: 53}, Issue: 66, Branch: trialBranch(66), Base: base, Publisher: 37, Criteria: contracts.SHA256([]byte("criteria"))}
 					pull := contracts.ReviewPullIdentity{Scope: contracts.Scope{ProjectID: "fixture", RepositoryID: "example", SourceID: "github"}, PullID: 83, PullNumber: 11, Base: base, Head: old}
 					tip, want, state, count := old, old, "not_attempted", int32(0)
+					first := strings.HasPrefix(name, "first ")
+					candidate := old
+					if first {
+						tip, want = "", ""
+					}
 					switch name {
+					case "first exact":
+						want, state, count = old, "new_ref_acknowledged", 1
+					case "first lost response":
+						want, state, count = old, "unconfirmed", 1
+					case "first race":
+						want, state, count = base, "unconfirmed", 1
+					case "first existing":
+						tip, want, state = base, base, "unconfirmed"
+					case "first current":
+						tip, want, state = old, old, "already_current"
+					case "first unrelated":
+						candidate = next
+					case "first wrong branch":
+						scope.Branch = "main"
+					case "first missing base":
+						scope.Base = ""
 					case "exact":
 						want, state, count = next, "fast_forward_acknowledged", 1
 					case "lost response":
@@ -65,8 +86,8 @@ func TestRepairPush(t *testing.T) {
 						requests.Add(1)
 						if r.Method == http.MethodPost {
 							posts.Add(1)
-							if name == "race" {
-								move := exec.CommandContext(r.Context(), gitPushBinary, "update-ref", ref, base, old)
+							if name == "race" || name == "first race" {
+								move := exec.CommandContext(r.Context(), gitPushBinary, "update-ref", ref, base, tip)
 								move.Dir = repo
 								move.Env = []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
 								if err := move.Run(); err != nil {
@@ -75,7 +96,7 @@ func TestRepairPush(t *testing.T) {
 									return
 								}
 							}
-							if name == "lost response" {
+							if name == "lost response" || name == "first lost response" {
 								serveFixtureGit(t, dir, httptest.NewRecorder(), r)
 								panic(http.ErrAbortHandler)
 							}
@@ -85,7 +106,12 @@ func TestRepairPush(t *testing.T) {
 					defer server.Close()
 					ca := filepath.Join(dir, "ca.pem")
 					writeFixtureCA(t, server, ca)
-					got := pushRepairAt(t.Context(), source, scope, pull, next, format, syntheticPushToken, server.URL, ca)
+					var got GitPushObservation
+					if first {
+						got = pushFirstRepairAt(t.Context(), source, scope, candidate, format, syntheticPushToken, server.URL, ca)
+					} else {
+						got = pushRepairAt(t.Context(), source, scope, pull, next, format, syntheticPushToken, server.URL, ca)
+					}
 					if got.State != state || posts.Load() != count || got.ProcessStarted != (state != "not_attempted") || state == "not_attempted" && requests.Load() != 0 {
 						t.Errorf("got %+v with %d requests, %d POSTs, want %s and %d POSTs", got, requests.Load(), posts.Load(), state, count)
 					}

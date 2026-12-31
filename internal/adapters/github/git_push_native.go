@@ -46,12 +46,23 @@ func pushGitCandidateAt(ctx context.Context, objectDir string, target Target, ob
 	return pushGitAt(ctx, objectDir, target, objectFormat, token, origin, caPath, "")
 }
 
+// The first handoff must descend directly from the enrolled base. Its remote
+// lease stays empty, so even a fast-forward of an existing branch is refused.
+func pushFirstRepairAt(ctx context.Context, dir string, scope TrialWriteScope, head, format, token, origin, caPath string) GitPushObservation {
+	if !validRepairScope(scope) || head == scope.Base {
+		return GitPushObservation{State: "not_attempted", Reason: "invalid_repair_push_input"}
+	}
+	r := scope.Repository
+	target := Target{Owner: r.Owner, Repository: r.Name, RepositoryID: r.ID, HeadRepositoryID: r.ID,
+		BaseBranch: TrialBase, BaseSHA: scope.Base, HeadBranch: scope.Branch, HeadSHA: head}
+	return pushGitAt(ctx, dir, target, format, token, origin, caPath, "")
+}
+
 // pushRepairAt handles transport only. The publisher must first verify the draft,
 // grant and restored handoff, reserve the write and independently read back the
 // same PR afterwards, including when Git's response is lost.
 func pushRepairAt(ctx context.Context, objectDir string, scope TrialWriteScope, pull contracts.ReviewPullIdentity, successor, objectFormat, token, origin, caPath string) GitPushObservation {
-	if scope.Repository.Validate() != nil || scope.Publisher == 0 || !contracts.IsDigest(scope.Criteria) ||
-		scope.Issue == 0 || scope.Branch != trialBranch(scope.Issue) || pull.Validate() != nil ||
+	if !validRepairScope(scope) || pull.Validate() != nil ||
 		pull.Base != scope.Base || len(pull.Base) != len(pull.Head) || successor == pull.Base || successor == pull.Head {
 		return GitPushObservation{State: "not_attempted", Reason: "invalid_repair_push_input"}
 	}
@@ -84,14 +95,18 @@ func pushGitAt(ctx context.Context, objectDir string, target Target, objectForma
 		return notAttempted("git_candidate_unconfirmed")
 	}
 
-	if expected != "" {
+	parent := expected
+	if parent == "" && target.BaseBranch == TrialBase {
+		parent = target.BaseSHA
+	}
+	if parent != "" {
 		// A lease alone could force a non-fast-forward. Check the actual commit
 		// header, independent of shallow history or traversal configuration.
 		raw, _, err := pushGitCommand(ctx, objectDir, nil, "cat-file", "commit", target.HeadSHA)
 		header, _, ok := strings.Cut(raw, "\n\n")
 		parents, _, parentErr := pushGitCommand(ctx, objectDir, nil, "rev-parse", "--revs-only", "--end-of-options", target.HeadSHA+"^@")
-		if err != nil || !ok || parentErr != nil || parents != expected+"\n" || len(expected) != len(target.HeadSHA) || strings.Trim(expected, "0") == "" ||
-			strings.Count(header, "\nparent ") != 1 || !strings.Contains(header+"\n", "\nparent "+expected+"\n") {
+		if err != nil || !ok || parentErr != nil || parents != parent+"\n" || len(parent) != len(target.HeadSHA) || strings.Trim(parent, "0") == "" ||
+			strings.Count(header, "\nparent ") != 1 || !strings.Contains(header+"\n", "\nparent "+parent+"\n") {
 			return notAttempted("git_repair_parent_unconfirmed")
 		}
 	}
@@ -209,4 +224,8 @@ func (o *boundedPushOutput) Write(data []byte) (int, error) {
 
 func pushGitRepair(ctx context.Context, dir string, scope TrialWriteScope, pull contracts.ReviewPullIdentity, successor, format, token string) GitPushObservation {
 	return pushRepairAt(ctx, dir, scope, pull, successor, format, token, gitPushOrigin, "")
+}
+
+func pushFirstRepair(ctx context.Context, dir string, scope TrialWriteScope, head, format, token string) GitPushObservation {
+	return pushFirstRepairAt(ctx, dir, scope, head, format, token, gitPushOrigin, "")
 }

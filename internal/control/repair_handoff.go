@@ -93,6 +93,10 @@ func (c *Controller) publishRestoredRepair(ctx context.Context, r contracts.Enro
 	if err != nil {
 		return err
 	}
+	branch, err := j.originalEvidence(e, want, c.now().UTC())
+	if err != nil {
+		return err
+	}
 	p, err := j.repairRecords(want, e, c.now().UTC())
 	if err != nil {
 		return err
@@ -104,6 +108,9 @@ func (c *Controller) publishRestoredRepair(ctx context.Context, r contracts.Enro
 		}
 		if err := m.Validate(e, c.now().UTC()); err != nil {
 			return err
+		}
+		if current, err := j.originalEvidence(e, want, c.now().UTC()); err != nil || current != branch {
+			return errRepairJournal
 		}
 		return (evidence.Store{Root: e.EvidenceRoot}).VerifyDraftRepair(ctx, a, *d)
 	}

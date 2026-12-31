@@ -24,7 +24,7 @@ func TestServiceReadPaths(t *testing.T) {
 		t.Fatal("fixture rejected")
 	}
 	root := "/repos/fixture/example"
-	for _, suffix := range []string{"", "/branches/" + url.PathEscape(TrialBase), "/rules/branches/" + url.PathEscape(TrialBase) + "?per_page=100", "/issues/70", "/issues/73/timeline?per_page=100", "/pulls/73", "/pulls/73/reviews?per_page=100", "/pulls/73/files?per_page=100", "/git/ref/heads/joel/unattended-69-candidate-70", "/contents/" + TrialFile + "?ref=" + headSHA, "/git/trees/" + headSHA + "?recursive=1", "/commits/" + headSHA, "/commits/" + headSHA + "/check-suites?per_page=1", "/commits/" + headSHA + "/check-runs?filter=all&per_page=100", "/commits/" + headSHA + "/check-runs?app_id=12&check_name=Factory+Review+Policy&filter=all&page=1&per_page=50"} {
+	for _, suffix := range []string{"", "/branches/" + url.PathEscape(TrialBase), "/rules/branches/" + url.PathEscape(TrialBase) + "?per_page=100", "/issues/70", "/git/matching-refs/heads/joel/unattended-69-candidate-70", "/issues/73/timeline?per_page=100", "/pulls/73", "/pulls/73/reviews?per_page=100", "/pulls/73/files?per_page=100", "/git/ref/heads/joel/unattended-69-candidate-70", "/contents/" + TrialFile + "?ref=" + headSHA, "/git/trees/" + headSHA + "?recursive=1", "/commits/" + headSHA, "/commits/" + headSHA + "/check-suites?per_page=1", "/commits/" + headSHA + "/check-runs?filter=all&per_page=100", "/commits/" + headSHA + "/check-runs?app_id=12&check_name=Factory+Review+Policy&filter=all&page=1&per_page=50"} {
 		if !b.allows(root + suffix) {
 			t.Fatal(suffix)
 		}
@@ -32,7 +32,7 @@ func TestServiceReadPaths(t *testing.T) {
 	if !b.allows("/users/" + url.PathEscape("trial-publisher[bot]")) {
 		t.Fatal("bot")
 	}
-	for _, p := range []string{"/users/other", "/graphql", root + "/../other", root + "/issues/71", root + "/pulls/1?x=1", root + "/pulls/%2e%2e", root + "/contents/other?ref=" + headSHA, root + "-other", "https://api.github.com" + root, root + "/installation", root + "/git/ref/heads/main", root + "/branches/main", root + "/actions/secrets"} {
+	for _, p := range []string{"/users/other", "/graphql", root + "/../other", root + "/issues/71", root + "/git/matching-refs/heads/joel/unattended-69-candidate-71", root + "/git/matching-refs/heads/", root + "/pulls/1?x=1", root + "/pulls/%2e%2e", root + "/contents/other?ref=" + headSHA, root + "-other", "https://api.github.com" + root, root + "/installation", root + "/git/ref/heads/main", root + "/branches/main", root + "/actions/secrets"} {
 		if b.allows(p) {
 			t.Fatal(p)
 		}

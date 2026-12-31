@@ -34,7 +34,7 @@ func (t TrialPublisher) OpenRepairDraft(ctx context.Context, e contracts.Enrollm
 			if _, _, err := t.repairDraftPreflight(op, p, e, intent, marker, time.Now); err != nil {
 				return err
 			}
-			return t.sendRepairDraft(op, intent, expiry, func() error {
+			return t.reserveAndSendOriginal(op, intent, expiry, func() error {
 				attempted = true
 				var hint pullIdentity
 				_, _, why := api.request(op, http.MethodPost, t.root()+"/pulls", token, string(body), http.StatusCreated, &hint)
@@ -53,14 +53,14 @@ func (t TrialPublisher) OpenRepairDraft(ctx context.Context, e contracts.Enrollm
 	return app, err
 }
 
-func (t TrialPublisher) sendRepairDraft(ctx context.Context, intent TrialWriteIntent, expiry time.Time, send func() error) error {
+func (t TrialPublisher) reserveAndSendOriginal(ctx context.Context, intent TrialWriteIntent, expiry time.Time, send func() error) error {
 	if err := t.Reserve(intent); err != nil {
 		return err
 	}
 	return t.guardedWrite(ctx, expiry, send)
 }
 
-func (t TrialPublisher) repairDraftPreflight(ctx context.Context, p *probe, e contracts.Enrollment, i TrialWriteIntent, marker string, now func() time.Time) (Target, []byte, error) {
+func (t TrialPublisher) originalPreflight(ctx context.Context, p *probe, e contracts.Enrollment, i TrialWriteIntent, marker string, now func() time.Time) (Target, []byte, error) {
 	var empty Target
 	a := t.Target
 	raw, err := RepairDraftBody(i.TrialWriteScope, marker)
@@ -98,6 +98,19 @@ func (t TrialPublisher) repairDraftPreflight(ctx context.Context, p *probe, e co
 	if !eligible {
 		return empty, nil, hostedHold("repair producer is not required CI")
 	}
+	if err := checkUnusedDraftHead(ctx, p, t.root(), target); err != nil {
+		return empty, nil, err
+	}
+	return target, raw, nil
+}
+
+func (t TrialPublisher) repairDraftPreflight(ctx context.Context, p *probe, e contracts.Enrollment, i TrialWriteIntent, marker string, now func() time.Time) (Target, []byte, error) {
+	var empty Target
+	target, raw, err := t.originalPreflight(ctx, p, e, i, marker, now)
+	if err != nil {
+		return empty, nil, err
+	}
+	a := t.Target
 	var commit struct {
 		SHA     string            `json:"sha"`
 		Parents []stagedGitObject `json:"parents"`
@@ -105,9 +118,6 @@ func (t TrialPublisher) repairDraftPreflight(ctx context.Context, p *probe, e co
 	}
 	if h, why := p.get(ctx, t.root()+"/commits/"+i.Head, &commit); why != "" || len(h.Values("Link")) != 0 || commit.SHA != i.Head || len(commit.Parents) != 1 || commit.Parents[0].SHA != i.Base || !repairFiles(e.Delivery.File)(a.Directory, len(commit.Files), commit.Files) {
 		return empty, nil, hostedHold("original draft commit differs")
-	}
-	if err := checkUnusedDraftHead(ctx, p, t.root(), target); err != nil {
-		return empty, nil, err
 	}
 	if readDraftBranch(ctx, p, t.root(), i.Branch, i.Head).State != "matches_intent" || ctx.Err() != nil || e.Validate(now().UTC()) != nil || t.Guard(ctx) != nil {
 		return empty, nil, hostedHold("draft branch or admission changed")
