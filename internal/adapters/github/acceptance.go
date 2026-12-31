@@ -110,18 +110,24 @@ func trialTree(ctx context.Context, p *probe, root, sha string) (map[string]tria
 	return out, nil
 }
 
-func compareTrial(task TrialTask, base, head map[string]trialEntry, before, after string) error {
-	prior, next := base[task.File], head[task.File]
-	if len(base) != len(head) || prior.Type != "blob" || next.Type != "blob" || prior.Mode != "100644" || next.Mode != "100644" || prior.SHA == next.SHA ||
-		!strings.HasSuffix(before, "\n") || strings.Contains(before, task.Paragraph) || !strings.HasPrefix(after, before) || strings.TrimPrefix(after, before) != "\n"+task.Paragraph+"\n" {
+func compareTrialTree(file string, base, head map[string]trialEntry) error {
+	prior, next := base[file], head[file]
+	if len(base) != len(head) || prior.Type != "blob" || next.Type != "blob" || prior.Mode != "100644" || next.Mode != "100644" || prior.SHA == next.SHA {
 		return hostedHold("trial change differs from issue")
 	}
 	for name, v := range base {
-		if name != task.File && head[name] != v {
+		if name != file && head[name] != v {
 			return hostedHold("unrequested change")
 		}
 	}
 	return nil
+}
+
+func compareTrial(task TrialTask, base, head map[string]trialEntry, before, after string) error {
+	if !strings.HasSuffix(before, "\n") || strings.Contains(before, task.Paragraph) || !strings.HasPrefix(after, before) || strings.TrimPrefix(after, before) != "\n"+task.Paragraph+"\n" {
+		return hostedHold("trial change differs from issue")
+	}
+	return compareTrialTree(task.File, base, head)
 }
 
 func acceptTrial(ctx context.Context, p *probe, t DelegatedTarget) (string, error) {

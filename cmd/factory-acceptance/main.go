@@ -35,7 +35,7 @@ func main() {
 		os.Exit(1)
 	}
 }
-func run(ctx context.Context, args []string) (answer any, runErr error) {
+func run(ctx context.Context, args []string) (any, error) {
 	if len(args) == 1 && (args[0] == "enroll" || args[0] == "status") {
 		var pub string
 		err := useKey(args[0] == "enroll", func(k ed25519.PrivateKey) error {
@@ -73,13 +73,21 @@ func run(ctx context.Context, args []string) (answer any, runErr error) {
 			return nil, errHold
 		}
 	}
+	task, err := s.ObserverTask(request, time.Now())
+	if err != nil {
+		return nil, err
+	}
 	ctx, cleanup, err := g.OpenReader(ctx, target.Repository, reader.CLI, reader.Digest)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { runErr = errors.Join(runErr, cleanup()) }()
-	report, err := github.AcceptTrial(ctx, target)
-	if err != nil {
+	var report string
+	if task != "" {
+		report, err = github.AcceptRepairTrial(ctx, target, task)
+	} else {
+		report, err = github.AcceptTrial(ctx, target)
+	}
+	if err = errors.Join(err, cleanup()); err != nil {
 		return nil, err
 	}
 	current, err := providerconfig.Load(directory)

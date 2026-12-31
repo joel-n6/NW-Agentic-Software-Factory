@@ -25,6 +25,7 @@ type ServiceReader struct {
 	BinarySHA256 string                `json:"binary_sha256"`
 }
 type ReaderBinding struct {
+	RepairFile    string                           `json:"repair_file,omitempty"`
 	ServiceUID    int                              `json:"service_uid"`
 	Reader        ServiceReader                    `json:"reader"`
 	Repository    contracts.PublicGitHubRepository `json:"repository"`
@@ -36,7 +37,7 @@ var errReader = errors.New("service reader unavailable")
 
 func (b ReaderBinding) valid() bool {
 	a := b.Reader.App
-	return b.ServiceUID > 0 && b.Repository.Validate() == nil && b.Issue != 0 && repositoryName.MatchString(b.PublisherSlug) && a.SchemaVersion == contracts.Version && a.AppID != 0 && a.AccountID != 0 && a.InstallationID != 0 && contracts.IsDigest(b.Reader.BinarySHA256) && contracts.IsDigest(b.Reader.PublicSHA256)
+	return (b.RepairFile == "" || b.RepairFile == contracts.RepairTrialFile) && b.ServiceUID > 0 && b.Repository.Validate() == nil && b.Issue != 0 && repositoryName.MatchString(b.PublisherSlug) && a.SchemaVersion == contracts.Version && a.AppID != 0 && a.AccountID != 0 && a.InstallationID != 0 && contracts.IsDigest(b.Reader.BinarySHA256) && contracts.IsDigest(b.Reader.PublicSHA256)
 }
 
 func readerPermissions(p map[string]string) bool {
@@ -136,6 +137,9 @@ func (b ReaderBinding) allows(path string) bool {
 		return true
 	case "", "/issues/" + issue, "/branches/" + url.PathEscape(TrialBase), "/rules/branches/" + url.PathEscape(TrialBase) + "?per_page=100", "/git/ref/heads/joel/unattended-69-candidate-" + issue:
 		return true
+	}
+	if ref, ok := strings.CutPrefix(p, "/contents/"+contracts.RepairTrialFile+"?ref="); ok {
+		return b.RepairFile == contracts.RepairTrialFile && revision.MatchString(ref)
 	}
 	return readPath.MatchString(p) || checkPath.MatchString(p)
 }

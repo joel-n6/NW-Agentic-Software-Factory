@@ -116,7 +116,7 @@ func TestDelegationRequiresPriorAuthorityAndRechecksOnRestart(t *testing.T) {
 				t.Fatal("wrong trial admitted")
 			}
 		}
-		t.Run("repair reader", func(t *testing.T) { checkRepairReader(t, snapshot, request, ownerKey, serviceKey) })
+		t.Run("repair reader", func(t *testing.T) { checkRepairReader(t, snapshot, request, ownerKey, serviceKey, observerKey) })
 		delegation.Trial.Publisher.AppID = trial.Reviews.Code.AppID
 		if trial.valid() {
 			t.Fatal("shared App")

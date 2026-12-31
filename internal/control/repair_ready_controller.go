@@ -13,9 +13,9 @@ import (
 
 // A ready reservation changes the restart boundary. Re-entering the draft
 // path after GitHub accepted the write would reject our own ready PR.
-func (c *Controller) driveRepairReady(ctx context.Context, r contracts.EnrollmentReceipt, m contracts.Manifest, cfg ClampDeliveryConfig, correction string, first originalWriter, next correctionWriter, authorize func(context.Context, github.DraftCI) error) (github.ReadyReceipt, error) {
+func (c *Controller) driveRepairAcceptance(ctx context.Context, installed trialController, r contracts.EnrollmentReceipt, m contracts.Manifest, cfg ClampDeliveryConfig, correction string, first originalWriter, next correctionWriter, authorize func(context.Context, github.DraftCI) error) (github.ReadyReceipt, error) {
 	var empty github.ReadyReceipt
-	if authorize == nil || os.Geteuid() == 0 || cfg.ProviderSettingsRoot != reviewHome || first.push == nil || first.draft == nil || next.authorize == nil || first.signer.AppID != next.signer.AppID || first.signer.PublicSHA256 != next.signer.PublicSHA256 {
+	if installed.Scope != c.enrollment.Scope || !contracts.IsDigest(installed.ObserverHash) || installed.Publisher != first.signer || authorize == nil || os.Geteuid() == 0 || cfg.ProviderSettingsRoot != reviewHome || first.push == nil || first.draft == nil || next.authorize == nil || first.signer.AppID != next.signer.AppID || first.signer.PublicSHA256 != next.signer.PublicSHA256 {
 		return empty, errRepairJournal
 	}
 	plan, err := c.originalWritePlan(ctx, r, m, cfg, reviewHome, correction, first.signer)
@@ -57,6 +57,7 @@ func (c *Controller) driveRepairReady(ctx context.Context, r contracts.Enrollmen
 	if err != nil || !started && expected != ci.Pull {
 		return empty, errRepairJournal
 	}
+	request := providerconfig.AcceptanceRequest{Revision: installed.Revision, Pull: ci.Pull, Issue: j.scope.Issue, Criteria: j.scope.Criteria}
 	guard := func(ctx context.Context) error {
 		if err := authorize(ctx, ci); err != nil {
 			return err
@@ -71,6 +72,10 @@ func (c *Controller) driveRepairReady(ctx context.Context, r contracts.Enrollmen
 		if _, err := s.RepairWritePolicy(e, "ready", c.now()); err != nil {
 			return err
 		}
+		task, err := s.ObserverTask(request, c.now())
+		if err != nil || task == "" || task != e.Delivery.TaskSHA256 {
+			return errRepairJournal
+		}
 		if child != nil {
 			return store.VerifyDraftRepair(ctx, *child, *child.DraftRepair)
 		}
@@ -79,7 +84,7 @@ func (c *Controller) driveRepairReady(ctx context.Context, r contracts.Enrollmen
 	pub := plan.publisher
 	pub.Target.Pull = ci.Pull
 	marker := plan.draft.marker()
-	return j.ensureReady(ctx, e, p, child, ci, readyOperations{now: c.now, guard: guard,
+	ready, err := j.ensureReady(ctx, e, p, child, ci, readyOperations{now: c.now, guard: guard,
 		send: func(ctx context.Context, reserve func(github.TrialWriteIntent) error, verify func(context.Context) error) (github.AppScopeObservation, error) {
 			read, closeReader, err := plan.trial.OpenReader(ctx, cfg.RepairGrant.Repository, "", "")
 			if err != nil {
@@ -108,4 +113,34 @@ func (c *Controller) driveRepairReady(ctx context.Context, r contracts.Enrollmen
 			return obs, nil
 		},
 	})
+	if err != nil {
+		return empty, err
+	}
+	err = j.ensureRepairAcceptance(ctx, request, ready, acceptanceOps{
+		guard: func(ctx context.Context) error {
+			if err := guard(ctx); err != nil {
+				return err
+			}
+			live, err := j.greenDraft(e, p, child, c.now().UTC())
+			if err != nil || live != ci {
+				return errRepairJournal
+			}
+			return nil
+		},
+		observe: func(ctx context.Context, path string, out *providerconfig.SignedAcceptance) error {
+			return trialHelper(ctx, "factory-acceptance", installed.ObserverHash, "evaluate", path, out)
+		},
+		verify: func(a providerconfig.SignedAcceptance) error {
+			s, err := providerconfig.Load(reviewHome)
+			if err != nil {
+				return err
+			}
+			_, err = s.CheckAcceptance(a)
+			return err
+		},
+	})
+	if err != nil {
+		return empty, err
+	}
+	return ready, nil
 }

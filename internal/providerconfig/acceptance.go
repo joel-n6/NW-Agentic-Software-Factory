@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
+	"strings"
+	"time"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/github"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
@@ -94,6 +96,55 @@ func (s Snapshot) AcceptanceTarget(r AcceptanceRequest) (github.DelegatedTarget,
 	return github.DelegatedTarget{Repository: *p.GitHub, Pull: r.Pull, Branch: p.Branch, Strategy: p.Strategy, Directory: d.Directory, Criteria: r.Criteria, Submitter: d.Submitter, Issue: r.Issue, PublisherBotID: d.PublisherBotID, Profiles: *p.Reviews}, nil
 }
 
+const repairObserverPurpose = "nwaf-independent-percent-v1"
+
+// ObserverTask selects only the repair contract pinned by the policy editor.
+// Empty means the existing Markdown observer. Never fall back on an invalid grant.
+func (s Snapshot) ObserverTask(r AcceptanceRequest, now time.Time) (string, error) {
+	if _, err := s.AcceptanceTarget(r); err != nil {
+		return "", err
+	}
+	p, err := s.ReleasePolicy(r.Pull.Scope)
+	if err != nil || p.Delegation == nil {
+		return "", ErrDenied
+	}
+	g := p.Delegation.Trial
+	if g == nil || g.Repair == nil {
+		return "", nil
+	}
+	a := g.Repair
+	task, _, err := contracts.RepairTrialInputs()
+	pin, digestErr := contracts.Digest(task)
+	if err != nil || digestErr != nil || pin != a.TaskSHA256 || task.File != a.File || !g.RequestReviews ||
+		contracts.ValidateEpoch(a.EpochID, a.IssuedAt, a.ExpiresAt, now.UTC()) != nil || s.Config.Validate() != nil || !s.permitsRepair(r.Pull.Scope) {
+		return "", ErrDenied
+	}
+	for _, path := range p.SoloHoldPaths {
+		if path == a.File || strings.HasPrefix(a.File, path+"/") {
+			return "", ErrDenied
+		}
+	}
+	for _, repo := range s.Config.Repositories {
+		if repo.Scope == r.Pull.Scope {
+			for _, stage := range []string{"ready", "review"} {
+				if choice, _ := preference(s.Config.Involvement, repo.Involvement, stage); choice != "automatic" {
+					return "", ErrDenied
+				}
+			}
+			return pin, nil
+		}
+	}
+	return "", ErrDenied
+}
+
+func repairSession(r AcceptanceRequest, report, task string) (string, error) {
+	return contracts.Digest(struct {
+		Purpose      string
+		Request      AcceptanceRequest
+		Report, Task string
+	}{repairObserverPurpose, r, report, task})
+}
+
 // AttestAcceptance is called only by the independent observer after it has
 // fetched the exact issue, trees and blobs. Retries yield the same receipt.
 func (s Snapshot) AttestAcceptance(r AcceptanceRequest, report string, k ed25519.PrivateKey) (SignedAcceptance, error) {
@@ -101,15 +152,26 @@ func (s Snapshot) AttestAcceptance(r AcceptanceRequest, report string, k ed25519
 	if err != nil || !contracts.IsDigest(report) || len(k) != ed25519.PrivateKeySize {
 		return SignedAcceptance{}, ErrDenied
 	}
-	session, err := contracts.Digest(struct {
-		Purpose string
-		Request AcceptanceRequest
-		Report  string
-	}{"nwaf-markdown-observer-v1", r, report})
+	task, err := s.ObserverTask(r, time.Now())
 	if err != nil {
 		return SignedAcceptance{}, err
 	}
-	o := AcceptanceObservation{Purpose: "nwaf-independent-acceptance-v1", Revision: r.Revision, Repository: t.Repository, Pull: r.Pull, Issue: r.Issue, Submitter: t.Submitter, Criteria: r.Criteria, Report: report, Session: session, Outcome: "accepted"}
+	purpose := "nwaf-independent-acceptance-v1"
+	var session string
+	if task != "" {
+		purpose = repairObserverPurpose
+		session, err = repairSession(r, report, task)
+	} else {
+		session, err = contracts.Digest(struct {
+			Purpose string
+			Request AcceptanceRequest
+			Report  string
+		}{"nwaf-markdown-observer-v1", r, report})
+	}
+	if err != nil {
+		return SignedAcceptance{}, err
+	}
+	o := AcceptanceObservation{Purpose: purpose, Revision: r.Revision, Repository: t.Repository, Pull: r.Pull, Issue: r.Issue, Submitter: t.Submitter, Criteria: r.Criteria, Report: report, Session: session, Outcome: "accepted"}
 	raw, err := json.Marshal(o)
 	if err != nil {
 		return SignedAcceptance{}, err

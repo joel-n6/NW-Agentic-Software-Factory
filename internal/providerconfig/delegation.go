@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 )
@@ -83,12 +84,22 @@ func signedBy(who contracts.LocalReviewAuthority, v any, signature []byte) bool 
 
 func (s Snapshot) CheckAcceptance(a SignedAcceptance) (ReleasePolicy, error) {
 	o := a.Observation
-	if _, err := s.AcceptanceTarget(AcceptanceRequest{Revision: o.Revision, Pull: o.Pull, Issue: o.Issue, Criteria: o.Criteria}); err != nil {
+	request := AcceptanceRequest{Revision: o.Revision, Pull: o.Pull, Issue: o.Issue, Criteria: o.Criteria}
+	task, err := s.ObserverTask(request, time.Now())
+	if err != nil {
 		return ReleasePolicy{}, ErrDenied
+	}
+	purpose := "nwaf-independent-acceptance-v1"
+	if task != "" {
+		purpose = repairObserverPurpose
+		session, err := repairSession(request, o.Report, task)
+		if err != nil || session != o.Session {
+			return ReleasePolicy{}, ErrDenied
+		}
 	}
 	p, err := s.ReleasePolicy(o.Pull.Scope)
 	if err != nil || !p.valid() || p.Delegation == nil || p.Delegation.Review != "automatic" || !contracts.IsDigest(s.Revision) || o.Revision != s.Revision ||
-		o.Purpose != "nwaf-independent-acceptance-v1" || o.Repository != *p.GitHub || o.Pull.Validate() != nil ||
+		o.Purpose != purpose || o.Repository != *p.GitHub || o.Pull.Validate() != nil ||
 		o.Submitter != p.Delegation.Submitter || o.Issue == 0 || o.Outcome != "accepted" ||
 		!contracts.IsDigest(o.Criteria) || !contracts.IsDigest(o.Session) || !contracts.IsDigest(o.Report) ||
 		!signedBy(p.Delegation.Observer, o, a.Signature) {
