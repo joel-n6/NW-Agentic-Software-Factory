@@ -193,6 +193,12 @@ func (j trialJournal) ensureRepairRequests(ctx context.Context, e contracts.Enro
 // review service checks. Resume with the independent accepted-review reader.
 // Never infer that a missing earlier receipt permits another request.
 func (j trialJournal) completedRequests(e contracts.Enrollment, p repairPublication, ci github.DraftCI, now time.Time) (github.ReadyReceipt, bool, error) {
+	if err := j.noMergeStarted(); err != nil {
+		return github.ReadyReceipt{}, false, err
+	}
+	return j.readCompletedRequests(e, p, ci, now)
+}
+func (j trialJournal) readCompletedRequests(e contracts.Enrollment, p repairPublication, ci github.DraftCI, now time.Time) (github.ReadyReceipt, bool, error) {
 	var empty github.ReadyReceipt
 	root, err := privateInstallRoot(j.dir)
 	if err != nil {
@@ -213,7 +219,7 @@ func (j trialJournal) completedRequests(e contracts.Enrollment, p repairPublicat
 	var d repairDispatch
 	var saved readyConfirmation
 	i := ready.Intent
-	if !now.Before(e.ExpiresAt) || j.noMergeStarted() != nil || i.Operation != "ready" || i.TrialWriteScope != j.scope || i.Head != ci.Pull.Head || i.PullNumber != ci.Pull.PullNumber || !contracts.IsDigest(i.RequestSHA256) || ready.Event == 0 {
+	if !now.Before(e.ExpiresAt) || i.Operation != "ready" || i.TrialWriteScope != j.scope || i.Head != ci.Pull.Head || i.PullNumber != ci.Pull.PullNumber || !contracts.IsDigest(i.RequestSHA256) || ready.Event == 0 {
 		return empty, false, errRepairJournal
 	}
 	if read("intent-ready", &r) != nil || r.CI != ci || r.Intent != i || r.At.Before(p.Admission.At) || ready.At.Before(r.At.Truncate(time.Second)) || ready.At.After(now) {

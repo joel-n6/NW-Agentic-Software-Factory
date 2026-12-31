@@ -61,7 +61,7 @@ func (s repairCheckSession) published(i int, result github.ReviewCheckPublicatio
 // Reconcile only a contiguous prefix. A dispatch without a verified App
 // result is uncertain. Even if the external check exists, never replay it or
 // infer token revocation from a public success.
-func (j trialJournal) reconcileRepairChecks(ctx context.Context, s repairCheckSession, live github.RepairReviewState, now time.Time) (int, error) {
+func (j trialJournal) reconcileRepairChecks(ctx context.Context, s repairCheckSession, live github.RepairReviewState, now time.Time, recoverMissing bool) (int, error) {
 	if ctx.Err() != nil || j.scope != s.Ready.Intent.TrialWriteScope || !s.matches(live, now) {
 		return 0, errRepairJournal
 	}
@@ -98,14 +98,14 @@ func (j trialJournal) reconcileRepairChecks(ctx context.Context, s repairCheckSe
 		if err != nil || hashErr != nil || expected != actual {
 			return 0, errRepairJournal
 		}
-		if errors.Is(recorded, fs.ErrNotExist) && errors.Is(done, fs.ErrNotExist) {
+		if recoverMissing && errors.Is(recorded, fs.ErrNotExist) && errors.Is(done, fs.ErrNotExist) {
 			if err := j.record(role+"-receipt", result.Check); err != nil {
 				return 0, err
 			}
 		} else if pin, err := contracts.Digest(receipt); recorded != nil || err != nil || pin != expected {
 			return 0, errRepairJournal
 		}
-		if errors.Is(done, fs.ErrNotExist) {
+		if recoverMissing && errors.Is(done, fs.ErrNotExist) {
 			if err := j.record(role, s.Decision); err != nil {
 				return 0, err
 			}
@@ -131,7 +131,7 @@ type repairCheckOps struct {
 }
 
 func (j trialJournal) noMergeStarted() error {
-	for _, name := range []string{"intent-merge", "merge-reconciled", "merged"} {
+	for _, name := range []string{"intent-merge", "merge-dispatch", "merge-reconciled", "merged"} {
 		if _, err := os.Lstat(j.path(name)); !errors.Is(err, fs.ErrNotExist) {
 			return errRepairJournal
 		}
@@ -167,7 +167,7 @@ func (j trialJournal) ensureRepairChecks(ctx context.Context, s repairCheckSessi
 		if err := guard(ctx); err != nil {
 			return err
 		}
-		n, err := j.reconcileRepairChecks(ctx, s, live, ops.now().UTC())
+		n, err := j.reconcileRepairChecks(ctx, s, live, ops.now().UTC(), true)
 		if err != nil {
 			return err
 		}

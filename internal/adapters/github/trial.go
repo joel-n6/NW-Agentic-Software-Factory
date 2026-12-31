@@ -386,22 +386,44 @@ func (t TrialPublisher) MergeTrial(ctx context.Context, digest string) (TrialMer
 }
 
 func (t TrialPublisher) finishTrialMerge(ctx context.Context, p *probe, reply trialMergeReply, err error) (TrialMergeResult, error) {
-	lost := err == errMergeReplyLost
-	if !lost && (err != nil || reply.Merged == nil || !*reply.Merged || !revision.MatchString(reply.SHA)) {
-		return TrialMergeResult{}, hostedHold("merge unconfirmed")
-	}
-	if lost && (reply.Merged != nil || reply.SHA != "") {
-		return TrialMergeResult{}, hostedHold("ambiguous merge response")
-	}
-	confirmed, err := t.confirmTrialMerge(ctx, p, reply.SHA)
+	ack, err := mergeAcknowledgment(reply, err)
 	if err != nil {
 		return TrialMergeResult{}, err
 	}
-	return TrialMergeResult{Revision: confirmed, Reconciled: lost}, nil
+	return t.confirmMergeOutcome(ctx, p, ack, time.Time{}, time.Time{})
 }
 
-// confirmTrialMerge only reads. An uncertain result must never replay the PUT.
-func (t TrialPublisher) confirmTrialMerge(ctx context.Context, p *probe, merged string) (string, error) {
+// MergeAcknowledgment records only the transport outcome. It is never
+// sufficient evidence of a merge, even when the response carries a revision.
+type MergeAcknowledgment struct {
+	Revision string `json:"revision,omitempty"`
+	Lost     bool   `json:"lost"`
+}
+
+func mergeAcknowledgment(reply trialMergeReply, err error) (MergeAcknowledgment, error) {
+	lost := err == errMergeReplyLost
+	if !lost && (err != nil || reply.Merged == nil || !*reply.Merged || !revision.MatchString(reply.SHA)) {
+		return MergeAcknowledgment{}, hostedHold("merge unconfirmed")
+	}
+	if lost && (reply.Merged != nil || reply.SHA != "") {
+		return MergeAcknowledgment{}, hostedHold("ambiguous merge response")
+	}
+	return MergeAcknowledgment{Revision: reply.SHA, Lost: lost}, nil
+}
+
+func (t TrialPublisher) confirmMergeOutcome(ctx context.Context, p *probe, ack MergeAcknowledgment, from, until time.Time) (TrialMergeResult, error) {
+	if ack.Lost != (ack.Revision == "") {
+		return TrialMergeResult{}, hostedHold("invalid merge acknowledgment")
+	}
+	confirmed, err := t.confirmTrialMergeDuring(ctx, p, ack.Revision, from, until)
+	if err != nil {
+		return TrialMergeResult{}, err
+	}
+	return TrialMergeResult{Revision: confirmed, Reconciled: ack.Lost}, nil
+}
+
+// An uncertain result must never replay the PUT.
+func (t TrialPublisher) confirmTrialMergeDuring(ctx context.Context, p *probe, merged string, from, until time.Time) (string, error) {
 	a := t.Target
 	valid := func(sha string) bool {
 		return len(sha) == len(a.Pull.Head) && revision.MatchString(sha) && sha != a.Pull.Base && sha != a.Pull.Head
@@ -424,6 +446,12 @@ func (t TrialPublisher) confirmTrialMerge(ctx context.Context, p *probe, merged 
 		pr.MergedBy.ID != a.PublisherBotID || pr.MergedBy.Type != "Bot" ||
 		(merged != "" && pr.MergeCommit != "" && pr.MergeCommit != merged) {
 		return "", hostedHold("merged PR outcome differs")
+	}
+
+	if !from.IsZero() || !until.IsZero() {
+		if from.IsZero() || until.IsZero() || until.Before(from) || pr.MergedAt.Before(from.Truncate(time.Second)) || pr.MergedAt.After(until) {
+			return "", hostedHold("merge outside the reserved window")
+		}
 	}
 
 	// The pinned API can omit merge_commit_sha. Bind the merge response to

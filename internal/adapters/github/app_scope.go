@@ -306,7 +306,7 @@ func withVerifiedRepositoryApp(ctx context.Context, t Target, p AppInstallationT
 	if execute != nil {
 		effectContext := ctx
 		switch effect {
-		case "push", "candidate-build", "review-check", "release-draft", "release-asset", "release-promote":
+		case "push", "merge", "candidate-build", "review-check", "release-draft", "release-asset", "release-promote":
 			// Scope verification has its own deadline. These effects use
 			// the remaining effect window, bounded by the token's expiry.
 			checkedAt := now()
