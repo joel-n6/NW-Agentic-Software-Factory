@@ -38,6 +38,7 @@ func checkRepairReader(t *testing.T, base Snapshot, req AcceptanceRequest, owner
 			e := contracts.Enrollment{SchemaVersion: contracts.Version, Scope: pull.Scope, BaseRevision: pull.Base, Delivery: &delivery, EpochID: "epoch", IssuedAt: now.Add(-time.Hour), ExpiresAt: now.Add(time.Hour), RepositoryPath: "/fixture", EvidenceRoot: "/evidence", TemporalAddress: "localhost:7233", Namespace: "default"}
 			trial.Repair = &TrialRepairScope{EpochID: e.EpochID, IssuedAt: e.IssuedAt, ExpiresAt: e.ExpiresAt, File: delivery.File, TaskSHA256: delivery.TaskSHA256, ManifestSHA256: g.ManifestSHA256, CorrectionSHA256: g.CorrectionSHA256, Check: g.Check}
 			if name == "current" {
+				checkTrialProbe(t, s, pull.Scope, now)
 				checkRepairPolicyEdits(t, s)
 				checkRepairAcceptance(t, s, req, observerKey, now)
 				checkServiceRepair(t, s, e, pull, ownerKey, serviceKey, now)

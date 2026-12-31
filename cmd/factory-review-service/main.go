@@ -59,6 +59,9 @@ func run(ctx context.Context, args []string, input io.Reader) (answer any, runEr
 	if len(args) == 1 && args[0] == "repair" && os.Geteuid() != 0 {
 		return decideRepair(ctx, input)
 	}
+	if len(args) == 1 && args[0] == "trial-preflight" && os.Geteuid() != 0 {
+		return trialPreflight(ctx, input)
+	}
 	if len(args) == 1 && args[0] == "trial-status" && os.Geteuid() != 0 {
 		var install installation
 		if jsoninput.Load(filepath.Join(directory, "installation.json"), &install) != nil || install.Signer == nil || install.Signer.Check(install.App.AppID) != nil {

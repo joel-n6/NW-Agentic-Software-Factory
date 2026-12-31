@@ -1,9 +1,11 @@
 package providerconfig
 
 import (
+	"testing"
+	"time"
+
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/github"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
-	"testing"
 )
 
 func TestTrialReaderSeparation(t *testing.T) {
@@ -43,4 +45,43 @@ func TestTrialReaderSeparation(t *testing.T) {
 			}
 		})
 	}
+}
+
+func checkTrialProbe(t *testing.T, s Snapshot, scope contracts.Scope, now time.Time) {
+	t.Helper()
+	q := TrialProbe{Scope: scope, Revision: s.Revision}
+	policy := *s.Config.Repositories[0].Release
+	d := *policy.Delegation
+	trial := *d.Trial
+	signing := *trial.Signing
+	trial.Signing, d.Trial, policy.Delegation = &signing, &trial, &d
+	s.Config.Repositories = append([]Repository(nil), s.Config.Repositories...)
+	s.Config.Repositories[0].Release = &policy
+	if p, err := s.TrialProbePolicy(q, now); err != nil || p.Delegation.Trial.Issue != trial.Issue {
+		t.Fatal("repair policy unavailable", err)
+	}
+	denied := func(selector TrialProbe, at time.Time) {
+		t.Helper()
+		if _, err := s.TrialProbePolicy(selector, at); err == nil {
+			t.Fatal("invalid preflight accepted")
+		}
+	}
+	denied(q, trial.Repair.ExpiresAt)
+	other := q
+	other.Revision = contracts.SHA256([]byte("different"))
+	denied(other, now)
+	other = q
+	other.Scope.RepositoryID = "elsewhere"
+	denied(other, now)
+	trial.Repair = nil
+	if _, err := s.TrialProbePolicy(q, now); err != nil {
+		t.Fatal("documentation policy unavailable", err)
+	}
+	d.Merge = "ask"
+	denied(q, now)
+	d.Merge, d.Review = "automatic", "block"
+	denied(q, now)
+	d.Review = "automatic"
+	signing.Reader = nil
+	denied(q, now)
 }

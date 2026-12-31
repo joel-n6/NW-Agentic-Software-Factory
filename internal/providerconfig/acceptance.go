@@ -11,6 +11,30 @@ import (
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 )
 
+// TrialProbe selects the signed policy for a read-only installation check.
+// The service derives all GitHub destinations from its own settings.
+type TrialProbe struct {
+	Scope    contracts.Scope `json:"scope"`
+	Revision string          `json:"settings_revision"`
+}
+
+func (s Snapshot) TrialProbePolicy(q TrialProbe, now time.Time) (ReleasePolicy, error) {
+	p, err := s.ReleasePolicy(q.Scope)
+	if err != nil || q.Scope.Validate() != nil || !contracts.IsDigest(q.Revision) || q.Revision != s.Revision ||
+		!p.valid() || p.Delegation == nil || p.Delegation.Review != "automatic" ||
+		p.Delegation.Trial == nil || !p.Delegation.Trial.readerReady() {
+		return ReleasePolicy{}, ErrDenied
+	}
+	if r := p.Delegation.Trial.Repair; r != nil {
+		if contracts.ValidateEpoch(r.EpochID, r.IssuedAt, r.ExpiresAt, now.UTC()) != nil || !s.permitsRepair(q.Scope) {
+			return ReleasePolicy{}, ErrDenied
+		}
+	} else if p.Delegation.Merge != "automatic" {
+		return ReleasePolicy{}, ErrDenied
+	}
+	return p, nil
+}
+
 // TrialGrant69 authorizes one branch, task and publisher. Ordinary automatic
 // review and merge preferences alone never authorize a write.
 type TrialGrant69 struct {

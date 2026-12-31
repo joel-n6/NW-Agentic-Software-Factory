@@ -254,21 +254,7 @@ func runEnrolledTrial(parent context.Context, output io.Writer, checkOnly bool, 
 	}
 	defer func() { runErr = errors.Join(runErr, cleanup()) }()
 	pub := github.TrialPublisher{Target: github.DelegatedTarget{Repository: *p.GitHub, Branch: p.Branch, Strategy: p.Strategy, Directory: d.Directory, Submitter: d.Submitter, Issue: g.Issue, Criteria: g.Criteria, PublisherBotID: d.PublisherBotID, Profiles: *p.Reviews, Pull: contracts.ReviewPullIdentity{Scope: c.Scope, Base: g.Base}}, Installation: g.Publisher, JWT: c.Publisher.Reader, Guard: guard}
-	// Do not create a public ref when a required observer is unavailable.
-	for _, helper := range []struct{ name, pin, key string }{
-		{"factory-acceptance", c.ObserverHash, d.Observer.PublicKey},
-		{"factory-review-service", c.ServiceHash, d.Service.PublicKey},
-	} {
-		var status struct {
-			Public string `json:"public_key"`
-		}
-		if err := trialHelper(ctx, helper.name, helper.pin, "status", "", &status); err != nil || status.Public != helper.key {
-			return errors.New("trial identity unavailable before admission")
-		}
-	}
-	if err := checkTrialSigners(*g, p.Reviews.Code.AppID, c.Publisher, c.Publisher.Check, func(status *trialSignerStatus) error {
-		return trialHelper(ctx, "factory-review-service", c.ServiceHash, "trial-status", "", status)
-	}); err != nil {
+	if err := c.checkTrialIdentities(ctx, d, p.Reviews.Code.AppID); err != nil {
 		return err
 	}
 	if err := guard(ctx); err != nil {
@@ -489,23 +475,51 @@ func runEnrolledTrial(parent context.Context, output io.Writer, checkOnly bool, 
 	return nil
 }
 
+func (c trialController) checkTrialIdentities(ctx context.Context, d *providerconfig.ReviewDelegation, reviewID uint64) error {
+	// Do not create a public ref when a required observer is unavailable.
+	for _, helper := range []struct{ name, pin, key string }{
+		{"factory-acceptance", c.ObserverHash, d.Observer.PublicKey},
+		{"factory-review-service", c.ServiceHash, d.Service.PublicKey},
+	} {
+		var status struct {
+			Public string `json:"public_key"`
+		}
+		if err := trialHelper(ctx, helper.name, helper.pin, "status", "", &status); err != nil || status.Public != helper.key {
+			return errors.New("trial identity unavailable before admission")
+		}
+	}
+
+	q := providerconfig.TrialProbe{Scope: c.Scope, Revision: c.Revision}
+	raw, err := json.Marshal(q)
+	if err != nil {
+		return err
+	}
+	return checkTrialSigners(q, *d.Trial, reviewID, c.Publisher, c.Publisher.Check, func(status *trialSignerStatus) error {
+		if err := trialHelperInput(ctx, "factory-review-service", c.ServiceHash, "trial-preflight", "", bytes.NewReader(raw), status); err != nil {
+			return err
+		}
+		return ctx.Err()
+	})
+}
+
 type trialSignerStatus struct {
-	App github.AppInstallationTarget `json:"app"`
-	Pin appsign.Pin                  `json:"pin"`
+	Verified providerconfig.TrialProbe    `json:"verified"`
+	App      github.AppInstallationTarget `json:"app"`
+	Pin      appsign.Pin                  `json:"pin"`
 }
 
 // Run both noninteractive signing checks before creating the one-use journal.
 // Each identity is probed in its own binary. No JWT or signature crosses IPC.
-func checkTrialSigners(g providerconfig.TrialGrant69, reviewID uint64, publisher appsign.Pin, probe func(uint64) error, review func(*trialSignerStatus) error) error {
-	if !g.SigningReady(reviewID) || publisher.AppID != g.Publisher.AppID || publisher.PublicSHA256 != g.Signing.PublisherKey {
+func checkTrialSigners(q providerconfig.TrialProbe, g providerconfig.TrialGrant69, reviewID uint64, publisher appsign.Pin, probe func(uint64) error, review func(*trialSignerStatus) error) error {
+	if q.Scope.Validate() != nil || !contracts.IsDigest(q.Revision) || !g.SigningReady(reviewID) || publisher.AppID != g.Publisher.AppID || publisher.PublicSHA256 != g.Signing.PublisherKey {
 		return providerconfig.ErrDenied
 	}
 	if probe(g.Publisher.AppID) != nil {
 		return errors.New("publisher App signing unavailable before admission")
 	}
 	var result trialSignerStatus
-	if review(&result) != nil || result.App != g.Signing.Reviewer || result.Pin.AppID != reviewID || result.Pin.PublicSHA256 != g.Signing.ReviewerKey {
-		return errors.New("review App signing unavailable before admission")
+	if review(&result) != nil || result.Verified != q || result.App != g.Signing.Reviewer || result.Pin.AppID != reviewID || result.Pin.PublicSHA256 != g.Signing.ReviewerKey {
+		return errors.New("review App signing or installation unavailable before admission")
 	}
 	return nil
 }
