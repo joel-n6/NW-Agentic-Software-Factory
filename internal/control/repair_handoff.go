@@ -79,7 +79,7 @@ func (c *Controller) publishRestoredRepair(ctx context.Context, r contracts.Enro
 	if err != nil || settings.Revision != g.SettingsRevision {
 		return errRepairJournal
 	}
-	policy, err := settings.ReleasePolicy(e.Scope)
+	policy, err := settings.RepairWritePolicy(e, "push", c.now())
 	if err != nil || policy.Delegation == nil || policy.Delegation.Trial == nil || policy.Reviews == nil {
 		return errRepairJournal
 	}

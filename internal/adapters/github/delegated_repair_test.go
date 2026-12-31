@@ -78,6 +78,7 @@ func TestDelegatedRepairReadback(t *testing.T) {
 				}
 				e.Delivery = &delivery
 				e.TaskQueue = contracts.ExpectedDeliveryTaskQueue(e.EvidenceRoot, e.Scope, delivery)
+				checkRepairOpen(t, e, target, rules)
 			}
 			reads := 0
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

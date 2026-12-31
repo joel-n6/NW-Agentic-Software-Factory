@@ -34,7 +34,7 @@ type repairDispatch struct {
 	App          github.AppScopeObservation `json:"app"`
 }
 
-func (d repairDispatch) confirms(want repairDraftIntent, scope contracts.Scope, admitted, now time.Time) bool {
+func (d repairDispatch) confirms(want repairDraftIntent, e contracts.Enrollment, admitted, now time.Time) bool {
 	pin, err := contracts.Digest(want)
 	a, i := d.App, want.Intent
 	t := a.Target
@@ -42,7 +42,7 @@ func (d repairDispatch) confirms(want repairDraftIntent, scope contracts.Scope, 
 		a.Installation == want.Publisher && a.Installation.SchemaVersion == contracts.Version && a.Installation.InstallationID != 0 && a.Installation.AccountID != 0 && a.Installation.AppID != 0 && a.Installation.AppID == i.Publisher &&
 		a.Effect == "draft" && a.Permission == "pull_requests:write" && a.State == "verified" && a.MintStatus == "issued" && a.RevocationStatus == "revoked" &&
 		!a.ObservedAt.Before(admitted) && !a.ObservedAt.After(now) && a.ObservedAt.Before(t.Deadline) && a.ExpiresAt != nil && a.ObservedAt.Before(*a.ExpiresAt) &&
-		t.SchemaVersion == contracts.Version && t.Scope == scope && t.EnrollmentSHA256 == want.Enrollment &&
+		t.SchemaVersion == contracts.Version && t.Scope == e.Scope && e.Delivery != nil && t.CheckName == e.Delivery.RepairGrant.Check.Name && t.CheckAppID == e.Delivery.RepairGrant.Check.AppID && t.EnrollmentSHA256 == want.Enrollment &&
 		t.RepositoryID == i.Repository.ID && t.HeadRepositoryID == i.Repository.ID && t.Owner == i.Repository.Owner && t.Repository == i.Repository.Name &&
 		t.BaseBranch == github.TrialBase && t.BaseSHA == i.Base && t.HeadBranch == i.Branch && t.HeadSHA == i.Head && t.DraftID == 0 && t.DraftNumber == 0
 }
@@ -62,7 +62,7 @@ func (j trialJournal) recordRepairDispatch(want repairDraftIntent, e contracts.E
 	}
 	pin, err := contracts.Digest(want)
 	dispatch := repairDispatch{IntentSHA256: pin, App: app}
-	if err != nil || !dispatch.confirms(want, e.Scope, publication.Admission.At, now) || app.Target.Deadline.After(e.ExpiresAt) {
+	if err != nil || !dispatch.confirms(want, e, publication.Admission.At, now) || app.Target.Deadline.After(e.ExpiresAt) {
 		return errRepairJournal
 	}
 	return j.record("draft-dispatch", dispatch)
@@ -113,7 +113,7 @@ func (j trialJournal) repairRecords(want repairDraftIntent, e contracts.Enrollme
 			return empty, errRepairJournal
 		}
 	}
-	if !p.matches(j.scope, want, e, now) || !dispatch.confirms(want, e.Scope, p.Admission.At, now) || dispatch.App.Target.Deadline.After(e.ExpiresAt) {
+	if !p.matches(j.scope, want, e, now) || !dispatch.confirms(want, e, p.Admission.At, now) || dispatch.App.Target.Deadline.After(e.ExpiresAt) {
 		return empty, errRepairJournal
 	}
 	p.DispatchSHA256, err = contracts.Digest(dispatch)
@@ -154,40 +154,50 @@ func (j trialJournal) reconcileDraft(ctx context.Context, want repairDraftIntent
 	return j.record("opened", id)
 }
 
-// prepareDelegatedRepair can recover a lost local receipt but never writes to GitHub. Its output still requires service
-// signing, reservation and admission. No owner UID or repair text is read
-// from the GitHub response.
-func (c *Controller) prepareDelegatedRepair(ctx context.Context, r contracts.EnrollmentReceipt, m contracts.Manifest, cfg ClampDeliveryConfig, home, correction string) (contracts.DraftRepair, error) {
+func (c *Controller) restoreFirstRepairHandoff(ctx context.Context, r contracts.EnrollmentReceipt, m contracts.Manifest, cfg ClampDeliveryConfig, correction string) (contracts.DraftRepair, contracts.Admission, error) {
 	var empty contracts.DraftRepair
 	e := c.enrollment
 	pin, err := contracts.Digest(cfg)
 	if err != nil || c.installation == nil || cfg.Task == nil || cfg.ProviderSettingsRoot == "" || e.Delivery == nil || e.Delivery.ConfigSHA256 != pin ||
 		!m.DeliverCandidate || m.Validate(e, c.now().UTC()) != nil || e.Delivery.FundedPublicTask || cfg.RepairGrant != e.Delivery.RepairGrant {
-		return empty, errRepairJournal
+		return empty, contracts.Admission{}, errRepairJournal
 	}
 	g := cfg.RepairGrant
 	digest, err := contracts.Digest(m)
 	if err != nil || g.Validate() != nil || digest != g.ManifestSHA256 || contracts.SHA256([]byte(correction)) != g.CorrectionSHA256 || !contracts.ValidDraftRepairCorrection(correction) {
-		return empty, errRepairJournal
+		return empty, contracts.Admission{}, errRepairJournal
 	}
 	original, err := c.Status(ctx, r, m)
 	if err != nil {
-		return empty, err
+		return empty, contracts.Admission{}, err
 	}
 	if original.Artifact == nil || original.Delivery == nil || original.Delivery.Receipt == nil || original.Delivery.Receipt.Review == nil {
-		return empty, errRepairJournal
+		return empty, contracts.Admission{}, errRepairJournal
 	}
 	view := *original.Delivery.Receipt.Review
 	first := contracts.DraftRepair{OriginalRun: original.Run, OriginalRequestSHA256: digest, OriginalReview: view, HandoffEvidenceSHA256: original.Artifact.SHA256}
 	if err := first.CheckOriginal(original); err != nil {
-		return empty, err
+		return empty, contracts.Admission{}, err
 	}
 	if _, err = c.CheckRestore(ctx, r, m, original, cfg.CandidateRoot); err != nil {
-		return empty, err
+		return empty, contracts.Admission{}, err
 	}
 	if err = cfg.checkDraftRepairPrompt(ctx, e, original.Delivery.Call, view, correction); err != nil {
+		return empty, contracts.Admission{}, err
+	}
+	return first, original, nil
+}
+
+// prepareDelegatedRepair can recover a lost local receipt but never writes to GitHub. Its output still requires service
+// signing, reservation and admission. No owner UID or repair text is read
+// from the GitHub response.
+func (c *Controller) prepareDelegatedRepair(ctx context.Context, r contracts.EnrollmentReceipt, m contracts.Manifest, cfg ClampDeliveryConfig, home, correction string) (contracts.DraftRepair, error) {
+	var empty contracts.DraftRepair
+	first, original, err := c.restoreFirstRepairHandoff(ctx, r, m, cfg, correction)
+	if err != nil {
 		return empty, err
 	}
+	e, g := c.enrollment, cfg.RepairGrant
 	s, err := providerconfig.Load(cfg.ProviderSettingsRoot)
 	if err != nil || s.Revision != g.SettingsRevision {
 		return empty, errRepairJournal

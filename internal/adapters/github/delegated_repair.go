@@ -137,8 +137,8 @@ func singleRepairFailure(t DelegatedTarget, target Target, pin contracts.ReviewC
 	return failed, nil
 }
 
-// repairFiles restricts the independent failure read to a single enrolled
-// modification. This predicate is never used for acceptance or publication.
+// repairFiles restricts draft preflight and independent failure reads to a single enrolled
+// modification. This predicate is never used for final acceptance or merge.
 func repairFiles(enrolled string) func(string, int, []delegatedFile) bool {
 	return func(dir string, count int, files []delegatedFile) bool {
 		if count != 1 || len(files) != 1 || files[0].Name != enrolled {
