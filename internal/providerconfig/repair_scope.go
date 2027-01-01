@@ -1,6 +1,8 @@
 package providerconfig
 
 import (
+	"context"
+	"os"
 	"strings"
 	"time"
 
@@ -65,4 +67,50 @@ func (s Snapshot) LocalHandoffPolicy(e contracts.Enrollment, now time.Time) (con
 		}
 	}
 	return owner, ErrDenied
+}
+
+// GuardLocalHandoff orders a fresh local record against settings replacement.
+// The caller verifies the signature and retained workflow and candidate
+// evidence before entering. The callback only records local evidence.
+func GuardLocalHandoff(ctx context.Context, path string, e contracts.Enrollment, call contracts.DeliveryCall, record func() error) error {
+	return guardLocalHandoff(ctx, path, e, call, time.Now, record)
+}
+
+func guardLocalHandoff(ctx context.Context, path string, e contracts.Enrollment, call contracts.DeliveryCall, clock func() time.Time, record func() error) error {
+	if record == nil {
+		return ErrInvalid
+	}
+	if e.Delivery == nil || call.ServiceHandoff == nil || call.Validate() != nil {
+		return ErrDenied
+	}
+	s := call.ServiceHandoff.Statement
+	d := e.Delivery
+	pin, err := contracts.Digest(e)
+	if err != nil || s.EnrollmentSHA256 != pin || s.Principal != d.RepairGrant.Service.Principal ||
+		s.SettingsRevision != d.RepairGrant.SettingsRevision || call.RequestSHA256 != d.RepairGrant.ManifestSHA256 ||
+		call.Scope != e.Scope || call.BaseRevision != e.BaseRevision || call.ConfigSHA256 != d.ConfigSHA256 ||
+		call.File != d.File || call.TaskSHA256 != d.TaskSHA256 || s.AuthorizedAt.Before(e.IssuedAt) ||
+		s.Deadline.After(e.ExpiresAt) || s.Deadline.Sub(s.AuthorizedAt) > contracts.DeliveryWindow {
+		return ErrDenied
+	}
+	return withSettingsLock(ctx, path, func(root *os.Root) error {
+		current, err := load(root)
+		if err != nil {
+			return err
+		}
+		if current.Revision != s.SettingsRevision {
+			return ErrConflict
+		}
+		now := clock().UTC()
+		opt, err := current.LocalHandoffPolicy(e, now)
+		if err != nil || opt == (contracts.LocalHandoffOptIn{}) ||
+			(call.Attempt == 2 && opt.Mode != contracts.HandoffOriginalAndCorrected) ||
+			now.Before(call.IssuedAt) || !now.Before(call.Deadline) {
+			return ErrDenied
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return record()
+	})
 }

@@ -33,30 +33,97 @@ func (s Store) Write(ctx context.Context, doc contracts.EvidenceDocument) (contr
 	if err := ctx.Err(); err != nil {
 		return contracts.Artifact{}, err
 	}
-	if err := doc.Validate(); err != nil {
+	payload, err := encodeEvidence(doc)
+	if err != nil {
 		return contracts.Artifact{}, err
+	}
+	if err := s.publish(ctx, payload.scopeDir, payload.runDir, payload.data, payload.limit); err != nil {
+		return contracts.Artifact{}, err
+	}
+	return payload.receipt(), nil
+}
+
+// RecoverHandoff confirms an existing service handoff after a lost reply. The
+// caller must independently verify the admitted decision. A missing artifact
+// permits no readback, and this method never publishes evidence.
+func (s Store) RecoverHandoff(ctx context.Context, doc contracts.EvidenceDocument) (contracts.Artifact, bool, error) {
+	var empty contracts.Artifact
+	if err := ctx.Err(); err != nil {
+		return empty, false, err
+	}
+	if doc.Delivery == nil || doc.Delivery.Call.ServiceHandoff == nil {
+		return empty, false, contracts.Reject(contracts.CodeInvalid, "recovery requires completed service handoff evidence")
+	}
+	payload, err := encodeEvidence(doc)
+	if err != nil {
+		return empty, false, err
+	}
+	if len(payload.data) > payload.limit {
+		return empty, false, contracts.Reject(contracts.CodeInvalid, "encoded evidence exceeds its size limit")
+	}
+	dir, err := s.openRunDir(payload.scopeDir, payload.runDir, false)
+	if errors.Is(err, os.ErrNotExist) {
+		return empty, false, nil
+	}
+	if err != nil {
+		return empty, false, contracts.WithCause(contracts.CodeEvidenceLost, "open service handoff for recovery", err)
+	}
+	defer dir.Close()
+	data, err := readFile(dir, payload.limit)
+	if errors.Is(err, os.ErrNotExist) {
+		return empty, false, nil
+	}
+	if err != nil {
+		return empty, false, contracts.WithCause(contracts.CodeEvidenceLost, "read service handoff for recovery", err)
+	}
+	if !bytes.Equal(data, payload.data) {
+		return empty, false, contracts.Reject(contracts.CodeConflict, "different evidence already exists for this run")
+	}
+	if err := ctx.Err(); err != nil {
+		return empty, false, err
+	}
+	if err := syncDir(dir); err != nil {
+		return empty, false, contracts.WithCause(contracts.CodeEvidenceLost, "persist recovered evidence directory", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return empty, false, err
+	}
+	return payload.receipt(), true, nil
+}
+
+type evidencePayload struct {
+	scopeDir string
+	runDir   string
+	data     []byte
+	limit    int
+}
+
+func encodeEvidence(doc contracts.EvidenceDocument) (evidencePayload, error) {
+	var empty evidencePayload
+	if err := doc.Validate(); err != nil {
+		return empty, err
 	}
 	data, err := json.Marshal(doc)
 	if err != nil {
-		return contracts.Artifact{}, contracts.WithCause(contracts.CodeInvalid, "encode fixture evidence", err)
+		return empty, contracts.WithCause(contracts.CodeInvalid, "encode fixture evidence", err)
 	}
-	data = append(data, '\n')
 	scopeDir, runDir, err := artifactDirs(doc.Scope, doc.EpochID, doc.Run)
 	if err != nil {
-		return contracts.Artifact{}, err
+		return empty, err
 	}
 	limit := maxArtifactSize
 	if doc.Delivery != nil && doc.Delivery.Call.DraftRepair != nil {
 		limit = maxRepairArtifactSize
 	}
-	if err := s.publish(ctx, scopeDir, runDir, data, limit); err != nil {
-		return contracts.Artifact{}, err
-	}
+	return evidencePayload{scopeDir: scopeDir, runDir: runDir, data: append(data, '\n'), limit: limit}, nil
+}
+
+func (p evidencePayload) receipt() contracts.Artifact {
 	return contracts.Artifact{
-		RelativePath: path.Join(scopeDir, runDir, artifactName),
-		SHA256:       contracts.SHA256(data),
-		Size:         int64(len(data)),
-	}, nil
+		RelativePath: path.Join(p.scopeDir, p.runDir, artifactName),
+		SHA256:       contracts.SHA256(p.data),
+		Size:         int64(len(p.data)),
+	}
 }
 
 func (s Store) publish(ctx context.Context, scopeDir, runDir string, data []byte, limit int) error {

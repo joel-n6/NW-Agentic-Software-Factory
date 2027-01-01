@@ -2,11 +2,18 @@ package providerconfig
 
 import (
 	"bytes"
+	"context"
+	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+	"golang.org/x/sys/unix"
 )
 
 // These pins come from the same literals encoded by main before ADR-0038.
@@ -60,6 +67,10 @@ func checkLocalHandoff(t *testing.T, base Snapshot, original contracts.Enrollmen
 		e.TaskQueue = contracts.ExpectedDeliveryTaskQueue(e.EvidenceRoot, e.Scope, target)
 		return s, e
 	}
+	t.Run("guard local handoff", func(t *testing.T) {
+		s, e := fixture(first)
+		checkGuardLocalHandoff(t, s, e)
+	})
 	t.Run("handoff policy editor", func(t *testing.T) {
 		legacy, prior := fixture(owner)
 		for _, v := range []any{prior.Delivery.RepairGrant, legacy.Config.Repositories[0].Release.Delegation.Trial.Repair} {
@@ -191,5 +202,150 @@ func checkLocalHandoff(t *testing.T, base Snapshot, original contracts.Enrollmen
 				t.Fatal(got, err)
 			}
 		})
+	}
+}
+
+func checkGuardLocalHandoff(t *testing.T, s Snapshot, e contracts.Enrollment) {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	pub, key, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := s.Config.Repositories[0].Release
+	p.PolicyEditor = &contracts.LocalReviewAuthority{Principal: "fixture-editor", PublicKey: base64.StdEncoding.EncodeToString(pub)}
+	initial := s.Config
+	initial.Repositories = append([]Repository(nil), initial.Repositories...)
+	priorPolicy := *p
+	priorPolicy.Delegation = nil
+	initial.Repositories[0].Release = &priorPolicy
+	prior, err := Save(t.Context(), dir, "", initial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edits, err := PreviewPolicyChanges(prior, s.Config)
+	if err != nil || len(edits) != 1 {
+		t.Fatalf("could not prepare editor approval: %v", err)
+	}
+	message, err := base64.StdEncoding.DecodeString(edits[0].Message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	approval := PolicyApproval{Scope: e.Scope, Signature: base64.StdEncoding.EncodeToString(ed25519.Sign(key, message))}
+	current, err := SaveWithPolicyApprovals(t.Context(), dir, prior.Revision, s.Config, []PolicyApproval{approval})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pin := func(v string) string { return contracts.SHA256([]byte(v)) }
+	now := time.Now().UTC()
+	setup := func(s Snapshot) (contracts.Enrollment, contracts.DeliveryCall) {
+		t.Helper()
+		enrollment := e
+		target := *e.Delivery
+		target.RepairGrant.SettingsRevision = s.Revision
+		enrollment.Delivery = &target
+		enrollment.TaskQueue = contracts.ExpectedDeliveryTaskQueue(enrollment.EvidenceRoot, enrollment.Scope, target)
+		digest, err := contracts.Digest(enrollment)
+		if err != nil {
+			t.Fatal(err)
+		}
+		run := contracts.RunRef{WorkflowID: "fixture-handoff", RunID: "7d66e55f-398c-4732-9923-b21d0d41e889"}
+		call := contracts.DeliveryCall{
+			Scope: e.Scope, Run: run, RequestSHA256: target.RepairGrant.ManifestSHA256, ConfigSHA256: target.ConfigSHA256,
+			BaseRevision: e.BaseRevision, File: target.File, TaskSHA256: target.TaskSHA256, Stage: contracts.DeliveryHandoff,
+			Attempt: 1, IssuedAt: now.Add(-time.Second), Deadline: now.Add(time.Minute),
+			Predecessor: pin("pending review"), Candidate: pin("verified candidate"),
+		}
+		// The controller authenticates the decision before entering the guard.
+		call.ServiceHandoff = &contracts.LocalHandoffDecision{Signature: "verified-by-caller", Statement: contracts.LocalHandoffStatement{
+			Purpose: "nwaf-local-handoff-v1", Principal: target.RepairGrant.Service.Principal, SettingsRevision: s.Revision,
+			Scope: e.Scope, EnrollmentSHA256: digest, ManifestSHA256: call.RequestSHA256,
+			Run: run, Attempt: 1, BaseRevision: e.BaseRevision, ParentRevision: e.BaseRevision, Candidate: call.Candidate,
+			PendingSHA256: pin("progress"), EvidenceSHA256: call.Predecessor, BundleSHA256: pin("bundle"),
+			AuthorizedAt: now.Add(-2 * time.Second), Deadline: now.Add(2 * time.Minute),
+		}}
+		return enrollment, call
+	}
+	enrollment, call := setup(current)
+	records := 0
+	record := func() error {
+		records++
+		root, err := openRoot(dir)
+		if err != nil {
+			return err
+		}
+		defer root.Close()
+		lock, err := openLock(root)
+		if err != nil {
+			return err
+		}
+		defer lock.Close()
+		if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB); !errors.Is(err, unix.EWOULDBLOCK) {
+			t.Fatalf("record ran without the settings lock: %v", err)
+		}
+		return nil
+	}
+	if err := GuardLocalHandoff(t.Context(), dir, enrollment, call, record); err != nil || records != 1 {
+		t.Fatalf("current Automatic handoff failed: %v (%d records)", err, records)
+	}
+	deny := func(e contracts.Enrollment, c contracts.DeliveryCall, at time.Time, want error) {
+		t.Helper()
+		err := guardLocalHandoff(t.Context(), dir, e, c, func() time.Time { return at }, record)
+		if !errors.Is(err, want) || records != 1 {
+			t.Fatalf("expected %v without a second record, got %v (%d records)", want, err, records)
+		}
+	}
+	t.Run("cancel after settings read", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		err := guardLocalHandoff(ctx, dir, enrollment, call, func() time.Time {
+			cancel()
+			return now
+		}, record)
+		if !errors.Is(err, context.Canceled) || records != 1 {
+			t.Fatalf("canceled handoff reached recording: %v (%d records)", err, records)
+		}
+	})
+	t.Run("settings change cannot cross recording", func(t *testing.T) {
+		config := current.Config
+		config.Involvement = Involvement{"repair": "automatic", "handoff": "block"}
+		called := false
+		err := GuardLocalHandoff(t.Context(), dir, enrollment, call, func() error {
+			called = true
+			ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+			defer cancel()
+			if _, err := Save(ctx, dir, current.Revision, config); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("settings edit crossed handoff lock: %v", err)
+			}
+			return nil
+		})
+		if err != nil || !called {
+			t.Fatalf("expected a guarded record: %v", err)
+		}
+	})
+	deny(enrollment, call, call.Deadline, ErrDenied)
+	deny(enrollment, call, call.IssuedAt.Add(-time.Nanosecond), ErrDenied)
+	changed := *call.ServiceHandoff
+	changed.Statement.EnrollmentSHA256 = pin("different enrollment")
+	changedCall := call
+	changedCall.ServiceHandoff = &changed
+	deny(enrollment, changedCall, now, ErrDenied)
+
+	for _, choice := range []string{"ask", "block"} {
+		config := current.Config
+		config.Involvement = Involvement{"repair": "automatic", "handoff": choice}
+		current, err = Save(t.Context(), dir, current.Revision, config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		deny(enrollment, call, now, ErrConflict)
+		freshEnrollment, freshCall := setup(current)
+		deny(freshEnrollment, freshCall, now, ErrDenied)
 	}
 }
