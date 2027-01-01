@@ -24,6 +24,7 @@ type repairIntakeReader struct {
 	paginated    string
 	sentPage     bool
 	onSecondRead func()
+	paths        []string
 }
 
 func (r *repairIntakeReader) Write(data []byte) (int, error) {
@@ -31,6 +32,7 @@ func (r *repairIntakeReader) Write(data []byte) (int, error) {
 	if json.Unmarshal(data, &msg) != nil || !r.binding.allows(msg.Path) {
 		return 0, fmt.Errorf("out-of-scope read")
 	}
+	r.paths = append(r.paths, msg.Path)
 	if strings.HasSuffix(msg.Path, fmt.Sprintf("/issues/%d", r.binding.Issue)) {
 		r.issueReads++
 		if r.issueReads == 2 {
@@ -73,8 +75,12 @@ func TestRepairIntake(t *testing.T) {
 		"non-task with matching digest", "different instructions", "extra field", "duplicate file", "wrong author", "closed", "issue replaced by PR", "edited during read",
 		"absent file", "symbolic link", "truncated tree", "incorrect preimage", "stale blob", "moved base", "missing policy check",
 		"wrong producer", "prior PR", "existing ref", "partial ref inventory", "partial PR inventory", "inventory unavailable", "cancelled during read",
+		"handoff current", "handoff prior PR", "handoff existing ref", "handoff inventory unavailable", "handoff no opt-in",
+		"handoff no service", "handoff revoked reader", "handoff wrong scope", "handoff moved base", "handoff incorrect preimage",
+		"handoff different instructions", "handoff edited during read", "handoff expired", "handoff cancelled during read",
 	} {
 		t.Run(name, func(t *testing.T) {
+			name, handoff := strings.CutPrefix(name, "handoff ")
 			b := readerFixture()
 			b.RepairFile = task.File
 			e, _ := inputs(t)
@@ -118,6 +124,13 @@ func TestRepairIntake(t *testing.T) {
 				CriteriaSHA256: target.Criteria, SettingsRevision: pin, CorrectionSHA256: pin, Attempts: 2,
 				Check:   delegatedChecks(profiles)[0],
 				Service: contracts.LocalReviewAuthority{Principal: "fixture-service", PublicKey: base64.StdEncoding.EncodeToString(key)},
+			}
+			if handoff && name != "no opt-in" {
+				mode := contracts.HandoffOriginalOnly
+				if name == "prior PR" || name == "existing ref" {
+					mode = contracts.HandoffOriginalAndCorrected
+				}
+				g.LocalHandoff = contracts.LocalHandoffOptIn{Version: 1, Mode: mode}
 			}
 			delivery := contracts.DeliveryTarget{File: task.File, ConfigSHA256: pin, TaskSHA256: digest(task), RepairGrant: g}
 			user := map[string]any{"type": "User", "login": target.Submitter.Login, "id": target.Submitter.ID}
@@ -221,19 +234,31 @@ func TestRepairIntake(t *testing.T) {
 			if name == "no service" {
 				r.service = nil
 			}
-			if name == "no service" && CheckRepairIntake(ctx, target, e, m) == nil {
-				t.Fatal("accepted anonymous intake")
+			if name == "no service" && (CheckRepairIntake(ctx, target, e, m) == nil || CheckRepairHandoffIssue(ctx, target, e, m) == nil) {
+				t.Fatal("accepted anonymous verification")
 			}
 			ctx = context.WithValue(ctx, reviewReadKey{}, r)
-			err := checkRepairIntake(ctx, target, e, m, func() time.Time { return now })
+			clock := func() time.Time { return now }
+			var err error
+			if handoff {
+				err = checkRepairTask(ctx, target, e, m, clock, false)
+				for _, requested := range reader.paths {
+					if requested == ref || requested == pulls {
+						t.Fatalf("local handoff read the publication inventory: %s", requested)
+					}
+				}
+			} else {
+				err = checkRepairIntake(ctx, target, e, m, clock)
+			}
 			if reader.paginated != "" && !reader.sentPage {
 				t.Fatal("did not reach the paginated inventory")
 			}
-			if (err == nil) != (name == "current") {
+			want := name == "current" || handoff && (name == "prior PR" || name == "existing ref" || name == "inventory unavailable")
+			if (err == nil) != want {
 				t.Fatalf("result %v after %d reads", err, reader.reads)
 			}
 			switch name {
-			case "no service", "other repository", "wrong check", "changed task", "wrong file", "changed manifest", "wrong base", "wrong scope", "wrong issue", "wrong criteria", "prior head":
+			case "no opt-in", "no service", "other repository", "wrong check", "changed task", "wrong file", "changed manifest", "wrong base", "wrong scope", "wrong issue", "wrong criteria", "prior head":
 				if reader.reads != 0 {
 					t.Fatal("invalid local binding reached the reader")
 				}
@@ -241,6 +266,28 @@ func TestRepairIntake(t *testing.T) {
 				if reader.issueReads != 2 {
 					t.Fatal("did not recheck the trusted submission")
 				}
+			}
+		})
+	}
+}
+
+func TestValidRepairHandoffSource(t *testing.T) {
+	const minFirst = "def clamp_percent(value):\n    return min(100, max(0, value))\n"
+	const maxFirst = "def clamp_percent(value):\n    return max(0,min(100,value))\n"
+	for _, tc := range []struct {
+		name, before, after string
+		want                bool
+	}{
+		{"min first", contracts.RepairTrialBase, minFirst, true},
+		{"max first", contracts.RepairTrialBase, maxFirst, true},
+		{"different base", contracts.RepairTrialBase + "\n", minFirst, false},
+		{"unchanged", contracts.RepairTrialBase, contracts.RepairTrialBase, false},
+		{"wrong upper bound", contracts.RepairTrialBase, strings.Replace(minFirst, "100", "99", 1), false},
+		{"extra statement", contracts.RepairTrialBase, minFirst + "print('side effect')\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ValidRepairHandoffSource(tc.before, tc.after); got != tc.want {
+				t.Fatalf("source admitted %v, want %v", got, tc.want)
 			}
 		})
 	}

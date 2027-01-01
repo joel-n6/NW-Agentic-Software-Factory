@@ -7,7 +7,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/lima"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/candidate"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/policy"
+	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/worker"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/workflows"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/converter"
@@ -206,4 +210,133 @@ func TestRetainedReviewSourceRequiresExactCompletedHandoff(t *testing.T) {
 	if got, err := retainedReviewSource(a, view.VerificationSHA256); err == nil || got != (contracts.DeliveryReviewInput{}) {
 		t.Fatalf("retained source accepted a different receipt: %+v, %v", got, err)
 	}
+}
+
+func pendingVerifierFixture(t *testing.T, task *contracts.PublicFileTask) (*Controller, ClampDeliveryConfig, contracts.DeliveryCall, contracts.DeliveryReviewInput) {
+	t.Helper()
+	ctx := t.Context()
+	file := contracts.CheckFixturePath
+	if task != nil {
+		file = task.File
+	}
+	e, manifest, root := clampTestTaskAt(t, file)
+	call := contracts.DeliveryCall{
+		Scope: e.Scope, Run: contracts.RunRef{WorkflowID: manifest.WorkflowID(), RunID: "child-run"},
+		Stage: contracts.DeliveryReview, BaseRevision: e.BaseRevision, Attempt: 1,
+	}
+	ref := deliveryLaunch(call, "builder")
+	prepared, err := candidate.Prepare(ctx, root, e, ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := []byte("def clamp_percent(value):\n    return min(100, max(0, value))\n")
+	proposal, err := candidate.ApplyProposal(ctx, root, e, ref, candidate.ProposalScope{
+		SchemaVersion: contracts.Version, Launch: ref, EnrollmentSHA256: prepared.Binding.EnrollmentSHA256,
+		BaseRevision: e.BaseRevision, WorkspaceSHA256: prepared.WorkspaceSHA256, BaseTree: prepared.Tree,
+		File: file, PreimageSHA256: contracts.SHA256([]byte(clampBase)),
+	}, candidate.ProposalArtifact{Launch: ref, Text: text, SHA256: contracts.SHA256(text), Source: candidate.WorkerProposal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	call.Candidate = proposal.CandidateRevision
+	cfg := ClampDeliveryConfig{Task: task, CandidateRoot: root, Verifier: lima.WorkerConfig{StateRoot: clampPrivateRoot(t)}}
+	cfg.VerifierTarget = contracts.WorkerTarget{RunnerID: "verifier", BootID: "boot"}
+	digest := func(v any) string {
+		t.Helper()
+		pin, err := contracts.Digest(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pin
+	}
+	check := (ClampDelivery{Task: task}).candidateCheck(proposal)
+	now := time.Now().UTC()
+	request := contracts.LaunchRequest{
+		SchemaVersion: contracts.Version, Ref: deliveryLaunch(call, "verifier"), Kind: contracts.KindFixture,
+		IssuedAt: now, Deadline: now.Add(time.Minute), RunnerID: "verifier", BootID: "boot",
+		OutputLimit: 4096, Verification: &check, PolicySHA256: policy.Digest(),
+	}
+	observed := contracts.SHA256([]byte("passing verifier output"))
+	service := worker.Service{Root: cfg.Verifier.StateRoot, Runner: pendingVerifierTestRunner{observed: observed},
+		Authorize: func(_ context.Context, req contracts.LaunchRequest) (*contracts.LaunchAuthorization, error) {
+			return &contracts.LaunchAuthorization{SchemaVersion: contracts.Version, Allowed: true,
+				RequestSHA256: digest(req), PolicySHA256: req.PolicySHA256, GrantSHA256: observed,
+				FactsSHA256: observed, DecisionSHA256: observed}, nil
+		}}
+	record, err := service.Start(ctx, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call.Predecessor = digest(record)
+	view := contracts.DeliveryReviewInput{
+		BaseRevision: proposal.Scope.BaseRevision, CandidateRevision: proposal.CandidateRevision,
+		ParentRevision: proposal.Scope.ParentRevision, Tree: proposal.Tree, File: proposal.Scope.File,
+		BlobSHA256: proposal.OutputSHA256, ProposalSHA256: digest(proposal), VerificationSHA256: call.Predecessor,
+		ObservedSHA256: observed,
+	}
+	c := Controller{enrollment: e}
+	return &c, cfg, call, view
+}
+
+func TestVerifyPendingCandidateBindsAppliedProposalAndTerminalVerifier(t *testing.T) {
+	ctx := t.Context()
+	c, cfg, call, view := pendingVerifierFixture(t, nil)
+	if err := c.verifyPendingCandidate(ctx, cfg, call, view); err != nil || !c.checkPendingVerifierEvidence(ctx, cfg, call, view) {
+		t.Fatalf("known legacy review could not be verified: %v", err)
+	}
+	for _, changed := range []contracts.WorkerTarget{{RunnerID: "builder", BootID: "boot"}, {RunnerID: "verifier", BootID: "other"}} {
+		wrong := cfg
+		wrong.VerifierTarget = changed
+		if c.verifyPendingCandidate(ctx, wrong, call, view) == nil {
+			t.Fatal("accepted a result from a different verifier or boot")
+		}
+	}
+	other := contracts.SHA256([]byte("different evidence"))
+	for _, tc := range []struct {
+		name   string
+		change func(*contracts.DeliveryCall, *contracts.DeliveryReviewInput)
+	}{
+		{"base", func(_ *contracts.DeliveryCall, v *contracts.DeliveryReviewInput) { v.BaseRevision = other }},
+		{"parent", func(_ *contracts.DeliveryCall, v *contracts.DeliveryReviewInput) { v.ParentRevision = other }},
+		{"candidate", func(_ *contracts.DeliveryCall, v *contracts.DeliveryReviewInput) { v.CandidateRevision = other }},
+		{"tree", func(_ *contracts.DeliveryCall, v *contracts.DeliveryReviewInput) { v.Tree = other }},
+		{"file", func(_ *contracts.DeliveryCall, v *contracts.DeliveryReviewInput) { v.File = "other.py" }},
+		{"blob", func(_ *contracts.DeliveryCall, v *contracts.DeliveryReviewInput) { v.BlobSHA256 = other }},
+		{"proposal", func(_ *contracts.DeliveryCall, v *contracts.DeliveryReviewInput) { v.ProposalSHA256 = other }},
+		{"verifier", func(_ *contracts.DeliveryCall, v *contracts.DeliveryReviewInput) { v.VerificationSHA256 = other }},
+		{"stored verifier", func(c *contracts.DeliveryCall, v *contracts.DeliveryReviewInput) {
+			c.Predecessor, v.VerificationSHA256 = other, other
+		}},
+		{"observation", func(_ *contracts.DeliveryCall, v *contracts.DeliveryReviewInput) { v.ObservedSHA256 = other }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			changedCall, changedView := call, view
+			tc.change(&changedCall, &changedView)
+			if err := c.verifyPendingCandidate(t.Context(), cfg, changedCall, changedView); err == nil ||
+				c.checkPendingVerifierEvidence(t.Context(), cfg, changedCall, changedView) {
+				t.Fatal("changed review still verified")
+			}
+		})
+	}
+}
+
+type pendingVerifierTestRunner struct {
+	worker.Runner
+	observed string
+}
+
+func (r pendingVerifierTestRunner) Start(_ context.Context, in contracts.LaunchInvocation) (contracts.RunnerObservation, error) {
+	checkSHA256, err := contracts.Digest(in.Request.Verification)
+	if err != nil {
+		return contracts.RunnerObservation{}, err
+	}
+	exit := 0
+	return contracts.RunnerObservation{
+		Ref: in.Request.Ref, RequestDigest: in.RequestDigest, RunnerID: in.Request.RunnerID, BootID: in.Request.BootID,
+		UnitName: in.UnitName, InvocationID: "test-invocation", State: contracts.LaunchExited,
+		ObservedAt: time.Now().UTC(), ExitCode: &exit,
+		Output:       contracts.OutputSummary{Status: contracts.OutputCaptured, StdoutBytes: 23, StdoutSHA256: r.observed},
+		StopProof:    &contracts.StopProof{UnitAbsent: true, CgroupAbsent: true, StartFenced: true},
+		Verification: &contracts.CandidateCheckResult{BindingSHA256: checkSHA256, Verdict: "passed", ObservedSHA256: r.observed},
+	}, nil
 }

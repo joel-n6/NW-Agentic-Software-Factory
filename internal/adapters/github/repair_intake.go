@@ -14,6 +14,17 @@ func CheckRepairIntake(ctx context.Context, t DelegatedTarget, e contracts.Enrol
 }
 
 func checkRepairIntake(ctx context.Context, t DelegatedTarget, e contracts.Enrollment, m contracts.Manifest, now func() time.Time) error {
+	return checkRepairTask(ctx, t, e, m, now, true)
+}
+
+// CheckRepairHandoffIssue verifies the same enrolled task and protected base
+// for a local handoff. The target identifies the base only. A corrected
+// handoff must separately establish its reserved draft and failed check.
+func CheckRepairHandoffIssue(ctx context.Context, t DelegatedTarget, e contracts.Enrollment, m contracts.Manifest) error {
+	return checkRepairTask(ctx, t, e, m, time.Now, false)
+}
+
+func checkRepairTask(ctx context.Context, t DelegatedTarget, e contracts.Enrollment, m contracts.Manifest, now func() time.Time, beforePublication bool) error {
 	root := "/repos/" + t.Repository.Owner + "/" + t.Repository.Name
 	reader, ok := ctx.Value(reviewReadKey{}).(reviewReader)
 	if ctx.Err() != nil || !ok || reader.service == nil || reader.root != root ||
@@ -27,6 +38,7 @@ func checkRepairIntake(ctx context.Context, t DelegatedTarget, e contracts.Enrol
 	task, _, err := contracts.RepairTrialInputs()
 	pin, digestErr := contracts.Digest(task)
 	if err != nil || digestErr != nil || e.Delivery.File != task.File || e.Delivery.TaskSHA256 != pin ||
+		(!beforePublication && g.LocalHandoff == (contracts.LocalHandoffOptIn{})) ||
 		g.Validate() != nil || g.Repository != t.Repository || g.Issue != t.Issue || g.CriteriaSHA256 != t.Criteria || !RequiredTrialCI(g.Check) {
 		return hostedHold("repair intake differs from the enrolled task")
 	}
@@ -43,13 +55,17 @@ func checkRepairIntake(ctx context.Context, t DelegatedTarget, e contracts.Enrol
 	if err != nil || entry.SHA != blob || before != contracts.RepairTrialBase {
 		return hostedHold("repair preimage differs from the enrolled task")
 	}
-	if err := confirmRepairDestination(ctx, p, t, g.Check); err != nil {
+	if beforePublication {
+		if err := confirmRepairDestination(ctx, p, t, g.Check); err != nil {
+			return err
+		}
+		if !unusedRepairBranch(ctx, p, root, t.Issue) {
+			return hostedHold("unused repair branch unconfirmed")
+		}
+	} else if err := confirmReviewBase(ctx, p, t.Repository, t.Branch, t.Strategy, t.Pull); err != nil {
 		return err
 	}
-	if !unusedRepairBranch(ctx, p, root, t.Issue) {
-		return hostedHold("unused repair branch unconfirmed")
-	}
-	// A changed issue or expired grant cannot survive the inventory reads.
+	// A changed issue or expired grant cannot survive the independent reads.
 	if err := confirmRepairIssue(ctx, p, t, task); err != nil {
 		return err
 	}
@@ -57,6 +73,12 @@ func checkRepairIntake(ctx context.Context, t DelegatedTarget, e contracts.Enrol
 		return hostedHold("repair intake window ended")
 	}
 	return nil
+}
+
+// ValidRepairHandoffSource checks the fixture's exact preimage and the
+// bounded percentage expression without importing or executing the source.
+func ValidRepairHandoffSource(before, after string) bool {
+	return before == contracts.RepairTrialBase && clampModule.MatchString(after)
 }
 
 // Repeat these checks at the write boundary. The intake read is not a lease.
