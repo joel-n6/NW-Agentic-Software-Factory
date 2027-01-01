@@ -4,7 +4,24 @@ set -euo pipefail
 component=factory-credential-broker
 broker_id=org.nwagentic.software-factory.credential-broker
 build_tags=
-if [[ ${1:-} == --developer-id ]]; then
+if [[ ${1:-} == --service ]]; then
+    if [[ $# != 3 || ! ${FACTORY_SERVICE_SIGN_IDENTITY:-} =~ ^[A-Fa-f0-9]{40}$ ||
+          ! ${FACTORY_SERVICE_TEAM:-} =~ ^[A-Z0-9]{10}$ ]]; then
+        echo "Supply a service, Developer ID Application certificate fingerprint, team and output path." >&2
+        exit 1
+    fi
+    component=$2
+    case "$component" in
+        factoryd) role=publisher ;;
+        factory-evidence-reader) role=evidence-reader ;;
+        factory-review-service) role=review-service ;;
+        factory-acceptance) role=acceptance-service ;;
+        *) echo "Unknown service role." >&2; exit 1 ;;
+    esac
+    broker_id="org.nwagentic.software-factory.$role.developer-id"
+    build_tags=nwaf_service_developer_id
+    shift 2
+elif [[ ${1:-} == --developer-id ]]; then
     shift
     if [[ -z ${FACTORY_BROKER_SIGN_IDENTITY:-} || $FACTORY_BROKER_SIGN_IDENTITY == - ]]; then
         echo "Select a Developer ID Application signing identity." >&2
@@ -64,12 +81,20 @@ else
     (
         cd "$repo"
         GOENV=off GOWORK=off GOTOOLCHAIN=local CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 \
-            go build -tags="$build_tags" -trimpath -buildvcs=true -mod=readonly -o "$work/$component" ./cmd/factory-credential-broker
+            go build -tags="$build_tags" -trimpath -buildvcs=true -mod=readonly -o "$work/$component" "./cmd/$component"
     )
     identifier=$broker_id
 fi
-/usr/bin/codesign --force --sign "${FACTORY_BROKER_SIGN_IDENTITY:--}" --options runtime \
-    --identifier "$identifier" "$work/$component"
+if [[ $build_tags == nwaf_service_developer_id ]]; then
+    /usr/bin/codesign --force --sign "$FACTORY_SERVICE_SIGN_IDENTITY" --options runtime --timestamp=none \
+        --identifier "$identifier" "$work/$component"
+    digest=$(/usr/bin/shasum -a 256 "$work/$component")
+    /usr/bin/python3 -I -S "$repo/scripts/verify-service-identity.py" "$component" "$FACTORY_SERVICE_TEAM" \
+        "$work/$component" "${digest%% *}"
+else
+    /usr/bin/codesign --force --sign "${FACTORY_BROKER_SIGN_IDENTITY:--}" --options runtime \
+        --identifier "$identifier" "$work/$component"
+fi
 /usr/bin/codesign --verify --strict "$work/$component"
 chmod 0755 "$work/$component"
 /usr/bin/python3 -I -S -c 'import os, sys; os.link(sys.argv[1], sys.argv[2], follow_symlinks=False)' \

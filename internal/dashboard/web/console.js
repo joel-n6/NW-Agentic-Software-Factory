@@ -3213,8 +3213,28 @@ function involvementPanel(draft, revision, broker) {
     }
   }
   const live = element("fieldset", "funding-box");
+  const signing = element("p", "involvement-signing");
+  signing.setAttribute("role", "status");
+  function showSigningRoute() {
+    const selected = target();
+    const grant = selected.release?.review_delegation;
+    if (selected === draft) {
+      signing.textContent = "Select a repository to check its signing policy.";
+    } else if (!grant) {
+      signing.textContent = selected.release?.reviews?.solo_maintainer
+        ? "Solo requires your signature on each PR. Presets cannot delegate it."
+        : "No review service configured. Presets only simulate decisions.";
+    } else if (grant.review === "block" || grant.merge === "block") {
+      signing.textContent = "Review service publication is blocked by policy.";
+    } else if (grant.review !== "automatic" || grant.merge !== "automatic") {
+      signing.textContent = "Review service publication requires automatic review and merge eligibility.";
+    } else {
+      signing.textContent = "Eligible changes can use service signing. Grant validity and Keychain access are checked at run time.";
+    }
+  }
   function draw() {
     live.replaceChildren();
+    showSigningRoute();
     const grant = target().release?.review_delegation;
     live.hidden = !grant;
     mode.textContent = grant ? "Service policy configured" : "Preview only";
@@ -3226,7 +3246,7 @@ function involvementPanel(draft, revision, broker) {
         const input = element("select");
         for (const [value, text] of Object.entries(choices)) input.append(new Option(text, value));
         input.value = grant[key];
-        input.addEventListener("change", () => { grant[key] = input.value; });
+        input.addEventListener("change", () => { grant[key] = input.value; showSigningRoute(); });
         live.append(settingsField(label, input));
       }
     }
@@ -3272,9 +3292,9 @@ function involvementPanel(draft, revision, broker) {
     presets.append(button);
   }
   selector.addEventListener("change", draw);
-  panel.append(top, element("p", "", "All seven checks remain mandatory. Saving updates the full settings revision."),
+  panel.append(top, signing,
     settingsField("Scope", selector), live, element("h4", "", "Simulate a low-risk change"), presets, summary,
     settingsField("Metered OpenAI task through attestation", scenario), sample, funding, writes,
-    element("p", "", "Repository choices cannot relax installation limits. Release, deployment and rollback require separate authority."), rows);
+    element("p", "", "Saving updates the full settings revision. All seven checks remain mandatory. Repository choices cannot relax installation limits. Release, deployment and rollback require separate authority."), rows);
   return {panel, draw};
 }

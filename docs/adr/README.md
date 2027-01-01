@@ -46,3 +46,4 @@ Accepted means the project has chosen a direction, not that the implementation e
 | [0036](0036-delegated-draft-repair.md) | Accepted | Preauthorize one correction to a published draft |
 | [0037](0037-behavioral-verification.md) | Accepted | Verify observable behavior and curate scoped engineering lessons |
 | [0038](0038-service-handoff.md) | Accepted | Attribute delegated local handoffs to the review service |
+| [0039](0039-service-identity.md) | Accepted | Keep separate Developer ID identities for unattended macOS roles |

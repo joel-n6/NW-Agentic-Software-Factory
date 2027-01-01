@@ -1,6 +1,12 @@
 # Behavioral verification and continuous learning
 
-[Milestone M8](https://github.com/joel-n6/NW-Agentic-Software-Factory/milestone/4) follows [unattended operation](unattended-factory-operation.md). [ADR-0037](adr/0037-behavioral-verification.md) records the direction. The examples below are specifications for future tests. They do not establish support.
+[Milestone M8](https://github.com/joel-n6/NW-Agentic-Software-Factory/milestone/4) follows [unattended operation](unattended-factory-operation.md). [ADR-0037](adr/0037-behavioral-verification.md) records the direction. The interrupted-publication pilot runs during F41 and F43. Full qualification still follows F45.
+
+## Regression sweep
+
+Run `make check-review-journey` for [review-publication-01](review-journey.json). The Go checks run it as well. It reports the named fixture cases that passed. A stale test name, skip or missing result fails the sweep. It exercises unavailable signers, missing receipts, lost responses and process exits around each of the three review checks. A clean synthetic run cannot establish that macOS displayed zero dialogs.
+
+For live evidence count every human action through protected merge. Record the exact revision, independent acceptance, both Codex results, all seven check producers and outcomes, and cleanup. An owner signature, a password dialog or a manual restart disqualifies the run even if it merges. Keep the service grant separate from Solo. Never treat a successful GitHub comment as a published check.
 
 ## What would convince a reviewer?
 

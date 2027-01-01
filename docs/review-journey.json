@@ -1,0 +1,34 @@
+{
+  "id": "review-publication-01",
+  "version": 1,
+  "paths": ["internal/control/unattended.go", "internal/control/run_publication.go", "internal/appsign/"],
+  "owner": "Factory controller maintainers",
+  "entry": "make check-review-journey",
+  "fixture": "Synthetic App identities, simulated writes and a disposable local journal",
+  "actions": ["Probe the publisher and reviewer", "Publish code, security and policy results", "Interrupt each write before and after recording its receipt"],
+  "expected": "The eligible fixture reaches merge once. An unavailable signer stops the probe sequence. Missing receipts or a lost response prevent further writes. A consumed journal cannot reopen.",
+  "misleading_success": "A review comment or a successful write alone proves all checks passed.",
+  "cleanup": "Go removes temporary fixture directories. No live App or Keychain enrollment.",
+  "evidence": "Named Go test results, simulated write counts and journal assertions",
+  "positive": [
+    "TestTrialSigningReadiness/ready",
+    "TestControlledTrialPublication/pass"
+  ],
+  "negative": [
+    "TestTrialSigningReadiness/publisher_locked",
+    "TestTrialSigningReadiness/review_locked",
+    "TestControlledTrialPublication/missing",
+    "TestControlledTrialPublication/lost",
+    "TestControlledTrialPublication/lost-security",
+    "TestControlledTrialPublication/missing-security",
+    "TestControlledTrialPublication/lost-policy",
+    "TestControlledTrialPublication/missing-policy",
+    "TestControlledTrialPublication/failed-gate",
+    "TestTrialPublicationCrash/code-sent",
+    "TestTrialPublicationCrash/code",
+    "TestTrialPublicationCrash/security-sent",
+    "TestTrialPublicationCrash/security",
+    "TestTrialPublicationCrash/policy-sent",
+    "TestTrialPublicationCrash/policy"
+  ]
+}
