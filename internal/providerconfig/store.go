@@ -335,6 +335,19 @@ func guardSettingsRevision(ctx context.Context, path, revision string, record fu
 	if !contracts.IsDigest(revision) || record == nil {
 		return ErrInvalid
 	}
+	return withSettingsLock(ctx, path, func(root *os.Root) error {
+		s, err := load(root)
+		if err != nil || s.Revision != revision {
+			return ErrConflict
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return record(root)
+	})
+}
+
+func withSettingsLock(ctx context.Context, path string, record func(*os.Root) error) error {
 	root, err := openRoot(path)
 	if err != nil {
 		return err
@@ -345,12 +358,5 @@ func guardSettingsRevision(ctx context.Context, path, revision string, record fu
 		return err
 	}
 	defer lock.Close()
-	s, err := load(root)
-	if err != nil || s.Revision != revision {
-		return ErrConflict
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
 	return record(root)
 }
