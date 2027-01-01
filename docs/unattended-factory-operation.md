@@ -51,9 +51,30 @@ The record binds the pending review to its original workflow deadline.
 Restoring it after expiry verifies a past signature. It cannot extend the
 decision window or establish that the workflow accepted the decision.
 
-Keep the field absent on installed systems. The live signer, workflow
-update, restore and operator report still need to use this record before
-unattended handoff can be qualified.
+**Keep the field absent on installed systems.** The review service still
+needs to verify the candidate independently, sign the decision and submit
+it through the controller. A local decision grants no GitHub access.
+
+The [disposable Temporal test](../test/integration/service_handoff_test.go)
+runs the admission and delivery workflows in both SHA-1 and SHA-256 Git
+repositories. It uses synthetic candidate receipts and a temporary signing
+key. It exercises both decision orders. The first
+valid decision wins. A retry of that decision returns the same result.
+The test also replays cancellation during readback, a denied write and a
+lost write reply. To repeat the test after [fixture setup](fixture.md), run
+`go test -tags integration -race -count=3 -run '^TestServiceHandoff$' ./test/integration`.
+
+The [installed worker](../internal/control/local_handoff.go) checks the
+admitted child and the retained service record. Before writing fresh
+evidence it verifies the bundle and rechecks the current policy under the
+settings lock. After revocation the worker may recover an identical
+existing record. A confirmed denial with no record fails the handoff.
+An uncertain result stays pending reconciliation.
+
+The workflow test uses a fixture worker. Settings, evidence recovery and
+service attribution have separate tests. The installed worker still needs
+a complete trial and a cold restore of both service-approved bundles.
+The existing delegated repair drill uses the owner's approval for both.
 
 ### What happens when work stops
 

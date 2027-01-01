@@ -28,6 +28,7 @@ const (
 	CodeConflict       = "conflict"
 	CodeCanceled       = "canceled"
 	CodeExpired        = "expired"
+	CodeHandoffDenied  = "service_handoff_denied"
 	CodeMissingLineage = "missing_lineage"
 	CodeUnknown        = "unknown"
 	CodeEvidenceLost   = "evidence_lost"

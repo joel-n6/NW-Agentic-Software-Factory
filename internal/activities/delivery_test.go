@@ -36,3 +36,21 @@ func TestHistoricalServiceHandoffDoesNotDispatch(t *testing.T) {
 		}
 	}
 }
+
+type evidenceProbe struct{ writes int }
+
+func (p *evidenceProbe) Write(context.Context, contracts.EvidenceDocument) (contracts.Artifact, error) {
+	p.writes++
+	return contracts.Artifact{}, nil
+}
+
+func TestServiceHandoffCannotUseGenericEvidenceWriter(t *testing.T) {
+	store := new(evidenceProbe)
+	a := Activities{Store: store, EvidenceRoot: "fixture"}
+	input := contracts.EvidenceWrite{EvidenceRoot: a.EvidenceRoot, Document: contracts.EvidenceDocument{
+		Delivery: &contracts.DeliveryProgress{Call: contracts.DeliveryCall{ServiceHandoff: &contracts.LocalHandoffDecision{}}},
+	}}
+	if _, err := a.WriteEvidence(t.Context(), input); err == nil || store.writes != 0 {
+		t.Fatal("service evidence reached the generic writer")
+	}
+}

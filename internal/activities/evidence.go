@@ -14,6 +14,7 @@ type EvidenceWriter interface {
 }
 
 type Activities struct {
+	Handoff      ServiceHandoff
 	Store        EvidenceWriter
 	EvidenceRoot string
 }
@@ -24,10 +25,20 @@ func (a Activities) WriteEvidence(ctx context.Context, input contracts.EvidenceW
 			"worker evidence root differs from the admitted evidence root", contracts.CodeConflict, nil,
 		)
 	}
-	artifact, err := a.Store.Write(ctx, input.Document)
+	var artifact contracts.Artifact
+	var err error
+	if p := input.Document.Delivery; p != nil && p.Call.ServiceHandoff != nil {
+		if a.Handoff == nil {
+			return artifact, temporal.NewNonRetryableApplicationError(
+				"service evidence requires the enrolled controller", contracts.CodeConflict, nil)
+		}
+		artifact, err = a.Handoff.WriteHandoff(ctx, input.Document)
+	} else {
+		artifact, err = a.Store.Write(ctx, input.Document)
+	}
 	var coded *contracts.Error
 	if errors.As(err, &coded) {
-		if coded.Code == contracts.CodeInvalid || coded.Code == contracts.CodeConflict {
+		if coded.Code == contracts.CodeInvalid || coded.Code == contracts.CodeConflict || coded.Code == contracts.CodeHandoffDenied {
 			return contracts.Artifact{}, temporal.NewNonRetryableApplicationError(coded.Message, coded.Code, nil)
 		}
 		return contracts.Artifact{}, temporal.NewApplicationError(coded.Message, coded.Code)
