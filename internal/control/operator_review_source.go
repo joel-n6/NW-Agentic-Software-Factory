@@ -119,25 +119,52 @@ func pendingHandoffEvidenceContext(ctx context.Context) (context.Context, contex
 }
 
 func (c *Controller) checkPendingVerifierEvidence(ctx context.Context, cfg ClampDeliveryConfig, call contracts.DeliveryCall, view contracts.DeliveryReviewInput) bool {
-	if ctx.Err() != nil {
-		return false
+	return c.verifyPendingCandidate(ctx, cfg, call, view) == nil
+}
+
+// verifyPendingCandidate binds the current applied proposal and the stored
+// passing verifier result to the exact pending review. It performs readback
+// only. The caller verifies workflow state and the review bundle separately.
+func (c *Controller) verifyPendingCandidate(ctx context.Context, cfg ClampDeliveryConfig, call contracts.DeliveryCall, view contracts.DeliveryReviewInput) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if call.Stage != contracts.DeliveryReview || call.Predecessor != view.VerificationSHA256 {
+		return contracts.Reject(contracts.CodeConflict, "pending review differs from its scheduled verifier receipt")
 	}
 	delivery := ClampDelivery{Enrollment: c.enrollment, CandidateRoot: cfg.CandidateRoot, Task: cfg.Task}
 	proposal, err := candidate.ReadCurrentProposalEvidence(ctx, cfg.CandidateRoot, c.enrollment, deliveryLaunch(call, "builder"))
-	if err != nil || delivery.checkProposal(call, proposal) != nil {
-		return false
+	if err != nil {
+		return err
+	}
+	if err := delivery.checkProposal(call, proposal); err != nil {
+		return err
 	}
 	proposalDigest, err := contracts.Digest(proposal)
-	if err != nil || proposalDigest != view.ProposalSHA256 {
-		return false
+	if err != nil {
+		return err
+	}
+	if view.ProposalSHA256 != proposalDigest || view.BaseRevision != proposal.Scope.BaseRevision ||
+		view.ParentRevision != proposal.Scope.ParentRevision || view.CandidateRevision != proposal.CandidateRevision ||
+		view.File != proposal.Scope.File || view.Tree != proposal.Tree || view.BlobSHA256 != proposal.OutputSHA256 {
+		return contracts.Reject(contracts.CodeConflict, "pending review differs from the applied proposal")
 	}
 	service := worker.Service{Root: cfg.Verifier.StateRoot}
 	record, err := service.StoredVerifierEvidence(ctx, deliveryLaunch(call, "verifier"), view.VerificationSHA256)
 	if err != nil {
-		return false
+		return err
+	}
+	if record.RunnerID != cfg.VerifierTarget.RunnerID || record.BootID != cfg.VerifierTarget.BootID {
+		return contracts.Reject(contracts.CodeConflict, "stored verification differs from the enrolled worker")
 	}
 	verdict, err := verifiedCheck(record, delivery.candidateCheck(proposal))
-	return err == nil && verdict.Verdict == "passed"
+	if err != nil {
+		return err
+	}
+	if verdict.Verdict != "passed" || verdict.ObservedSHA256 != view.ObservedSHA256 {
+		return contracts.Reject(contracts.CodeConflict, "pending review differs from the observed passing verifier result")
+	}
+	return ctx.Err()
 }
 
 func (c *Controller) checkPendingClarificationEvidence(ctx context.Context, a contracts.Admission) bool {
