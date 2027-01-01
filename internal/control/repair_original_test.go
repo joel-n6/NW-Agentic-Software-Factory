@@ -14,7 +14,7 @@ import (
 )
 
 func TestOriginalPublicationRestart(t *testing.T) {
-	for _, name := range []string{"both replies lost", "quota after push", "quota after draft", "between writes", "revoked after branch", "prior trial", "interrupted claim", "wrong run", "expired", "missing confirmation", "push disabled", "draft disabled", "uncertain cleanup", "changed claim", "changed branch receipt", "unavailable installation", "missing probe", "pause during probe", "expired during probe"} {
+	for _, name := range []string{"both replies lost", "retry after reader cleanup failure", "quota after push", "quota after draft", "between writes", "revoked after branch", "prior trial", "interrupted claim", "wrong run", "expired", "missing confirmation", "push disabled", "draft disabled", "uncertain cleanup", "changed claim", "changed branch receipt", "unavailable installation", "missing probe", "pause during probe", "expired during probe"} {
 		t.Run(name, func(t *testing.T) {
 			prior, e, p, _, now := advanceFixture(t)
 			home, err := filepath.EvalSymlinks(t.TempDir())
@@ -82,6 +82,7 @@ func TestOriginalPublicationRestart(t *testing.T) {
 					return app, nil
 				}
 			}
+			cleanupFailure := errors.New("reader cleanup failed")
 			probes := 0
 			b := firstBranchOperations{now: clock, push: send(first), preflight: func(context.Context) error {
 				probes++
@@ -89,6 +90,10 @@ func TestOriginalPublicationRestart(t *testing.T) {
 					t.Fatal("preflight ran after the journal was claimed")
 				}
 				switch name {
+				case "retry after reader cleanup failure":
+					if probes == 1 {
+						return cleanupFailure
+					}
 				case "unavailable installation":
 					return hold
 				case "expired during probe":
@@ -144,11 +149,18 @@ func TestOriginalPublicationRestart(t *testing.T) {
 				return err
 			}
 			success := name == "both replies lost" || name == "wrong run" || name == "expired" || name == "missing confirmation"
-			if err := run(); (err == nil) != success {
-				t.Fatalf("initial result: %v", err)
+			initial := run()
+			if (initial == nil) != success {
+				t.Fatalf("initial result: %v", initial)
 			}
 			switch name {
-
+			case "retry after reader cleanup failure":
+				if !errors.Is(initial, cleanupFailure) || probes != 1 || pushes != 0 || opens != 0 || branchReads != 0 || draftReads != 0 {
+					t.Fatalf("cleanup failure crossed the publication boundary: %v", initial)
+				}
+				if _, err := os.Lstat(j.dir); !errors.Is(err, os.ErrNotExist) {
+					t.Fatal("reader cleanup failure consumed the journal")
+				}
 			case "wrong run":
 				d.Run.RunID += "other"
 			case "expired":
@@ -158,7 +170,7 @@ func TestOriginalPublicationRestart(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			good := name == "both replies lost" || name == "quota after push" || name == "quota after draft" || name == "between writes"
+			good := name == "both replies lost" || name == "retry after reader cleanup failure" || name == "quota after push" || name == "quota after draft" || name == "between writes"
 			for range 2 {
 				if err := run(); (err == nil) != good {
 					t.Fatalf("restart: %v", err)
@@ -176,8 +188,12 @@ func TestOriginalPublicationRestart(t *testing.T) {
 			case "revoked after branch", "uncertain cleanup", "changed claim":
 				wantOpen = 0
 			}
-			if wantPush == 1 && probes != 1 {
-				t.Fatalf("expected one preflight across restarts, got %d", probes)
+			wantProbes := 1
+			if name == "retry after reader cleanup failure" {
+				wantProbes = 2
+			}
+			if wantPush == 1 && probes != wantProbes {
+				t.Fatalf("expected %d preflights across restarts, got %d", wantProbes, probes)
 			}
 			if pushes != wantPush || opens != wantOpen {
 				t.Fatalf("%d pushes, %d drafts", pushes, opens)

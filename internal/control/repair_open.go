@@ -207,14 +207,17 @@ func (c *Controller) originalWritePlan(ctx context.Context, r contracts.Enrollme
 		}
 		ctx, cancel := context.WithDeadline(ctx, e.ExpiresAt)
 		defer cancel()
-		_, closeReader, err := trial.OpenReader(ctx, g.Repository, "", "")
+		if err := installed.checkTrialIdentities(ctx, delegation, policy.Reviews.Code.AppID); err != nil {
+			return err
+		}
+		read, closeReader, err := trial.OpenReader(ctx, g.Repository, "", "")
 		if err != nil {
 			return err
 		}
-		if err := closeReader(); err != nil {
-			return err
-		}
-		return installed.checkTrialIdentities(ctx, delegation, policy.Reviews.Code.AppID)
+		target := pub.Target
+		target.Pull.Head = "" // Verify the approved base before any remote head exists.
+		check := github.CheckRepairIntake(read, target, e, m)
+		return errors.Join(check, closeReader())
 	}
 	return originalWrite{journal: j, draft: d, publisher: pub, trial: trial, original: original, preflight: preflight}, nil
 }

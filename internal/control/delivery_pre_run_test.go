@@ -129,6 +129,7 @@ func TestDeliveryPreRunDoesNotGrantLaunchOrPublication(t *testing.T) {
 			Instructions: "Clamp the percentage.", PreimageSHA256: contracts.SHA256([]byte(clampBase)), CheckSHA256: checkSHA}
 		public.Verifier.PythonCheck = &check
 		t.Run("criteria", func(t *testing.T) { checkCriteria(t, source, public, m) })
+		t.Run("repair checklist", func(t *testing.T) { checkRepairTrialCriteria(t, public) })
 		bound, err := BindClampDelivery(source, public)
 		if err != nil {
 			t.Fatal(err)

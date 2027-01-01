@@ -34,11 +34,16 @@ func (t TrialPublisher) firstBranchPreflight(ctx context.Context, p *probe, e co
 	}
 	// Require a complete empty inventory. Even a prefix collision holds.
 	// Git's empty lease independently protects the race after this read.
-	var refs []stagedGitObject
-	if h, why := p.get(ctx, t.root()+matchingTrialRefs(draft.Issue), &refs); why != "" || len(h.Values("Link")) != 0 || refs == nil || len(refs) != 0 || ctx.Err() != nil || e.Validate(now().UTC()) != nil || t.Guard(ctx) != nil {
+	if !unusedRepairBranch(ctx, p, t.root(), draft.Issue) || e.Validate(now().UTC()) != nil || t.Guard(ctx) != nil {
 		return Target{}, hostedHold("unused repair branch unconfirmed")
 	}
 	return target, nil
+}
+
+func unusedRepairBranch(ctx context.Context, p *probe, root string, issue uint64) bool {
+	var refs []stagedGitObject
+	h, why := p.get(ctx, root+matchingTrialRefs(issue), &refs)
+	return why == "" && len(h.Values("Link")) == 0 && refs != nil && len(refs) == 0 && ctx.Err() == nil
 }
 
 // CreateRepairBranch dispatches once from the restored private object store.

@@ -19,6 +19,8 @@ func RepairTrialInputs() (PublicFileTask, PythonCLICheck, error) {
 		return PublicFileTask{}, PythonCLICheck{}, err
 	}
 	task := PublicFileTask{SchemaVersion: Version, File: RepairTrialFile, PreimageSHA256: SHA256([]byte(RepairTrialBase)), CheckSHA256: pin,
-		Instructions: "Clamp integer percentages to the inclusive range 0 to 100. Preserve every in-range integer. Keep the existing function signature, use one nested min and max return expression, and add no other code."}
+		Instructions: "Clamp integer percentages to the inclusive range 0 to 100.\n" +
+			"Preserve every in-range integer.\n" +
+			"Keep the existing function signature, use one nested min and max return expression, and add no other code."}
 	return task, check, task.Validate()
 }

@@ -103,6 +103,24 @@ The opt-in `factoryd --unattended-trial` entry point is for [the M7 trial](https
 4. The controller waits up to 45 minutes for automated hosted reviews and CI. The review service independently verifies the observer signature, hosted evidence, settings and checks before publishing. The publisher rechecks evidence and all seven required checks before requesting a protected merge for the exact head. After GitHub accepts the merge, the publisher checks the PR identity and requires one matching merge event in the complete PR timeline. The event must identify the publisher, merge time and returned commit. GitHub can omit `merge_commit_sha` on the PR. A conflicting value stops verification. The commit must have the approved base and head as its two parents in that order. The publisher compares the Git tree of the merge with the tree of the exact reviewed head, then confirms the protected branch points to the merge. A missing or different tree leaves the result unconfirmed. Reconcile the existing merge without resending it. No administrative merge or rule change is available.
 5. A hold or uncertain write requires reconciliation against the private journal and GitHub. The controller synchronizes the parent directory of the single-use journal before publishing. Even an empty trial directory consumes the issue. Preserve the journal, inspect the remote state before deciding on a fresh trial and count any manual recovery as an intervention.
 
+#### Repair intake before publication
+
+The [repair controller](../internal/control/repair_open.go) checks a new
+publication against the exact enrolled manifest. The independent reader
+requires an open issue from the trusted submitter. The body must match
+both the approved digest and the [percentage task](../internal/contracts/repair_trial.go).
+The protected base must contain the original regular file at
+`docs/trials/percent.py` with matching tree and blob data. All seven
+required checks and their App IDs must match. A prior PR or matching
+branch, an incomplete inventory or an issue edited during inspection
+stops a fresh claim. Recovery uses the existing journal instead.
+
+This read-only check runs after local handoff and before creating the
+publication journal. Branch and draft writes still require separate
+authority and fresh checks. The installed Markdown command continues
+to reject repair grants. The synthetic reader tests do not qualify
+unattended generation, handoff, CI repair or protected merge.
+
 #### Reconcile a lost GitHub response
 
 At admission and again before branch creation, the publisher checks the
