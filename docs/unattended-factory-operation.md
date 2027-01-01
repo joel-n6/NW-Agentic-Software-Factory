@@ -44,10 +44,16 @@ decision and **Block** holds. A second build alone does not prove a
 delegated correction. Each correction, GitHub write and review still has
 its own requirements.
 
-Only the [policy evaluation](../internal/providerconfig/repair_scope.go)
-is available in this step. Keep the field absent on installed systems.
-Service signing, workflow delivery and restore of local handoff decisions
-still require implementation and qualification.
+The [policy evaluator](../internal/providerconfig/repair_scope.go),
+[decision contract](../internal/contracts/local_handoff.go) and
+[private record](../internal/evidence/local_handoff.go) have offline tests.
+The record binds the pending review to its original workflow deadline.
+Restoring it after expiry verifies a past signature. It cannot extend the
+decision window or establish that the workflow accepted the decision.
+
+Keep the field absent on installed systems. The live signer, workflow
+update, restore and operator report still need to use this record before
+unattended handoff can be qualified.
 
 ### What happens when work stops
 
