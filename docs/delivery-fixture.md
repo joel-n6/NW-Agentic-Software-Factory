@@ -400,6 +400,13 @@ After enabling it through the revision-checked Settings CLI, the prepared
 request must carry the saved connection, route, and revision through the
 reviewed launch and repair. The receipt records the settings revision.
 
+A [delegated draft correction](adr/0036-delegated-draft-repair.md)
+requires the exact settings revision in the service decision. The plan and
+the current settings must still match it when the worker reserves the second
+build. Saving the original settings again creates a new revision. It cannot
+reactivate an earlier decision. The worker can still reconcile an existing
+launch. Supervised builds retain the repository selection check.
+
 For an already admitted public-file task, use the owner's socket to prepare the
 current builder attempt. Supply the reviewed delivery configuration, the
 existing manifest and exact child run ID. The profile template, context

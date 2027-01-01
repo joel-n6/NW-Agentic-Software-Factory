@@ -71,11 +71,7 @@ func (n clampNative) Proposal(ctx context.Context, call contracts.DeliveryCall, 
 		}
 	}
 	request := plan.Request
-	if request.Provider != nil {
-		service.GuardReservation = func(ctx context.Context, request contracts.LaunchRequest, reserve func() error) error {
-			return providerconfig.GuardAttempt(ctx, n.providerSettings, request.Ref.Scope, *request.Provider, call.Attempt, reserve)
-		}
-	}
+	service.GuardReservation = n.reservationGuard(call, request.Provider)
 	var receipt contracts.LaunchReceipt
 	switch action {
 	case contracts.DeliveryStart:
@@ -108,7 +104,7 @@ func (n clampNative) Proposal(ctx context.Context, call contracts.DeliveryCall, 
 			return launchpolicy.Authorize(ctx, plan.Grant, request, prepared.Manifest, identity, time.Now().UTC())
 		}
 		receipt, err = service.Start(ctx, request)
-		if request.Provider != nil && errors.Is(err, providerconfig.ErrDenied) {
+		if service.GuardReservation != nil && errors.Is(err, providerconfig.ErrDenied) {
 			proof, fenceErr := fence()
 			if fenceErr != nil || proof != nil {
 				return ClampProposal{NoDispatch: proof}, fenceErr
@@ -175,12 +171,16 @@ func (n clampNative) CheckPlan(ctx context.Context, call contracts.DeliveryCall,
 		now.Before(plan.Grant.NotBefore) || !now.Before(plan.Grant.ExpiresAt) {
 		return "", contracts.Reject(contracts.CodeConflict, "private plan lacks a current grant for its exact request")
 	}
-	if selection := plan.Request.Provider; selection != nil {
+	selection := plan.Request.Provider
+	if !matchesRepairSelection(call, selection) {
+		return "", contracts.Reject(contracts.CodeConflict, "delegated correction requires its original provider settings")
+	}
+	if selection != nil {
 		settings, err := providerconfig.Load(n.providerSettings)
 		if err != nil {
 			return "", contracts.Reject(contracts.CodeConflict, "provider settings could not be verified")
 		}
-		if !settings.Allows(ref.Scope, *selection) {
+		if !settings.Allows(ref.Scope, *selection) || delegatedCorrection(call) && settings.Revision != selection.Revision {
 			return "", nil
 		}
 	}

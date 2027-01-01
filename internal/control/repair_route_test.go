@@ -12,7 +12,7 @@ import (
 )
 
 func TestRepairRouting(t *testing.T) {
-	for _, scenario := range []string{"green", "orphan advance", "quota", "uncertain signing", "wrong lineage", "changed CI", "changed head", "concurrent child", "expiry", "rejected update", "lost reply", "pending", "failed", "lost CI record", "other correction", "second failure", "success"} {
+	for _, scenario := range []string{"green", "orphan advance", "quota", "uncertain signing", "wrong lineage", "changed CI", "changed head", "concurrent child", "expiry", "rejected update", "lost reply", "pending", contracts.DeliveryWaitingPlan, "WAITING_CLARIFICATION", "WAITING_DECISION", "unknown child", "failed", "lost CI record", "other correction", "second failure", "success"} {
 		t.Run(scenario, func(t *testing.T) {
 			j, e, p, plan, now := advanceFixture(t)
 			child := restoredChildFixture(p, plan)
@@ -126,6 +126,17 @@ func TestRepairRouting(t *testing.T) {
 				child.State = "FAILED"
 			case "pending":
 				child.State = "RUNNING"
+			case contracts.DeliveryWaitingPlan, "WAITING_CLARIFICATION", "WAITING_DECISION":
+				child.Artifact = nil
+				child.State, child.Delivery.State = scenario, scenario
+				child.Delivery.Call.Decision = nil
+				child.Delivery.Call.Stage = contracts.DeliveryReview
+				if scenario == contracts.DeliveryWaitingPlan {
+					child.Delivery.Call.Stage = contracts.DeliveryBuild
+					child.Delivery.Receipt = nil
+				}
+			case "unknown child":
+				child.State = "UNKNOWN"
 			case "lost CI record":
 				if err := os.Remove(j.path("original-ci")); err != nil {
 					t.Fatal(err)
@@ -155,8 +166,23 @@ func TestRepairRouting(t *testing.T) {
 				if advances != 0 || id != empty || err == nil {
 					t.Fatal(id, err)
 				}
-				if scenario == "pending" && !errors.Is(err, errRepairPending) {
-					t.Fatal(err)
+				switch scenario {
+				case "pending", contracts.DeliveryWaitingPlan, "WAITING_CLARIFICATION", "WAITING_DECISION":
+					if !errors.Is(err, errRepairPending) {
+						t.Fatalf("expected the reserved correction to remain pending, got %v", err)
+					}
+					// Only the restored handoff may advance the original PR.
+					child = restoredChildFixture(p, plan)
+					got, err := run()
+					expected := p.Pull
+					expected.Head = plan.Successor
+					if err != nil || got != expected || advances != 1 || opens != 1 || requests != 1 {
+						t.Fatalf("resume: %v, %d advances, %d opens, %d requests", err, advances, opens, requests)
+					}
+				case "unknown child":
+					if !errors.Is(err, errRepairJournal) {
+						t.Fatal("unknown child was treated as a resumable decision", err)
+					}
 				}
 			}
 		})
