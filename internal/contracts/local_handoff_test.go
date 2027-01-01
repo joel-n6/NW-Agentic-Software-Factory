@@ -211,3 +211,81 @@ func TestLocalHandoffRequiresPendingServiceReview(t *testing.T) {
 		})
 	}
 }
+
+func TestLocalHandoffCompletedHistory(t *testing.T) {
+	at := time.Date(2026, 12, 31, 10, 0, 0, 0, time.UTC)
+	until := at.Add(time.Minute)
+	for _, correction := range []bool{false, true} {
+		mode := HandoffOriginalOnly
+		if correction {
+			mode = HandoffOriginalAndCorrected
+		}
+		t.Run(mode, func(t *testing.T) {
+			in, p, key := localHandoffFixture(t, at, LocalHandoffOptIn{1, mode}, correction)
+			s, err := PrepareLocalHandoff(in, p, until, at)
+			if err != nil {
+				t.Fatal(err)
+			}
+			payload, err := json.Marshal(s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			signed := LocalHandoffDecision{s, base64.StdEncoding.EncodeToString(ed25519.Sign(key, payload))}
+			// Recompute the receipt's call hash even after mutation. A
+			// self-consistent result must still match the signed review.
+			check := func(in FixtureInput, c DeliveryCall, view DeliveryReviewInput) error {
+				pin, _ := Digest(c)
+				evidence, _ := Digest(view)
+				final := DeliveryProgress{State: "SUCCEEDED", Call: c, Receipt: &DeliveryStageResult{
+					Outcome: DeliveryAccepted, Candidate: c.Candidate, CallSHA256: pin, EvidenceSHA256: evidence, Review: &view, Artifact: &view.Bundle}}
+				return final.Validate(in, c.Run)
+			}
+			for _, name := range []string{"verified", "no approval", "both", "build", "before decision", "past deadline", "wrong parent", "same signer other decision", "different signature", "wrong admission", "missing installation", "changed grant", "different bundle", "changed review", "moved candidate"} {
+				t.Run(name, func(t *testing.T) {
+					actual, c, view, decision := in, p.Call, *p.Receipt.Review, signed
+					c.Stage, c.IssuedAt, c.Deadline, c.Predecessor, c.ServiceHandoff = DeliveryHandoff, at, until, p.Receipt.EvidenceSHA256, &decision
+					switch name {
+					case "no approval":
+						c.ServiceHandoff = nil
+					case "both":
+						c.Decision = &DeliveryDecision{ID: "owner", Action: DeliveryApprove, Run: c.Run, RequestSHA256: c.RequestSHA256,
+							Candidate: c.Candidate, EvidenceSHA256: c.Predecessor, FindingsSHA256: SHA256([]byte("notes"))}
+					case "build":
+						c.Stage = DeliveryBuild
+					case "before decision":
+						c.IssuedAt = at.Add(-time.Second)
+					case "past deadline":
+						c.Deadline = until.Add(time.Second)
+					case "wrong parent":
+						decision.Statement.ParentRevision = SHA256([]byte("other parent"))
+					case "same signer other decision":
+						decision.Statement.AuthorizedAt = at.Add(-time.Second)
+					case "different signature":
+						decision.Signature = base64.StdEncoding.EncodeToString(ed25519.Sign(key, []byte("other")))
+					case "wrong admission":
+						actual.Admission = &RunRef{WorkflowID: in.Admission.WorkflowID, RunID: c.Run.RunID}
+					case "missing installation":
+						actual.InstallationID = ""
+					case "changed grant":
+						target := *in.Enrollment.Delivery
+						target.RepairGrant.SettingsRevision = SHA256([]byte("new revision"))
+						actual.Enrollment.Delivery = &target
+						actual.Enrollment.TaskQueue = ExpectedDeliveryTaskQueue(actual.Enrollment.EvidenceRoot, c.Scope, target)
+					case "different bundle":
+						view.Bundle.SHA256 = SHA256([]byte("changed"))
+					case "changed review":
+						view.ObservedSHA256 = SHA256([]byte("other"))
+						c.Predecessor, _ = Digest(view)
+					case "moved candidate":
+						c.Candidate = SHA256([]byte("new"))
+						view.CandidateRevision = c.Candidate
+						c.Predecessor, _ = Digest(view)
+					}
+					if err := check(actual, c, view); (err == nil) != (name == "verified") {
+						t.Fatalf("unexpected validation result: %v", err)
+					}
+				})
+			}
+		})
+	}
+}

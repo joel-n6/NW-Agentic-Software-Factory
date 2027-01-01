@@ -35,9 +35,12 @@ func (c *Controller) CheckRestore(ctx context.Context, r contracts.EnrollmentRec
 }
 
 // WithReviewedHandoff runs use against a freshly restored bare Git repository
-// after checking the completed delivery, owner decision and exact file change.
+// after checking the completed delivery, accepted decision and exact file change.
 func (c *Controller) WithReviewedHandoff(ctx context.Context, r contracts.EnrollmentReceipt, m contracts.Manifest, saved contracts.Admission,
 	candidateRoot string, use func(ctx context.Context, objectDirectory, objectFormat string) error) error {
+	if saved.Delivery != nil && saved.Delivery.Call.ServiceHandoff != nil {
+		return contracts.Reject(contracts.CodeConflict, "service handoff history cannot authorize publication")
+	}
 	if !m.DeliverCandidate || use == nil {
 		return contracts.Reject(contracts.CodeInvalid, "a completed delivery and candidate consumer are required")
 	}
@@ -122,11 +125,7 @@ func (c *Controller) checkRestore(ctx context.Context, r contracts.EnrollmentRec
 		return saved, err
 	}
 	if saved.Delivery != nil {
-		approval := saved.Delivery.Call.Decision
-		if approval == nil || approval.Action != contracts.DeliveryApprove {
-			return saved, contracts.Reject(contracts.CodeConflict, "restored handoff has no accepted approval decision")
-		}
-		if err := (evidence.Store{Root: c.enrollment.EvidenceRoot}).VerifyReview(ctx, saved, *approval); err != nil {
+		if err := (evidence.Store{Root: c.enrollment.EvidenceRoot}).VerifyFinalHandoff(ctx, want, saved); err != nil {
 			return saved, err
 		}
 		if err := verifyRestoredDeliveryBundle(ctx, c.enrollment, candidateRoot, *saved.Delivery, use); err != nil {
@@ -152,7 +151,7 @@ func (c *Controller) restoreOriginalHandoff(ctx context.Context, r contracts.Enr
 		TaskID: m.TaskID, SubmissionID: m.SubmissionID, AttemptID: contracts.DeliveryAttemptID,
 		Run: repair.OriginalRun, RequestDigest: repair.OriginalRequestSHA256, State: first.Progress.State,
 		Artifact: first.Evidence, Delivery: &first.Progress}
-	if err := repair.CheckOriginal(original); err != nil {
+	if err := repair.CheckOriginalHistory(original); err != nil {
 		return err
 	}
 	// The original bundle is part of the repaired lineage. Use the same

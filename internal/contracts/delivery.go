@@ -47,22 +47,23 @@ type DeliveryTarget struct {
 // DeliveryCall records one immutable stage before it can have effects.
 // Activities read private artifacts by scoped identity and verify their digests.
 type DeliveryCall struct {
-	Scope         Scope             `json:"scope"`
-	Run           RunRef            `json:"run"`
-	RequestSHA256 string            `json:"request_sha256"`
-	ConfigSHA256  string            `json:"config_sha256"`
-	BaseRevision  string            `json:"base_revision"`
-	File          string            `json:"file,omitempty"`
-	TaskSHA256    string            `json:"task_sha256,omitempty"`
-	Stage         string            `json:"stage"`
-	Attempt       int               `json:"attempt"`
-	IssuedAt      time.Time         `json:"issued_at"`
-	Deadline      time.Time         `json:"deadline"`
-	Predecessor   string            `json:"predecessor_sha256,omitempty"`
-	Candidate     string            `json:"candidate_revision,omitempty"`
-	Decision      *DeliveryDecision `json:"decision,omitempty"`
-	RepairReason  string            `json:"repair_reason,omitempty"`
-	DraftRepair   *DraftRepair      `json:"draft_repair,omitempty"`
+	Scope          Scope                 `json:"scope"`
+	Run            RunRef                `json:"run"`
+	RequestSHA256  string                `json:"request_sha256"`
+	ConfigSHA256   string                `json:"config_sha256"`
+	BaseRevision   string                `json:"base_revision"`
+	File           string                `json:"file,omitempty"`
+	TaskSHA256     string                `json:"task_sha256,omitempty"`
+	Stage          string                `json:"stage"`
+	Attempt        int                   `json:"attempt"`
+	IssuedAt       time.Time             `json:"issued_at"`
+	Deadline       time.Time             `json:"deadline"`
+	Predecessor    string                `json:"predecessor_sha256,omitempty"`
+	Candidate      string                `json:"candidate_revision,omitempty"`
+	Decision       *DeliveryDecision     `json:"decision,omitempty"`
+	RepairReason   string                `json:"repair_reason,omitempty"`
+	DraftRepair    *DraftRepair          `json:"draft_repair,omitempty"`
+	ServiceHandoff *LocalHandoffDecision `json:"service_handoff,omitempty"`
 }
 
 type DeliveryControl struct {
@@ -183,6 +184,9 @@ func (c DeliveryCall) Validate() error {
 	} else if c.RepairReason == RepairDraftFeedback {
 		return Reject(CodeConflict, "draft feedback requires the admitted owner correction")
 	}
+	if c.ServiceHandoff != nil && !c.matchesServiceHandoff() {
+		return Reject(CodeConflict, "service handoff differs from its scheduled stage")
+	}
 	if c.Decision != nil && (c.Decision.Validate() != nil || c.Decision.Run != c.Run ||
 		c.Decision.RequestSHA256 != c.RequestSHA256 || c.Decision.Candidate != c.Candidate ||
 		c.Decision.EvidenceSHA256 != c.Predecessor) {
@@ -211,7 +215,7 @@ func (c DeliveryCall) Validate() error {
 			return nil
 		}
 	case DeliveryHandoff:
-		if c.Decision != nil && c.Decision.Action == DeliveryApprove {
+		if c.ServiceHandoff != nil || c.Decision != nil && c.Decision.Action == DeliveryApprove {
 			return nil
 		}
 	}
@@ -271,7 +275,7 @@ func (c DeliveryCall) CheckResult(r DeliveryStageResult) error {
 				viewDigest, _ := Digest(view)
 				if viewDigest == r.EvidenceSHA256 && (c.Stage == DeliveryReview && r.Artifact == nil && view.VerificationSHA256 == c.Predecessor ||
 					c.Stage == DeliveryHandoff && r.Artifact != nil && *r.Artifact == view.Bundle &&
-						viewDigest == c.Predecessor) {
+						viewDigest == c.Predecessor && (c.ServiceHandoff == nil || c.ServiceHandoff.Statement.BundleSHA256 == view.Bundle.SHA256)) {
 					return nil
 				}
 			}
@@ -306,6 +310,11 @@ func (p DeliveryProgress) Validate(in FixtureInput, run RunRef) error {
 	if (c.DraftRepair == nil) != (in.DraftRepair == nil) ||
 		c.DraftRepair != nil && (*c.DraftRepair != *in.DraftRepair || in.DraftRepair.ValidateInput(in.Enrollment, in.Manifest, in.RequestDigest) != nil) {
 		return Reject(CodeConflict, "delivery progress differs from its admitted draft repair")
+	}
+	if c.ServiceHandoff != nil {
+		if err := c.ServiceHandoff.verifyHistory(in); err != nil {
+			return err
+		}
 	}
 	if p.Receipt != nil {
 		if err := c.CheckResult(*p.Receipt); err != nil {

@@ -92,6 +92,21 @@ func TestServiceHandoffRecord(t *testing.T) {
 				return contracts.LocalHandoffDecision{Statement: s, Signature: base64.StdEncoding.EncodeToString(ed25519.Sign(key, raw))}
 			}
 			d, other := sign(at), sign(at.Add(time.Second))
+			completed := func(service *contracts.LocalHandoffDecision, owner *contracts.DeliveryDecision) contracts.Admission {
+				c := call
+				c.Stage, c.IssuedAt, c.Deadline = contracts.DeliveryHandoff, at.Add(time.Second), until
+				c.Predecessor, c.ServiceHandoff, c.Decision = digest, service, owner
+				r := receipt
+				r.CallSHA256, _ = contracts.Digest(c)
+				r.Artifact = &view.Bundle
+				return contracts.Admission{SchemaVersion: contracts.Version, Scope: m.Scope, EpochID: e.EpochID, Run: run,
+					TaskID: m.TaskID, SubmissionID: m.SubmissionID, RequestDigest: req, State: "SUCCEEDED", DraftRepair: in.DraftRepair,
+					Delivery: &contracts.DeliveryProgress{Call: c, State: "SUCCEEDED", Receipt: &r}}
+			}
+			accepted := completed(&d, nil)
+			if store.VerifyFinalHandoff(ctx, in, accepted) == nil {
+				t.Fatal("restored from the completion without the retained decision")
+			}
 			if store.VerifyServiceHandoff(ctx, in, d) == nil {
 				t.Fatal("missing record verified")
 			}
@@ -163,6 +178,32 @@ func TestServiceHandoffRecord(t *testing.T) {
 			if owner.Validate() != nil || fresh.VerifyReview(ctx, admission, owner) == nil {
 				t.Fatal("service evidence counted as owner findings")
 			}
+			if err := fresh.VerifyFinalHandoff(ctx, in, accepted); err != nil {
+				t.Fatal("restore historical handoff", err)
+			}
+			if completed(&other, nil).Delivery.Validate(in, run) != nil || fresh.VerifyFinalHandoff(ctx, in, completed(&other, nil)) == nil {
+				t.Fatal("did not distinguish two valid signatures for the same review")
+			}
+			if !corrected {
+				accepted.Artifact = &contracts.Artifact{SHA256: hash("completed evidence")}
+				repair := contracts.DraftRepair{OriginalRun: run, OriginalRequestSHA256: req, OriginalReview: view, HandoffEvidenceSHA256: accepted.Artifact.SHA256}
+				if repair.CheckOriginalHistory(accepted) != nil || repair.CheckOriginal(accepted) == nil {
+					t.Fatal("reading a service handoff must not enable a new draft repair")
+				}
+			}
+			supervised := completed(nil, &owner)
+			if fresh.VerifyFinalHandoff(ctx, in, supervised) == nil {
+				t.Fatal("replaced missing owner evidence with a service record")
+			}
+			if err := fresh.RecordReview(ctx, supervised, 501, contracts.OperatorReview{Decision: owner, Findings: "owner"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := fresh.VerifyFinalHandoff(ctx, in, supervised); err != nil {
+				t.Fatal("owner evidence lost", err)
+			}
+			if fresh.VerifyFinalHandoff(ctx, in, completed(&d, &owner)) == nil {
+				t.Fatal("accepted mixed authority")
+			}
 			record.Pending.Receipt.Review.Bundle.Size++
 			raw, err = json.Marshal(record)
 			if err != nil {
@@ -171,7 +212,7 @@ func TestServiceHandoffRecord(t *testing.T) {
 			if err := os.WriteFile(file, raw, 0600); err != nil {
 				t.Fatal(err)
 			}
-			if fresh.VerifyServiceHandoff(ctx, in, d) == nil {
+			if fresh.VerifyServiceHandoff(ctx, in, d) == nil || fresh.VerifyFinalHandoff(ctx, in, accepted) == nil {
 				t.Fatal("modified evidence verified")
 			}
 			if _, err := fresh.ResumeServiceHandoff(ctx, in, p, until, at); err == nil {

@@ -12,6 +12,7 @@ import (
 
 const reviewSummaryOperation = "review-summary"
 const ownerDecisionCheck = "Owner decision"
+const serviceDecisionCheck = "Service decision"
 const behavioralVerifierCheck = "Isolated behavioral verifier"
 const gitReviewCheck = "Git review evidence"
 const gitReviewSourceCheck = "Git review source"
@@ -39,6 +40,8 @@ type taskReviewSummary struct {
 }
 
 type taskReviewCheck struct {
+	ServicePrincipal        string `json:"service_principal,omitempty"`
+	SettingsRevision        string `json:"settings_revision,omitempty"`
 	OwnerAction             string `json:"owner_action,omitempty"`
 	Name                    string `json:"name"`
 	Status                  string `json:"status"`
@@ -105,6 +108,20 @@ func readReviewSummary(ctx context.Context, socket string, request operator.Requ
 		return out, nil
 	}
 	if request.RetainedHandoff {
+		// The retained-source RPC verifies the authenticated completion,
+		// signed pending record and exact bundle before attribution.
+		if d := admission.Delivery.Call.ServiceHandoff; d != nil {
+			for i := range out.Checks {
+				check := &out.Checks[i]
+				if check.Name == serviceDecisionCheck {
+					check.Status = "passed"
+					check.ServicePrincipal = d.Statement.Principal
+					check.SettingsRevision = d.Statement.SettingsRevision
+					check.Detail = check.ServicePrincipal + " approved this local handoff under the recorded settings."
+					check.EvidenceSHA256, _ = contracts.Digest(*d)
+				}
+			}
+		}
 		out.addRetainedHandoffCheck("passed", "The completed handoff matches the retained evidence and Git bundle.")
 	} else {
 		out.addGitReviewSourceCheck("passed", "The Git bundle and both reviewed versions match the exact candidate.")
@@ -127,9 +144,9 @@ func readReviewSummary(ctx context.Context, socket string, request operator.Requ
 	if !request.RetainedHandoff && source.OriginalRun != nil {
 		repairEvidenceReady = source.RepairEvidenceReady != nil && *source.RepairEvidenceReady
 		check := taskReviewCheck{Name: "Draft repair evidence", Status: "unconfirmed", RequiredForLocalHandoff: true,
-			Detail: "The retained owner correction or original handoff could not be verified."}
+			Detail: "The retained correction or original handoff could not be verified."}
 		if repairEvidenceReady {
-			check.Status, check.Detail = "passed", "The retained owner correction and original handoff match this repair."
+			check.Status, check.Detail = "passed", "The retained correction and original handoff match this repair."
 		}
 		out.Checks = append(out.Checks, check)
 		out.rankChecks()
@@ -205,7 +222,7 @@ func summarizeReview(manifest contracts.Manifest, admission contracts.Admission)
 		Name: behavioralVerifierCheck, Status: "unconfirmed", RequiredForLocalHandoff: true,
 		Detail: "The current verification result is unavailable.",
 	}
-	owner := taskReviewCheck{
+	authority := taskReviewCheck{
 		Name: ownerDecisionCheck, Status: "pending", RequiredForLocalHandoff: true,
 		Detail: "An accepted owner decision for this candidate has not been recorded.",
 	}
@@ -216,14 +233,14 @@ func summarizeReview(manifest contracts.Manifest, admission contracts.Admission)
 	expiredWithoutStart := admission.State == "FAILED" && admission.Delivery == nil && admission.DraftRepair != nil &&
 		admission.Reason == contracts.DraftRepairExpiredReason
 	if unresolved {
-		owner.Status, owner.Detail = "unconfirmed", "No candidate approval is confirmed in the current status."
+		authority.Status, authority.Detail = "unconfirmed", "No candidate approval is confirmed in the current status."
 	}
 	if admission.DraftRepair != nil {
 		out.Attempt = 2
 	}
 	if expiredWithoutStart {
 		verifier.Status, verifier.Detail = "not_run", "The reserved repair expired before its child started."
-		owner.Status, owner.Detail = "unavailable", "The reserved repair expired before a candidate reached owner review."
+		authority.Status, authority.Detail = "unavailable", "The reserved repair expired before a candidate reached owner review."
 	}
 	if progress := admission.Delivery; progress != nil && admission.State == progress.State {
 		call, receipt := progress.Call, progress.Receipt
@@ -249,26 +266,38 @@ func summarizeReview(manifest contracts.Manifest, admission contracts.Admission)
 		}
 		switch progress.State {
 		case "WAITING_CLARIFICATION":
-			owner.Detail = "The verified candidate is waiting for owner clarification."
+			authority.Detail = "The verified candidate is waiting for owner clarification."
 		case "WAITING_DECISION":
 			if receipt != nil && receipt.Review != nil {
-				owner.Detail = "The candidate is waiting for an owner decision."
+				authority.Detail = "The candidate is waiting for an owner decision."
 			} else {
-				owner.Detail = "The candidate has no passing review input."
+				authority.Detail = "The candidate has no passing review input."
 			}
 		case "FAILED", "STOPPED":
-			owner.Status, owner.Detail = "unavailable", "Delivery ended without an accepted local handoff."
+			authority.Status, authority.Detail = "unavailable", "Delivery ended without an accepted local handoff."
+		}
+		if call.ServiceHandoff != nil {
+			authority = taskReviewCheck{Name: serviceDecisionCheck, RequiredForLocalHandoff: true, Status: "unconfirmed",
+				Detail: "The retained service decision has not been verified."}
 		}
 		if approvedHandoff {
-			owner.Status, owner.Detail = "passed", "The owner accepted this exact candidate for local handoff."
-			owner.EvidenceSHA256, _ = contracts.Digest(*call.Decision)
-			recordedGitReviewSHA = call.Decision.EvidenceSHA256
+			if call.Decision != nil {
+				authority.Status, authority.Detail = "passed", "The owner accepted this exact candidate for local handoff."
+				authority.EvidenceSHA256, _ = contracts.Digest(*call.Decision)
+			}
+			recordedGitReviewSHA = call.Predecessor
 			handoffStageAccepted = receipt != nil && receipt.Review != nil && receipt.Outcome == contracts.DeliveryAccepted
 			switch {
 			case unresolved || (progress.CancellationRequested && progress.State == "RUNNING"):
 				out.Decision = "owner_approved_handoff_unconfirmed"
+				if call.ServiceHandoff != nil {
+					out.Decision = "service_handoff_unconfirmed"
+				}
 			case progress.State == "RUNNING" || progress.State == "FINALIZING" && !progress.CancellationRequested:
 				out.Decision = "owner_approved_handoff_pending"
+				if call.ServiceHandoff != nil {
+					out.Decision = "service_handoff_pending"
+				}
 			case progress.State == "SUCCEEDED" && !progress.CancellationRequested &&
 				handoffStageAccepted &&
 				admission.Artifact != nil && contracts.IsDigest(admission.Artifact.SHA256):
@@ -296,7 +325,7 @@ func summarizeReview(manifest contracts.Manifest, admission contracts.Admission)
 			}
 		}
 	}
-	out.Checks = []taskReviewCheck{verifier, owner, {
+	out.Checks = []taskReviewCheck{verifier, authority, {
 		Name: "External CI", Status: "unavailable",
 		Detail: "This local record has no external CI or per-test inventory.",
 	}}
@@ -321,16 +350,17 @@ func summarizeReview(manifest contracts.Manifest, admission contracts.Admission)
 			out.addGitReviewCheck("unconfirmed", "The current record lacks the delivery progress needed to confirm Git review.")
 		}
 	}
+	unconfirmed := out.Decision == "owner_approved_handoff_unconfirmed" || out.Decision == "service_handoff_unconfirmed"
 	switch {
-	case out.Stage == contracts.DeliveryHandoff && owner.Status == "passed" && admission.State == "STOPPED":
+	case out.Stage == contracts.DeliveryHandoff && recordedGitReviewSHA != "" && admission.State == "STOPPED":
 		out.addRetainedHandoffCheck("stopped", "The approved candidate's local handoff stopped before completion.")
-	case out.Stage == contracts.DeliveryHandoff && owner.Status == "passed" && admission.State == "FAILED":
+	case out.Stage == contracts.DeliveryHandoff && recordedGitReviewSHA != "" && admission.State == "FAILED":
 		out.addRetainedHandoffCheck("failed", "The approved candidate's local handoff failed before completion.")
-	case out.Decision == "owner_approved_handoff_unconfirmed" && handoffStageAccepted:
+	case unconfirmed && handoffStageAccepted:
 		out.addRetainedHandoffCheck("unconfirmed", "The exact candidate passed the handoff stage. Final evidence persistence is unresolved.")
-	case out.Decision == "owner_approved_handoff_unconfirmed":
+	case unconfirmed:
 		out.addRetainedHandoffCheck("unconfirmed", "Local handoff of the approved candidate is unresolved.")
-	case out.Decision == "owner_approved_handoff_pending":
+	case out.Decision == "owner_approved_handoff_pending" || out.Decision == "service_handoff_pending":
 		out.addRetainedHandoffCheck("pending", "The approved candidate's local handoff is incomplete.")
 	default:
 		out.rankChecks()

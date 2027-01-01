@@ -104,11 +104,15 @@ func (d LocalHandoffDecision) VerifyPending(in FixtureInput, pending DeliveryPro
 	if err != nil || s != want || now.Before(s.AuthorizedAt) || !now.Before(deadline) {
 		return Reject(CodeConflict, "service decision differs from the pending local handoff")
 	}
-	key, err := base64.StdEncoding.Strict().DecodeString(in.Enrollment.Delivery.RepairGrant.Service.PublicKey)
+	return d.verifySignature(in.Enrollment.Delivery.RepairGrant.Service.PublicKey)
+}
+
+func (d LocalHandoffDecision) verifySignature(publicKey string) error {
+	key, err := base64.StdEncoding.Strict().DecodeString(publicKey)
 	if err != nil || len(key) != ed25519.PublicKeySize {
 		return Reject(CodeConflict, "invalid handoff service key")
 	}
-	payload, err := json.Marshal(want)
+	payload, err := json.Marshal(d.Statement)
 	if err != nil {
 		return err
 	}
@@ -117,4 +121,50 @@ func (d LocalHandoffDecision) VerifyPending(in FixtureInput, pending DeliveryPro
 		return Reject(CodeConflict, "local handoff signature differs from the enrolled review service")
 	}
 	return nil
+}
+
+// matchesServiceHandoff checks the shape of a historical call. A well-formed
+// call alone does not authenticate a decision or permit a new effect.
+func (c DeliveryCall) matchesServiceHandoff() bool {
+	d := c.ServiceHandoff
+	s := d.Statement
+	if c.Stage != DeliveryHandoff || c.Decision != nil || c.File != RepairTrialFile ||
+		s.Purpose != "nwaf-local-handoff-v1" || !IsSlug(s.Principal) || !IsDigest(s.SettingsRevision) ||
+		!IsDigest(s.PendingSHA256) || !IsDigest(s.BundleSHA256) || !IsDigest(s.EvidenceSHA256) || d.Signature == "" ||
+		c.Scope != s.Scope || c.Run != s.Run || c.RequestSHA256 != s.ManifestSHA256 || c.Attempt != s.Attempt ||
+		c.Candidate != s.Candidate || c.BaseRevision != s.BaseRevision || c.Predecessor != s.EvidenceSHA256 ||
+		!canonicalTime(s.AuthorizedAt) || !canonicalTime(s.Deadline) || c.IssuedAt.Before(s.AuthorizedAt) ||
+		c.Deadline.After(s.Deadline) {
+		return false
+	}
+	if c.DraftRepair == nil {
+		return c.Attempt == 1 && s.ParentRevision == c.BaseRevision && s.RepairSHA256 == ""
+	}
+	pin, err := Digest(c.DraftRepair)
+	return err == nil && c.Attempt == 2 && c.DraftRepair.Service.Signature != "" &&
+		s.ParentRevision == c.DraftRepair.OriginalReview.CandidateRevision && s.RepairSHA256 == pin
+}
+
+// verifyHistory checks a completed or in-flight call against trusted child
+// inputs at the signed time. Restore also checks the retained pending review.
+func (d LocalHandoffDecision) verifyHistory(in FixtureInput) error {
+	s, e := d.Statement, in.Enrollment
+	var original *RunRef
+	if in.DraftRepair != nil {
+		original = &in.DraftRepair.OriginalRun
+	}
+	pin, err := Digest(e)
+	if err != nil || e.Delivery == nil || in.Manifest.Validate(e, s.AuthorizedAt) != nil ||
+		pin != s.EnrollmentSHA256 || !IsDigest(in.InstallationID) || s.InstallationID != in.InstallationID ||
+		in.Admission == nil || s.Admission != *in.Admission || s.Admission.WorkflowID != e.WorkflowID() ||
+		!temporalRunID.MatchString(s.Admission.RunID) || s.Admission.RunID == s.Run.RunID ||
+		!in.Manifest.CheckChildRun(s.Run, original) || s.Deadline.After(e.ExpiresAt) || s.Deadline.Sub(s.AuthorizedAt) > DeliveryWindow {
+		return Reject(CodeConflict, "service handoff differs from the admitted installation or workflow")
+	}
+	g := e.Delivery.RepairGrant
+	if g.LocalHandoff == (LocalHandoffOptIn{}) || in.DraftRepair != nil && g.LocalHandoff.Mode != HandoffOriginalAndCorrected ||
+		g.Service.Principal != s.Principal || g.SettingsRevision != s.SettingsRevision || g.ManifestSHA256 != s.ManifestSHA256 {
+		return Reject(CodeConflict, "service handoff differs from its grant")
+	}
+	return d.verifySignature(g.Service.PublicKey)
 }

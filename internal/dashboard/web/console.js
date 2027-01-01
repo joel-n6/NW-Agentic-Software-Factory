@@ -2116,6 +2116,8 @@ const reviewStates = {
 const reviewDecisions = {
   hold: "Hold for evidence", awaiting_owner_review: "Awaiting owner decision",
   local_handoff_recorded: "Local handoff recorded",
+  service_handoff_pending: "Service handoff pending",
+  service_handoff_unconfirmed: "Service handoff unconfirmed",
   owner_approved_handoff_pending: "Owner approved · handoff pending",
   owner_approved_handoff_unconfirmed: "Owner approved · handoff unconfirmed",
 };
@@ -2125,6 +2127,10 @@ function checkEvidenceReference(check) {
   if (typeof digest !== "string" || !/^[a-f0-9]{64}$/.test(digest)) return null;
   const reference = element("details", "check-reference");
   reference.append(element("summary", "", "Evidence digest"), element("code", "", digest));
+  if (check.status === "passed" && check.service_principal &&
+      typeof check.settings_revision === "string" && /^[0-9a-f]{64}$/.test(check.settings_revision)) {
+    reference.append(element("span", "", "Settings revision"), element("code", "", check.settings_revision));
+  }
   return reference;
 }
 
@@ -2133,7 +2139,8 @@ function recordedOwnerActions(checks) {
   const actions = new Map();
   for (const check of checks) {
     const kind = check.owner_action;
-    if (typeof kind !== "string" || !Object.hasOwn(labels, kind) || check.status !== "passed" ||
+    if (check.service_principal || check.settings_revision ||
+        typeof kind !== "string" || !Object.hasOwn(labels, kind) || check.status !== "passed" ||
         typeof check.evidence_sha256 !== "string" || !/^[0-9a-f]{64}$/.test(check.evidence_sha256)) continue;
     if (actions.has(kind)) return [];
     actions.set(kind, labels[kind]);
@@ -2158,7 +2165,8 @@ function matchesReviewSnapshot(run, report, previous) {
   // An open review can become a retained handoff on the same Git commit.
   // Never put a new proof under an earlier decision or attempt.
   const facts = value => JSON.stringify(value.checks?.map(check =>
-    [check.name, check.status, check.required_for_local_handoff, check.evidence_sha256, check.owner_action]));
+    [check.name, check.status, check.required_for_local_handoff, check.evidence_sha256, check.owner_action,
+      check.service_principal, check.settings_revision]));
   return !previous || (facts(previous) === facts(report) && previous.attempt === report.attempt && previous.decision === report.decision &&
     previous.diff.access === diff.access && previous.diff.file === diff.file &&
     previous.diff.bundle_sha256 === diff.bundle_sha256 &&

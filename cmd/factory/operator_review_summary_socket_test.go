@@ -482,3 +482,87 @@ func TestOperatorReviewSummaryLegacySource(t *testing.T) {
 		t.Fatal("reader returned legacy source for an expired review")
 	}
 }
+
+func TestServiceHandoffSummaryRequiresRestoredEvidence(t *testing.T) {
+	m, pending, source := reviewSummaryFixture(t)
+	source.Review.File = contracts.RepairTrialFile
+	source.EvidenceSHA256, _ = contracts.Digest(source.Review)
+	done := reviewSummaryCompletedAdmission(t, pending, source)
+	c, r := &done.Delivery.Call, done.Delivery.Receipt
+	c.File, c.Decision = source.Review.File, nil
+	s := contracts.LocalHandoffStatement{Purpose: "nwaf-local-handoff-v1", Principal: "review-service", SettingsRevision: contracts.SHA256([]byte("settings")),
+		Scope: c.Scope, Run: c.Run, ManifestSHA256: c.RequestSHA256, Attempt: c.Attempt,
+		BaseRevision: c.BaseRevision, ParentRevision: c.BaseRevision, Candidate: c.Candidate,
+		PendingSHA256: contracts.SHA256([]byte("pending")), EvidenceSHA256: source.EvidenceSHA256,
+		BundleSHA256: source.Review.Bundle.SHA256, AuthorizedAt: c.IssuedAt, Deadline: c.Deadline}
+	c.ServiceHandoff = &contracts.LocalHandoffDecision{Statement: s, Signature: "private-synthetic-signature"}
+	r.Review, r.EvidenceSHA256 = &source.Review, source.EvidenceSHA256
+	r.CallSHA256, _ = contracts.Digest(*c)
+	if c.Validate() != nil || c.CheckResult(*r) != nil {
+		t.Fatal("invalid summary fixture")
+	}
+	for _, tc := range []struct{ state, want string }{
+		{"RUNNING", "service_handoff_pending"}, {"UNKNOWN", "service_handoff_unconfirmed"},
+		{"STOPPED", "hold"}, {"FAILED", "hold"}, {"SUCCEEDED", "local_handoff_recorded"},
+	} {
+		a, p := done, *done.Delivery
+		a.State, p.State, a.Delivery = tc.state, tc.state, &p
+		summary := summarizeReview(m, a)
+		check := checkInReview(summary, serviceDecisionCheck)
+		if summary.Decision != tc.want || check.Status != "unconfirmed" || check.ServicePrincipal != "" || check.OwnerAction != "" ||
+			checkInReview(summary, ownerDecisionCheck).Name != "" {
+			t.Fatalf("attributed unverified %s service handoff: %+v", tc.state, summary)
+		}
+	}
+
+	// The RPC stands in for an enrolled daemon that has rechecked the
+	// retained proof. Distinguish its successful read from initial status.
+	path, err := os.MkdirTemp("", "service-view-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(path)
+	socket := filepath.Join(path, "owner.sock")
+	var missing atomic.Bool
+	server, err := operator.BindWithViews(t.Context(), socket, func(context.Context, uint32, operator.Request) (contracts.Admission, error) {
+		return done, nil
+	}, operator.ViewHandlers{ReviewSource: func(_ context.Context, req operator.Request) (contracts.OperatorReviewSource, error) {
+		if !req.RetainedHandoff || req.RunID != source.Run.RunID || req.EvidenceSHA256 != source.EvidenceSHA256 || missing.Load() {
+			return contracts.OperatorReviewSource{}, contracts.Reject(contracts.CodeEvidenceLost, "service record unavailable")
+		}
+		return source, nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	serving := make(chan error, 1)
+	go func() { serving <- server.Serve() }()
+	defer func() {
+		if err := server.Close(); err != nil {
+			t.Error(err)
+		}
+		if err := <-serving; err != nil {
+			t.Error(err)
+		}
+	}()
+	for _, absent := range []bool{true, false, true} {
+		missing.Store(absent)
+		report, err := readReviewSummary(t.Context(), socket, operator.Request{SchemaVersion: contracts.Version, Manifest: m, RunID: done.Run.RunID}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		check := checkInReview(report, serviceDecisionCheck)
+		data, err := json.Marshal(report)
+		if err != nil || bytes.Contains(data, []byte("private")) || check.OwnerAction != "" || checkInReview(report, ownerDecisionCheck).Name != "" {
+			t.Fatalf("incorrect service attribution or disclosure: %s", data)
+		}
+		if absent {
+			if check.Status != "unconfirmed" || check.ServicePrincipal != "" || check.SettingsRevision != "" || report.Diff.Access != "unavailable" {
+				t.Fatalf("promoted missing service evidence: %s", data)
+			}
+		} else if check.Status != "passed" || check.ServicePrincipal != s.Principal || check.SettingsRevision != s.SettingsRevision ||
+			!contracts.IsDigest(check.EvidenceSHA256) || report.Diff.Access != retainedHandoffDiff {
+			t.Fatalf("missing verified service evidence: %s", data)
+		}
+	}
+}
