@@ -210,5 +210,5 @@ func (c *Controller) ServeClampDelivery(ctx context.Context, cfg ClampDeliveryCo
 		Verifier: cfg.Verifier, VerificationTarget: verify,
 	}
 	delivery.Builder = clampNative{config: cfg.Native, target: native, plans: cfg.PlansRoot, providerSettings: cfg.ProviderSettingsRoot, task: cfg.Task, repair: delivery.repairInput}
-	return c.ServeDelivery(ctx, bound.Delivery.ConfigSHA256, delivery)
+	return c.serveDelivery(ctx, bound.Delivery.ConfigSHA256, delivery, c.handoffWorker(cfg))
 }

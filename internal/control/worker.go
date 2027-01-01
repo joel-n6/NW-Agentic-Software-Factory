@@ -82,12 +82,16 @@ func (c *Controller) ServeWithWorker(ctx context.Context, cfg lima.WorkerConfig)
 // ServeDelivery registers only the operator-enrolled delivery runner on its
 // dedicated queue. Its configuration digest is independent of task inputs.
 func (c *Controller) ServeDelivery(ctx context.Context, configSHA256 string, runner activities.DeliveryRunner) error {
+	return c.serveDelivery(ctx, configSHA256, runner, nil)
+}
+
+func (c *Controller) serveDelivery(ctx context.Context, configSHA256 string, runner activities.DeliveryRunner, handoff activities.ServiceHandoff) error {
 	e := c.enrollment
 	if e.Delivery == nil || e.Delivery.ConfigSHA256 != configSHA256 || runner == nil {
 		return contracts.Reject(contracts.CodeConflict, "delivery runner differs from enrolled configuration")
 	}
 	return c.serve(ctx, activities.ProcessFixture{}, activities.Delivery{
-		Runner: runner, Scope: e.Scope, BaseRevision: e.BaseRevision, ConfigSHA256: configSHA256,
+		Runner: runner, Handoff: handoff, Scope: e.Scope, BaseRevision: e.BaseRevision, ConfigSHA256: configSHA256,
 		File: e.Delivery.File, TaskSHA256: e.Delivery.TaskSHA256,
 	})
 }
@@ -108,7 +112,7 @@ func (c *Controller) serve(ctx context.Context, process activities.ProcessFixtur
 	})
 	w.RegisterWorkflowWithOptions(workflows.Admission, workflow.RegisterOptions{Name: workflows.AdmissionWorkflow})
 	w.RegisterWorkflowWithOptions(workflows.Fixture, workflow.RegisterOptions{Name: workflows.FixtureWorkflow})
-	a := activities.Activities{Store: evidence.Store{Root: c.enrollment.EvidenceRoot}, EvidenceRoot: c.enrollment.EvidenceRoot}
+	a := activities.Activities{Handoff: delivery.Handoff, Store: evidence.Store{Root: c.enrollment.EvidenceRoot}, EvidenceRoot: c.enrollment.EvidenceRoot}
 	w.RegisterActivityWithOptions(drainedActivity(drain, ownedActivity(c, a.WriteEvidence)), activity.RegisterOptions{Name: workflows.WriteEvidenceActivity})
 	if process.Worker != nil {
 		w.RegisterWorkflowWithOptions(workflows.ProcessFixture, workflow.RegisterOptions{Name: workflows.ProcessFixtureWorkflow})

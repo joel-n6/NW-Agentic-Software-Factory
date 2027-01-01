@@ -1,6 +1,7 @@
 package workflows
 
 import (
+	"errors"
 	"time"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
@@ -13,6 +14,7 @@ const (
 	DeliveryActivity              = "factory.delivery-step.v1"
 	DeliveryStatusQuery           = "delivery-status"
 	DeliveryDecisionUpdate        = "delivery-decision"
+	DeliveryServiceHandoffUpdate  = "delivery-service-handoff"
 	DeliveryControlSignal         = "delivery-control"
 	DeliveryDecisionDeadlineQuery = "delivery-decision-deadline"
 	DeliveryClarificationUpdate   = "delivery-clarification"
@@ -46,6 +48,8 @@ func Delivery(ctx workflow.Context, in contracts.FixtureInput) (contracts.Delive
 	}
 	progress := contracts.DeliveryProgress{}
 	var decision *contracts.DeliveryDecision
+	var serviceDecision *contracts.LocalHandoffDecision
+	decided := func() bool { return decision != nil || serviceDecision != nil }
 	decisions := make(map[string]contracts.DeliveryDecision, 2)
 	signal := workflow.GetSignalChannel(ctx, DeliveryControlSignal)
 	cancelled, reconcile, finalizing := false, false, false
@@ -86,7 +90,7 @@ func Delivery(ctx workflow.Context, in contracts.FixtureInput) (contracts.Delive
 		return contracts.DeliveryResult{}, err
 	}
 	if err := workflow.SetQueryHandler(ctx, DeliveryDecisionDeadlineQuery, func(callSHA256, evidenceSHA256 string) (time.Time, error) {
-		if progress.State != "WAITING_DECISION" || decision != nil || cancelled || progress.Receipt == nil ||
+		if progress.State != "WAITING_DECISION" || decided() || cancelled || progress.Receipt == nil ||
 			progress.Receipt.CallSHA256 != callSHA256 || progress.Receipt.EvidenceSHA256 != evidenceSHA256 {
 			return time.Time{}, nil
 		}
@@ -103,7 +107,7 @@ func Delivery(ctx workflow.Context, in contracts.FixtureInput) (contracts.Delive
 		}
 		c, result := progress.Call, progress.Receipt
 		if next.Validate() != nil || cancelled || !workflow.Now(ctx).Before(deadline) ||
-			progress.State != "WAITING_DECISION" || decision != nil || result == nil ||
+			progress.State != "WAITING_DECISION" || decided() || result == nil ||
 			next.Run != run || next.RequestSHA256 != in.RequestDigest || next.Candidate != result.Candidate ||
 			next.EvidenceSHA256 != result.EvidenceSHA256 {
 			return rejected(contracts.Reject(contracts.CodeConflict, "delivery decision differs from the pending candidate"))
@@ -128,6 +132,37 @@ func Delivery(ctx workflow.Context, in contracts.FixtureInput) (contracts.Delive
 	if err := workflow.SetUpdateHandlerWithOptions(ctx, DeliveryDecisionUpdate, recordDecision,
 		workflow.UpdateHandlerOptions{Validator: validateDecision}); err != nil {
 		return contracts.DeliveryResult{}, err
+	}
+	if in.Enrollment.Delivery.RepairGrant.LocalHandoff != (contracts.LocalHandoffOptIn{}) {
+		validateService := func(next contracts.LocalHandoffDecision) error {
+			// Acknowledge a lost reply without reopening the decision window.
+			if serviceDecision != nil && *serviceDecision == next {
+				return nil
+			}
+			if cancelled || decided() {
+				return rejected(contracts.Reject(contracts.CodeConflict, "local handoff no longer awaits a decision"))
+			}
+			if err := next.VerifyPending(in, progress, deadline.UTC(), workflow.Now(ctx).UTC()); err != nil {
+				return rejected(err)
+			}
+			return nil
+		}
+		recordService := func(ctx workflow.Context, next contracts.LocalHandoffDecision) (contracts.LocalHandoffDecision, error) {
+			// Two updates can pass validation before either handler runs. As
+			// on the owner path, recheck and record without yielding.
+			drain()
+			if err := validateService(next); err != nil {
+				return contracts.LocalHandoffDecision{}, err
+			}
+			if serviceDecision == nil {
+				serviceDecision = &next
+			}
+			return *serviceDecision, nil
+		}
+		if err := workflow.SetUpdateHandlerWithOptions(ctx, DeliveryServiceHandoffUpdate, recordService,
+			workflow.UpdateHandlerOptions{Validator: validateService}); err != nil {
+			return contracts.DeliveryResult{}, err
+		}
 	}
 	if m.RequireClarification {
 		validateReply := func(reply contracts.ClarificationReceipt) error {
@@ -194,6 +229,12 @@ func Delivery(ctx workflow.Context, in contracts.FixtureInput) (contracts.Delive
 			outcome, reason = contracts.DeliveryStopped, "cancel recorded before dispatch:"
 			progress.State, progress.CancellationRequested = "STOPPED", true
 		}
+		if call.ServiceHandoff != nil {
+			reason = "service handoff denied before evidence publication:"
+			if cancel {
+				reason = "service handoff cancelled before evidence publication:"
+			}
+		}
 		progress.Receipt = &contracts.DeliveryStageResult{CallSHA256: digest, Outcome: outcome,
 			EvidenceSHA256: contracts.SHA256([]byte(reason + digest)), Candidate: call.Candidate}
 		if call.Stage == contracts.DeliveryBuild {
@@ -225,6 +266,10 @@ func Delivery(ctx workflow.Context, in contracts.FixtureInput) (contracts.Delive
 		action := contracts.DeliveryStart
 		fenceable := call.Stage == contracts.DeliveryBuild || call.Stage == contracts.DeliveryVerify
 		for i := 0; ; i++ {
+			if call.ServiceHandoff != nil && cancelled {
+				finishWithoutDispatch(call, true)
+				return nil
+			}
 			var result contracts.DeliveryStageResult
 			reconcile = false
 			startedBeforeDeadline := workflow.Now(ctx).Before(call.Deadline)
@@ -248,6 +293,12 @@ func Delivery(ctx workflow.Context, in contracts.FixtureInput) (contracts.Delive
 			}
 			err := future.Get(activityCtx, &result)
 			drain()
+			// This step only reads the existing bundle. There is no
+			// external lease to cancel before the evidence write begins.
+			if call.ServiceHandoff != nil && (cancelled || handoffDenied(err)) {
+				finishWithoutDispatch(call, cancelled)
+				return nil
+			}
 			if err == nil && call.CheckResult(result) == nil {
 				progress.Receipt = &result
 				if result.Outcome != contracts.DeliveryPending {
@@ -326,6 +377,10 @@ func Delivery(ctx workflow.Context, in contracts.FixtureInput) (contracts.Delive
 				if err == nil {
 					return contracts.DeliveryResult{Progress: final, Evidence: &receipt}, nil
 				}
+				if call.ServiceHandoff != nil && handoffDenied(err) {
+					progress.State = "FAILED"
+					return contracts.DeliveryResult{Progress: progress}, nil
+				}
 				progress.State = "UNKNOWN"
 				if err := workflow.Await(ctx, func() bool { return reconcile }); err != nil {
 					return contracts.DeliveryResult{Progress: progress}, err
@@ -348,7 +403,7 @@ func Delivery(ctx workflow.Context, in contracts.FixtureInput) (contracts.Delive
 		case call.Stage == contracts.DeliveryVerify && result.Outcome == contracts.DeliveryAccepted:
 			call = next(contracts.DeliveryReview, attempt, result.EvidenceSHA256, result.Candidate, nil)
 		default:
-			decision = nil
+			decision, serviceDecision = nil, nil
 			if m.RequireClarification && call.Stage == contracts.DeliveryReview && result.Outcome == contracts.DeliveryAccepted {
 				progress.State = "WAITING_CLARIFICATION"
 				progress.Question = &contracts.ClarificationQuestion{
@@ -378,7 +433,7 @@ func Delivery(ctx workflow.Context, in contracts.FixtureInput) (contracts.Delive
 				progress.State = "FAILED"
 				return contracts.DeliveryResult{Progress: progress}, nil
 			}
-			got, err := workflow.AwaitWithTimeout(ctx, deadline.Sub(workflow.Now(ctx)), func() bool { return decision != nil || cancelled })
+			got, err := workflow.AwaitWithTimeout(ctx, deadline.Sub(workflow.Now(ctx)), func() bool { return decided() || cancelled })
 			if err != nil {
 				return contracts.DeliveryResult{Progress: progress}, err
 			}
@@ -387,12 +442,13 @@ func Delivery(ctx workflow.Context, in contracts.FixtureInput) (contracts.Delive
 				progress.State = "STOPPED"
 				return contracts.DeliveryResult{Progress: progress}, nil
 			}
-			if !got || decision == nil || !workflow.Now(ctx).Before(deadline) {
+			if !got || !decided() || !workflow.Now(ctx).Before(deadline) {
 				progress.State = "FAILED"
 				return contracts.DeliveryResult{Progress: progress}, nil
 			}
-			if decision.Action == contracts.DeliveryApprove {
+			if serviceDecision != nil || decision.Action == contracts.DeliveryApprove {
 				call = next(contracts.DeliveryHandoff, attempt, result.EvidenceSHA256, result.Candidate, decision)
+				call.ServiceHandoff = serviceDecision
 			} else {
 				previousCandidate = result.Candidate
 				attempt++
@@ -411,6 +467,11 @@ func Delivery(ctx workflow.Context, in contracts.FixtureInput) (contracts.Delive
 			}
 		}
 	}
+}
+
+func handoffDenied(err error) bool {
+	var app *temporal.ApplicationError
+	return errors.As(err, &app) && app.NonRetryable() && app.Type() == contracts.CodeHandoffDenied
 }
 
 func minTime(a, b time.Time) time.Time {
