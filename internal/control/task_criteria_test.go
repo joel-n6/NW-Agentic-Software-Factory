@@ -189,3 +189,50 @@ func checkCriteria(t *testing.T, source contracts.Enrollment, cfg ClampDeliveryC
 		t.Fatal("unexpected plan")
 	}
 }
+
+// The same task used by the independent observer must pass the normal
+// pre-run checklist and submission recheck without relaxing either one.
+func checkRepairTrialCriteria(t *testing.T, cfg ClampDeliveryConfig) {
+	t.Helper()
+	task, check, err := contracts.RepairTrialInputs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	source, m, _ := clampTestTaskAt(t, task.File)
+	source.Delivery = nil
+	source.TaskQueue = contracts.ExpectedTaskQueue(source.EvidenceRoot)
+	cfg.SourceEnrollment, cfg.Task, cfg.Verifier.PythonCheck = source, &task, &check
+	e, err := BindClampDelivery(source, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.SourceURI = "https://github.com/example/project/issues/1"
+	criteria := TaskCriteria{SchemaVersion: contracts.Version, Scope: e.Scope, TaskID: m.TaskID, SourceURI: m.SourceURI,
+		BaseRevision: e.BaseRevision, File: task.File, Route: "synthetic-public-file-responses", CheckSHA256: task.CheckSHA256,
+		Behavior:   "Clamp integer percentages to the inclusive range 0 to 100.",
+		Boundaries: []BoundaryCriterion{{Rule: "Preserve every in-range integer.", Case: 3}, {Rule: "Preserve every in-range integer.", Case: 6}}}
+	preview, err := InspectTaskCriteria(t.Context(), e, cfg, m, criteria)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if preview.Criteria == nil || len(preview.Criteria.Gaps) != 0 || !contracts.IsDigest(preview.Criteria.InputsSHA256) {
+		t.Fatalf("repair checklist cannot reach reviewed submission: %+v", preview.Criteria)
+	}
+	pin := preview.Criteria.InputsSHA256
+	if err := RecheckTaskCriteria(t.Context(), e, cfg, m, criteria, pin); err != nil {
+		t.Fatal(err)
+	}
+	previous := task
+	previous.Instructions = strings.ReplaceAll(task.Instructions, "\n", " ")
+	old := cfg
+	old.Task = &previous
+	if err := RecheckTaskCriteria(t.Context(), e, old, m, criteria, pin); err == nil {
+		t.Fatal("one-line task reused a different enrollment")
+	}
+	criteria.Boundaries[0].Rule = criteria.Behavior
+	held, err := InspectTaskCriteria(t.Context(), e, cfg, m, criteria)
+	if err != nil || held.Criteria == nil || held.Criteria.InputsSHA256 != "" ||
+		!reflect.DeepEqual(held.Criteria.Gaps, []string{"boundary_rule_or_case"}) {
+		t.Fatalf("repeated behavior did not hold the checklist: %+v, %v", held.Criteria, err)
+	}
+}

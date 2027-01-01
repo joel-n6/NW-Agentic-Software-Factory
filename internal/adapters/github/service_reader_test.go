@@ -117,7 +117,7 @@ func TestServiceReaderSession(t *testing.T) {
 			if (err == nil) != (tc == "valid") || revoked != minted || strings.Contains(out.String(), testAppToken) || calls == 0 {
 				t.Fatalf("err %v minted %t revoked %t calls %d", err, minted, revoked, calls)
 			}
-			if tc == "valid" && !strings.Contains(out.String(), "fixture/example") {
+			if (tc == "valid" || tc == "failed revocation") && !strings.Contains(out.String(), "fixture/example") {
 				t.Fatal("missing response")
 			}
 			if tc != "valid" && tc != "failed revocation" && out.Len() != 0 {

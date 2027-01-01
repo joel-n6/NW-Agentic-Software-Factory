@@ -114,6 +114,12 @@ manifest. The preview never fetches or acts on tracker text. Keep each
 behavior and boundary rule on its own public instruction line. Case numbers
 start at one in the private Python check. Keep expected outputs private.
 
+For the [percentage repair fixture](../internal/contracts/repair_trial.go),
+keep the three instruction lines intact when serializing the public task.
+The first states the behavior and the second states the boundary rule.
+Joining them changes the task digest. A previous single-line task requires
+fresh review and enrollment before using the revised fixture.
+
 Review `criteria.gaps` even when the command succeeds. A `criteria_hold`
 means resolve the gaps and repeat before submitting. Compare the returned
 task and checklist digests when repeating a preview. A match confirms

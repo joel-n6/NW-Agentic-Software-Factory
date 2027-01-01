@@ -322,6 +322,11 @@ func (b clampTestBuilder) Proposal(context.Context, contracts.DeliveryCall, cont
 
 func clampTestTask(t *testing.T) (contracts.Enrollment, contracts.Manifest, string) {
 	t.Helper()
+	return clampTestTaskAt(t, contracts.CheckFixturePath)
+}
+
+func clampTestTaskAt(t *testing.T, file string) (contracts.Enrollment, contracts.Manifest, string) {
+	t.Helper()
 	pair := testRepositories(t)
 	target := pair.Repositories[0]
 	read := func(path string, out any) {
@@ -338,7 +343,11 @@ func clampTestTask(t *testing.T) (contracts.Enrollment, contracts.Manifest, stri
 	var m contracts.Manifest
 	read(target.Enrollment, &e)
 	read(target.Manifest, &m)
-	if err := os.WriteFile(filepath.Join(e.RepositoryPath, contracts.CheckFixturePath), []byte(clampBase), 0o600); err != nil {
+	path := filepath.Join(e.RepositoryPath, file)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(clampBase), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	git := func(args ...string) string {
@@ -356,7 +365,7 @@ func clampTestTask(t *testing.T) (contracts.Enrollment, contracts.Manifest, stri
 		}
 		return strings.TrimSpace(string(out))
 	}
-	git("add", "--", contracts.CheckFixturePath)
+	git("add", "--", file)
 	git("commit", "--no-gpg-sign", "-m", "Add clamp fixture")
 	e.BaseRevision = git("rev-parse", "HEAD")
 	e.Delivery = &contracts.DeliveryTarget{ConfigSHA256: contracts.SHA256([]byte("clamp config"))}

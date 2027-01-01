@@ -81,24 +81,7 @@ func (t TrialPublisher) originalPreflight(ctx context.Context, p *probe, e contr
 	if _, err := readTrustedIssue(ctx, p, a); err != nil {
 		return empty, nil, err
 	}
-	if err := confirmReviewBase(ctx, p, a.Repository, a.Branch, a.Strategy, a.Pull); err != nil {
-		return empty, nil, err
-	}
-	rules, err := stagedBranchRules[mergeProtectionRule](ctx, p, t.root(), TrialBase)
-	if err != nil || !delegatedRules(rules, a.Profiles) {
-		return empty, nil, hostedHold("draft protections changed")
-	}
-	checks := delegatedChecks(a.Profiles)
-	eligible := false
-	for _, c := range checks[:4] {
-		if c == g.Check {
-			eligible = true
-		}
-	}
-	if !eligible {
-		return empty, nil, hostedHold("repair producer is not required CI")
-	}
-	if err := checkUnusedDraftHead(ctx, p, t.root(), target); err != nil {
+	if err := confirmRepairDestination(ctx, p, a, g.Check); err != nil {
 		return empty, nil, err
 	}
 	return target, raw, nil

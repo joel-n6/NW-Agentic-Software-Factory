@@ -13,6 +13,17 @@ import (
 // holds its own signing key and must never import or run a candidate.
 var clampModule = regexp.MustCompile(`^def clamp_percent\(value\):\n    return (min\(100, *max\(0, *value\)\)|max\(0, *min\(100, *value\)\))\n$`)
 
+// Admission and the independent observer require the same trusted task.
+// The criteria digest alone cannot establish that the issue is actionable.
+func confirmRepairIssue(ctx context.Context, p *probe, t DelegatedTarget, task contracts.PublicFileTask) error {
+	body, err := readTrustedIssue(ctx, p, t)
+	var input contracts.PublicFileTask
+	if err != nil || json.Unmarshal([]byte(body), &input, json.RejectUnknownMembers(true)) != nil || input != task {
+		return hostedHold("issue differs from the signed repair task")
+	}
+	return nil
+}
+
 func AcceptRepairTrial(ctx context.Context, t DelegatedTarget, taskPin string) (string, error) {
 	reader, ok := ctx.Value(reviewReadKey{}).(reviewReader)
 	if !ok || reader.service == nil || reader.root != "/repos/"+t.Repository.Owner+"/"+t.Repository.Name {
@@ -32,10 +43,8 @@ func acceptRepairTrial(ctx context.Context, p *probe, t DelegatedTarget, taskPin
 		if err := confirmOpenReviewPull(ctx, p, t.Repository, t.Branch, t.Strategy, t.Pull); err != nil {
 			return 0, err
 		}
-		body, err := readTrustedIssue(ctx, p, t)
-		var input contracts.PublicFileTask
-		if err != nil || json.Unmarshal([]byte(body), &input, json.RejectUnknownMembers(true)) != nil || input != task {
-			return 0, hostedHold("issue differs from the signed repair task")
+		if err := confirmRepairIssue(ctx, p, t, task); err != nil {
+			return 0, err
 		}
 		var detail struct {
 			pull
