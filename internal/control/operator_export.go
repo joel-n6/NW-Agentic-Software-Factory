@@ -22,11 +22,14 @@ func (c *Controller) OperatorExport(ctx context.Context, r contracts.EnrollmentR
 		return contracts.EvidenceExport{}, err
 	}
 	if doc.Delivery != nil {
-		decision := doc.Delivery.Call.Decision
-		if decision == nil || decision.Action != contracts.DeliveryApprove {
-			return contracts.EvidenceExport{}, contracts.Reject(contracts.CodeEvidenceLost, "successful delivery has no final approval")
+		digest, err := contracts.Digest(m)
+		if err != nil {
+			return contracts.EvidenceExport{}, err
 		}
-		if err := (evidence.Store{Root: c.enrollment.EvidenceRoot}).VerifyReview(ctx, a, *decision); err != nil {
+		parent := contracts.RunRef{WorkflowID: r.WorkflowID, RunID: r.RunID}
+		in := contracts.FixtureInput{Enrollment: c.enrollment, Manifest: m, RequestDigest: digest,
+			Admission: &parent, InstallationID: c.installationID(), DraftRepair: a.DraftRepair}
+		if err := (evidence.Store{Root: c.enrollment.EvidenceRoot}).VerifyFinalHandoff(ctx, in, a); err != nil {
 			return contracts.EvidenceExport{}, err
 		}
 	}
@@ -53,6 +56,10 @@ func projectEvidence(doc contracts.EvidenceDocument, a contracts.Admission) cont
 				ParentRevision:             receipt.Review.ParentRevision,
 				RecordedVerificationSHA256: receipt.Review.VerificationSHA256,
 				RecordedBundleSHA256:       receipt.Review.Bundle.SHA256}
+			if decision := doc.Delivery.Call.ServiceHandoff; decision != nil && decision.Signature != "" {
+				out.Delivery.ServicePrincipal = decision.Statement.Principal
+				out.Delivery.SettingsRevision = decision.Statement.SettingsRevision
+			}
 		}
 	}
 	return out

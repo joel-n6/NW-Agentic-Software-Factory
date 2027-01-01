@@ -21,6 +21,8 @@ type DeliveryExport struct {
 	ParentRevision             string `json:"parent_revision,omitempty"`
 	RecordedVerificationSHA256 string `json:"recorded_verification_sha256"`
 	RecordedBundleSHA256       string `json:"recorded_bundle_sha256"`
+	ServicePrincipal           string `json:"service_principal,omitempty"`
+	SettingsRevision           string `json:"settings_revision,omitempty"`
 }
 
 var temporalRunID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
@@ -40,7 +42,9 @@ func (e EvidenceExport) CheckFor(m Manifest, runID string) bool {
 		return e.Kind == "delivery" && d != nil && len(d.CandidateRevision) == len(e.BaseRevision) &&
 			d.CandidateRevision != e.BaseRevision && gitID.MatchString(d.CandidateRevision) &&
 			validDeliveryParent(e.BaseRevision, d.CandidateRevision, d.ParentRevision, e.OriginalRun) &&
-			IsDigest(d.RecordedVerificationSHA256) && IsDigest(d.RecordedBundleSHA256)
+			IsDigest(d.RecordedVerificationSHA256) && IsDigest(d.RecordedBundleSHA256) &&
+			((d.ServicePrincipal == "" && d.SettingsRevision == "") ||
+				(IsSlug(d.ServicePrincipal) && IsDigest(d.SettingsRevision)))
 	}
 	if m.ExecuteWorker {
 		return e.Kind == "worker" && e.Delivery == nil

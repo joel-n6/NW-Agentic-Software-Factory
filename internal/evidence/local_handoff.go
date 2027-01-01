@@ -3,6 +3,7 @@ package evidence
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"time"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
@@ -44,10 +45,11 @@ func (s Store) RecordServiceHandoff(ctx context.Context, in contracts.FixtureInp
 // record. Failures never authorize a replacement signature or a new deadline.
 func (s Store) ResumeServiceHandoff(ctx context.Context, in contracts.FixtureInput, pending contracts.DeliveryProgress, deadline, now time.Time) (contracts.LocalHandoffDecision, error) {
 	var empty contracts.LocalHandoffDecision
-	d, err := s.readServiceHandoff(ctx, in, pending.Call.Run, true)
+	record, err := s.readServiceHandoff(ctx, in, pending.Call.Run, true)
 	if err != nil {
 		return empty, err
 	}
+	d := record.Decision
 	if err := d.VerifyPending(in, pending, deadline, now); err != nil {
 		return empty, err
 	}
@@ -57,18 +59,18 @@ func (s Store) ResumeServiceHandoff(ctx context.Context, in contracts.FixtureInp
 // VerifyServiceHandoff checks the exact service decision from authenticated
 // workflow history. It grants no new authority and does not consult live policy.
 func (s Store) VerifyServiceHandoff(ctx context.Context, in contracts.FixtureInput, accepted contracts.LocalHandoffDecision) error {
-	d, err := s.readServiceHandoff(ctx, in, accepted.Statement.Run, false)
+	record, err := s.readServiceHandoff(ctx, in, accepted.Statement.Run, false)
 	if err != nil {
 		return err
 	}
-	if d != accepted {
+	if record.Decision != accepted {
 		return contracts.Reject(contracts.CodeEvidenceLost, "retained service handoff differs from the accepted update")
 	}
 	return nil
 }
 
-func (s Store) readServiceHandoff(ctx context.Context, in contracts.FixtureInput, run contracts.RunRef, durable bool) (contracts.LocalHandoffDecision, error) {
-	var empty contracts.LocalHandoffDecision
+func (s Store) readServiceHandoff(ctx context.Context, in contracts.FixtureInput, run contracts.RunRef, durable bool) (serviceHandoffRecord, error) {
+	var empty serviceHandoffRecord
 	if err := ctx.Err(); err != nil {
 		return empty, err
 	}
@@ -101,5 +103,28 @@ func (s Store) readServiceHandoff(ctx context.Context, in contracts.FixtureInput
 	if err := ctx.Err(); err != nil {
 		return empty, err
 	}
-	return d, nil
+	return record, nil
+}
+
+// VerifyFinalHandoff takes the decision type from the authenticated completion.
+// A different proposal on disk cannot replace it, even if independently valid.
+func (s Store) VerifyFinalHandoff(ctx context.Context, in contracts.FixtureInput, a contracts.Admission) error {
+	p := a.Delivery
+	if a.SchemaVersion != contracts.Version || p == nil || a.State != "SUCCEEDED" || p.State != a.State || a.Scope != in.Enrollment.Scope ||
+		a.EpochID != in.Enrollment.EpochID || a.RequestDigest != in.RequestDigest || p.Validate(in, a.Run) != nil {
+		return contracts.Reject(contracts.CodeEvidenceLost, "delivery has no completed handoff for the admitted child")
+	}
+	if owner := p.Call.Decision; owner != nil {
+		return s.VerifyReview(ctx, a, *owner)
+	}
+	record, err := s.readServiceHandoff(ctx, in, a.Run, false)
+	if err != nil {
+		return err
+	}
+	if p.Call.ServiceHandoff == nil || record.Decision != *p.Call.ServiceHandoff ||
+		*record.Pending.Receipt.Review != *p.Receipt.Review ||
+		!slices.Equal(record.Pending.Clarifications, p.Clarifications) {
+		return contracts.Reject(contracts.CodeEvidenceLost, "service handoff differs from the accepted decision or review")
+	}
+	return nil
 }

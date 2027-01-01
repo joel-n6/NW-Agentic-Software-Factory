@@ -24,7 +24,9 @@ type Delivery struct {
 
 func (d Delivery) Advance(ctx context.Context, step contracts.DeliveryStep) (contracts.DeliveryStageResult, error) {
 	call := step.Call
-	if d.Runner == nil || call.Validate() != nil || d.Scope != call.Scope ||
+	// The reader can restore a historical service handoff. Live dispatch
+	// still requires an owner until the runner rechecks current authority.
+	if d.Runner == nil || call.ServiceHandoff != nil || call.Validate() != nil || d.Scope != call.Scope ||
 		d.ConfigSHA256 != call.ConfigSHA256 || d.BaseRevision != call.BaseRevision ||
 		d.File != call.File || d.TaskSHA256 != call.TaskSHA256 ||
 		step.PlanSHA256 != "" && (!contracts.IsDigest(step.PlanSHA256) || step.Action != contracts.DeliveryStart ||

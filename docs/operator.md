@@ -108,6 +108,14 @@ It reports the candidate revision and two hashes recorded in that receipt,
 `recorded_verification_sha256` and `recorded_bundle_sha256`. Export does not
 rerun verification or reopen the Git bundle.
 
+For the [isolated repair trial](adr/0038-service-handoff.md), a verified
+service handoff also includes `service_principal` and `settings_revision`
+under `delivery`. Owner exports keep their existing format. After verifying
+the retained record and bundle, the console names the service in the
+**Service decision** check. Expand **Evidence digest** to see the settings
+revision. A service decision does not count as an owner action. Reading
+this history does not enable live service handoffs or authorize publication.
+
 The export omits task text, source and artifact paths, worker output, and review
 and clarification contents. Check that the scope IDs and revisions are
 appropriate for the intended audience before sharing. Keep the full record

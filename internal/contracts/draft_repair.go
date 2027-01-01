@@ -170,13 +170,23 @@ func (d DraftRepair) ValidateInput(e Enrollment, m Manifest, digest string) erro
 // CheckOriginal requires the first accepted build to have completed. A child
 // that already repaired locally or an earlier draft repair consumes the budget.
 func (d DraftRepair) CheckOriginal(original Admission) error {
+	// Reading service history does not enable new repair or publication effects.
+	if original.Delivery == nil || original.Delivery.Call.Decision == nil {
+		return Reject(CodeConflict, "new draft repairs still require an owner handoff")
+	}
+	return d.CheckOriginalHistory(original)
+}
+
+// CheckOriginalHistory binds the shape of the recorded first handoff. Restore
+// also verifies both the authenticated child inputs and the retained decision.
+func (d DraftRepair) CheckOriginalHistory(original Admission) error {
 	p := original.Delivery
 	if original.State != "SUCCEEDED" || original.DraftRepair != nil || original.Run != d.OriginalRun ||
 		original.RequestDigest != d.OriginalRequestSHA256 || original.Artifact == nil ||
 		original.Artifact.SHA256 != d.HandoffEvidenceSHA256 || p == nil || p.State != "SUCCEEDED" ||
 		p.Call.Stage != DeliveryHandoff || p.Call.Attempt != 1 || p.Call.DraftRepair != nil ||
 		p.Call.Scope != original.Scope || p.Call.Run != original.Run || p.Call.RequestSHA256 != original.RequestDigest ||
-		p.Call.Decision == nil || p.Call.Decision.Action != DeliveryApprove || p.Call.Validate() != nil ||
+		p.Call.Validate() != nil ||
 		p.Receipt == nil || p.Receipt.Review == nil || *p.Receipt.Review != d.OriginalReview ||
 		p.Receipt.Outcome != DeliveryAccepted || p.Call.CheckResult(*p.Receipt) != nil {
 		return Reject(CodeConflict, "draft repair requires an exact first-build handoff with one build remaining")

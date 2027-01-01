@@ -547,11 +547,11 @@ test("cancellation guidance follows the live run without adding it to the review
   }
 });
 
-test("review references disclose only a recorded digest", () => {
+test("review references expose only recorded digests and verified settings", () => {
   const source = readFileSync(new URL("../internal/dashboard/web/console.js", import.meta.url), "utf8");
   const reference = runInNewContext(source.slice(source.indexOf("function checkEvidenceReference("),
     source.indexOf("function matchesReviewSnapshot(")) + "\ncheckEvidenceReference", {
-    element: (tag, style, text) => ({tag, text, append(...children) { this.children = children; }}),
+    element: (tag, style, text) => ({tag, text, children: [], append(...children) { this.children.push(...children); }}),
   });
   for (const value of [undefined, null, "private finding", ["a".repeat(64)], "a".repeat(63), "g".repeat(64)]) {
     assert.equal(reference({evidence_sha256: value}), null);
@@ -562,6 +562,13 @@ test("review references disclose only a recorded digest", () => {
   assert.equal(result.children[0].text, "Evidence digest");
   assert.equal(result.children[1].text, digest);
   assert.doesNotMatch(JSON.stringify(result), /private finding/);
+  const service = {status: "passed", evidence_sha256: digest, service_principal: "review-service", settings_revision: "a".repeat(64)};
+  const attribution = reference(service);
+  assert.equal(attribution.children[2].text, "Settings revision");
+  assert.equal(attribution.children[3].text, service.settings_revision);
+  for (const change of [{settings_revision: "private"}, {status: "unconfirmed"}, {service_principal: undefined}]) {
+    assert.equal(reference({...service, ...change}).children.length, 2);
+  }
 });
 
 test("owner activity counts only distinct verified receipts and never copies notes", () => {
@@ -572,6 +579,8 @@ test("owner activity counts only distinct verified receipts and never copies not
   const approval = {...reply, owner_action: "approve_handoff", evidence_sha256: "b".repeat(64)};
   assert.deepEqual([...actions([reply, approval])], ["Clarification answered", "Handoff approved"]);
   assert.equal(actions([reply, reply]).length, 0);
+  const service = {...approval, service_principal: "review-service", settings_revision: "e".repeat(64)};
+  assert.deepEqual([...actions([reply, service])], ["Clarification answered"]);
   for (const change of [{status:"pending"}, {status:"unconfirmed"}, {owner_action:"private"}, {evidence_sha256:"bad"}]) {
     assert.equal(actions([{...reply,...change}]).length, 0);
   }
@@ -591,7 +600,8 @@ test("candidate reports and diff reads stay on the selected evidence and decisio
   const pinned = {...report, checks: [owner]};
   assert.ok(matches(run, structuredClone(pinned), pinned));
   assert.ok(!matches({...run, build_attempt: 2}, pinned));
-  for (const change of [{status: "unconfirmed"}, {owner_action: undefined}, {evidence_sha256: "c".repeat(64)}]) {
+  for (const change of [{status: "unconfirmed"}, {owner_action: undefined}, {service_principal: "changed"},
+      {settings_revision: "b".repeat(64)}, {evidence_sha256: "c".repeat(64)}]) {
     assert.ok(!matches(run, {...pinned, checks: [{...owner,...change}]}, pinned));
   }
   assert.ok(!matches(run, report, pinned));
