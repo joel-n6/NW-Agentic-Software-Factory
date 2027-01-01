@@ -129,6 +129,17 @@ func GuardSelection(ctx context.Context, path string, scope contracts.Scope, pin
 
 // GuardAttempt rechecks the repository policy before a new worker reservation.
 func GuardAttempt(ctx context.Context, path string, scope contracts.Scope, pin contracts.ProviderSelection, attempt int, reserve func() error) error {
+	return guardAttempt(ctx, path, scope, pin, attempt, nil, reserve)
+}
+
+// GuardDelegatedRepair binds the sole correction to the signed settings
+// revision. Admission verifies the service decision. The lock here orders
+// revocation against a new reservation, never against journal readback.
+func GuardDelegatedRepair(ctx context.Context, path string, scope contracts.Scope, pin contracts.ProviderSelection, revision string, reserve func() error) error {
+	return guardAttempt(ctx, path, scope, pin, 2, &revision, reserve)
+}
+
+func guardAttempt(ctx context.Context, path string, scope contracts.Scope, pin contracts.ProviderSelection, attempt int, revision *string, reserve func() error) error {
 	root, err := openRoot(path)
 	if err != nil {
 		return err
@@ -144,6 +155,10 @@ func GuardAttempt(ctx context.Context, path string, scope contracts.Scope, pin c
 		return err
 	}
 	if !settings.Allows(scope, pin) {
+		return ErrDenied
+	}
+	if revision != nil && (!contracts.IsDigest(*revision) || settings.Revision != *revision ||
+		pin.Revision != *revision || !settings.permitsRepair(scope)) {
 		return ErrDenied
 	}
 	if err := ctx.Err(); err != nil {

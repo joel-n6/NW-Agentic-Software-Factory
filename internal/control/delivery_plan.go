@@ -54,6 +54,9 @@ func PrepareDeliveryPlan(ctx context.Context, enrollment contracts.Enrollment, c
 	if err != nil {
 		return DeliveryPlanPreparation{}, err
 	}
+	if !matchesRepairSelection(call, provider) {
+		return DeliveryPlanPreparation{}, contracts.Reject(contracts.CodeConflict, "delegated correction requires its original provider settings")
+	}
 	if enrollment.Delivery.FundedPublicTask && call.Attempt != 1 {
 		return DeliveryPlanPreparation{}, contracts.Reject(contracts.CodeConflict, "funded public task admits only its initial builder")
 	}

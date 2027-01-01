@@ -108,7 +108,9 @@ func (j trialJournal) routeDraft(ctx context.Context, e contracts.Enrollment, d 
 		return empty, errRepairJournal
 	}
 	switch child.State {
-	case "ADMITTED", "RUNNING", "FINALIZING":
+	case "ADMITTED", "RUNNING", "FINALIZING", contracts.DeliveryWaitingPlan, "WAITING_CLARIFICATION", "WAITING_DECISION":
+		// A reserved child can still need a plan or operator input. Its
+		// progress names the next action. Only a completed handoff may advance.
 		return empty, errRepairPending
 	case "FAILED", "STOPPED":
 		return empty, errRepairExhausted
