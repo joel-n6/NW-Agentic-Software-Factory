@@ -18,6 +18,7 @@ check-go:
 		scripts/check-model-gateway.py scripts/check-supervised-gateway.py scripts/check-candidate-verifier.py scripts/check-delivery-fixture.py
 	go vet ./...
 	go test -race ./...
+	$(MAKE) check-review-journey
 
 check-go-deps:
 	go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
@@ -47,3 +48,7 @@ check-profile-rollout:
 		for project in review-a review-b; do \
 			test "$$(git -C "$$tmp/claude-reviewer/$$project/project" rev-parse --show-object-format)" = sha1; \
 		done
+
+.PHONY: check-review-journey
+check-review-journey:
+	python3 scripts/check-review-journey.py

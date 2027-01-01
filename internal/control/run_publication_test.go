@@ -11,7 +11,7 @@ import (
 )
 
 func TestControlledTrialPublication(t *testing.T) {
-	for _, scenario := range []string{"pass", "resume-read", "resume-merge", "pause", "stop", "deny", "lost", "missing", "changed", "regate", "failed-gate", "merged-in-flight"} {
+	for _, scenario := range []string{"pass", "resume-read", "resume-merge", "pause", "stop", "deny", "lost", "missing", "lost-security", "lost-policy", "missing-security", "missing-policy", "changed", "regate", "failed-gate", "merged-in-flight"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
@@ -42,6 +42,12 @@ func TestControlledTrialPublication(t *testing.T) {
 				},
 				publish: func(_ context.Context, role string) error {
 					writes = append(writes, role)
+					if scenario == "lost-"+role {
+						return errors.New("response lost")
+					}
+					if scenario == "missing-"+role {
+						return nil
+					}
 					if role == "code" {
 						switch scenario {
 						case "lost":
@@ -115,9 +121,16 @@ func TestControlledTrialPublication(t *testing.T) {
 				if err == nil || state.Pending != "" {
 					t.Fatal(err, state)
 				}
-			case "lost", "missing":
-				want = want[:1]
-				if err == nil || state.Pending == "" || s.publish(ctx, "code") == nil {
+			case "lost", "missing", "lost-security", "lost-policy", "missing-security", "missing-policy":
+				role := "code"
+				switch scenario {
+				case "lost-security", "missing-security":
+					role = "security"
+				case "lost-policy", "missing-policy":
+					role = "policy"
+				}
+				want = want[:slices.Index(want, role)+1]
+				if err == nil || state.Pending == "" || s.publish(ctx, role) == nil {
 					t.Fatal(err, state)
 				}
 			}

@@ -147,6 +147,16 @@ Future review profiles under F27 remain on the roadmap. **Team** requires indepe
 
 ### Phase 7 — Unattended Factory Operation
 
+**Remove routine signing prompts first.** Start with F41 and F43 before extending F42. Run the [interrupted publication journey](behavioral-verification.md) during this work. Keep F45 as the end-to-end qualification gate.
+
+**Proposed macOS delivery.** Follow the [broker upgrade precedent](adr/0031-broker-identity.md). Sign the installed review service once per approved build with Developer ID Application. Pin its team and a distinct service identifier. Keep the Apple signing key out of the controller. The service uses its own protected decision and App keys. Retain artifact verification and separate permissions for publishing code and reporting checks. Do not extend trust to every binary signed by that team.
+
+Rehearse enrollment with synthetic keys, then test two approved builds across a locked desktop, cold boot and rollback. Confirm that a different identifier cannot access the item. Reject an unapproved build even if the code signature is valid. Preserve the previous installation and credentials until rollback is proven. Require a separate decision before changing live trust.
+
+1. Identify the route before starting a PR. Solo needs a personal decision. An eligible delegated run uses an enrolled service with a stable executable identity. Never compile a new signer to encode a PR number. Bind the PR, base, head, policy and evidence digest in the checked request.
+2. Verify the service can read its own credentials without a desktop. If unavailable, hold once before writing. Never launch an interactive fallback. Reconcile any uncertain prior write against GitHub before considering a retry.
+3. Rehearse on a locked Mac and after reboot, then verify revocation, upgrade and rollback. Require zero Keychain dialogs, password entries, personal signatures and manual retries on eligible work. Preserve the independent human gate for F27 and all seven required checks.
+
 Under F45, [qualify the ChatGPT subscription test builder](adr/0034-local-test-proposals.md) against a synthetic task before using a separate grant for issue 40. The [foreground single run](unattended-factory-operation.md#one-local-proposal-for-issue-40) can exercise the test builder separately from pre-login qualification. Measure interventions through protected merge. A local proposal alone does not qualify the factory.
 
 The isolated controller pilot targets one trusted Markdown request under seven required checks. It remains unqualified until an actual protected merge and intervention report. The pilot does not qualify general issue execution, repair or crash recovery.
@@ -167,11 +177,11 @@ See the [delivery sequence and GUI behavior](unattended-factory-operation.md) an
 
 ### Phase 8 — Behavioral Verification and Continuous Learning
 
-[Milestone M8](https://github.com/joel-n6/NW-Agentic-Software-Factory/milestone/4) follows F45. Finish the unattended path first. During F44, keep reproducible examples of operator journeys for the map. M8 adds no prerequisite to F27, F44, F45 or Alpha 3. [ADR-0037](adr/0037-behavioral-verification.md) records the decision. The [verification plan](behavioral-verification.md) describes the experiments.
+[Milestone M8](https://github.com/joel-n6/NW-Agentic-Software-Factory/milestone/4) follows F45. Run the F46 interrupted-publication pilot during F41 and F43. Full M8 qualification still follows F45. During F44, keep reproducible examples of operator journeys for the map. M8 adds no prerequisite to F27, F44, F45 or Alpha 3. [ADR-0037](adr/0037-behavioral-verification.md) records the decision. The [verification plan](behavioral-verification.md) describes the experiments.
 
 Start with the three P0 items. Reuse F21 skill scopes, F36 criteria checks and the F38 regression study. Try the two P2 pilots independently. A documented decision to defer a tool can satisfy its pilot.
 
-- **F46 — Map user journeys to observable verification steps.** [#156](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/156) P0 after F45. Start with provider status after restart, repository switching and interrupted review publication. Reuse the F44 console flows.
+- **F46 — Map user journeys to observable verification steps.** [#156](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/156) P0 pilot during F41 and F43, full map after F45. Start with provider status after restart, repository switching and interrupted review publication. Reuse the F44 console flows.
 - **F47 — Exercise the rendered operator console with Playwright.** [#157](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/157) P0 after F46. Drive an isolated installed console with synthetic data and the real browser UI.
 - **F48 — Attach behavior-specific proof to the ranked reviewer report.** [#158](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/158) P0 after F46. Extend the existing report and evidence store without adding a second review queue.
 - **F49 — Select verification from task intent and affected behavior.** [#159](https://github.com/joel-n6/NW-Agentic-Software-Factory/issues/159) P1 after F47, F48. Resolve a deterministic verification plan using the trusted base map, task criteria and changed paths.

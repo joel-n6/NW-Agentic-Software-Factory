@@ -877,6 +877,7 @@
     },
     {
       "key": "F41",
+      "priority": "high",
       "title": "Run authorized operations after reboot without password prompts",
       "dependsOn": [
         "F39"
@@ -910,6 +911,7 @@
     },
     {
       "key": "F43",
+      "priority": "high",
       "title": "Verify both Codex reviews and merge eligible changes under protection",
       "dependsOn": [
         "F39",

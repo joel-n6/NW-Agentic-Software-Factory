@@ -462,3 +462,29 @@ still rejects a cancelled job. Keep the original evidence if any check fails.
 same verifier. Attempts and duration are worker reports. Subscription credit
 usage remains unknown. The receipt cannot prove the launch identity, authorize
 an import or replace independent acceptance, F27 review or any GitHub check.
+
+## Developer ID service migration
+
+[ADR-0039](adr/0039-service-identity.md) applies to local macOS arm64 builds. The ordinary broker and legacy trial paths remain separate. Work in a protected directory from reviewed source with a trusted Go toolchain. Keep the private signing key in the build host's Keychain. Only the optional service build reads `~/Library/Application Support/NW Agentic Software Factory/service-signing.local.json`. For a different location set `FACTORY_SIGNING_SETTINGS` to an absolute path outside the checkout. Use a private directory (0700) and owner-only regular file (0600). Replace both placeholders locally.
+
+```json
+{
+  "team_id": "<Apple team ID>",
+  "certificate_sha1": "<Developer ID Application certificate fingerprint>"
+}
+```
+
+The fingerprint selects the certificate in Keychain. Never put a private key or password here. Ordinary tests need no Apple account. Verify the team independently against the approved installation record (`approved_team`).
+
+For each of factoryd (publisher), factory-review-service, factory-acceptance and factory-evidence-reader, run the following with absolute paths. Omit the previous pair only for first enrollment. Use independently approved digests from the build record. A digest printed by a local build alone grants no installation authority.
+
+```sh
+bash scripts/build-credential-broker.sh --service "$role" "$output"
+python3 -I -S scripts/verify-service-identity.py "$role" "$approved_team" "$output" "$approved_sha256" --previous "$installed" "$installed_sha256"
+```
+
+The build is local and untimestamped. These commands sign and verify only. They neither install nor alter Keychain access for the service. Never combine the new tag with the legacy reader trial tag. Reject mismatched roles, changed requirements, unapproved bytes or unexpected entitlements before installation.
+
+1. Rehearse offline. Enroll fresh acceptance and review identities in the guest, compare status public keys before login across replacement and rollback, verify each synthetic App key works only for its own role and revoke one. Hold on a prompt or failed comparison.
+2. Before live migration stop admissions and preserve old binaries, ACLs, pins, journals and configuration. Verify the protected revision, independently approved hashes and installed ownership. Keep the old decision items intact. Enroll the new service and acceptance keys once, pin the new public identities and verify noninteractive status under the service account. Existing ad hoc App ACLs do not automatically trust a Developer ID replacement. Require a rehearsed, authorized transition for each App without exporting private keys.
+3. Recheck all role and grant pins, App scope, protected base, exact seven producers and noninteractive readiness before submission. Use a fresh grant. On failure stop, restore prior executables, ACLs and settings, verify the original status and leave consumed grants spent. Never retry through the owner's identity. A passing build or guest run cannot qualify a live merge.
