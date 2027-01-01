@@ -24,3 +24,37 @@ func RepairTrialInputs() (PublicFileTask, PythonCLICheck, error) {
 			"Keep the existing function signature, use one nested min and max return expression, and add no other code."}
 	return task, check, task.Validate()
 }
+
+const (
+	HandoffOriginalOnly         = "original_only"
+	HandoffOriginalAndCorrected = "original_and_corrected"
+)
+
+// LocalHandoffOptIn is a limit on the service role in ADR-0038. The zero
+// value keeps the owner path and must stay absent from historical encodings.
+type LocalHandoffOptIn struct {
+	Version int    `json:"version"`
+	Mode    string `json:"mode"`
+}
+
+func (o LocalHandoffOptIn) valid() bool {
+	return o == (LocalHandoffOptIn{}) ||
+		o.Version == 1 && (o.Mode == HandoffOriginalOnly || o.Mode == HandoffOriginalAndCorrected)
+}
+
+// ValidFor checks the configuration shape. A disabled option is valid for
+// existing tasks but cannot authorize any handoff.
+func (o LocalHandoffOptIn) ValidFor(file, taskSHA256 string) bool {
+	if o == (LocalHandoffOptIn{}) {
+		return true
+	}
+	if !o.valid() || file != RepairTrialFile {
+		return false
+	}
+	task, _, err := RepairTrialInputs()
+	if err != nil {
+		return false
+	}
+	digest, err := Digest(task)
+	return err == nil && digest == taskSHA256
+}

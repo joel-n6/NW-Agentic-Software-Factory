@@ -40,6 +40,7 @@ func checkRepairReader(t *testing.T, base Snapshot, req AcceptanceRequest, owner
 			if name == "current" {
 				checkTrialProbe(t, s, pull.Scope, now)
 				checkRepairPolicyEdits(t, s)
+				checkLocalHandoff(t, s, e, now)
 				checkRepairAcceptance(t, s, req, observerKey, now)
 				checkServiceRepair(t, s, e, pull, ownerKey, serviceKey, now)
 			}
