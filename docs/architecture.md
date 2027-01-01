@@ -178,6 +178,8 @@ Upstream documentation supports evaluating these parts. It does not establish th
 
 [ADR-0036](adr/0036-delegated-draft-repair.md) specifies an opt-in correction for one required CI failure from a named GitHub App. It shares the original two-attempt limit with supervised repairs. Until the delegated path is implemented and qualified, published draft repairs still require an owner correction.
 
+[ADR-0038](adr/0038-service-handoff.md) selects the independent review service to authorize verified local bundles in the isolated repair trial when the owner explicitly opts in. The owner decision remains in force until the separate service evidence can be verified during execution and cold restore.
+
 ## Behavioral verification and learning
 
 [ADR-0037](adr/0037-behavioral-verification.md) selects a planned extension to the existing execution profile and evidence store. The controller derives a verification plan from the trusted base map, accepted task and changed paths. The worker can suggest additional checks and demonstrate its work. The independent verifier selects trusted tools and checks the resulting artifact. Reviewers see the observations, omissions and evidence references in the existing ranked report. Revalidate the candidate, decisions and seven required checks before merge.

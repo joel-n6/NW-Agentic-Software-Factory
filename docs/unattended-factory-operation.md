@@ -29,6 +29,26 @@ For example, a maintainer can automate documentation edits in a designated direc
 
 Before saving, preview a real or sample issue. Show expected pauses, remaining budget, maximum new spend, allowed writes and the exact rule behind each decision. Require an authorized change under the current policy and retain a revision history. A repository can narrow an installation grant. It cannot raise the ceiling. A running job cannot use new permissions without fresh admission.
 
+#### Local handoff in the percentage trial
+
+[ADR-0038](adr/0038-service-handoff.md) defines an optional `local_handoff`
+field on both the signed trial repair policy and the delivery repair grant.
+The two copies must match. Omitting the field keeps owner review. Version 1
+accepts `original_only` or `original_and_corrected` for the exact
+[percentage task](../internal/contracts/repair_trial.go) on the synthetic
+route. Changing or removing the option requires the policy editor's approval
+and a new enrollment for any changed grant.
+
+**Automatic** permits evaluation up to that limit. **Ask** keeps the owner
+decision and **Block** holds. A second build alone does not prove a
+delegated correction. Each correction, GitHub write and review still has
+its own requirements.
+
+Only the [policy evaluation](../internal/providerconfig/repair_scope.go)
+is available in this step. Keep the field absent on installed systems.
+Service signing, workflow delivery and restore of local handoff decisions
+still require implementation and qualification.
+
 ### What happens when work stops
 
 Retry transient failures within bounds using authenticated reads and durable workflow state. Reconcile a lost response before repeating a charge, push, check or merge. If a decision is necessary, notify once and show a single console item with the reason, evidence, permitted actions and cost. Keep it visible until resolved. An expired execution grant pauses execution. Silence never approves anything.

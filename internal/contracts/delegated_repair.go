@@ -15,6 +15,7 @@ import (
 // The manifest pins the scope, submission, base and task. The enclosing
 // enrollment pins the workers, file, policy inputs and expiry.
 type DraftRepairGrant struct {
+	LocalHandoff     LocalHandoffOptIn      `json:"local_handoff,omitzero"`
 	Version          int                    `json:"version"`
 	ManifestSHA256   string                 `json:"manifest_sha256"`
 	Repository       PublicGitHubRepository `json:"repository"`
@@ -29,7 +30,7 @@ type DraftRepairGrant struct {
 
 func (g DraftRepairGrant) Validate() error {
 	name := g.Check.Name
-	if g.Version != 1 || g.Attempts != 2 || g.Repository.Validate() != nil || g.Issue == 0 ||
+	if !g.LocalHandoff.valid() || g.Version != 1 || g.Attempts != 2 || g.Repository.Validate() != nil || g.Issue == 0 ||
 		!IsDigest(g.ManifestSHA256) || !IsDigest(g.CriteriaSHA256) || !IsDigest(g.SettingsRevision) ||
 		!IsDigest(g.CorrectionSHA256) || g.Service.Validate() != nil || g.Check.AppID == 0 ||
 		name == "" || len(name) > 128 || strings.TrimSpace(name) != name || strings.ContainsFunc(name, unicode.IsControl) ||

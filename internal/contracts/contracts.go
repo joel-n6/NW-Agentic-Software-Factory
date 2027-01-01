@@ -214,7 +214,8 @@ func (e Enrollment) Validate(now time.Time) error {
 			(e.Delivery.FundedPublicTask && e.Delivery.TaskSHA256 == "") {
 			return Reject(CodeInvalid, "delivery enrollment requires one independently reviewed configuration")
 		}
-		if g := e.Delivery.RepairGrant; g != (DraftRepairGrant{}) && (g.Validate() != nil || e.Delivery.TaskSHA256 == "" || e.Delivery.FundedPublicTask) {
+		if g := e.Delivery.RepairGrant; g != (DraftRepairGrant{}) && (g.Validate() != nil ||
+			e.Delivery.TaskSHA256 == "" || e.Delivery.FundedPublicTask || !g.LocalHandoff.ValidFor(e.Delivery.File, e.Delivery.TaskSHA256)) {
 			return Reject(CodeInvalid, "invalid repair grant or unsupported delivery")
 		}
 		expectedQueue = ExpectedDeliveryTaskQueue(e.EvidenceRoot, e.Scope, *e.Delivery)

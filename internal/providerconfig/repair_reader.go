@@ -84,6 +84,16 @@ func (s Snapshot) repairReader(e contracts.Enrollment, pull contracts.ReviewPull
 }
 
 func (s Snapshot) repairPolicy(e contracts.Enrollment) (ReleasePolicy, error) {
+	p, err := s.matchRepairTrial(e)
+	if err != nil || p.Delegation.Review != "automatic" || !s.permitsRepair(e.Scope) {
+		return ReleasePolicy{}, ErrDenied
+	}
+	return p, nil
+}
+
+// matchRepairTrial binds the editor's policy to this exact delivery. Each
+// caller checks the separate permissions needed for its own effect.
+func (s Snapshot) matchRepairTrial(e contracts.Enrollment) (ReleasePolicy, error) {
 	delivery, scope := e.Delivery, e.Scope
 	if delivery == nil {
 		return ReleasePolicy{}, ErrDenied
@@ -93,11 +103,12 @@ func (s Snapshot) repairPolicy(e contracts.Enrollment) (ReleasePolicy, error) {
 	if s.Config.Validate() != nil || g.Validate() != nil || delivery.FundedPublicTask || !contracts.PythonCheckPath(delivery.File) {
 		return empty, ErrDenied
 	}
-	if !s.permitsRepair(scope) {
+	connection, err := s.Selected(scope)
+	if err != nil || connection.RouteID != SyntheticRoute {
 		return empty, ErrDenied
 	}
 	policy, err := s.ReleasePolicy(scope)
-	if err != nil || !policy.valid() || policy.GitHub == nil || *policy.GitHub != g.Repository || policy.Delegation == nil || policy.Delegation.Review != "automatic" ||
+	if err != nil || !policy.valid() || policy.GitHub == nil || *policy.GitHub != g.Repository || policy.Delegation == nil ||
 		policy.Delegation.Service != g.Service || policy.Delegation.Trial == nil || !policy.Delegation.Trial.readerReady() ||
 		!strings.HasPrefix(delivery.File, policy.Delegation.Directory+"/") || s.Revision != g.SettingsRevision ||
 		!policy.Delegation.Trial.Repair.matches(e) || policy.Delegation.Trial.Issue != g.Issue || policy.Delegation.Trial.Criteria != g.CriteriaSHA256 {
