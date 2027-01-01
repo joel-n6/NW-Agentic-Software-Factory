@@ -18,7 +18,7 @@ func (c *Controller) driveRepairMerge(ctx context.Context, installed trialContro
 	if perform == nil || !installed.RunControls || installed.Scope != c.enrollment.Scope || !contracts.IsDigest(installed.ObserverHash) || installed.Publisher != first.signer || authorize == nil || os.Geteuid() == 0 || cfg.ProviderSettingsRoot != reviewHome || first.push == nil || first.draft == nil || next.authorize == nil || first.signer.AppID != next.signer.AppID || first.signer.PublicSHA256 != next.signer.PublicSHA256 {
 		return "", errRepairJournal
 	}
-	plan, err := c.originalWritePlan(ctx, r, m, cfg, reviewHome, correction, first.signer)
+	plan, err := c.originalWritePlan(ctx, r, m, cfg, reviewHome, correction, installed)
 	if err != nil {
 		return "", err
 	}

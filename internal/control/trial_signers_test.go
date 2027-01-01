@@ -10,7 +10,7 @@ import (
 )
 
 func TestTrialSigningReadiness(t *testing.T) {
-	for _, tc := range []string{"ready", "historical", "same key", "same installation", "wrong account", "wrong publisher", "publisher locked", "review locked", "changed installation", "changed key", "wrong reviewer"} {
+	for _, tc := range []string{"ready", "historical", "same key", "same installation", "wrong account", "wrong publisher", "publisher locked", "review locked", "missing verification", "wrong revision", "wrong scope", "changed installation", "changed key", "wrong reviewer"} {
 		t.Run(tc, func(t *testing.T) {
 			p := github.AppInstallationTarget{SchemaVersion: contracts.Version, AppID: 17, InstallationID: 7, AccountID: 1}
 			r := github.AppInstallationTarget{SchemaVersion: contracts.Version, AppID: 18, InstallationID: 8, AccountID: 1}
@@ -30,7 +30,8 @@ func TestTrialSigningReadiness(t *testing.T) {
 				pub.AppID++
 			}
 			calls := 0
-			err := checkTrialSigners(g, r.AppID, pub, func(id uint64) error {
+			q := providerconfig.TrialProbe{Scope: contracts.Scope{ProjectID: "project", RepositoryID: "repo", SourceID: "local"}, Revision: contracts.SHA256([]byte("current"))}
+			err := checkTrialSigners(q, g, r.AppID, pub, func(id uint64) error {
 				calls++
 				if id != p.AppID {
 					t.Fatal("unexpected publisher")
@@ -41,8 +42,14 @@ func TestTrialSigningReadiness(t *testing.T) {
 				return nil
 			}, func(s *trialSignerStatus) error {
 				calls++
-				s.App, s.Pin = r, rev
+				s.App, s.Pin, s.Verified = r, rev, q
 				switch tc {
+				case "missing verification":
+					s.Verified = providerconfig.TrialProbe{}
+				case "wrong revision":
+					s.Verified.Revision = contracts.SHA256([]byte("other"))
+				case "wrong scope":
+					s.Verified.Scope.RepositoryID = "other"
 				case "review locked":
 					return appsign.ErrUnavailable
 				case "changed installation":

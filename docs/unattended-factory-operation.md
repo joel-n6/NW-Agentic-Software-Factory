@@ -202,7 +202,24 @@ replay a consumed trial to obtain missing evidence.
 
 **Remaining qualification.** Verify separation of the installed identities, authenticated reads after reboot, partial publication recovery, locked-session behavior, upgrades and rollback. Verify hosted review triggers on the isolated PR. Measure the full run and all operator actions. A synthetic stage test cannot establish a zero-intervention result.
 
-For the rehearsal, build the observer and review service with `-tags nwaf_reader_trial`. Sign with their existing identifiers suffixed by `.trial`. This selects new service and account names in System Keychain so the original identities remain available for rollback. Leave the provider broker unchanged. Verify both enrolled keys under the service account after reboot. Run `factoryd --check-unattended-trial` under that same account and require exit zero before launching the one-shot command. The check verifies the target, source tree, publisher access and evidence reader without creating a journal or changing repository data. It can mint and revoke short-lived tokens. Verify the review App installation separately before admission.
+For the rehearsal, build the observer and review service with `-tags nwaf_reader_trial`. Sign with their existing identifiers suffixed by `.trial`. This selects new service and account names in System Keychain so the original identities remain available for rollback. Leave the provider broker unchanged. Verify both enrolled keys under the service account after reboot. Run `factoryd --check-unattended-trial` under that same account and require exit zero before launching the one-shot command. The check verifies the target, source tree, publisher access and evidence reader without creating a journal or changing repository data. It can mint and revoke short-lived publisher and reader tokens.
+
+Before admitting a documentation trial or the first draft of a repair trial,
+the controller checks the observer and service identities and the independent
+reader. The pinned review service checks the current settings revision and the
+enrolled reader, then signs a read-only request for the review App installation
+on the selected repository. It requires the enrolled user account, active
+installation, selected repository access and only Checks write plus optional
+Metadata read. A repair also requires the reader to allow the approved file.
+An older helper that only knows the offline `trial-status` challenge cannot
+satisfy `trial-preflight`. Upgrade the service and its controller pin together.
+
+If preflight fails, inspect the service identities, App installation and
+connectivity before retrying. A failed probe leaves the one-use journal
+unclaimed. Existing journals follow their normal recovery checks. The
+installation lookup does not mint a review token, inspect the entire review
+App inventory or prove revocation. Verify those separately during qualification.
+Every write still needs its own authorization and scope checks.
 
 ### Independent evidence reader
 
@@ -227,7 +244,7 @@ seven checks. Do not intervene during a qualifying run.
 
 ### Pre-login signing evidence
 
-[ADR-0033](adr/0033-prelogin-app-enrollment.md) defines three separate private GitHub Apps for pre-login use. The service reader and policy binding are implemented in source. Live enrollment has not been qualified. The local controller changes require `isolated_trial.signing` for execution. The object contains `reviewer` (App installation target), `publisher_public_sha256` and `reviewer_public_sha256`. The hashes cover PKCS#1 DER public keys. The reviewer installation and public pin must match the review service configuration. Each signer verifies a fixed, non-JWT challenge inside its own executable. The controller compares the returned public metadata against the grant before creating its one-use journal.
+[ADR-0033](adr/0033-prelogin-app-enrollment.md) defines three separate private GitHub Apps for pre-login use. The service reader and policy binding are implemented in source. Live enrollment has not been qualified. The local controller changes require `isolated_trial.signing` for execution. The object contains `reviewer` (App installation target), `publisher_public_sha256`, `reviewer_public_sha256` and the independent `reader` binding described above. Public key hashes cover PKCS#1 DER public keys. The reviewer installation and public pin must match the review service configuration. Each signer verifies a fixed, non-JWT challenge inside its own executable. The controller compares the returned public metadata against the grant before creating its one-use journal.
 
 An offline macOS guest used two synthetic signing-only RSA keys and two separately signed test binaries calling the native signing check. A launch daemon running as an unprivileged guest account recorded a new boot ID and console owner `root`. Both expected signatures verified. Both cross-role requests and both wrong fingerprint requests were refused. This exercise used synthetic keys generated inside the guest. It did not import a GitHub key, exercise a live installation, validate service reads or authorize a merge.
 

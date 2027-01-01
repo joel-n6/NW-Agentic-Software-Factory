@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/adapters/github"
-	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/appsign"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/contracts"
 	"github.com/joel-n6/NW-Agentic-Software-Factory/internal/providerconfig"
 )
@@ -158,6 +157,7 @@ func (c *Controller) originalDraftOperations(ctx context.Context, m contracts.Ma
 }
 
 type originalWrite struct {
+	preflight func(context.Context) error
 	journal   trialJournal
 	draft     repairDraftIntent
 	publisher github.TrialPublisher
@@ -165,7 +165,8 @@ type originalWrite struct {
 	original  contracts.Admission
 }
 
-func (c *Controller) originalWritePlan(ctx context.Context, r contracts.EnrollmentReceipt, m contracts.Manifest, cfg ClampDeliveryConfig, home, correction string, signer appsign.Pin) (originalWrite, error) {
+func (c *Controller) originalWritePlan(ctx context.Context, r contracts.EnrollmentReceipt, m contracts.Manifest, cfg ClampDeliveryConfig, home, correction string, installed trialController) (originalWrite, error) {
+	signer := installed.Publisher
 	var empty originalWrite
 	first, original, err := c.restoreFirstRepairHandoff(ctx, r, m, cfg, correction)
 	if err != nil {
@@ -197,5 +198,23 @@ func (c *Controller) originalWritePlan(ctx context.Context, r contracts.Enrollme
 		return empty, err
 	}
 
-	return originalWrite{journal: j, draft: d, publisher: pub, trial: trial, original: original}, nil
+	// Only a new claim runs these probes. A restart uses the stored claim
+	// and the independent readback rules for the last attempted effect.
+	preflight := func(ctx context.Context) error {
+		if !installed.RunControls || installed.Scope != e.Scope || installed.Revision != s.Revision ||
+			!contracts.IsDigest(installed.ServiceHash) || ctx.Err() != nil || !c.now().Before(e.ExpiresAt) {
+			return errRepairJournal
+		}
+		ctx, cancel := context.WithDeadline(ctx, e.ExpiresAt)
+		defer cancel()
+		_, closeReader, err := trial.OpenReader(ctx, g.Repository, "", "")
+		if err != nil {
+			return err
+		}
+		if err := closeReader(); err != nil {
+			return err
+		}
+		return installed.checkTrialIdentities(ctx, delegation, policy.Reviews.Code.AppID)
+	}
+	return originalWrite{journal: j, draft: d, publisher: pub, trial: trial, original: original, preflight: preflight}, nil
 }

@@ -12,10 +12,11 @@ import (
 )
 
 type firstBranchOperations struct {
-	now     func() time.Time
-	guard   func(context.Context) error
-	push    func(context.Context, func(github.TrialWriteIntent) error, func(context.Context) error) (github.AppScopeObservation, error)
-	confirm func(context.Context) error
+	preflight func(context.Context) error
+	now       func() time.Time
+	guard     func(context.Context) error
+	push      func(context.Context, func(github.TrialWriteIntent) error, func(context.Context) error) (github.AppScopeObservation, error)
+	confirm   func(context.Context) error
 }
 
 type firstBranchReservation struct {
@@ -184,7 +185,8 @@ func (c *Controller) originalBranchOperations(r contracts.EnrollmentReceipt, m c
 	e, d, pub := c.enrollment, plan.draft, plan.publisher
 	revision := trialRevisionGuard(cfg.ProviderSettingsRoot, cfg.RepairGrant.SettingsRevision)
 	return firstBranchOperations{
-		now: c.now,
+		now:       c.now,
+		preflight: plan.preflight,
 		guard: func(ctx context.Context) error {
 			if err := authorize(ctx, intent, d); err != nil {
 				return err

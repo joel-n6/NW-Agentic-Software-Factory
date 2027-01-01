@@ -14,7 +14,7 @@ import (
 )
 
 func TestOriginalPublicationRestart(t *testing.T) {
-	for _, name := range []string{"both replies lost", "quota after push", "quota after draft", "between writes", "revoked after branch", "prior trial", "interrupted claim", "wrong run", "expired", "missing confirmation", "push disabled", "draft disabled", "uncertain cleanup", "changed claim", "changed branch receipt"} {
+	for _, name := range []string{"both replies lost", "quota after push", "quota after draft", "between writes", "revoked after branch", "prior trial", "interrupted claim", "wrong run", "expired", "missing confirmation", "push disabled", "draft disabled", "uncertain cleanup", "changed claim", "changed branch receipt", "unavailable installation", "missing probe", "pause during probe", "expired during probe"} {
 		t.Run(name, func(t *testing.T) {
 			prior, e, p, _, now := advanceFixture(t)
 			home, err := filepath.EvalSymlinks(t.TempDir())
@@ -82,7 +82,20 @@ func TestOriginalPublicationRestart(t *testing.T) {
 					return app, nil
 				}
 			}
-			b := firstBranchOperations{now: clock, push: send(first), guard: func(context.Context) error {
+			probes := 0
+			b := firstBranchOperations{now: clock, push: send(first), preflight: func(context.Context) error {
+				probes++
+				if _, err := os.Lstat(j.dir); !errors.Is(err, os.ErrNotExist) {
+					t.Fatal("preflight ran after the journal was claimed")
+				}
+				switch name {
+				case "unavailable installation":
+					return hold
+				case "expired during probe":
+					now = e.ExpiresAt
+				}
+				return nil
+			}, guard: func(context.Context) error {
 				if name == "push disabled" {
 					return hold
 				}
@@ -101,7 +114,7 @@ func TestOriginalPublicationRestart(t *testing.T) {
 				return nil
 			}}
 			o := draftOperations{now: clock, open: send(d.Intent), guard: func(context.Context) error {
-				if name == "draft disabled" || name == "revoked after branch" && branchReads > 0 {
+				if name == "draft disabled" || name == "pause during probe" && probes != 0 || name == "revoked after branch" && branchReads > 0 {
 					return hold
 				}
 				return nil
@@ -120,6 +133,9 @@ func TestOriginalPublicationRestart(t *testing.T) {
 				}
 				return p.Pull, nil
 			}}
+			if name == "missing probe" {
+				b.preflight = nil
+			}
 			run := func() error {
 				got, err := j.publishOriginal(t.Context(), e, d, b, o)
 				if err == nil && (got.Pull != p.Pull || got.Draft != p.Draft || got.Admission != p.Admission || got.DispatchSHA256 != p.DispatchSHA256) {
@@ -150,10 +166,18 @@ func TestOriginalPublicationRestart(t *testing.T) {
 			}
 			wantPush, wantOpen := 1, 1
 			switch name {
+			case "unavailable installation", "missing probe", "pause during probe", "expired during probe":
+				if _, err := os.Lstat(j.dir); !errors.Is(err, os.ErrNotExist) {
+					t.Fatal("failed preflight consumed the journal")
+				}
+				wantPush, wantOpen = 0, 0
 			case "prior trial", "interrupted claim", "push disabled", "draft disabled":
 				wantPush, wantOpen = 0, 0
 			case "revoked after branch", "uncertain cleanup", "changed claim":
 				wantOpen = 0
+			}
+			if wantPush == 1 && probes != 1 {
+				t.Fatalf("expected one preflight across restarts, got %d", probes)
 			}
 			if pushes != wantPush || opens != wantOpen {
 				t.Fatalf("%d pushes, %d drafts", pushes, opens)

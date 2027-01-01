@@ -173,11 +173,7 @@ func withVerifiedRepositoryApp(ctx context.Context, t Target, p AppInstallationT
 	if _, _, reason := requests.request(ctx, http.MethodGet, repoPath+"/installation", appJWT, "", http.StatusOK, &installed); reason != "" {
 		return result("unconfirmed", reason)
 	}
-	if installed.ID != p.InstallationID || installed.AppID != p.AppID || installed.TargetID != p.AccountID ||
-		installed.TargetType != repo.Owner.Type || installed.Account.Type != repo.Owner.Type ||
-		installed.Account.ID != p.AccountID || !strings.EqualFold(installed.Account.Login, t.Owner) ||
-		installed.RepositorySelection != "selected" || string(installed.SuspendedAt) != "null" ||
-		installed.Permissions[permission] != "write" {
+	if !installed.matches(p, t.Owner, repo.Owner.Type) || installed.Permissions[permission] != "write" {
 		return result("blocked", "installation_not_exact_selected_active")
 	}
 	if (permission == "checks" || permission == "actions" || effect == "release-draft" || effect == "release-asset" || effect == "release-promote") &&
@@ -342,6 +338,40 @@ func optionalMintScopeMatches(minted mintedAppToken, t Target) bool {
 	var repos []repository
 	return json.Unmarshal(minted.Repositories, &repos) == nil && len(repos) == 1 &&
 		repos[0].ID == t.RepositoryID && strings.EqualFold(repos[0].FullName, t.Owner+"/"+t.Repository)
+}
+
+func (i installationForRepo) matches(p AppInstallationTarget, owner, kind string) bool {
+	return i.ID == p.InstallationID && i.AppID == p.AppID && i.TargetID == p.AccountID &&
+		i.TargetType == kind && i.Account.Type == kind && i.Account.ID == p.AccountID &&
+		strings.EqualFold(i.Account.Login, owner) && i.RepositorySelection == "selected" && string(i.SuspendedAt) == "null"
+}
+
+// CheckReviewerInstallation verifies GitHub still accepts the enrolled App
+// before admission. The independent reader checks the numeric repository ID.
+// This GET neither requests a Checks token nor replaces per-write verification.
+func CheckReviewerInstallation(ctx context.Context, repo contracts.PublicGitHubRepository, pin AppInstallationTarget, jwt io.Reader) error {
+	client := anonymousClient()
+	defer client.CloseIdleConnections()
+	return checkReviewerInstallation(ctx, repo, pin, jwt, &appScopeHTTP{client: client, origin: apiOrigin, version: apiVersion, now: time.Now})
+}
+
+func checkReviewerInstallation(ctx context.Context, repo contracts.PublicGitHubRepository, pin AppInstallationTarget, jwt io.Reader, api *appScopeHTTP) error {
+	if ctx.Err() != nil || repo.Validate() != nil || pin.SchemaVersion != contracts.Version || pin.AccountID == 0 || pin.AppID == 0 || pin.InstallationID == 0 {
+		return hostedHold("invalid review installation")
+	}
+	auth, err := readAppJWT(jwt)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	var installed installationForRepo
+	path := "/repos/" + repo.Owner + "/" + repo.Name + "/installation"
+	if _, _, why := api.request(ctx, http.MethodGet, path, auth, "", http.StatusOK, &installed); why != "" ||
+		!installed.matches(pin, repo.Owner, "User") || !exactAppPermissions(installed.Permissions, "checks") {
+		return hostedHold("review installation unavailable")
+	}
+	return ctx.Err()
 }
 
 func exactAppPermissions(permissions map[string]string, selected string) bool {

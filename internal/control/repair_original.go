@@ -40,7 +40,7 @@ type originalClaim struct {
 	Draft     repairDraftIntent `json:"draft"`
 }
 
-func (j trialJournal) claimOriginal(ctx context.Context, e contracts.Enrollment, d repairDraftIntent, clock func() time.Time, push func(context.Context) error) error {
+func (j trialJournal) claimOriginal(ctx context.Context, e contracts.Enrollment, d repairDraftIntent, clock func() time.Time, admit func(context.Context) error) error {
 	now := clock().UTC()
 	if e.Delivery == nil || !now.Before(e.ExpiresAt) {
 		return errRepairJournal
@@ -58,7 +58,7 @@ func (j trialJournal) claimOriginal(ctx context.Context, e contracts.Enrollment,
 	}
 	defer parent.Close()
 	if _, err := parent.Lstat(filepath.Base(j.dir)); errors.Is(err, fs.ErrNotExist) {
-		if err := push(ctx); err != nil {
+		if err := admit(ctx); err != nil {
 			return err
 		}
 		if ctx.Err() != nil || !clock().Before(e.ExpiresAt) {
@@ -110,7 +110,23 @@ func (j trialJournal) publishOriginal(ctx context.Context, e contracts.Enrollmen
 	if err := draft(ctx); err != nil {
 		return empty, err
 	}
-	if err := j.claimOriginal(ctx, e, d, b.now, push); err != nil {
+	admit := func(ctx context.Context) error {
+		if b.preflight == nil {
+			return errRepairJournal
+		}
+		if err := push(ctx); err != nil {
+			return err
+		}
+		if err := b.preflight(ctx); err != nil {
+			return err
+		}
+		// A network check can span a settings change or a pause.
+		if err := draft(ctx); err != nil {
+			return err
+		}
+		return push(ctx)
+	}
+	if err := j.claimOriginal(ctx, e, d, b.now, admit); err != nil {
 		return empty, err
 	}
 	b.guard = func(ctx context.Context) error {
