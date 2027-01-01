@@ -33,8 +33,7 @@ class TestServiceIdentity(unittest.TestCase):
         for role in ("factory", "factory-credential-broker", "../factoryd", "factory-owner"):
             result = subprocess.run(["/bin/bash", str(ROOT / "scripts/build-credential-broker.sh"),
                                      "--service", role, "/invalid/output"],
-                                    env={"FACTORY_SERVICE_SIGN_IDENTITY": "A" * 40,
-                                         "FACTORY_SERVICE_TEAM": "AB12345678"}, capture_output=True)
+                                    env={}, capture_output=True)
             self.assertIn(b"Unknown service role", result.stderr)
             self.assertNotEqual(result.returncode, 0)
 
@@ -61,3 +60,32 @@ class TestServiceIdentity(unittest.TestCase):
              patch.object(identity, "verify", side_effect=["current", "previous"]):
             with self.assertRaisesRegex(ValueError, "requirement changed"):
                 identity.main()
+
+    def test_private_settings_only(self):
+        spec = importlib.util.spec_from_file_location("settings", ROOT / "scripts/service-signing-settings.py")
+        settings = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(settings)
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp).resolve()
+            repo = folder / "checkout"
+            repo.mkdir(mode=0o700)
+            path = folder / "settings"
+            valid = '{"team_id":"AB12345678","certificate_sha1":"' + "B" * 40 + '"}'
+            path.write_text(valid)
+            path.chmod(0o600)
+            self.assertEqual(settings.selectors(path, repo), ("AB12345678", "B" * 40))
+            with self.assertRaises(ValueError):
+                settings.selectors(path, folder)
+            link = folder / "link"
+            link.symlink_to(path)
+            with self.assertRaises(OSError):
+                settings.selectors(link, repo)
+            path.chmod(0o644)
+            with self.assertRaises(ValueError):
+                settings.selectors(path, repo)
+            path.chmod(0o600)
+            for bad in ("{}", valid.replace("AB12345678", "invalid"),
+                        valid[:-1] + ',"team_id":"AB12345678"}', valid[:-1] + ',"password":"x"}'):
+                path.write_text(bad)
+                with self.assertRaises(ValueError):
+                    settings.selectors(path, repo)

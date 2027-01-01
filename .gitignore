@@ -93,3 +93,8 @@ node_modules/
 *.swp
 *.swo
 .DS_Store
+
+# Local Apple code signing settings and key containers
+service-signing.local.json
+*.p8
+*.pfx

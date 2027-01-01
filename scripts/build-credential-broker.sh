@@ -5,9 +5,8 @@ component=factory-credential-broker
 broker_id=org.nwagentic.software-factory.credential-broker
 build_tags=
 if [[ ${1:-} == --service ]]; then
-    if [[ $# != 3 || ! ${FACTORY_SERVICE_SIGN_IDENTITY:-} =~ ^[A-Fa-f0-9]{40}$ ||
-          ! ${FACTORY_SERVICE_TEAM:-} =~ ^[A-Z0-9]{10}$ ]]; then
-        echo "Supply a service, Developer ID Application certificate fingerprint, team and output path." >&2
+    if [[ $# != 3 ]]; then
+        echo "Supply a service and output path." >&2
         exit 1
     fi
     component=$2
@@ -18,6 +17,8 @@ if [[ ${1:-} == --service ]]; then
         factory-acceptance) role=acceptance-service ;;
         *) echo "Unknown service role." >&2; exit 1 ;;
     esac
+    selectors=$(/usr/bin/python3 -I -S "$(dirname "$0")/service-signing-settings.py")
+    read -r service_team service_certificate <<< "$selectors"
     broker_id="org.nwagentic.software-factory.$role.developer-id"
     build_tags=nwaf_service_developer_id
     shift 2
@@ -86,10 +87,10 @@ else
     identifier=$broker_id
 fi
 if [[ $build_tags == nwaf_service_developer_id ]]; then
-    /usr/bin/codesign --force --sign "$FACTORY_SERVICE_SIGN_IDENTITY" --options runtime --timestamp=none \
+    /usr/bin/codesign --force --sign "$service_certificate" --options runtime --timestamp=none \
         --identifier "$identifier" "$work/$component"
     digest=$(/usr/bin/shasum -a 256 "$work/$component")
-    /usr/bin/python3 -I -S "$repo/scripts/verify-service-identity.py" "$component" "$FACTORY_SERVICE_TEAM" \
+    /usr/bin/python3 -I -S "$repo/scripts/verify-service-identity.py" "$component" "$service_team" \
         "$work/$component" "${digest%% *}"
 else
     /usr/bin/codesign --force --sign "${FACTORY_BROKER_SIGN_IDENTITY:--}" --options runtime \
