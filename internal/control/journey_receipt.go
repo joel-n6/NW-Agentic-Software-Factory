@@ -10,15 +10,15 @@ import (
 )
 
 const (
-	journeyFile     = "tests/test_review_journey.py"
-	journeyCriteria = "975a3027bce28a493c4b147dbd1699045ed772afc51e5827ec7e8fa775b75feb"
+	journeyFile     = contracts.JourneyFile
+	journeyCriteria = contracts.JourneyCriteria
 	journeyImage    = "python@sha256:d1f53c761efb83cc3c238a8ee02e85384c7482f2b282fcbc817e5a38e3d55cd7"
 	journeyModel    = "gpt-6.3-astra"
 )
 
 func journeyPins() map[string]string {
 	return map[string]string{
-		journeyFile:                       "00edeb18439a5adc23ad7ed51be4d25127956cd7e2c23256cffab9c9a74d8763",
+		journeyFile:                       contracts.JourneyBefore,
 		"scripts/check-review-journey.py": "5d71920f4423d719377b060db56c180fe75622d4e92adc13128e85d4bf06594b",
 		"docs/review-journey.json":        "41f1a80a127092f87bf2f93c7bd1908be380d3b19170d26591ba0f4f8eb5395d",
 	}

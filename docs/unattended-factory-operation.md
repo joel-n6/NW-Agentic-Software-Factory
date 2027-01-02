@@ -488,3 +488,35 @@ The build is local and untimestamped. These commands sign and verify only. They 
 1. Rehearse offline. Enroll fresh acceptance and review identities in the guest, compare status public keys before login across replacement and rollback, verify each synthetic App key works only for its own role and revoke one. Hold on a prompt or failed comparison.
 2. Before live migration stop admissions and preserve old binaries, ACLs, pins, journals and configuration. Verify the protected revision, independently approved hashes and installed ownership. Keep the old decision items intact. Enroll the new service and acceptance keys once, pin the new public identities and verify noninteractive status under the service account. Existing ad hoc App ACLs do not automatically trust a Developer ID replacement. Require a rehearsed, authorized transition for each App without exporting private keys.
 3. Recheck all role and grant pins, App scope, protected base, exact seven producers and noninteractive readiness before submission. Use a fresh grant. On failure stop, restore prior executables, ACLs and settings, verify the original status and leave consumed grants spent. Never retry through the owner's identity. A passing build or guest run cannot qualify a live merge.
+
+### Isolated subscription trial for issue 156
+
+[ADR-0040](adr/0040-subscription-journey-trial.md) proposes one test-only run. This path is disabled without a signed journey grant. A passing rehearsal does not qualify the installed service.
+
+**Before submission**
+
+1. Use a reviewed build of the controller, observer, review service and evidence reader. Save the previous signed installation, settings, launch configuration and journals. Keep the three App identities separate. Verify the new binaries under their enrolled Developer ID requirements. Keep signing settings, admission files and credentials outside Git.
+2. Prepare `joel/unattended-156-integration` from the protected integration revision. Verify its exact commit, unchanged source pins, active protection, no bypass, strict updates, resolved conversations and all seven required checks with the correct App IDs. Refuse admission if the candidate ref already exists. Check that dependency review runs on this base and that the required `check` job includes the independent replay. Preserve earlier trial branches.
+3. Use a dedicated trial configuration with automatic intake, plan, handoff, push, draft, ready, review request, review and merge choices. Keep the installation budget, ordinary projects and release authority unchanged. A stricter applicable policy stops admission. Use the editor-signed trial policy, the three existing App pins, the exact open issue and submitter, the protected base SHA, directory `tests` and review requests enabled. Do not set a repair grant. Set `journey` on the installed reader binding and enable run controls with the operator and controller UIDs bound to the current installation.
+4. Provide a private worker queue outside the checkout. Provision `/private/var/run/nwaf-journey` with the desktop user as owner, the service account's primary group and mode 0710. The socket uses mode 0660. Both endpoints check the peer UID. Other processes under the authorized desktop account share its local authority. The service keeps the App keys. Only the desktop worker uses the signed-in ChatGPT profile.
+5. Use a clean checkout at the protected base. Save the exact UTF-8 GitHub issue body without an added newline. The following command creates a new private manifest, pins the current boot and scripts, and returns the proposed `journey` field. The epoch is a unique slug chosen before signing the settings revision. The manifest alone cannot authorize generation.
+
+```sh
+python3 -IB scripts/journey_worker.py "$job" "$checkout" prepare "$base" "$epoch" "$issue_file"
+```
+
+Have the policy editor review and sign the exact change. The service must have an unused journal for issue 156. A reboot requires a fresh manifest before admission. Run the installed controller preflight. Recheck the worker checkout, Docker image and ChatGPT account. A different repository, account, branch, input digest, expired epoch or conflicting hold must stop the run.
+
+**Execution and recovery**
+
+Start the desktop listener under the enrolled login, with the numeric service UID and the digest from the signed configuration. The listener can be prepared before trusted submission. It cannot start generation by itself.
+
+```sh
+python3 -IB scripts/journey_worker.py "$job" "$checkout" serve "$service_uid" "$admission_sha256"
+```
+
+The pre-login service owns dispatch. Its 45-minute run timeout and the 24-hour maximum grant both apply. Before connecting, it may wait for the desktop. After connecting it never redelivers an uncertain request. It checks the protected source again and journals admission before allowing one generation. The worker has no API fallback. It runs the test in networkless containers against the original checker and the duplicate-detection mutation.
+
+The observer reads both trees and the exact PR blob. The controller compares the observation with the worker bytes. The existing required GitHub `check` job replays the test using the protected base and the PR head. The four CI checks, both clean hosted receipts and independent policy decision remain mandatory. Verify all seven App-pinned results and the merged tree and parents. Count every intervention after submission, including retries, restarts and human review requests.
+
+On interruption, revoke further work and preserve the worker directory, service journal, refs and checks. Reconcile each intent against GitHub before any later decision. Never reuse a consumed issue. Stop the listener and restore the previous reviewed binaries and configuration after verifying no writes are pending. Retain the redacted result separately. A successful pilot covers one regression and leaves the remaining journeys and human-reviewed adoption gate open.

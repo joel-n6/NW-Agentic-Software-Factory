@@ -170,7 +170,7 @@ func (t TrialPublisher) readReviewRequest(ctx context.Context, p *probe) (string
 // grant. Never replay an ambiguous comment write or source text from an issue.
 func (t TrialPublisher) RequestTrialReviews(ctx context.Context) error {
 	a := t.Target
-	if a.Pull.Validate() != nil || a.Branch != TrialBase {
+	if a.Pull.Validate() != nil || !(a.Journey == nil && a.Branch == TrialBase || a.journeyReady()) {
 		return hostedHold("missing exact trial pull")
 	}
 	client := anonymousClient()

@@ -33,6 +33,12 @@ func readTrialTask(ctx context.Context, p *probe, t DelegatedTarget) (TrialTask,
 	if err != nil {
 		return TrialTask{}, err
 	}
+	if t.Journey != nil {
+		if !t.journeyReady() {
+			return TrialTask{}, hostedHold("invalid journey")
+		}
+		return TrialTask{File: contracts.JourneyFile}, nil
+	}
 	return taskFromIssue(body, t.Directory)
 }
 
@@ -166,6 +172,12 @@ func acceptTrial(ctx context.Context, p *probe, t DelegatedTarget) (string, erro
 	}
 	if b != base[task.File].SHA || h != head[task.File].SHA {
 		return "", hostedHold("tree and blob readback disagree")
+	}
+	if t.Journey != nil {
+		if !t.journeyReady() || compareTrialTree(task.File, base, head) != nil || !validJourneyAppend(before, after) || confirm() != nil {
+			return "", hostedHold("unverified journey append")
+		}
+		return JourneyReport(t.Pull, after)
 	}
 	if err = compareTrial(task, base, head, before, after); err != nil {
 		return "", err

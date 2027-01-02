@@ -12,6 +12,7 @@ import (
 // DelegatedTarget is assembled by the independent service from its pinned
 // policy and a verified, read-only acceptance receipt.
 type DelegatedTarget struct {
+	Journey                               *contracts.JourneyGrant
 	Repair                                *AcceptedRepair
 	Repository                            contracts.PublicGitHubRepository
 	Pull                                  contracts.ReviewPullIdentity
@@ -135,7 +136,7 @@ func ObserveTrialReferences(ctx context.Context, t DelegatedTarget) (string, con
 func observeWithReferences(ctx context.Context, t DelegatedTarget, refs *contracts.TrialReferences) (string, error) {
 	reader, ok := ctx.Value(reviewReadKey{}).(reviewReader)
 	root := "/repos/" + t.Repository.Owner + "/" + t.Repository.Name
-	if !ok || reader.root != root || t.Repair != nil && reader.service == nil || t.Issue == 0 || t.PublisherBotID == 0 || t.Submitter.Validate() != nil || !contracts.IsDigest(t.Criteria) {
+	if !ok || reader.root != root || (t.Repair != nil || t.Journey != nil) && reader.service == nil || t.Issue == 0 || t.PublisherBotID == 0 || t.Submitter.Validate() != nil || !contracts.IsDigest(t.Criteria) {
 		return "", hostedHold("missing signed-in review context")
 	}
 	client := anonymousClient()
@@ -189,6 +190,12 @@ func readDelegatedReview(ctx context.Context, p *probe, t DelegatedTarget, refs 
 		return "", err
 	}
 	allowed := delegatedFiles
+	if t.Journey != nil {
+		if !t.journeyReady() {
+			return "", hostedHold("journey grant changed")
+		}
+		allowed = journeyFiles
+	}
 	if t.Repair != nil {
 		if err := t.confirmAcceptedRepair(ctx, p); err != nil {
 			return "", err

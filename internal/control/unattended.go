@@ -231,9 +231,27 @@ func runEnrolledTrial(parent context.Context, output io.Writer, checkOnly bool, 
 		return providerconfig.ErrDenied
 	}
 	guard := trialRevisionGuard(home, s.Revision)
+	if g.Journey != nil {
+		if !c.RunControls {
+			return providerconfig.ErrDenied
+		}
+		if _, err := s.TrialProbePolicy(providerconfig.TrialProbe{Scope: c.Scope, Revision: s.Revision}, time.Now()); err != nil {
+			return err
+		}
+		original := guard
+		guard = func(ctx context.Context) error {
+			if !g.Journey.Active(time.Now()) {
+				return providerconfig.ErrDenied
+			}
+			return original(ctx)
+		}
+	}
 	var binding operator.NoticeBinding
 	if c.RunControls {
 		binding, err = trialBinding(home, c)
+		if g.Journey != nil && binding.OperatorUID != g.Journey.Operator {
+			return providerconfig.ErrDenied
+		}
 		if err != nil {
 			return err
 		}
@@ -253,7 +271,7 @@ func runEnrolledTrial(parent context.Context, output io.Writer, checkOnly bool, 
 		return err
 	}
 	defer func() { runErr = errors.Join(runErr, cleanup()) }()
-	pub := github.TrialPublisher{Target: github.DelegatedTarget{Repository: *p.GitHub, Branch: p.Branch, Strategy: p.Strategy, Directory: d.Directory, Submitter: d.Submitter, Issue: g.Issue, Criteria: g.Criteria, PublisherBotID: d.PublisherBotID, Profiles: *p.Reviews, Pull: contracts.ReviewPullIdentity{Scope: c.Scope, Base: g.Base}}, Installation: g.Publisher, JWT: c.Publisher.Reader, Guard: guard}
+	pub := github.TrialPublisher{Target: github.DelegatedTarget{Journey: g.Journey, Repository: *p.GitHub, Branch: p.Branch, Strategy: p.Strategy, Directory: d.Directory, Submitter: d.Submitter, Issue: g.Issue, Criteria: g.Criteria, PublisherBotID: d.PublisherBotID, Profiles: *p.Reviews, Pull: contracts.ReviewPullIdentity{Scope: c.Scope, Base: g.Base}}, Installation: g.Publisher, JWT: c.Publisher.Reader, Guard: guard}
 	if err := c.checkTrialIdentities(ctx, d, p.Reviews.Code.AppID); err != nil {
 		return err
 	}
@@ -309,6 +327,13 @@ func runEnrolledTrial(parent context.Context, output io.Writer, checkOnly bool, 
 	}()
 	stages := trialStages{guard: guard, record: record,
 		open: func(ctx context.Context) (contracts.ReviewPullIdentity, error) {
+			if g.Journey != nil {
+				content, e := journal.journeyWorker(ctx, *g.Journey, g.Base, guard, pub.CheckAdmission)
+				if e != nil {
+					return contracts.ReviewPullIdentity{}, e
+				}
+				pub.JourneyContent = content
+			}
 			result, err := pub.OpenTrial(ctx)
 			if err == nil && result.Reconciled {
 				err = record("pull-reconciled", result.Pull)
@@ -329,6 +354,12 @@ func runEnrolledTrial(parent context.Context, output io.Writer, checkOnly bool, 
 			}
 			if _, e := s.CheckAcceptance(a); e != nil || a.Observation.Pull != id {
 				return providerconfig.ErrDenied
+			}
+			if g.Journey != nil {
+				expected, e := github.JourneyReport(id, pub.JourneyContent)
+				if e != nil || a.Observation.Report != expected {
+					return providerconfig.ErrDenied
+				}
 			}
 			return record("acceptance", a)
 		},

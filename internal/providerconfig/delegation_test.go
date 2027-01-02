@@ -92,6 +92,7 @@ func TestDelegationRequiresPriorAuthorityAndRechecksOnRestart(t *testing.T) {
 	if _, err = active.CheckAcceptance(signed); err != nil {
 		t.Fatal(err)
 	}
+	t.Run("journey grant", func(t *testing.T) { checkJourneyPolicy(t, active, request, observerKey) })
 	t.Run("trial grant is exact", func(t *testing.T) {
 		trial := *active.Config.Repositories[0].Release
 		delegation := *trial.Delegation

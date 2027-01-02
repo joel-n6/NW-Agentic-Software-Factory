@@ -11,7 +11,7 @@ J = runpy.run_path(str(HERE / "journey_proposal.py"))
 QUEUE = J["QUEUE"]
 read = QUEUE["read_regular"]
 digest = J["digest"]
-SCRIPTS = ("journey_dispatch.py", "journey_proposal.py", "subscription-once.py",
+SCRIPTS = ("journey_worker.py", "journey_dispatch.py", "journey_proposal.py", "subscription-once.py",
            "subscription-queue.py", "build-trial-test.py", "trial_limits.py")
 
 
@@ -21,7 +21,7 @@ def identity(job, root, base, uid, boot, revision, issued, expires):
         raise ValueError("incomplete admission")
     return dict(version=1, repository="joel-n6/NW-Agentic-Software-Factory", issue=156,
                 criteria=J["CRITERIA"], target=J["TARGET"], inputs=J["PINS"], base=base,
-                branch="joel/unattended-156-base", model=J["WORKER"]["MODEL"],
+                branch="joel/unattended-156-integration", model=J["WORKER"]["MODEL"],
                 provider="chatgpt-subscription", attempts=1, uid=uid, boot=boot,
                 revision=revision, issued=issued, expires=expires, directory=str(job),
                 checkout=str(root), worker={name: digest(read(HERE / name, 131072)) for name in SCRIPTS})
