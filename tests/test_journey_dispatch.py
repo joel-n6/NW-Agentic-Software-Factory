@@ -20,7 +20,14 @@ class DispatchTest(unittest.TestCase):
         self.job = Path(tmp.name).resolve()
         self.issue = b"offline brief"
         (self.job / "issue.txt").write_bytes(self.issue)
-        self.uid = os.getuid() or 501
+        self.uid = os.getuid()
+        self.root = runpy.run_path(str(ROOT / "tests/journey_fixture.py"))["prepare"](self, J)
+        git = ["git", "-C", str(self.root)]
+        subprocess.run([*git, "init", "--quiet"], check=True)
+        subprocess.run([*git, "add", "--", *J["PINS"]], check=True)
+        subprocess.run([*git, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                        "commit", "-qm", "Journey baseline", "--no-gpg-sign"], check=True)
+        self.base = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
         self.attempt = Mock()
         self.authorize = Mock(return_value=True)
         self.ready = Mock(return_value=True)
@@ -28,14 +35,13 @@ class DispatchTest(unittest.TestCase):
         self.enterContext(patch.dict(Q, boot_id=lambda:"boot", console_user=lambda:self.uid, ready=self.ready))
         self.enterContext(patch("time.time", return_value=1800000001))
         self.enterContext(patch("time.monotonic", return_value=100))
-        self.base = subprocess.check_output(["git","-C",ROOT,"rev-parse","HEAD"],text=True).strip()
-        self.grant = D["identity"](self.job, ROOT, self.base, self.uid, "boot", "revision",
+        self.grant = D["identity"](self.job, self.root, self.base, self.uid, "boot", "revision",
                                    "2027-01-15T08:00:00Z", "2027-01-16T08:00:00Z")
 
     def dispatch(self):
         raw = json.dumps(self.grant).encode()
         (self.job / "admission.json").write_bytes(raw)
-        return D["dispatch"](self.job, ROOT, D["digest"](raw), authorize=self.authorize)
+        return D["dispatch"](self.job, self.root, D["digest"](raw), authorize=self.authorize)
 
     def test_wait_before_login_or_when_offline(self):
         with patch.dict(Q, console_user=lambda:0):

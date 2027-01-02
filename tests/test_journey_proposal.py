@@ -12,7 +12,8 @@ from unittest.mock import Mock, patch
 ROOT = Path(__file__).resolve().parents[1]
 J = runpy.run_path(str(ROOT / "scripts/journey_proposal.py"))
 WORKER = J["WORKER"]
-BEFORE = (ROOT / J["TARGET"]).read_bytes()
+FIXTURE = runpy.run_path(str(ROOT / "tests/journey_fixture.py"))
+BEFORE = FIXTURE["BEFORE"]
 CONTROL = "verify(cases, events)"
 PASS = CompletedProcess([], 0, b"", b".\nRan 1 test in 0.001s\n\nOK\n")
 MISS = CompletedProcess([], 1, b"", b"AssertionError: ValueError not raised\n"
@@ -20,6 +21,14 @@ MISS = CompletedProcess([], 1, b"", b"AssertionError: ValueError not raised\n"
 
 
 class JourneyProposalTest(unittest.TestCase):
+    def setUp(self):
+        self.root = FIXTURE["prepare"](self, J)
+
+    def test_real_worker_rejects_a_changed_preimage(self):
+        (self.root / J["TARGET"]).write_bytes(BEFORE + b"\n")
+        with self.assertRaisesRegex(ValueError, "journey fixture changed"):
+            J["sources"](self.root)
+
     def test_render_only_adds_one_method(self):
         result = J["render"](BEFORE, CONTROL)
         self.assertEqual(result, BEFORE + J["PREFIX"] + b"        verify(cases, events)\n")
@@ -50,7 +59,7 @@ class JourneyProposalTest(unittest.TestCase):
         with patch.dict(WORKER, bounded=Mock()) as worker:
             for altered in (candidate[1:], candidate + b"# comment\n", candidate + b"        import os\n"):
                 with self.assertRaises(ValueError):
-                    J["replay"](ROOT, altered, guard=lambda: 30)
+                    J["replay"](self.root, altered, guard=lambda: 30)
             worker["bounded"].assert_not_called()
 
     def test_replay_requires_precise_results(self):
@@ -59,13 +68,13 @@ class JourneyProposalTest(unittest.TestCase):
                      [PASS, CompletedProcess([], 1, b"", b"Ran 1 test in 0s\nFAILED (errors=1)\n")],
                      [PASS, CompletedProcess([], 0, b"", b"Ran 1 test in 0s\nOK (skipped=1)\n")]):
             with patch.dict(WORKER, bounded=Mock(side_effect=pair)), self.assertRaises(ValueError):
-                J["replay"](ROOT, candidate, guard=lambda: 30)
+                J["replay"](self.root, candidate, guard=lambda: 30)
 
     def test_only_checker_changes_between_replays(self):
         candidate = J["render"](BEFORE, CONTROL)
         launch = Mock(side_effect=[PASS, MISS])
         with patch.dict(WORKER, bounded=launch):
-            report = J["replay"](ROOT, candidate, guard=lambda: 30)
+            report = J["replay"](self.root, candidate, guard=lambda: 30)
         self.assertEqual(report["sha256"], J["digest"](candidate))
         for index, call in enumerate(launch.call_args_list):
             command = call.args[0]
@@ -86,12 +95,12 @@ class JourneyProposalTest(unittest.TestCase):
             job = Path(tmp).resolve()
             args = dict(enrollment="a"*64, guard=lambda: 30)
             with self.assertRaises(TimeoutError):
-                attempt(job, ROOT, issue, **args)
+                attempt(job, self.root, issue, **args)
             claim = json.loads((job / "claimed.json").read_bytes())
             self.assertEqual(claim["enrollment"], args["enrollment"])
             self.assertEqual(json.loads((job / "result.json").read_bytes())["state"], "held")
             with self.assertRaisesRegex(ValueError, "consumed"):
-                attempt(job, ROOT, issue, **args)
+                attempt(job, self.root, issue, **args)
             complete.assert_called_once()
 
     def test_worker_holds_before_inference_and_retains_failed_proposal(self):
@@ -104,12 +113,12 @@ class JourneyProposalTest(unittest.TestCase):
             job = Path(tmp).resolve()
             args = dict(enrollment="b"*64, guard=lambda: 30)
             with self.assertRaisesRegex(ValueError, "unavailable"):
-                attempt(job, ROOT, issue, **args)
+                attempt(job, self.root, issue, **args)
             self.assertFalse(list(job.iterdir()))
             complete.assert_not_called()
             ready.return_value = True
             with self.assertRaisesRegex(ValueError, "missed"):
-                attempt(job, ROOT, issue, **args)
+                attempt(job, self.root, issue, **args)
             self.assertTrue((job / "candidate.json").is_file())
             self.assertEqual(json.loads((job / "result.json").read_bytes())["state"], "held")
             complete.assert_called_once()
@@ -123,7 +132,7 @@ class JourneyProposalTest(unittest.TestCase):
                 patch.dict(J["QUEUE"], ready=Mock(return_value=True)), \
                 patch.dict(WORKER, completion=Mock(return_value=body), bounded=Mock(side_effect=[PASS, MISS])):
             job = Path(tmp).resolve()
-            candidate = attempt(job, ROOT, issue, enrollment="c"*64, guard=lambda: 30)
+            candidate = attempt(job, self.root, issue, enrollment="c"*64, guard=lambda: 30)
             report = json.loads((job / "result.json").read_bytes())
             self.assertEqual(report["state"], "verified_local_proposal")
             self.assertEqual(report["claim"], J["digest"]((job / "claimed.json").read_bytes()))
