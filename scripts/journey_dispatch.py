@@ -69,6 +69,9 @@ def dispatch(job, root, expected, *, authorize):
             raise ValueError("revoked or session changed")
         if authorize(expected) is not True:
             raise ValueError("controller denied dispatch")
+        # Readiness and authorization can take time. Validate the checkout
+        # again at each guarded effect, including the durable claim.
+        check_base(root, grant["base"])
         now = time.time()
         remaining = min(end - now, deadline - time.monotonic())
         if now < start or remaining <= 0:
@@ -80,12 +83,10 @@ def dispatch(job, root, expected, *, authorize):
     if QUEUE["console_user"]() != uid:
         return "waiting"
     guard()
-    check_base(root, grant['base'])
     if not QUEUE["ready"](J["WORKER"], guard=guard):
         guard()
         return "waiting"
     guard()
     J["attempt"](job, root, issue, enrollment=expected, guard=guard)
-    check_base(root, grant["base"])
     guard()
     return "verified_local_proposal"

@@ -57,6 +57,19 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual(self.dispatch(),"claimed")
         self.attempt.assert_called_once()
 
+    def test_changed_base_during_readiness_stops_before_generation(self):
+        def advance(*args, **kwargs):
+            subprocess.run(["git", "-C", str(self.root), "-c", "user.name=Fixture",
+                            "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty",
+                            "--no-gpg-sign", "-qm", "Changed base"], check=True)
+            return True
+
+        self.ready.side_effect = advance
+        with self.assertRaisesRegex(ValueError, "stale checkout"):
+            self.dispatch()
+        self.attempt.assert_not_called()
+        self.assertFalse((self.job / "claimed.json").exists())
+
     def test_changed_inputs(self):
         for key, value in [("boot","another"), ("base","stale"), ("attempts",2),
                            ("target","other.py"), ("provider","api"), ("worker",{}),
