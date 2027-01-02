@@ -22,3 +22,11 @@ class ReviewJourneyTest(unittest.TestCase):
         for invalid in (events[:-1], events + events[:1]):
             with self.assertRaises(ValueError):
                 verify(cases, invalid)
+
+    def test_duplicate_journey_case(self):
+        cases = MAP["positive"] + MAP["negative"]
+        events = [dict(Package=CHECK["PACKAGE"], Test=name, Action="pass") for name in cases]
+        verify = CHECK["verify"]
+        verify(cases, events)
+        with self.assertRaises(ValueError):
+            verify(cases + [cases[0]], events)
