@@ -13,6 +13,14 @@ J = D["J"]
 Q = D["QUEUE"]
 
 
+class DispatchIdentityTest(unittest.TestCase):
+    def test_root_cannot_enroll(self):
+        with self.assertRaisesRegex(ValueError, "incomplete admission"):
+            D["identity"](ROOT, ROOT, "base", 0, "boot", "revision",
+                          "2027-01-15T08:00:00Z", "2027-01-16T08:00:00Z")
+
+
+@unittest.skipUnless(hasattr(os, "getuid") and os.getuid() != 0, "requires an unprivileged owner")
 class DispatchTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
