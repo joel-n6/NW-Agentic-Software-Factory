@@ -38,7 +38,7 @@ func (p ReleasePolicy) validDelegation() bool {
 	if !validChoice(d.Review) || !validChoice(d.Merge) || p.GitHub == nil || p.PolicyEditor == nil || p.LocalReviews == nil || p.Reviews == nil ||
 		!p.Reviews.Solo || p.Reviews.Code.Name != "Codex code review" || p.Reviews.Security.Name != "Codex Security" ||
 		d.Submitter.Validate() != nil || d.PublisherBotID == 0 || d.PublisherBotID == d.Submitter.ID ||
-		!contracts.ValidProposalPath(d.Directory) || !strings.HasPrefix(d.Directory, "docs/") ||
+		!contracts.ValidProposalPath(d.Directory) || (!strings.HasPrefix(d.Directory, "docs/") && (d.Trial == nil || d.Trial.Journey == nil)) ||
 		d.Observer.Validate() != nil || d.Service.Validate() != nil {
 		return false
 	}
@@ -90,7 +90,17 @@ func (s Snapshot) CheckAcceptance(a SignedAcceptance) (ReleasePolicy, error) {
 		return ReleasePolicy{}, ErrDenied
 	}
 	purpose := "nwaf-independent-acceptance-v1"
-	if task != "" {
+	target, e := s.AcceptanceTarget(request)
+	if e != nil {
+		return ReleasePolicy{}, ErrDenied
+	}
+	if target.Journey != nil {
+		purpose = journeyObserverPurpose
+		session, err := journeySession(request, o.Report)
+		if err != nil || session != o.Session {
+			return ReleasePolicy{}, ErrDenied
+		}
+	} else if task != "" {
 		purpose = repairObserverPurpose
 		session, err := repairSession(request, o.Report, task)
 		if err != nil || session != o.Session {

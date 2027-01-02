@@ -17,6 +17,16 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
+      - name: Replay the isolated journey test against the protected checker
+        if: github.event_name == 'pull_request' && github.base_ref == 'joel/unattended-156-integration'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          trusted=$(mktemp -d)
+          git archive "$BASE" scripts tests/test_review_journey.py docs/review-journey.json | tar -x -C "$trusted"
+          python3 -IB "$trusted/scripts/replay-journey-head.py" "$BASE" "$HEAD_SHA"
       - name: Check documentation and backlog
         run: make check
       - name: Test Settings controls

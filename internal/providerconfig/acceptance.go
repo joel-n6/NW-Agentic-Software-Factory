@@ -25,6 +25,9 @@ func (s Snapshot) TrialProbePolicy(q TrialProbe, now time.Time) (ReleasePolicy, 
 		p.Delegation.Trial == nil || !p.Delegation.Trial.readerReady() {
 		return ReleasePolicy{}, ErrDenied
 	}
+	if j := p.Delegation.Trial.Journey; j != nil && !s.permitsJourney(q.Scope, j, now) {
+		return ReleasePolicy{}, ErrDenied
+	}
 	if r := p.Delegation.Trial.Repair; r != nil {
 		if contracts.ValidateEpoch(r.EpochID, r.IssuedAt, r.ExpiresAt, now.UTC()) != nil || !s.permitsRepair(q.Scope) {
 			return ReleasePolicy{}, ErrDenied
@@ -38,6 +41,7 @@ func (s Snapshot) TrialProbePolicy(q TrialProbe, now time.Time) (ReleasePolicy, 
 // TrialGrant69 authorizes one branch, task and publisher. Ordinary automatic
 // review and merge preferences alone never authorize a write.
 type TrialGrant69 struct {
+	Journey        *contracts.JourneyGrant      `json:"journey,omitempty"`
 	Repair         *TrialRepairScope            `json:"repair,omitempty"`
 	RequestReviews bool                         `json:"request_reviews,omitempty"`
 	Signing        *TrialSigning                `json:"signing,omitempty"`
@@ -78,6 +82,12 @@ func (g *TrialGrant69) OpenReader(ctx context.Context, repo contracts.PublicGitH
 	if !g.readerReady() {
 		return ctx, nil, ErrDenied
 	}
+	if g.Journey != nil {
+		b, err := github.InstalledReader()
+		if err != nil || !b.Journey || !g.Journey.Active(time.Now()) {
+			return ctx, nil, ErrDenied
+		}
+	}
 	return github.WithServiceReader(ctx, repo, g.Issue, *g.Signing.Reader)
 }
 
@@ -95,7 +105,8 @@ func (g TrialGrant69) readerReady() bool {
 }
 
 func (g TrialGrant69) valid(p ReleasePolicy) bool {
-	return (g.Repair == nil || g.readerReady() && g.Repair.valid()) && p.Branch == github.TrialBase && p.Strategy == "merge" && p.Delegation.Directory == "docs/trials" &&
+	scope := (g.Journey == nil && (g.Repair == nil || g.readerReady() && g.Repair.valid()) && p.Branch == github.TrialBase && p.Delegation.Directory == "docs/trials") || g.journeyScope(p)
+	return scope && p.Strategy == "merge" &&
 		p.Reviews != nil && (g.Signing == nil || (g.SigningReady(p.Reviews.Code.AppID) && (g.Signing.Reader == nil || g.readerReady()))) && g.Publisher.SchemaVersion == contracts.Version && g.Publisher.AppID != 0 && g.Publisher.AppID != p.Reviews.Code.AppID &&
 		g.Publisher.InstallationID != 0 && g.Publisher.AccountID != 0 && g.Issue != 0 && contracts.IsDigest(g.Criteria) && gitRevision.MatchString(g.Base)
 }
@@ -117,7 +128,14 @@ func (s Snapshot) AcceptanceTarget(r AcceptanceRequest) (github.DelegatedTarget,
 	if g := d.Trial; g != nil && (r.Issue != g.Issue || r.Pull.Base != g.Base || r.Criteria != g.Criteria) {
 		return github.DelegatedTarget{}, ErrDenied
 	}
-	return github.DelegatedTarget{Repository: *p.GitHub, Pull: r.Pull, Branch: p.Branch, Strategy: p.Strategy, Directory: d.Directory, Criteria: r.Criteria, Submitter: d.Submitter, Issue: r.Issue, PublisherBotID: d.PublisherBotID, Profiles: *p.Reviews}, nil
+	var journey *contracts.JourneyGrant
+	if d.Trial != nil {
+		journey = d.Trial.Journey
+	}
+	if journey != nil && !s.permitsJourney(r.Pull.Scope, journey, time.Now()) {
+		return github.DelegatedTarget{}, ErrDenied
+	}
+	return github.DelegatedTarget{Journey: journey, Repository: *p.GitHub, Pull: r.Pull, Branch: p.Branch, Strategy: p.Strategy, Directory: d.Directory, Criteria: r.Criteria, Submitter: d.Submitter, Issue: r.Issue, PublisherBotID: d.PublisherBotID, Profiles: *p.Reviews}, nil
 }
 
 const repairObserverPurpose = "nwaf-independent-percent-v1"
@@ -182,7 +200,10 @@ func (s Snapshot) AttestAcceptance(r AcceptanceRequest, report string, k ed25519
 	}
 	purpose := "nwaf-independent-acceptance-v1"
 	var session string
-	if task != "" {
+	if t.Journey != nil {
+		purpose = journeyObserverPurpose
+		session, err = journeySession(r, report)
+	} else if task != "" {
 		purpose = repairObserverPurpose
 		session, err = repairSession(r, report, task)
 	} else {

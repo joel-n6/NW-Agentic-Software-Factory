@@ -25,6 +25,7 @@ type ServiceReader struct {
 	BinarySHA256 string                `json:"binary_sha256"`
 }
 type ReaderBinding struct {
+	Journey       bool                             `json:"journey,omitempty"`
 	RepairFile    string                           `json:"repair_file,omitempty"`
 	ServiceUID    int                              `json:"service_uid"`
 	Reader        ServiceReader                    `json:"reader"`
@@ -37,7 +38,7 @@ var errReader = errors.New("service reader unavailable")
 
 func (b ReaderBinding) valid() bool {
 	a := b.Reader.App
-	return (b.RepairFile == "" || b.RepairFile == contracts.RepairTrialFile) && b.ServiceUID > 0 && b.Repository.Validate() == nil && b.Issue != 0 && repositoryName.MatchString(b.PublisherSlug) && a.SchemaVersion == contracts.Version && a.AppID != 0 && a.AccountID != 0 && a.InstallationID != 0 && contracts.IsDigest(b.Reader.BinarySHA256) && contracts.IsDigest(b.Reader.PublicSHA256)
+	return (!b.Journey || b.Issue == contracts.JourneyIssue && b.RepairFile == "" && contracts.JourneyRepository(b.Repository)) && (b.RepairFile == "" || b.RepairFile == contracts.RepairTrialFile) && b.ServiceUID > 0 && b.Repository.Validate() == nil && b.Issue != 0 && repositoryName.MatchString(b.PublisherSlug) && a.SchemaVersion == contracts.Version && a.AppID != 0 && a.AccountID != 0 && a.InstallationID != 0 && contracts.IsDigest(b.Reader.BinarySHA256) && contracts.IsDigest(b.Reader.PublicSHA256)
 }
 
 func readerPermissions(p map[string]string) bool {
@@ -132,10 +133,21 @@ func (b ReaderBinding) allows(path string) bool {
 		return false
 	}
 	issue := strconv.FormatUint(b.Issue, 10)
+	branch := TrialBase
+	if b.Journey {
+		if b.Issue != contracts.JourneyIssue || !contracts.JourneyRepository(b.Repository) || b.RepairFile != "" {
+			return false
+		}
+		branch = contracts.JourneyBase
+		if strings.HasPrefix(p, "/contents/") {
+			ref, ok := strings.CutPrefix(p, "/contents/"+contracts.JourneyFile+"?ref=")
+			return ok && revision.MatchString(ref)
+		}
+	}
 	switch p {
 	case pullsForHead(b.Repository.Owner, trialBranch(b.Issue)), matchingTrialRefs(b.Issue):
 		return true
-	case "", "/issues/" + issue, "/branches/" + url.PathEscape(TrialBase), "/rules/branches/" + url.PathEscape(TrialBase) + "?per_page=100", "/git/ref/heads/joel/unattended-69-candidate-" + issue:
+	case "", "/issues/" + issue, "/branches/" + url.PathEscape(branch), "/rules/branches/" + url.PathEscape(branch) + "?per_page=100", "/git/ref/heads/joel/unattended-69-candidate-" + issue:
 		return true
 	}
 	if ref, ok := strings.CutPrefix(p, "/contents/"+contracts.RepairTrialFile+"?ref="); ok {

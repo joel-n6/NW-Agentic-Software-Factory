@@ -46,13 +46,14 @@ type TrialWriteIntent struct {
 }
 
 type TrialPublisher struct {
-	Reserve      func(TrialWriteIntent) error
-	Evidence     string
-	decision     string
-	Target       DelegatedTarget
-	Installation AppInstallationTarget
-	JWT          func(uint64) (io.Reader, error)
-	Guard        func(context.Context) error
+	JourneyContent string
+	Reserve        func(TrialWriteIntent) error
+	Evidence       string
+	decision       string
+	Target         DelegatedTarget
+	Installation   AppInstallationTarget
+	JWT            func(uint64) (io.Reader, error)
+	Guard          func(context.Context) error
 }
 
 func (t TrialPublisher) root() string {
@@ -69,7 +70,7 @@ func trialBranch(issue uint64) string {
 func (t TrialPublisher) preflight(ctx context.Context, p *probe) (TrialTask, error) {
 	a := t.Target
 	r, ok := ctx.Value(reviewReadKey{}).(reviewReader)
-	if !ok || r.root != t.root() || a.Branch != TrialBase || a.Directory != "docs/trials" || a.Repository.Validate() != nil || a.Submitter.Validate() != nil || a.PublisherBotID == 0 || a.Issue == 0 || a.Strategy != "merge" || !revision.MatchString(a.Pull.Base) || t.Installation.AppID == a.Profiles.Code.AppID || t.Guard == nil || t.JWT == nil {
+	if !ok || r.root != t.root() || !((a.Journey == nil && a.Branch == TrialBase && a.Directory == "docs/trials") || (a.journeyReady() && r.service != nil)) || a.Repository.Validate() != nil || a.Submitter.Validate() != nil || a.PublisherBotID == 0 || a.Issue == 0 || a.Strategy != "merge" || !revision.MatchString(a.Pull.Base) || t.Installation.AppID == a.Profiles.Code.AppID || t.Guard == nil || t.JWT == nil {
 		return TrialTask{}, hostedHold("isolated target required")
 	}
 	if err := t.Guard(ctx); err != nil {
@@ -89,7 +90,7 @@ func (t TrialPublisher) preflight(ctx context.Context, p *probe) (TrialTask, err
 		return TrialTask{}, hostedHold("trial base changed")
 	}
 	task, err := readTrialTask(ctx, p, a)
-	if err != nil || task.File != TrialFile {
+	if err != nil || task.File != a.trialFile() {
 		return TrialTask{}, hostedHold("trial issue changed")
 	}
 	return task, nil
@@ -192,7 +193,7 @@ func (t TrialPublisher) writeOnce(ctx context.Context, expires time.Time, path, 
 	switch path {
 	case "/git/refs":
 		operation = "branch"
-	case "/contents/" + TrialFile:
+	case "/contents/" + a.trialFile():
 		operation = "commit"
 	case "/pulls":
 		if !revision.MatchString(a.Pull.Head) || a.Pull.Head == a.Pull.Base {
@@ -268,13 +269,13 @@ func (t TrialPublisher) trialSource(ctx context.Context, p *probe, task TrialTas
 		return "", "", hostedHold("expected a regular non-executable trial document")
 	}
 	before, blob, err := trialBlob(ctx, p, t.root(), task.File, base)
-	if err != nil || entry.SHA != blob || !strings.HasSuffix(before, "\n") || strings.Contains(before, task.Paragraph) {
+	if err != nil || entry.SHA != blob || !strings.HasSuffix(before, "\n") || (t.Target.Journey == nil && strings.Contains(before, task.Paragraph)) || (t.Target.Journey != nil && contracts.SHA256([]byte(before)) != contracts.JourneyBefore) {
 		return "", "", hostedHold("unexpected trial source")
 	}
 	return before, blob, nil
 }
 
-// OpenTrial creates a fresh ref, one documentation commit and a ready PR.
+// OpenTrial creates a fresh ref, a single scoped commit and a ready PR.
 // Never repeat a write. Only a lost PR reply can be recovered by exact readback.
 func (t TrialPublisher) OpenTrial(ctx context.Context) (TrialOpenResult, error) {
 	var empty TrialOpenResult
@@ -289,6 +290,17 @@ func (t TrialPublisher) OpenTrial(ctx context.Context) (TrialOpenResult, error) 
 	before, blob, err := t.trialSource(ctx, p, task)
 	if err != nil {
 		return empty, err
+	}
+	content := before + "\n" + task.Paragraph + "\n"
+	message := fmt.Sprintf("Apply documentation request #%d", a.Issue)
+	if a.Journey != nil {
+		if !a.journeyReady() || !validJourneyAppend(before, t.JourneyContent) {
+			return empty, hostedHold("journey candidate changed")
+		}
+		content = t.JourneyContent
+		message = "Test the interrupted-publication journey mapping"
+	} else if t.JourneyContent != "" {
+		return empty, hostedHold("unexpected journey candidate")
 	}
 	ref := "refs/heads/" + t.branch()
 	var created struct {
@@ -309,13 +321,17 @@ func (t TrialPublisher) OpenTrial(ctx context.Context) (TrialOpenResult, error) 
 			} `json:"parents"`
 		} `json:"commit"`
 	}
-	edit := map[string]string{"branch": t.branch(), "sha": blob, "message": fmt.Sprintf("Apply documentation request #%d", a.Issue), "content": base64.StdEncoding.EncodeToString([]byte(before + "\n" + task.Paragraph + "\n"))}
+	edit := map[string]string{"branch": t.branch(), "sha": blob, "message": message, "content": base64.StdEncoding.EncodeToString([]byte(content))}
 	err = t.write(ctx, p, "contents", http.MethodPut, "/contents/"+task.File, edit, 200, &written)
 	c := written.Commit
 	if err != nil || len(c.Parents) != 1 || c.Parents[0].SHA != a.Pull.Base || c.SHA == a.Pull.Base || !revision.MatchString(c.SHA) {
 		return empty, hostedHold("trial commit uncertain")
 	}
 	request := map[string]string{"base": a.Branch, "head": t.branch(), "title": fmt.Sprintf("Verify unattended documentation change for #%d", a.Issue), "body": fmt.Sprintf("Isolated qualification for #%d. Please verify the requested paragraph and the protected checks.", a.Issue)}
+	if a.Journey != nil {
+		request["title"] = message
+		request["body"] = "Isolated #156 subscription trial. Check the positive control and duplicate mapping regression. This does not close the full journey issue."
+	}
 	var pr trialOpenReply
 	t.Target.Pull.Head = c.SHA
 	err = t.write(ctx, p, "pull_requests", http.MethodPost, "/pulls", request, 201, &pr)
