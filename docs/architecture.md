@@ -12,6 +12,8 @@ The optional [hosted review source](adr/0026-hosted-review-evidence.md) feeds ve
 
 The [local test proposal experiment](adr/0034-local-test-proposals.md) uses a separate ChatGPT Keychain profile, isolates model output from GitHub and runs synthetic Python tests in disposable containers. Its [foreground mode](unattended-factory-operation.md#one-local-proposal-for-issue-40) uses a single local claim and the shared enrollment epoch limit. Its output has no delegated authority.
 
+The [proposed journey trial](adr/0040-subscription-journey-trial.md) would connect the signed-in worker to delegated delivery for one regression test. The local verifier cannot publish, approve or merge a change.
+
 ## First release and installation
 
 [ADR-0024](adr/0024-stable-broker-identity.md) selects persistent directory identity for macOS. The [funded upgrade and fresh-install trials](alpha-2.md#funded-system-broker-reboot) passed in isolated APFS guests with synthetic reservations. Login Keychain remains separate. [ADR-0029](adr/0029-legacy-broker-remount.md) proposes a separate administrator-reviewed reconciliation for funded legacy brokers after a verified remount.

@@ -159,6 +159,8 @@ Rehearse enrollment with synthetic keys, then test two approved builds across a 
 
 Under F45, [qualify the ChatGPT subscription test builder](adr/0034-local-test-proposals.md) against a synthetic task before using a separate grant for issue 40. The [foreground single run](unattended-factory-operation.md#one-local-proposal-for-issue-40) can exercise the test builder separately from pre-login qualification. Measure interventions through protected merge. A local proposal alone does not qualify the factory.
 
+For the [proposed F45 coding trial](adr/0040-subscription-journey-trial.md), exercise F46’s interrupted-publication checker. Verify a new test catches a duplicate map entry. Qualify worker dispatch, independent replay and protected delivery separately before counting the end-to-end run.
+
 The isolated controller pilot targets one trusted Markdown request under seven required checks. It remains unqualified until an actual protected merge and intervention report. The pilot does not qualify general issue execution, repair or crash recovery.
 
 See the [delivery sequence and GUI behavior](unattended-factory-operation.md) and [accepted delegation decision](adr/0032-unattended-operation.md).
